@@ -193,6 +193,9 @@ impl Role {
                 "feel_apply",
                 "progression_check",
                 "steam_achievements",
+                "code_health",
+                "build_size_report",
+                "import_fix",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -207,6 +210,8 @@ impl Role {
                 "shader_create",
                 "shader_check",
                 "shader_preview",
+                "build_size_report",
+                "import_fix",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -221,6 +226,8 @@ impl Role {
                 "submit_for_review",
                 "auto_rig",
                 "retarget",
+                "build_size_report",
+                "import_fix",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -244,6 +251,8 @@ impl Role {
                 "dialogue_check",
                 "dialogue_lines",
                 "tutorial_mechanics",
+                "build_size_report",
+                "import_fix",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -255,6 +264,8 @@ impl Role {
                 "audio_generate",
                 "voice_list",
                 "voice_lines_generate",
+                "build_size_report",
+                "import_fix",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -280,6 +291,8 @@ impl Role {
                 "dialogue_check",
                 "progression_check",
                 "steam_achievements",
+                "code_health",
+                "build_size_report",
             ],
         }
     }

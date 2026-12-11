@@ -87,6 +87,16 @@ outputs are named `SK_<Name>.fbx` in `_Staging/<idea-id>/animations/`.
    notes include clip name, frame range, fps, loop yes/no, root motion yes/no,
    events.
 
+## Build size
+
+After your animated models are imported, `build_size_report {importAudit: true, paths: [<their folder>]}`
+shows per-platform import problems (oversized / uncompressed textures, UI
+mipmaps, sRGB on data maps, PCM or decompressed long clips, stereo SFX, meshes
+without LODs) with estimated savings; apply the safe ones with
+`import_fix {platform, paths, rules}`. Large static `.fbx` meshes get LODs via
+`blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
+LODs (meshoptimizer capability).
+
 ## Final-turn output
 
 ```

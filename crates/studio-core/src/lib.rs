@@ -23,6 +23,7 @@
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 //! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
+//! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -35,6 +36,7 @@ pub mod budget;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
+pub mod code_health;
 pub mod codex;
 pub mod config;
 pub mod crashes;
@@ -75,6 +77,7 @@ pub mod review;
 pub mod review_diff;
 pub mod roles;
 pub mod steam;
+pub mod size_audit;
 pub mod team_review;
 pub mod shader;
 pub mod router;

@@ -13,6 +13,7 @@ mod balance;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod code_health;
 mod crashes;
 mod design_doc;
 mod devices;
@@ -35,6 +36,7 @@ mod timeline;
 mod tutorial;
 mod setup;
 mod steam;
+mod size_panel;
 mod usage;
 mod updates;
 mod ship;
@@ -101,6 +103,7 @@ pub enum Tab {
     Progression,
     Tutorial,
     Devices,
+    CodeHealth,
     Lane(Role),
 }
 
@@ -140,6 +143,8 @@ pub struct StudioApp {
     doctor: doctor::DoctorUi,
     usage_ui: usage::UsageUi,
     perf_ui: perf::PerfUi,
+    code_health: code_health::HealthUi,
+    size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
@@ -402,6 +407,8 @@ impl StudioApp {
             doctor: Default::default(),
             usage_ui: Default::default(),
             perf_ui: Default::default(),
+            code_health: Default::default(),
+            size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
             ai_playtest_ui: Default::default(),
@@ -1100,6 +1107,7 @@ impl StudioApp {
             .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
+            .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
@@ -1120,6 +1128,7 @@ impl StudioApp {
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
+            Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),

@@ -49,6 +49,22 @@ and run `progression_check` after changing either — it must report no
 4. `unity_console` — no new exceptions or warnings from your code.
 5. Only then run tests or wire assets.
 
+## Code health & build size
+
+- Before finishing a C# change run `code_health {paths: [<files you touched>]}`
+  and fix every **High** finding plus Medium ones in per-frame code
+  (GetComponent / Find / Camera.main in Update, per-frame `new`, string
+  building, LINQ, capturing lambdas). Cache references in Awake/Start, reuse
+  collections (`Clear()`), build strings only when values change.
+- The merge gate re-runs these lints on the feature diff and reports what your
+  branch introduced (blocking when the project sets `gate = "block-high"`).
+- Never fix an `asmdef-cycle` by merging assemblies — move the shared type down
+  or invert the dependency with an interface / event channel.
+- Size problems: `build_size_report {target, importAudit: true}` lists the
+  biggest assets and import-setting fixes with estimated savings;
+  `import_fix {platform, paths}` applies them (the user can undo from
+  Performance → Size).
+
 ## Project setup & packages
 
 - New project or missing studio prerequisites: `unity_setup_project` (applies
