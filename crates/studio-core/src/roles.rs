@@ -131,7 +131,8 @@ impl Role {
                 "Design/steam/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
+            // lip-sync: viseme tracks next to accepted voice clips + character viseme mappings (data, no review)
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
                 "_Staging/{idea}/ui/**",
@@ -143,7 +144,7 @@ impl Role {
                 "Design/characters/**",
                 "Design/steam/icons/**",
             ],
-            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
+            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
@@ -152,7 +153,7 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search"],
+            Role::Orchestrator => &["asset_library_search", "voice_dub_status"],
             Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
@@ -231,6 +232,9 @@ impl Role {
                 "cutscene_script",
                 "cutscene_build",
                 "cutscene_preview",
+                "lipsync_generate",
+                "lipsync_map",
+                "lipsync_bake",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -269,6 +273,11 @@ impl Role {
                 "voice_lines_generate",
                 "build_size_report",
                 "import_fix",
+                "lipsync_generate",
+                "lipsync_map",
+                "lipsync_bake",
+                "voice_dub",
+                "voice_dub_status",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -297,6 +306,7 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "voice_dub_status",
             ],
         }
     }

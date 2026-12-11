@@ -3,6 +3,19 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- `lipsync_blendshapes`: blendshape names of every SkinnedMeshRenderer under a scene
+  object or prefab / model asset (input for the studio's viseme auto-mapping: Oculus
+  `viseme_*`, ARKit, VRM / VRoid).
+- `lipsync_bake`: bakes studio viseme tracks (`<lineId>.visemes.json`) to AnimationClips
+  with `blendShape.*` curves for a face mesh (for Timeline cutscenes); existing clips are
+  updated in place.
+- `voice_library_build`: registers every voice line clip (source lines + localized dubs
+  under `Voice/<locale>/`) with its viseme track in the `lipsync` starter kit's
+  `VoiceLibrary` asset and, with com.unity.localization, in the `VoiceLines` Asset Table.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

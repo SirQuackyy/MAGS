@@ -52,6 +52,10 @@ pub fn index_clips(root: &Path) -> BTreeMap<String, ExistingClip> {
             if let Some(stem) = name.strip_suffix(".provenance.json") {
                 let Ok(text) = std::fs::read_to_string(p) else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                // localized dubs (studio-core `dubbing`) have their own index
+                if v["kind"] == "dub" {
+                    continue;
+                }
                 let Some(id) = v["lineId"].as_str() else { continue };
                 let clip = ["wav", "ogg", "mp3"].iter().map(|x| p.with_file_name(format!("{stem}.{x}"))).find(|c| c.is_file());
                 let Some(clip) = clip else { continue };
@@ -63,7 +67,9 @@ pub fn index_clips(root: &Path) -> BTreeMap<String, ExistingClip> {
                 }
                 out.insert(id.to_owned(), ExistingClip { path: crel, hash: v["textHash"].as_str().map(str::to_owned) });
             } else if let Some(stem) = name.strip_suffix(".wav").or_else(|| name.strip_suffix(".ogg")) {
-                if rel.contains("/Voice/") || rel.contains("/voice/") {
+                // `Voice/<locale>/<id>.wav` is a dub, not the source line
+                let in_locale_dir = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n != "voice" && n != "Voice" && crate::l10n::valid_locale(n));
+                if (rel.contains("/Voice/") || rel.contains("/voice/")) && !in_locale_dir {
                     out.entry(stem.to_owned()).or_insert(ExistingClip { path: rel, hash: None });
                 }
             }

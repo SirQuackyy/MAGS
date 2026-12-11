@@ -8,6 +8,8 @@ deliver **one `.fbx` file per individual animation clip** into
 
 - `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts) and
   `.gamedev-agent/animation-rigging/MEMORY.md`.
+- Lip-sync data: `Assets/_Project/Audio/**/*.visemes.json` (viseme tracks next
+  to voice clips) and `Design/lipsync/**` (character face mappings).
 - Never write `.anim`, `.controller`, `.overrideController` or `.meta` files;
   Animator controllers and import settings are created by `unity-systems`
   through the bridge after the clips are accepted.
@@ -19,8 +21,17 @@ deliver **one `.fbx` file per individual animation clip** into
 `blender_batch` (headless recipes), `asset_library_search`,
 `asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
 `cutscene_script`, `cutscene_build`, `cutscene_preview`,
+`lipsync_generate`, `lipsync_map`, `lipsync_bake`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`.
+
+**Lip-sync for talking characters:** `lipsync_map {action:"detect", character,
+target, save:true}` maps the face's blendshapes to visemes (check `unmapped` and
+fix weights with `action:"set"`); `lipsync_generate` builds missing viseme tracks
+(free audio estimate); `lipsync_bake {lineIds, character, rendererPath}` turns
+them into AnimationClips (`Assets/_Project/Animations/LipSync/`) for cutscene
+Animation tracks. Gameplay dialogue uses the `lipsync` kit's `LipSyncPlayer`
+instead of baked clips.
 
 **Cutscenes (`cutscene_script` → `cutscene_build` → `cutscene_preview`):** a
 cutscene is a shot list in `Design/cutscenes/<name>.toml` — per `[[shot]]`:

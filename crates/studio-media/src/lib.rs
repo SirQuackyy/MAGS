@@ -22,6 +22,7 @@
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
+//! | [`lipsync`], [`dubbing`] | `lipsync_generate` viseme tracks; `voice_dub` (ElevenLabs dubbing / timestamped TTS, forced alignment) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -30,11 +31,13 @@ pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
 pub mod contact_sheet;
+pub mod dubbing;
 pub mod genapi;
 pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;
 pub mod library;
+pub mod lipsync;
 pub mod localization;
 pub mod loop_seam;
 pub mod player;

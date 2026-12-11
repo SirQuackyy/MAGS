@@ -61,6 +61,8 @@ pub mod instructions;
 pub mod knowledge;
 pub mod jam;
 pub mod l10n;
+pub mod dubbing;
+pub mod lipsync;
 pub mod models;
 pub mod netcode;
 pub mod netcode_check;

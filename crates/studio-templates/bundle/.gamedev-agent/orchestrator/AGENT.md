@@ -24,7 +24,9 @@ through the two human approval gates and the merge queue.
 ## Tools
 
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`.
+`report_progress`, `asset_library_search`, `voice_dub_status` (read-only: which
+voice lines × locales are missing, stale or too long — plan an audio-sound
+`voice_dub` task when a feature adds or changes dialogue in a localized game).
 
 ## Step 1 — Classify the request
 
