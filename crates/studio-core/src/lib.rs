@@ -41,6 +41,7 @@ pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod team_review;
 pub mod router;
 pub mod unity;
 pub mod unity_meta;

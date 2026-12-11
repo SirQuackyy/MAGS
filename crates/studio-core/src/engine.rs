@@ -37,6 +37,7 @@ use tokio::sync::{watch, Notify, Semaphore};
 
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
+pub mod team;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -305,6 +306,7 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -824,6 +826,7 @@ impl Studio {
 
     /// Merge a finished feature into your project's current branch (local only).
     pub fn merge_to_main(&self, idea: &str) -> Result<String> {
+        self.team_merge_check(idea)?;
         let row = self.db.idea(idea)?.context("idea not found")?;
         if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
             bail!("{idea} has not passed the merge queue yet — wait for all tasks (and QA) to finish");
@@ -1007,6 +1010,7 @@ impl Studio {
     /// auto-accept per policy, launch the next item, write the report when done.
     async fn autopilot_tick(self: Arc<Self>) -> Result<()> {
         let p = self.cfg.read().autopilot.clone();
+        let p = self.team_autopilot_policy(p);
         let now = crate::db::now_ms();
         let paused = matches!(self.gate.status(), crate::resilience::GateStatus::Paused { .. });
         {
@@ -1242,6 +1246,7 @@ impl Studio {
         self.db.set_blueprint(idea, &bp)?;
         self.set_gate(idea, GateState::AwaitingApproval)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.into(), blueprint: Box::new(bp.clone()) });
+        self.team_blueprint_ready(idea, &bp);
         self.toast("Feature Blueprint ready", &format!("{} — approve, edit constraints, or reject", bp.title));
         Ok(())
     }
@@ -1278,6 +1283,7 @@ impl Studio {
     /// Tier-1 controls: Approve Idea / Edit Constraints / Reject.
     pub async fn decide_gate(self: Arc<Self>, idea: String, decision: GateDecision) -> Result<()> {
         let row = self.db.idea(&idea)?.context("idea not found")?;
+        let team_decision = decision.clone();
         match decision {
             GateDecision::Approve => {
                 if !crate::bootstrap::bundle_committed(&self.paths.root) {
@@ -1295,7 +1301,7 @@ impl Studio {
                 self.set_gate(&idea, GateState::Approved)?;
                 self.github_progress(&idea, crate::github_sync::Stage::Approved { title: bp.title.clone() });
                 self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
-                tokio::spawn(self.clone().execute(idea));
+                tokio::spawn(self.clone().execute(idea.clone()));
             }
             GateDecision::EditConstraints { constraints } => {
                 let mut all = row.constraints.clone();
@@ -1303,13 +1309,14 @@ impl Studio {
                 self.db.set_constraints(&idea, &all)?;
                 self.set_gate(&idea, GateState::Revising)?;
                 let c = router::classify(&row.prompt, &[]);
-                self.plan(&idea, &c).await?;
+                self.clone().plan(&idea, &c).await?;
             }
             GateDecision::Reject { reason } => {
                 self.set_gate(&idea, GateState::Rejected)?;
                 self.log(Level::Info, "gate", format!("{idea} rejected: {reason}"));
             }
         }
+        self.team_on_gate_decision(&idea, &team_decision);
         Ok(())
     }
 
@@ -1894,6 +1901,7 @@ impl Studio {
         let root = integ.path.clone();
         let url = tokio::task::spawn_blocking(move || forge::open_pr(&root, forge_kind, &pr)).await??;
         self.github_progress(&idea, crate::github_sync::Stage::PrOpened { url: url.clone() });
+        self.team_pr_opened(&idea, &url);
         self.emit(StudioEvent::PullRequest { idea, url: url.clone() });
         Ok(url)
     }
