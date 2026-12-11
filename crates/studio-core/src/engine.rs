@@ -40,6 +40,8 @@ pub mod ship;
 mod budget_enforce;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
+/// Unity upgrade assistant + dependency update bot.
+pub mod upgrade;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -664,6 +666,9 @@ impl Studio {
 
     /// Route a prompt (or issue) to the minimal set of agents.
     pub async fn submit(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>) -> Result<Option<String>> {
+        if let Some(bundle) = crate::deps_update::backlog_marker(&prompt) {
+            return self.start_dependency_bundle(bundle).map(Some);
+        }
         let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
         let c = router::classify_opts(&prompt, &labels, quick_auto);
         self.emit(StudioEvent::Classified { idea: None, prompt: prompt.clone(), classification: c.clone() });
