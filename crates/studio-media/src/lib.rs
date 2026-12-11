@@ -22,7 +22,6 @@
 
 pub mod audio;
 pub mod image_diff;
-pub mod localization;
 pub mod audiogen;
 pub mod genapi;
 pub mod imagegen;
