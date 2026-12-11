@@ -41,6 +41,10 @@ pub mod balance;
 pub mod data_table;
 pub mod save_schema;
 pub mod soak;
+/// Studio jobs agents queue through the backlog (`studio_job` MCP tool).
+pub mod agent_jobs;
+/// Generated "Studio capabilities" catalog for planner agents.
+pub mod capability_catalog;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;

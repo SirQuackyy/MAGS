@@ -64,6 +64,10 @@ pub fn developer_instructions(worktree: &Path, role: Role, idea: Option<&str>, e
     }
     s += &format!("\n---\n# {}/AGENT.md\n", role.dir());
     s += &read_or_default(worktree, &format!(".gamedev-agent/{}/AGENT.md", role.dir()), studio_templates::agent_md(role.dir()));
+    if crate::capability_catalog::for_role(role) {
+        s += "\n---\n";
+        s += &crate::capability_catalog::markdown();
+    }
     s += &format!("\n---\n# {}/MEMORY.md (your memory)\n{MEMORY_BEGIN}\n", role.dir());
     s += &read_memory(worktree, role);
     s += &format!("\n{MEMORY_END}\n");
@@ -117,6 +121,9 @@ mod tests {
         assert!(s.contains("- grid 2m"));
         assert!(s.contains("STYLE_BIBLE"));
         assert!(s.contains("mesh_budget_and_rig_auditor"));
+        assert!(!s.contains("# Studio capabilities"), "only planners get the catalog");
+        let o = developer_instructions(d, Role::Orchestrator, None, None);
+        assert!(o.contains("# Studio capabilities") && o.contains("studio_job") && o.contains("Human-only"));
         std::fs::write(d.join(".gamedev-agent/3d-modeling/MEMORY.md"), "- grid 4m\n").unwrap();
         let r = refresh_memory_section(&s, d, Role::Modeling3d);
         assert!(r.contains("- grid 4m") && !r.contains("- grid 2m"));

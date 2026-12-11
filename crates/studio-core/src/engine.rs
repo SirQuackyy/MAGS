@@ -62,6 +62,8 @@ pub mod scene_merge;
 pub mod devlog;
 /// UI flow designer (image → wireframe proposal) and sketch-to-level (cleanup, decorate task).
 pub mod ui_flow;
+/// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
+mod agent_jobs;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -722,6 +724,9 @@ impl Studio {
         if let Some(types) = crate::coverage::tasks::backlog_marker(&prompt) {
             return self.start_tests_task(types, &crate::coverage::tasks::backlog_note(&prompt)).map(Some);
         }
+        if let Some(job) = crate::agent_jobs::parse_marker(&prompt) {
+            return self.run_agent_job(job?).await;
+        }
         let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
         let c = router::classify_opts(&prompt, &labels, quick_auto);
         self.emit(StudioEvent::Classified { idea: None, prompt: prompt.clone(), classification: c.clone() });
@@ -1299,7 +1304,8 @@ impl Studio {
                     let _ = this.db.backlog_set_status(item.id, BacklogStatus::Running, Some(&idea), Some("in progress"));
                 }
                 Ok(None) => {
-                    let _ = this.db.backlog_set_status(item.id, BacklogStatus::Done, None, Some("answered by the Ideation agent (see Pitches)"));
+                    let note = if crate::agent_jobs::is_job(&item.prompt) { "studio job finished (see the log)" } else { "answered by the Ideation agent (see Pitches)" };
+                    let _ = this.db.backlog_set_status(item.id, BacklogStatus::Done, None, Some(note));
                 }
                 Err(e) => {
                     let _ = this.db.backlog_set_status(item.id, BacklogStatus::Failed, None, Some(&format!("{e:#}")));

@@ -176,8 +176,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "studio_status", "usage_report", "backlog", "studio_job", "jam_status", "doctor_quick", "scene_merge_status", "playtest_list", "gdd_sections", "knowledge_remember", "perf_history", "publish_plan", "game_ci_preview"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "studio_status", "backlog", "studio_job", "jam_status", "playtest_list", "gdd_sections", "knowledge_remember"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -266,6 +266,15 @@ impl Role {
                 "ability_design",
                 "ability_balance",
                 "ability_build",
+                "studio_status",
+                "backlog",
+                "studio_job",
+                "doctor_quick",
+                "scene_merge_status",
+                "playtest_list",
+                "gdd_sections",
+                "perf_history",
+                "game_ci_preview",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -302,6 +311,7 @@ impl Role {
                 "material_from_textures",
                 "material_library",
                 "level_sketch",
+                "perf_history",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -369,6 +379,8 @@ impl Role {
                 "items_design",
                 "items_icons",
                 "system_kits_list",
+                "studio_job",
+                "gdd_sections",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -440,6 +452,16 @@ impl Role {
                 "loot_simulate",
                 "camera_rig_live",
                 "ability_balance",
+                "studio_status",
+                "usage_report",
+                "backlog",
+                "studio_job",
+                "doctor_quick",
+                "playtest_list",
+                "gdd_sections",
+                "perf_history",
+                "publish_plan",
+                "game_ci_preview",
             ],
         }
     }
