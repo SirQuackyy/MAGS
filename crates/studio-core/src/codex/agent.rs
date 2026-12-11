@@ -1,0 +1,714 @@
+//! One agent = one Codex thread bound to a role, an idea and a worktree.
+//!
+//! [`AgentSession::run_turn`] streams a single turn while enforcing the
+//! harness guardrails (file allowlists, approval policy, stall watchdog);
+//! [`AgentSession::drive`] wraps it with rate-limit pause/resume, transient
+//! retries, context compaction and fresh-worker handoff.
+
+use super::client::{CodexAppServer, ServerEvent};
+use super::protocol::*;
+use crate::guard::{resolve_in_root, Verdict, WriteGuard};
+use crate::resilience::{self, CompactionPolicy, ContextAction, RateLimitGate};
+use crate::roles::Role;
+use crate::watchdog::{StallReason, Watchdog};
+use anyhow::{bail, Result};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+
+pub const STUDIO_MCP_SERVER: &str = "gamedev-studio";
+
+#[derive(Debug, Clone)]
+pub struct McpBinding {
+    pub exe: PathBuf,
+    pub project_root: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentSpec {
+    pub role: Role,
+    pub idea: Option<String>,
+    pub task: Option<String>,
+    pub cwd: PathBuf,
+    pub sandbox: SandboxMode,
+    pub approval: AskForApproval,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub developer_instructions: String,
+    pub mcp: Option<McpBinding>,
+    /// Extra MCP servers for this role (from the project's `.codex/config.toml`),
+    /// passed per thread so worktrees don't depend on Codex project trust.
+    pub extra_mcp: Vec<(String, Value)>,
+}
+
+/// MCP servers from `<root>/.codex/config.toml` that `role` should get.
+/// `gamedev-studio` is managed per thread; `blender` is reached only through `blender_queue_lock`.
+pub fn role_mcp_servers(root: &Path, role: Role) -> Vec<(String, Value)> {
+    let Ok(text) = std::fs::read_to_string(root.join(".codex").join("config.toml")) else { return vec![] };
+    let Ok(doc) = text.parse::<toml::Table>() else { return vec![] };
+    let Some(servers) = doc.get("mcp_servers").and_then(|v| v.as_table()) else { return vec![] };
+    servers
+        .iter()
+        .filter(|(name, _)| {
+            let n = name.to_ascii_lowercase();
+            match n.as_str() {
+                STUDIO_MCP_SERVER | "blender" => false,
+                "unity" => matches!(role, Role::UnitySystems | Role::QaTelemetry),
+                "sculta" | "tripo" => matches!(role, Role::Modeling3d | Role::AnimationRigging),
+                n if n.contains("eleven") || n.contains("audio") => role == Role::AudioSound,
+                _ => true, // user-added servers go to every agent
+            }
+        })
+        .filter_map(|(name, v)| Some((name.clone(), serde_json::to_value(v).ok()?)))
+        .collect()
+}
+
+impl AgentSpec {
+    /// `thread/start` params: per-thread MCP binding (role/idea/worktree env)
+    /// is passed as dotted config overrides so every thread gets its own
+    /// `gamedev-studio-mcp` instance scoped to its role.
+    pub fn thread_params(&self) -> ThreadStartParams {
+        let mut config = HashMap::new();
+        if let Some(m) = &self.mcp {
+            let key = |k: &str| format!("mcp_servers.{STUDIO_MCP_SERVER}.{k}");
+            config.insert(key("command"), json!(m.exe));
+            let mut args = vec![
+                "--project".to_string(),
+                m.project_root.to_string_lossy().into_owned(),
+                "--worktree".into(),
+                self.cwd.to_string_lossy().into_owned(),
+                "--role".into(),
+                self.role.dir().into(),
+            ];
+            if let Some(i) = &self.idea {
+                args.push("--idea".into());
+                args.push(i.clone());
+            }
+            config.insert(key("args"), json!(args));
+            config.insert(
+                key("env"),
+                json!({
+                    "STUDIO_AGENT_ROLE": self.role.dir(),
+                    "STUDIO_IDEA_ID": self.idea.clone().unwrap_or_default(),
+                    "STUDIO_WORKTREE": self.cwd,
+                    "STUDIO_PROJECT_ROOT": m.project_root,
+                }),
+            );
+            config.insert(key("startup_timeout_sec"), json!(30));
+            config.insert(key("tool_timeout_sec"), json!(900));
+        }
+        for (name, table) in &self.extra_mcp {
+            if let Some(obj) = table.as_object() {
+                for (k, v) in obj {
+                    config.insert(format!("mcp_servers.{name}.{k}"), v.clone());
+                }
+            }
+        }
+        ThreadStartParams {
+            model: self.model.clone(),
+            cwd: Some(self.cwd.to_string_lossy().into_owned()),
+            approval_policy: Some(self.approval),
+            sandbox: Some(self.sandbox),
+            config: if config.is_empty() { None } else { Some(config) },
+            service_name: Some("gamedev-agent-studio".into()),
+            base_instructions: None,
+            developer_instructions: Some(self.developer_instructions.clone()),
+        }
+    }
+}
+
+/// Events surfaced to the engine/UI while a turn runs.
+#[derive(Debug, Clone)]
+pub enum AgentEvent {
+    ThreadStarted { thread_id: String },
+    TurnStarted { turn_id: String },
+    Delta { text: String },
+    Item { view: ItemView },
+    Usage { usage: ThreadTokenUsage },
+    Violation { path: String, reason: String },
+    Approval { method: String, accepted: bool, detail: String },
+    Stall { reason: StallReason },
+    Error { message: String, will_retry: bool },
+    RateLimited { until_ms: i64, message: String },
+    Compacted,
+    Handoff { new_thread_id: String },
+    TurnCompleted { turn_id: String, status: TurnStatus },
+}
+
+pub type Sink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct TurnControl {
+    pub gate: RateLimitGate,
+    pub lease: Duration,
+    pub sink: Sink,
+    pub cancel: watch::Receiver<bool>,
+    pub auto_approve_commands: Arc<Vec<Regex>>,
+    pub compaction: CompactionPolicy,
+    pub max_transient_retries: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandRecord {
+    pub command: String,
+    pub exit_code: Option<i64>,
+    pub output_tail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub turn_id: String,
+    pub status: TurnStatus,
+    pub final_message: String,
+    pub error: Option<TurnError>,
+    pub file_changes: Vec<String>,
+    pub violations: Vec<String>,
+    pub commands: Vec<CommandRecord>,
+    pub tool_calls: Vec<String>,
+    pub usage: Option<ThreadTokenUsage>,
+    pub stall: Option<StallReason>,
+}
+
+impl TurnOutcome {
+    pub fn is_rate_limited(&self) -> bool {
+        self.error.as_ref().and_then(|e| e.codex_error_info.as_ref()).map(|i| i.is_rate_limit()).unwrap_or(false)
+            || self.error.as_ref().map(|e| e.message.to_lowercase().contains("usage limit")).unwrap_or(false)
+    }
+    pub fn is_transient(&self) -> bool {
+        self.error.as_ref().and_then(|e| e.codex_error_info.as_ref()).map(|i| i.is_transient()).unwrap_or(false)
+    }
+    pub fn is_context_overflow(&self) -> bool {
+        matches!(
+            self.error.as_ref().and_then(|e| e.codex_error_info.as_ref()),
+            Some(CodexErrorInfo::ContextWindowExceeded)
+        )
+    }
+}
+
+pub struct AgentSession {
+    server: Arc<CodexAppServer>,
+    pub thread_id: String,
+    pub spec: AgentSpec,
+    guard: WriteGuard,
+    rx: mpsc::UnboundedReceiver<ServerEvent>,
+    pub compactions: u32,
+    pub last_usage: Option<ThreadTokenUsage>,
+    pub turns: Vec<String>,
+    /// Skills to attach (as explicit `skill` inputs) to the next turn.
+    pending_skills: Vec<(String, std::path::PathBuf)>,
+    /// Skills this thread has already loaded.
+    sent_skills: Vec<(String, std::path::PathBuf)>,
+}
+
+impl AgentSession {
+    /// Attach these skills to the next turn unless this thread already loaded them.
+    pub fn queue_skills(&mut self, skills: Vec<(String, std::path::PathBuf)>) {
+        for (name, path) in skills {
+            if !self.sent_skills.iter().chain(self.pending_skills.iter()).any(|(n, _)| *n == name) {
+                self.pending_skills.push((name, path));
+            }
+        }
+    }
+
+    pub fn loaded_skills(&self) -> Vec<String> {
+        self.sent_skills.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    pub async fn start(server: Arc<CodexAppServer>, spec: AgentSpec) -> Result<Self> {
+        let resp = server.thread_start(&spec.thread_params()).await?;
+        Ok(Self::attach(server, resp.thread.id, spec))
+    }
+
+    /// Re-attach to an existing thread (app restart).
+    pub async fn resume(server: Arc<CodexAppServer>, spec: AgentSpec, thread_id: &str) -> Result<Self> {
+        server.thread_resume(thread_id).await?;
+        Ok(Self::attach(server, thread_id.to_owned(), spec))
+    }
+
+    fn attach(server: Arc<CodexAppServer>, thread_id: String, spec: AgentSpec) -> Self {
+        let rx = server.subscribe_thread(&thread_id);
+        let guard = WriteGuard::new(spec.role, spec.idea.as_deref());
+        Self { server, thread_id, spec, guard, rx, compactions: 0, last_usage: None, turns: vec![], pending_skills: vec![], sent_skills: vec![] }
+    }
+
+    pub fn server(&self) -> &Arc<CodexAppServer> {
+        &self.server
+    }
+
+    /// Run one turn to completion.
+    pub async fn run_turn(&mut self, text: &str, output_schema: Option<Value>, ctl: &TurnControl) -> Result<TurnOutcome> {
+        ctl.gate.wait_open().await;
+        let mut input = vec![UserInput::text(text)];
+        for (name, path) in std::mem::take(&mut self.pending_skills) {
+            input.push(UserInput::Skill { name: name.clone(), path: path.clone() });
+            self.sent_skills.push((name, path));
+        }
+        let params = TurnStartParams {
+            thread_id: self.thread_id.clone(),
+            input,
+            cwd: Some(self.spec.cwd.clone()),
+            approval_policy: Some(self.spec.approval),
+            model: self.spec.model.clone(),
+            effort: self.spec.effort.clone(),
+            output_schema,
+        };
+        let started = self.server.turn_start(&params).await?;
+        let turn_id = started.turn.id.clone();
+        self.turns.push(turn_id.clone());
+        (ctl.sink)(AgentEvent::TurnStarted { turn_id: turn_id.clone() });
+
+        let mut out = TurnOutcome {
+            turn_id: turn_id.clone(),
+            status: TurnStatus::InProgress,
+            final_message: String::new(),
+            error: None,
+            file_changes: vec![],
+            violations: vec![],
+            commands: vec![],
+            tool_calls: vec![],
+            usage: None,
+            stall: None,
+        };
+        let mut wd = Watchdog::new(ctl.lease);
+        let mut delta_buf = String::new();
+        let mut pending_paths: HashMap<String, Vec<String>> = HashMap::new();
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut cancel = ctl.cancel.clone();
+
+        loop {
+            tokio::select! {
+                ev = self.rx.recv() => {
+                    let Some(ev) = ev else { bail!("thread event channel closed") };
+                    match ev {
+                        ServerEvent::Exited(code) => bail!("codex app-server exited ({code:?}) during turn"),
+                        ServerEvent::Stderr(_) => {}
+                        ServerEvent::Request { id, method, params } => {
+                            wd.progress();
+                            let (accepted, detail) = self.decide_request(&method, &params, &pending_paths, ctl, &mut out);
+                            let reply = if accepted { json!({ "decision": "accept" }) } else { decline_response(&method) };
+                            self.server.respond(&id, &reply);
+                            (ctl.sink)(AgentEvent::Approval { method, accepted, detail });
+                        }
+                        ServerEvent::Notification { method, params } => {
+                            if params.get("turnId").and_then(Value::as_str).is_some_and(|t| t != turn_id)
+                                && method != method::TURN_COMPLETED {
+                                continue;
+                            }
+                            match method.as_str() {
+                                method::AGENT_MESSAGE_DELTA => {
+                                    wd.progress();
+                                    if let Some(d) = params.get("delta").and_then(Value::as_str) {
+                                        delta_buf.push_str(d);
+                                        (ctl.sink)(AgentEvent::Delta { text: d.to_owned() });
+                                    }
+                                }
+                                method::COMMAND_OUTPUT_DELTA | method::REASONING_SUMMARY_DELTA
+                                | method::MCP_TOOL_CALL_PROGRESS | method::TURN_PLAN_UPDATED
+                                | method::TURN_DIFF_UPDATED => wd.progress(),
+                                method::ITEM_STARTED => {
+                                    wd.progress();
+                                    if let Some(item) = params.get("item") {
+                                        if let ItemView::FileChange { id, paths } = ItemView::from_value(item) {
+                                            pending_paths.insert(id, paths);
+                                        }
+                                    }
+                                }
+                                method::ITEM_COMPLETED => {
+                                    wd.progress();
+                                    let Some(item) = params.get("item") else { continue };
+                                    let view = ItemView::from_value(item);
+                                    match &view {
+                                        ItemView::AgentMessage { text, .. } => out.final_message = text.clone(),
+                                        ItemView::CommandExecution { command, aggregated_output, exit_code, .. } => {
+                                            let tail: String = aggregated_output.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+                                            out.commands.push(CommandRecord { command: command.clone(), exit_code: *exit_code, output_tail: tail });
+                                            if let Some(stall) = wd.observe_output(aggregated_output) {
+                                                self.nudge(&turn_id, &stall, ctl, &mut out).await;
+                                            }
+                                        }
+                                        ItemView::McpToolCall { tool, .. } => {
+                                            out.tool_calls.push(tool.clone());
+                                            if let Some(text) = item.get("result").map(|r| r.to_string()) {
+                                                if let Some(stall) = wd.observe_output(&text) {
+                                                    self.nudge(&turn_id, &stall, ctl, &mut out).await;
+                                                }
+                                            }
+                                        }
+                                        ItemView::FileChange { paths, .. } => {
+                                            self.enforce_file_changes(&turn_id, paths, ctl, &mut out).await;
+                                        }
+                                        _ => {}
+                                    }
+                                    (ctl.sink)(AgentEvent::Item { view });
+                                }
+                                method::THREAD_TOKEN_USAGE_UPDATED => {
+                                    if let Ok(n) = serde_json::from_value::<ThreadTokenUsageUpdatedNotification>(params) {
+                                        self.last_usage = Some(n.token_usage.clone());
+                                        out.usage = Some(n.token_usage.clone());
+                                        (ctl.sink)(AgentEvent::Usage { usage: n.token_usage });
+                                    }
+                                }
+                                method::ACCOUNT_RATE_LIMITS_UPDATED => {
+                                    if let Ok(n) = serde_json::from_value::<AccountRateLimitsUpdatedNotification>(params) {
+                                        ctl.gate.on_snapshot(n.rate_limits);
+                                    }
+                                }
+                                method::THREAD_COMPACTED => {
+                                    wd.progress();
+                                    (ctl.sink)(AgentEvent::Compacted);
+                                }
+                                method::ERROR => {
+                                    if let Ok(n) = serde_json::from_value::<ErrorNotification>(params) {
+                                        (ctl.sink)(AgentEvent::Error { message: n.error.message.clone(), will_retry: n.will_retry });
+                                        if !n.will_retry {
+                                            out.error = Some(n.error);
+                                        }
+                                    }
+                                }
+                                method::TURN_COMPLETED => {
+                                    let Ok(n) = serde_json::from_value::<TurnNotification>(params) else { continue };
+                                    if n.turn.id != turn_id { continue; }
+                                    out.status = n.turn.status;
+                                    if n.turn.error.is_some() {
+                                        out.error = n.turn.error;
+                                    }
+                                    if out.final_message.is_empty() {
+                                        out.final_message = delta_buf.clone();
+                                    }
+                                    (ctl.sink)(AgentEvent::TurnCompleted { turn_id: turn_id.clone(), status: out.status });
+                                    return Ok(out);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ = tick.tick() => {
+                    if wd.expired_after_nudge() {
+                        let _ = self.server.turn_interrupt(&self.thread_id, &turn_id).await;
+                        out.stall = Some(StallReason::NoProgress { idle_secs: wd.idle().as_secs() });
+                    } else if let Some(stall) = wd.check() {
+                        self.nudge(&turn_id, &stall, ctl, &mut out).await;
+                    }
+                }
+                changed = cancel.changed() => {
+                    if changed.is_ok() && *cancel.borrow() {
+                        let _ = self.server.turn_interrupt(&self.thread_id, &turn_id).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn nudge(&self, turn_id: &str, stall: &StallReason, ctl: &TurnControl, out: &mut TurnOutcome) {
+        (ctl.sink)(AgentEvent::Stall { reason: stall.clone() });
+        out.stall = Some(stall.clone());
+        if let Err(e) = self.server.turn_steer(&self.thread_id, turn_id, &stall.nudge()).await {
+            tracing::warn!("turn/steer failed: {e:#}");
+        }
+    }
+
+    fn decide_request(&self, method: &str, params: &Value, pending: &HashMap<String, Vec<String>>, ctl: &TurnControl, out: &mut TurnOutcome) -> (bool, String) {
+        match method {
+            method::FILE_CHANGE_APPROVAL => {
+                let item = params.get("itemId").and_then(Value::as_str).unwrap_or_default();
+                let paths = pending.get(item).cloned().unwrap_or_default();
+                if paths.is_empty() {
+                    return (false, "file change with unknown paths declined".into());
+                }
+                let denied: Vec<String> = paths
+                    .iter()
+                    .filter_map(|p| match self.guard.check(&self.spec.cwd, p) {
+                        Verdict::Allowed => None,
+                        Verdict::Denied(why) => Some(why),
+                    })
+                    .collect();
+                if denied.is_empty() {
+                    (true, paths.join(", "))
+                } else {
+                    out.violations.extend(denied.iter().cloned());
+                    (false, denied.join("; "))
+                }
+            }
+            method::COMMAND_APPROVAL => {
+                let cmd = params.get("command").and_then(Value::as_str).unwrap_or_default();
+                let ok = ctl.auto_approve_commands.iter().any(|re| re.is_match(cmd));
+                (ok, format!("{} `{cmd}`", if ok { "auto-approved" } else { "declined escalation" }))
+            }
+            // MCP elicitations / permission escalations / user-input prompts: the harness never grants them silently.
+            other => (false, format!("{other} declined by harness policy")),
+        }
+    }
+
+    /// Post-hoc enforcement for changes applied inside the sandbox without an
+    /// approval round-trip: revert denied paths and tell the agent why.
+    async fn enforce_file_changes(&self, turn_id: &str, paths: &[String], ctl: &TurnControl, out: &mut TurnOutcome) {
+        let mut reverted = vec![];
+        for p in paths {
+            match self.guard.check(&self.spec.cwd, p) {
+                Verdict::Allowed => {
+                    if let Ok((_, rel)) = resolve_in_root(&self.spec.cwd, p) {
+                        out.file_changes.push(rel);
+                    }
+                }
+                Verdict::Denied(why) => {
+                    if let Ok((abs, rel)) = resolve_in_root(&self.spec.cwd, p) {
+                        revert_path(&self.spec.cwd, &abs, &rel);
+                    }
+                    out.violations.push(why.clone());
+                    (ctl.sink)(AgentEvent::Violation { path: p.clone(), reason: why.clone() });
+                    reverted.push(why);
+                }
+            }
+        }
+        if !reverted.is_empty() {
+            let msg = format!(
+                "HARNESS GUARD: the following writes were outside your allowlist and have been reverted:\n- {}\n\
+                 Scene/prefab/material/animator/ScriptableObject assets must be changed via unity_prefab_wire or \
+                 unity_live_eval; generated assets go to _Staging/<idea-id>/. Continue within your allowed folders.",
+                reverted.join("\n- ")
+            );
+            let _ = self.server.turn_steer(&self.thread_id, turn_id, &msg).await;
+        }
+    }
+
+    /// Run a turn with rate-limit pause/resume, transient retries and
+    /// context management. Returns the final (completed or failed) outcome.
+    pub async fn drive(&mut self, text: &str, output_schema: Option<Value>, ctl: &TurnControl) -> Result<TurnOutcome> {
+        let mut input = text.to_owned();
+        let mut transient = 0;
+        let mut overflow_handoffs = 0;
+        loop {
+            let outcome = self.run_turn(&input, output_schema.clone(), ctl).await?;
+            if outcome.status == TurnStatus::Completed {
+                self.manage_context(ctl).await?;
+                return Ok(outcome);
+            }
+            if outcome.is_rate_limited() {
+                let err = outcome.error.clone().unwrap();
+                let until = ctl.gate.trip(&err, crate::db::now_ms());
+                (ctl.sink)(AgentEvent::RateLimited { until_ms: until, message: err.message });
+                ctl.gate.wait_open().await;
+                input = resilience::CONTINUE_AFTER_PAUSE.into();
+                continue;
+            }
+            if outcome.is_context_overflow() && overflow_handoffs == 0 {
+                overflow_handoffs += 1;
+                let note = format!("(previous worker overflowed its context; no handoff note)\n\nOriginal instruction:\n{text}");
+                self.fresh_worker(&note, ctl).await?;
+                input = text.to_owned();
+                continue;
+            }
+            if outcome.is_transient() && transient < ctl.max_transient_retries {
+                transient += 1;
+                tokio::time::sleep(Duration::from_secs(5 * (1 << transient))).await;
+                input = "The previous attempt was interrupted by a transient service error. Continue where you left off.".into();
+                continue;
+            }
+            return Ok(outcome);
+        }
+    }
+
+    async fn manage_context(&mut self, ctl: &TurnControl) -> Result<()> {
+        let Some(u) = self.last_usage.clone() else { return Ok(()) };
+        match resilience::decide(&u, self.compactions, &ctl.compaction) {
+            ContextAction::None => {}
+            ContextAction::Compact => {
+                self.server.thread_compact(&self.thread_id).await?;
+                self.compactions += 1;
+                (ctl.sink)(AgentEvent::Compacted);
+            }
+            ContextAction::Handoff => {
+                let note = self.run_turn(resilience::HANDOFF_REQUEST, None, ctl).await?.final_message;
+                self.fresh_worker(&note, ctl).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace this session's thread with a clean worker pre-loaded with the
+    /// handoff note (developer instructions — incl. MEMORY.md — are rebuilt by
+    /// the caller-provided spec, which re-reads files on every start).
+    pub async fn fresh_worker(&mut self, note: &str, ctl: &TurnControl) -> Result<()> {
+        let mut spec = self.spec.clone();
+        spec.developer_instructions = crate::instructions::refresh_memory_section(&spec.developer_instructions, &spec.cwd, spec.role);
+        let resp = self.server.thread_start(&spec.thread_params()).await?;
+        self.server.unsubscribe_thread(&self.thread_id);
+        let old = std::mem::replace(&mut self.thread_id, resp.thread.id.clone());
+        self.rx = self.server.subscribe_thread(&self.thread_id);
+        self.spec = spec;
+        self.compactions = 0;
+        self.last_usage = None;
+        // A new thread has loaded nothing: re-attach the skills the old one was using.
+        let reload = std::mem::take(&mut self.sent_skills);
+        self.queue_skills(reload);
+        (ctl.sink)(AgentEvent::Handoff { new_thread_id: self.thread_id.clone() });
+        tracing::info!(old = %old, new = %self.thread_id, "fresh-worker handoff");
+        // Prime the new worker; its reply is not needed.
+        let _ = self.run_turn(&resilience::handoff_preamble(note), None, ctl).await?;
+        Ok(())
+    }
+}
+
+fn revert_path(worktree: &Path, abs: &Path, rel: &str) {
+    let tracked = crate::worktree::git(worktree, &["ls-files", "--error-unmatch", rel]).is_ok();
+    if tracked {
+        let _ = crate::worktree::git(worktree, &["checkout", "HEAD", "--", rel]);
+    } else if abs.is_file() {
+        let _ = std::fs::remove_file(abs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex::client::fake::pair;
+    use parking_lot::Mutex;
+
+    fn ctl(sink_log: Arc<Mutex<Vec<String>>>) -> (TurnControl, watch::Sender<bool>) {
+        let (tx, rx) = watch::channel(false);
+        let sink: Sink = Arc::new(move |e: AgentEvent| sink_log.lock().push(format!("{e:?}")));
+        (
+            TurnControl {
+                gate: RateLimitGate::new(),
+                lease: Duration::from_secs(180),
+                sink,
+                cancel: rx,
+                auto_approve_commands: Arc::new(vec![Regex::new(r"^dotnet build").unwrap()]),
+                compaction: CompactionPolicy::default(),
+                max_transient_retries: 0,
+            },
+            tx,
+        )
+    }
+
+    fn spec(cwd: &Path) -> AgentSpec {
+        AgentSpec {
+            role: Role::UnitySystems,
+            idea: Some("idea-0001-x".into()),
+            task: Some("core".into()),
+            cwd: cwd.to_path_buf(),
+            sandbox: SandboxMode::WorkspaceWrite,
+            approval: AskForApproval::OnRequest,
+            model: None,
+            effort: None,
+            developer_instructions: "rules".into(),
+            mcp: Some(McpBinding { exe: PathBuf::from("gamedev-studio-mcp"), project_root: cwd.to_path_buf() }),
+            extra_mcp: vec![("unity".into(), json!({"command": "unity", "args": ["mcp"]}))],
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_with_guard_violation_and_approvals() {
+        let repo = crate::worktree::tests::init_repo();
+        let wt = repo.path().to_path_buf();
+        let (client, mut fake) = pair();
+        let log = Arc::new(Mutex::new(vec![]));
+        let (ctl, _cancel) = ctl(log.clone());
+
+        let wt2 = wt.clone();
+        let agent = tokio::spawn(async move {
+            let mut s = AgentSession::start(client, spec(&wt2)).await.unwrap();
+            s.run_turn("do it", None, &ctl).await.unwrap()
+        });
+
+        let ts = fake.recv().await;
+        assert_eq!(ts["method"], "thread/start");
+        assert_eq!(ts["params"]["config"]["mcp_servers.gamedev-studio.env"]["STUDIO_AGENT_ROLE"], "unity-systems");
+        assert_eq!(ts["params"]["sandbox"], "workspace-write");
+        assert_eq!(ts["params"]["config"]["mcp_servers.unity.args"], json!(["mcp"]));
+        fake.reply(&ts, json!({"thread":{"id":"th1"},"model":"gpt-x","modelProvider":"openai"})).await;
+        let tsr = fake.recv().await;
+        assert_eq!(tsr["method"], "turn/start");
+        fake.reply(&tsr, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+
+        // an allowed file + a forbidden scene edit applied inside the sandbox
+        std::fs::write(wt.join("Assets/_Project/Scripts/Dash.cs"), "class Dash{}").unwrap();
+        std::fs::create_dir_all(wt.join("Assets/Scenes")).unwrap();
+        std::fs::write(wt.join("Assets/Scenes/Main.unity"), "%YAML").unwrap();
+        fake.send(json!({"method":"item/completed","params":{"threadId":"th1","turnId":"u1","completedAtMs":0,"item":{
+            "type":"fileChange","id":"f1","status":"completed","changes":[
+              {"path": wt.join("Assets/_Project/Scripts/Dash.cs"),"kind":{"type":"add"},"diff":""},
+              {"path": "Assets/Scenes/Main.unity","kind":{"type":"add"},"diff":""}]}}})).await;
+        // guard steers the agent
+        let steer = fake.recv().await;
+        assert_eq!(steer["method"], "turn/steer");
+        assert!(steer["params"]["input"][0]["text"].as_str().unwrap().contains("Main.unity"));
+        assert_eq!(steer["params"]["expectedTurnId"], "u1", "turn/steer must name the turn");
+        fake.reply(&steer, json!({})).await;
+
+        // command escalation: one auto-approved, one declined
+        fake.send(json!({"id":"r1","method":"item/commandExecution/requestApproval","params":{"threadId":"th1","turnId":"u1","itemId":"c1","startedAtMs":0,"command":"dotnet build Game.sln"}})).await;
+        assert_eq!(fake.recv().await["result"]["decision"], "accept");
+        fake.send(json!({"id":"r2","method":"item/commandExecution/requestApproval","params":{"threadId":"th1","turnId":"u1","itemId":"c2","startedAtMs":0,"command":"curl evil.example"}})).await;
+        assert_eq!(fake.recv().await["result"]["decision"], "decline");
+
+        fake.send(json!({"method":"item/agentMessage/delta","params":{"threadId":"th1","turnId":"u1","itemId":"m","delta":"done"}})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"u1","items":[],"status":"completed"}}})).await;
+
+        let out = agent.await.unwrap();
+        assert_eq!(out.status, TurnStatus::Completed);
+        assert_eq!(out.final_message, "done");
+        assert_eq!(out.file_changes, vec!["Assets/_Project/Scripts/Dash.cs"]);
+        assert_eq!(out.violations.len(), 1);
+        assert!(!wt.join("Assets/Scenes/Main.unity").exists(), "forbidden untracked file removed");
+        assert!(log.lock().iter().any(|l| l.contains("Violation")));
+    }
+
+    #[test]
+    fn role_scoped_extra_mcp_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".codex")).unwrap();
+        std::fs::write(
+            dir.path().join(".codex/config.toml"),
+            "[mcp_servers.gamedev-studio]\ncommand = \"x\"\n[mcp_servers.unity]\ncommand = \"unity\"\nargs = [\"mcp\"]\n[mcp_servers.sculta]\ncommand = \"sculta.exe\"\n[mcp_servers.blender]\ncommand = \"py\"\n[mcp_servers.docs]\ncommand = \"docs-mcp\"\n",
+        )
+        .unwrap();
+        let names = |r: Role| role_mcp_servers(dir.path(), r).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names(Role::UnitySystems), vec!["docs", "unity"]);
+        assert_eq!(names(Role::Modeling3d), vec!["docs", "sculta"]);
+        assert_eq!(names(Role::AudioSound), vec!["docs"]);
+    }
+
+    #[tokio::test]
+    async fn rate_limited_turn_pauses_and_resumes_same_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, mut fake) = pair();
+        let log = Arc::new(Mutex::new(vec![]));
+        let (ctl, _cancel) = ctl(log.clone());
+        let gate = ctl.gate.clone();
+        let d = dir.path().to_path_buf();
+        let agent = tokio::spawn(async move {
+            let mut s = AgentSession::start(client, spec(&d)).await.unwrap();
+            let o = s.drive("work", None, &ctl).await.unwrap();
+            (o, s.turns.clone())
+        });
+        let ts = fake.recv().await;
+        fake.reply(&ts, json!({"thread":{"id":"th"},"model":"m"})).await;
+        let t1 = fake.recv().await;
+        fake.reply(&t1, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u1","items":[],"status":"failed",
+            "error":{"message":"You've hit your usage limit","codexErrorInfo":"usageLimitExceeded"}}}})).await;
+        // gate is now paused; shorten the pause for the test
+        for _ in 0..100 {
+            if matches!(gate.status(), crate::resilience::GateStatus::Paused { .. }) { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(matches!(gate.status(), crate::resilience::GateStatus::Paused { .. }));
+        gate.resume_now();
+        let t2 = fake.recv().await;
+        assert_eq!(t2["method"], "turn/start");
+        assert_eq!(t2["params"]["threadId"], "th", "resumes on the same thread");
+        assert!(t2["params"]["input"][0]["text"].as_str().unwrap().contains("Continue exactly where you left off"));
+        fake.reply(&t2, json!({"turn":{"id":"u2","items":[],"status":"inProgress"}})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u2","items":[],"status":"completed"}}})).await;
+        let (o, turns) = agent.await.unwrap();
+        assert_eq!(o.status, TurnStatus::Completed);
+        assert_eq!(turns, vec!["u1", "u2"]);
+        assert!(log.lock().iter().any(|l| l.contains("RateLimited")));
+    }
+}

@@ -1,0 +1,12 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <ui:VisualElement name="pause-root" class="pause-root">
+        <ui:VisualElement name="pause-panel" class="pause-panel">
+            <ui:Label text="Paused" class="pause-title" />
+            <ui:Slider name="master" label="Master" low-value="0" high-value="1" value="1" />
+            <ui:Slider name="music" label="Music" low-value="0" high-value="1" value="0.8" />
+            <ui:Slider name="sfx" label="Effects" low-value="0" high-value="1" value="1" />
+            <ui:Button name="resume" text="Resume" class="pause-button" />
+            <ui:Button name="quit" text="Quit" class="pause-button" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

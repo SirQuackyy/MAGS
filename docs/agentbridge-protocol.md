@@ -1,0 +1,270 @@
+# `com.studio.agentbridge` — Editor mailbox protocol v1
+
+The Rust side (`studio-core::unity`, used by `gamedev-studio-mcp` and the app)
+talks to the Unity Editor through a **file mailbox** inside the project's
+`Library/` folder. There is deliberately **no network listener**: nothing is
+reachable from other machines or users, and no port has to be opened. The
+mailbox lives under `Library/`, which Unity never imports and git ignores.
+
+```
+<UnityProject>/Library/AgentBridge/
+├── heartbeat.json         # written by the Editor every ~1 s
+├── inbox/<id>.json        # requests   (written by Rust, consumed by Unity)
+├── outbox/<id>.json       # responses  (written by Unity, consumed by Rust)
+├── jobs/<id>.json         # Unity-private: in-flight async jobs that must
+│                          # survive domain reloads (play-mode entry, recompiles)
+├── requests/<id>.json     # Unity → Studio requests (Agent Studio window, menus, bug reports)
+├── studio-status.json     # Studio → Unity status snapshot (written by the app)
+└── shots/<id>.png         # screenshots (`screenshot` command, bug reports)
+```
+
+## Atomic writes
+
+Both sides write `<name>.json.tmp` and then rename to `<name>.json`.
+Readers ignore `*.tmp`. Rust deletes the outbox file after reading it.
+Unity deletes the inbox file once the request is accepted (moved to a job or
+answered).
+
+## heartbeat.json
+
+```json
+{
+  "protocol": 1,
+  "bridgeVersion": "0.3.0",
+  "unityVersion": "6000.0.32f1",
+  "projectPath": "C:/Games/MyGame",
+  "projectName": "MyGame",
+  "pid": 12345,
+  "isPlaying": false,
+  "isCompiling": false,
+  "isUpdating": false,
+  "busyJobId": null,
+  "utcMs": 1765400000000
+}
+```
+
+The Editor is considered **online** if `utcMs` is < 5 s old. Rust falls back to
+batch mode (below) when offline and the caller allows it.
+
+## Request (`inbox/<id>.json`)
+
+```json
+{
+  "protocol": 1,
+  "id": "0193b0c2-…",            // UUID, also the file name
+  "command": "scene_graph",      // [CliCommand] name
+  "args": { … },                 // command-specific JSON object
+  "timeoutMs": 30000,
+  "role": "unity-systems",       // calling agent role (for logging/guards)
+  "createdUtcMs": 1765400000000
+}
+```
+
+## Response (`outbox/<id>.json`)
+
+```json
+{
+  "protocol": 1,
+  "id": "0193b0c2-…",
+  "ok": true,
+  "result": { … },               // command-specific JSON (null on error)
+  "error": null,                 // string when ok=false
+  "logs": ["…"],                 // Debug.Log/Warning/Error captured during the command
+  "durationMs": 12
+}
+```
+
+Unknown commands, malformed JSON, or exceptions produce `ok:false` with a
+message; the bridge must never throw out of `EditorApplication.update`.
+
+## Commands
+
+All commands are static methods tagged `[CliCommand("name")]`, signature
+`static object Run(JObject args)` (sync) or `static CliAsync Run(JObject args)`
+(async — completes over later Editor ticks, possibly across domain reloads).
+The registry is discovered with `TypeCache.GetMethodsWithAttribute<CliCommand>()`,
+so projects can add their own commands.
+
+| command | kind | args | result |
+|---|---|---|---|
+| `ping` | sync | `{}` | `{bridgeVersion, unityVersion, projectPath, projectName, productName, isPlaying, commands:[…]}` |
+| `scene_graph` | sync | `{scenePath?, prefabPath?, maxDepth?=8, includeComponents?=true, includeFields?=false}` — neither path ⇒ active scene(s) | `{source, roots:[Node]}` where `Node = {name, path, active, tag, layer, components:[{type, fields?:{propertyPath: value}}], prefabSource?, children:[Node]}` |
+| `prefab_wire` | sync | `{assetPath, objectPath, op, …}` (see below) | `{changed:[…], saved:true}` |
+| `eval` | sync | `{code, usings?:[…]}` | `{value, valueType, compiler:"roslyn-scripting"\|"csc"}` |
+| `asset_refresh` | sync | `{paths?:[…]}` | `{imported:[…]}` |
+| `run_tests` | async | `{mode:"PlayMode"\|"EditMode", filter?, assemblies?:[…]}` | `{passed, failed, skipped, durationS, failures:[{name, message, stack}]}` |
+| `input_replay` | async | `{replayPath, scenePath?, probeObjectPath?, timeScale?=1}` | `{framesSimulated, durationS, samples:[{t, position:[x,y,z], velocity:[x,y,z]}], peakSpeed, avgSpeed}` |
+| `profiler_capture` | async | `{scenePath?, seconds?=5, warmupSeconds?=1}` | `{frames, frameTimeMs:{avg,p50,p95,p99,max}, drawCalls:{avg,max}, setPassCalls:{avg,max}, gcAllocBytesPerFrame:{avg,max}, triangles:{avg,max}}` |
+| `build_player` | async | `{outputPath, development?=true, scenes?:[…]}` | `{result:"Succeeded"\|…, totalSizeBytes, durationS, outputPath, errors:[…]}` |
+| `localization_sync` | sync | `{csvPath, tableCollection, locale?="en"}` | `{added, updated, available:bool}` (`available:false` if `com.unity.localization` is not installed) |
+| `import_staged` | sync | `{from, to}` — both project-relative; `to` must be under `Assets/` | `{imported:[…]}` |
+| `compile` | async | `{timeoutSec?=180}` — `AssetDatabase.Refresh` + `CompilationPipeline.RequestScriptCompilation`; when nothing compiled but the project is broken, one clean-cache recompile collects the errors | `{compiled, succeeded, errors:[{file, line, column, code, message}], warnings:[…same], durationMs}` (`file` project-relative, `/`; `code` e.g. `"CS0103"`) |
+| `console` | sync | `{sinceUtcMs?, limit?=200, minLevel?="log"\|"warning"\|"error"}` — 2000-entry ring persisted in `console.jsonl` | `{entries:[{utcMs, level:"log"\|"warning"\|"error"\|"exception"\|"assert", message, stack}]}` (oldest first) |
+| `screenshot` | sync / async | `{view?="game"\|"scene"\|"camera", cameraPath?, width?=1280, height?=720}` — play-mode Game view is async (`ScreenCapture.CaptureScreenshot`, Game view resolution); camera/scene/edit-mode renders are sync | `{path, width, height, view}` — `path` absolute with `/`, under `Library/AgentBridge/shots/<id>.png` (files older than 1 day are purged at start-up) |
+| `play_mode` | sync / async | `{action:"enter"\|"exit"\|"pause"\|"resume"\|"step"\|"status"}` — enter/exit are async across the reload and refused while an exclusive job runs | `{isPlaying, isPaused}` |
+| `create_asset` | sync | `{type, path, fields?:{propertyPath: value\|{assetRef}}, overwrite?=false}` — `type` short/full ScriptableObject name; overwrite of the same type resets in place (GUID kept) | `{path, guid, type}` |
+| `create_material` | sync | `{path, shader?, color?, metallic?, smoothness?, textures?:{baseMap\|normalMap\|metallicMap\|occlusionMap\|emissionMap: assetPath}, emission?:[r,g,b], overwrite?=false}` — default shader from the active pipeline; property names chosen by `Material.HasProperty` | `{path, guid, shader, applied:{prop: value}, warnings:[…]}` |
+| `import_settings` | sync | `{path, preset, overrides?:{propertyPath: value}, clips?:[{name, firstFrame?, lastFrame?, loop?}], humanoid?=false, sourceModel?}` — presets `sprite-2d`, `sprite-ui`, `sprite-pixel` *(0.4.0; Point filter, Uncompressed, no mipmaps, alpha is transparency, Clamp, optional `pixelsPerUnit`; keeps a sliced Multiple sheet sliced)*, `texture-albedo`, `texture-normal`, `texture-mask` (linear, sRGB off: roughness/metallic/AO/height/packed masks), `texture-hdri` (equirect `.hdr`/`.exr` → cubemap, sRGB off, mipmaps, CompressedHQ = BC6H on desktop; skyboxes/reflection probes), `model-prop`, `model-character`, `model-animation`, `audio-sfx`, `audio-music`, `audio-ui`; then `SaveAndReimport` | `{path, importer, preset, applied:{…}}` |
+| `create_animator` | sync | `{path, clips:[{name, clipPath, clipName?}], defaultState?, parameters?:[{name, type, default?}], transitions?:[{from, to, hasExitTime?, duration?, conditions:[{parameter, mode, threshold?}]}], blendTree?:{state, parameter, children:[{clipPath, clipName?, threshold}]}, overwrite?=false}` — `from` may be `Any`/`Entry`, `to` may be `Exit` | `{path, guid, states:[name…], parameters:[{name, type}], defaultState}` |
+| `setup_project` | sync | `{pipeline?="URP"\|"HDRP"\|"Builtin", inputSystem?=true, companyName?, productName?, createFolders?=true, createMainScene?=true}` | `{pipelineAsset, scene, foldersCreated:[…], missingPackages:[…], needsRestart, notes:[…]}` |
+| `package_add` | async | `{name, version?}` — `name` may also be a git/file URL | `{name, version, status:"installed"}` |
+| `import_unitypackage` *(0.3.0)* | async, exclusive | `{path}` — a `.unitypackage` inside the project (the MCP tool requires `_Staging/`); `AssetDatabase.ImportPackage(path, interactive:false)`, completion via `importPackageCompleted/Failed/Cancelled` (recorded in `SessionState`, so it survives the script reload a package triggers) | `{imported:[assetPath…], overwritten:[…], listTruncated, listError, package}` — `imported` is read from the package's own `<guid>/pathname` entries before importing |
+| `blockout` *(0.3.0)* | sync | `{grid:[row…], legend?:{char: floor\|wall\|platform\|spawn\|pickup\|enemy\|goal\|hazard\|empty}, mode?="3d"\|"2d", cellSize?=2, wallHeight?=3, platformHeight?=1, name?="Blockout", parent?, replace?=true, save?=true, origin?:[x,y,z], materialColors?:{type:"#RRGGBB"}}` — default legend `#` wall, `.`/`_` floor, `=` platform, `S` spawn (tag Respawn), `P`/`C` pickup (trigger), `E` enemy, `G`/`X` goal (tag Finish, trigger), `H`/`^`/`~` hazard (trigger volume), space empty. Row 0 is the far (3D) / top (2D) edge; equal tiles in a row merge into one object. 3D uses primitives + colliders + `Assets/_Project/Art/Materials/Blockout/Blockout_<Type>.mat`; 2D uses `BlockoutSquare.png` sprites + `BoxCollider2D`, `=` gets a one-way `PlatformEffector2D`. Undoable | `{root, mode, rows, objects, counts:{type:n}, spawn:[x,y,z]\|null, bounds:[x,y,z], scene, saved}` |
+| `starter_scene` *(0.3.0)* | sync | `{kit:"third-person"\|"first-person"\|"top-down-3d"\|"platformer-2d"\|"top-down-2d", scenePath?="Assets/_Project/Scenes/Starter_<Kit>.unity", overwrite?=false, force?=false, addToBuild?=true}` — needs the starter kit installed (types are found by full name at run time); refuses when an open scene is dirty unless `force` | `{scene, kit, player, levelObjects, spawn, notes:[…], next}` |
+| `sprite_slice` *(0.3.0)* | sync | `{path, grid?:{cellWidth, cellHeight, padding?:n\|[x,y], offset?:[x,y], skipEmpty?=true} \| rects?:[{name?, x, y, w, h, pivot?}], origin?="top-left"\|"bottom-left", pivot?=[x,y]\|"center"\|"bottom-center"\|…, namePrefix?, pixelsPerUnit?, filterMode?="point"\|"bilinear"}` — Multiple sprite mode via `ISpriteEditorDataProvider` when `com.unity.2d.sprite` is installed (keeps `spriteID`s of unchanged names), otherwise `TextureImporter.spritesheet` | `{path, sprites, names:[…], skippedEmpty, textureSize:[w,h], api}` |
+| `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
+
+### `prefab_wire` operations
+
+`assetPath` is a `.prefab` (edited via `PrefabUtility.LoadPrefabContents` /
+`SaveAsPrefabAsset`) or a `.unity` scene (opened additively via
+`EditorSceneManager`, saved with `SaveScene`). `objectPath` is `/`-separated
+from the root (`Player/Model/Hand_R`).
+
+| `op` | extra args |
+|---|---|
+| `set_field` | `component` (type name), `field` (SerializedProperty path), `value` (JSON scalar/array/object) **or** `assetRef` (`{path}` or `{guid}`) **or** `objectRef` (`{objectPath, component?}`) |
+| `add_component` | `component` |
+| `remove_component` | `component` |
+| `create_child` | `name`, `prefab?` (asset path to instantiate) |
+| `create_prefab` | `fromModel` (asset path of .fbx/.glb), `saveAs` (.prefab path) — `assetPath` ignored |
+
+All writes go through `SerializedObject`/`SerializedProperty` with
+`ApplyModifiedProperties`, never through YAML text.
+
+## Studio requests (Unity → Studio, 0.3.0)
+
+The **Window › Studio › Agent Studio** window, the `Assets/Studio/Ask Agent About This…`,
+`Assets/Studio/Make Variant…` and `GameObject/Studio/Ask Agent About This…` context menus,
+**Window › Studio › Fix Console Errors** and the **Studio/Bug Report** shortcut
+(Ctrl+Alt+B, rebindable in Edit › Shortcuts) write one file per request:
+
+```json
+// Library/AgentBridge/requests/<id>.json   (written as <id>.json.tmp, then renamed)
+{
+  "id": "6f1c…",                          // 32 hex chars, also the file name
+  "kind": "prompt",                       // prompt | quick-edit | fix-console | explain | bug-report | variant
+  "text": "make the jump floatier",
+  "selection": [
+    {"assetPath": "Assets/_Project/Scripts/Player/PlayerJump.cs", "type": "MonoScript"},
+    {"hierarchyPath": "Level/Player", "type": "GameObject"}
+  ],
+  "scene": "Assets/_Project/Scenes/Main.unity",   // or the prefab open in Prefab Mode
+  "playMode": false,
+  "consoleTail": [{"level": "error", "message": "…", "stack": "…", "utcMs": 1765400000000}],
+  "screenshot": "Library/AgentBridge/shots/req-<token>.png",   // or null
+  "createdAt": 1765400000000,
+  "unityVersion": "6000.7.0f1"
+}
+```
+
+The app (`studio_core::unity_requests::poll`) claims each request by renaming it
+to `<id>.json.taken` before parsing, so a request is handled once. Unparseable,
+oversized (> 512 KiB) or stale (> 24 h) files become `<id>.json.bad`.
+`to_prompt` turns a request into a prompt + router labels (`from-unity`, the kind,
+`quick-edit` / `bug` / …) and attaches the screenshot (only if it is a
+project-relative path inside the project). `quick-edit` requests use the Quick Edit
+fast path; `fix-console` and `bug-report` include the console tail.
+
+Status flows the other way: the app keeps `Library/AgentBridge/studio-status.json`
+current (atomic, ≤ 20 events) and the window refreshes it every second:
+
+```json
+{
+  "appVersion": "0.3.0",
+  "agents": [{"role": "unity-systems", "idea": "grapple", "task": "core", "state": "running", "detail": "unity_compile"}],
+  "awaitingReview": 2,
+  "gates": [{"idea": "grapple", "title": "Grapple Hook", "state": "awaiting-approval"}],
+  "events": [{"utcMs": 1765400000000, "level": "info", "text": "Blueprint ready: Grapple Hook"}],
+  "autopilot": false,
+  "pausedUntil": null,                      // unix ms while rate-limited
+  "acceptedRequests": ["6f1c…"],            // ids the app has picked up
+  "updatedAt": 1765400000000
+}
+```
+
+The window treats the studio as connected while `updatedAt` is < 15 s old; requests
+sent while the app is closed wait in `requests/` until it starts.
+
+## Async jobs and domain reloads
+
+Async commands persist a job record to `jobs/<id>.json` before doing anything
+that can trigger a domain reload (entering play mode, `AssetDatabase.Refresh`,
+script compilation). An `[InitializeOnLoad]` static constructor resumes
+jobs after every reload and on `EditorApplication.playModeStateChanged`. The
+response is written only when the job finishes or times out.
+
+## Batch-mode fallback
+
+When no Editor is open, Rust launches (with `CREATE_NO_WINDOW`):
+
+```
+Unity.exe -batchmode -nographics -projectPath <path>
+  -executeMethod Studio.AgentBridge.BatchEntry.Run
+  -agentbridgeRequest <abs path to request json>
+  -agentbridgeResponse <abs path to response json>
+  -logFile <abs path>
+```
+
+`BatchEntry.Run` executes one request (sync, or pumps async jobs until done),
+writes the response, and calls `EditorApplication.Exit(code)` (0 = ok).
+
+## Security notes
+
+* No sockets, pipes, or HTTP listeners. Access is governed by the project
+  folder's filesystem ACLs, i.e. the same user who can edit the project.
+* `eval` executes arbitrary C# inside the Editor by design; it is only
+  reachable by processes that can already write to the project's `Library/`.
+* `import_staged` refuses destinations outside `Assets/` and sources outside
+  `_Staging/`.
+* `import_unitypackage` only reads packages inside the project; the MCP tool
+  further requires `_Staging/`. A package decides its own destination paths, so
+  the result lists them for review (and for the merge-queue gate).
+* Requests from Unity are treated exactly like prompts typed into the app; the
+  screenshot reference is ignored unless it resolves inside the project.
+
+## Input replay file format
+
+`input_replay` reads a JSON file (path absolute or project-relative, must be
+inside the project; convention: `Tests/Replays/*.json`).
+
+```json
+{
+  "version": 1,
+  "fps": 60,
+  "duration": 3.0,
+  "description": "optional free text",
+  "events": [
+    { "t": 0.00, "device": "Keyboard", "control": "w",         "value": 1 },
+    { "t": 1.50, "device": "Keyboard", "control": "space",     "value": 1 },
+    { "t": 1.60, "device": "Keyboard", "control": "space",     "value": 0 },
+    { "t": 2.00, "device": "Keyboard", "control": "w",         "value": 0 },
+    { "t": 2.20, "device": "Mouse",    "control": "delta",     "value": [40, 0] },
+    { "t": 2.50, "device": "Gamepad",  "control": "leftStick", "value": [0, 1] },
+    { "t": 2.90, "device": "Gamepad",  "control": "leftStick", "value": [0, 0] }
+  ]
+}
+```
+
+| field | meaning |
+|---|---|
+| `version` | must be `1` |
+| `fps` | informational: rate the recording was authored/recorded at |
+| `duration` | seconds of game time to run (default: last event `t` + 0.5) |
+| `events[].t` | seconds of **game time** (`Time.time`) since replay start; events are sorted by `t`, ties keep file order |
+| `events[].device` | `Keyboard`, `Mouse` or `Gamepad` (`*.current`; a virtual device is added if none exists and removed afterwards) |
+| `events[].control` | Input System control path relative to the device, e.g. `w`, `space`, `leftShift`, `leftButton`, `position`, `delta`, `scroll`, `leftStick`, `buttonSouth`, `leftTrigger`, `dpad/up` |
+| `events[].value` | number (buttons/keys/axes: `1` pressed, `0` released) or `[x, y]` for Vector2 controls |
+
+Semantics: a value **holds** until a later event changes it (press = `1`,
+release = `0`). `delta` and `scroll` controls are one-shot (applied for one
+frame). Each frame the bridge queues one `StateEvent` per touched device that
+carries every held control. When the replay ends all held controls are
+released. `timeScale` (request arg) sets `Time.timeScale` for the run.
+
+Sampling: once per player frame the bridge reads the world position of
+`probeObjectPath` (`GameObject.Find` path; default: the object tagged
+`Player`), producing `samples[] = {t, position:[x,y,z], velocity:[x,y,z]}`
+(velocity is the finite difference to the previous sample, capped at 4000
+samples). The result also contains `eventsApplied` and `probe` (resolved path
+or null) in addition to the fields listed in the commands table.

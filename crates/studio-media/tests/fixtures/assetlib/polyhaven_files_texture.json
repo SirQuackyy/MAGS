@@ -1,0 +1,135 @@
+{
+ "Diffuse": {
+  "1k": {
+   "jpg": {
+    "size": 635143,
+    "md5": "b41fc0114556f15fe59b260cf0978b89",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_diff_1k.jpg"
+   },
+   "png": {
+    "size": 2337475,
+    "md5": "423f88cd96c687ac0e26f27d195e0bc9",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_diff_1k.png"
+   },
+   "exr": {
+    "size": 1483717,
+    "md5": "4cf2c9b6629c48d565b66ac348d94283",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_diff_1k.exr"
+   }
+  }
+ },
+ "nor_gl": {
+  "1k": {
+   "jpg": {
+    "size": 560227,
+    "md5": "4e57698a025ec6734d5d4fd025b4dfe9",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_nor_gl_1k.jpg"
+   },
+   "png": {
+    "size": 1671509,
+    "md5": "797a0f591574d51a059011e022ab472f",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_nor_gl_1k.png"
+   },
+   "exr": {
+    "size": 1682254,
+    "md5": "7e5150551aa4e2d32351b77e61aa52fd",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_nor_gl_1k.exr"
+   }
+  }
+ },
+ "nor_dx": {
+  "1k": {
+   "jpg": {
+    "size": 560325,
+    "md5": "3e737ef2626cb1b67f3ac014a4246a4d",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_nor_dx_1k.jpg"
+   },
+   "png": {
+    "size": 1671704,
+    "md5": "1c1874d2bd2b43ca7f25d586d531fa97",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_nor_dx_1k.png"
+   },
+   "exr": {
+    "size": 1708664,
+    "md5": "6aa04051ba779be3504a8cfb7624fef5",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_nor_dx_1k.exr"
+   }
+  }
+ },
+ "Rough": {
+  "1k": {
+   "jpg": {
+    "size": 312445,
+    "md5": "086103ec0d34b82ba2def2d3584da8ed",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_rough_1k.jpg"
+   },
+   "png": {
+    "size": 525889,
+    "md5": "89c02a20c3a462014a80620cd2d5be66",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_rough_1k.png"
+   },
+   "exr": {
+    "size": 784271,
+    "md5": "eaf18e943037e94bf7031ebb073244a1",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_rough_1k.exr"
+   }
+  }
+ },
+ "AO": {
+  "1k": {
+   "jpg": {
+    "size": 438015,
+    "md5": "3eb06f2dc623a312e46bc3466a5e2d57",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_ao_1k.jpg"
+   },
+   "png": {
+    "size": 640881,
+    "md5": "6d57ebb12199bb52ca88e73f6c2d5872",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_ao_1k.png"
+   },
+   "exr": {
+    "size": 988022,
+    "md5": "619e9b10b2bc46743a6292dbe53b7138",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_ao_1k.exr"
+   }
+  }
+ },
+ "arm": {
+  "1k": {
+   "jpg": {
+    "size": 166656,
+    "md5": "ef461e03d034aa3b1575dc5ab9fa7553",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_arm_1k.jpg"
+   },
+   "png": {
+    "size": 1468019,
+    "md5": "d78c78a6e96165530d354b95cea73529",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_arm_1k.png"
+   },
+   "exr": {
+    "size": 1515095,
+    "md5": "e244b7950546152237fb05f8926d9966",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_arm_1k.exr"
+   }
+  }
+ },
+ "Displacement": {
+  "1k": {
+   "jpg": {
+    "size": 157955,
+    "md5": "0e3663412aad573734029e7d061deb08",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_disp_1k.jpg"
+   },
+   "png": {
+    "size": 1930160,
+    "md5": "1560b8b1f1afcd4e2596fbfb7ebfc695",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/aerial_asphalt_01/aerial_asphalt_01_disp_1k.png"
+   },
+   "exr": {
+    "size": 337264,
+    "md5": "b65bd6db73f3cd957ff56cec7c944f87",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/1k/aerial_asphalt_01/aerial_asphalt_01_disp_1k.exr"
+   }
+  }
+ }
+}

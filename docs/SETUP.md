@@ -1,0 +1,173 @@
+# Setting up GameDev Agent Studio
+
+Almost everything happens **inside the app** (Setup tab). This page lists the
+same checklist so you know in advance what you will need to provide.
+
+## 0. Install the app (once)
+
+**Option A — prebuilt:** download `gamedev-studio-windows-x64.zip` from the
+repository's GitHub Actions artifacts / Releases (built by
+`.github/workflows/windows.yml`), unzip anywhere, run `gamedev-studio.exe`.
+
+**Option B — from source:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install.ps1
+```
+
+It installs Git, Rust and the Visual Studio 2022 C++ Build Tools with winget
+if missing, builds both executables, installs them to
+`%LOCALAPPDATA%\gamedev-studio\app\`, adds Start Menu + Desktop shortcuts and
+launches the app.
+
+## 1. In-app Setup checklist (opens automatically on first run)
+
+Click **Install everything missing** to install all winget/pip items with one
+confirmation (every command is shown before it runs), then work down the list.
+Items marked *you do* need you to click or sign in somewhere else.
+
+| # | Step | What the app does | What **you** provide / do | Where to get it |
+|---|---|---|---|---|
+| 1 | Codex CLI | `winget install OpenAI.Codex` | — | https://developers.openai.com/codex |
+| 2 | Sign in with ChatGPT | starts `account/login/start` and opens your browser | *you do:* sign in with a ChatGPT **Plus / Pro / Business / Edu / Enterprise** account | https://chatgpt.com/pricing |
+| 3 | Codex Windows sandbox | runs `windowsSandbox/setupStart` ("no admin" or "admin, stronger") | *you do:* accept the Windows prompt if one appears | https://developers.openai.com/codex/windows |
+| 4 | Git + Git LFS | `winget install Git.Git`, `GitHub.GitLFS`, `git lfs install` | — | https://git-scm.com/ · https://git-lfs.com/ |
+| 5 | Unity Hub / Unity CLI | `winget install Unity.UnityHub` (and the Unity CLI `Unity.CLI` when available) | *you do:* sign in with a **Unity ID** and activate a **Personal** license (Hub → Preferences → Licenses, or `unity auth login`) | https://unity.com/download · https://id.unity.com |
+| 6 | Unity Editor | installs the newest 6000.x LTS (or the version your project needs) via the Unity CLI / Hub; the app picks the Editor matching `ProjectSettings/ProjectVersion.txt` automatically | — | https://docs.unity.com/en-us/unity-cli/use-unity-cli |
+| 7 | Python launcher `py` | `winget install Python.Python.3.13` | — | https://www.python.org/downloads/windows/ |
+| 8 | Blender (recommended) | `winget install BlenderFoundation.Blender` | — | https://www.blender.org/download/ |
+| 9 | Blender MCP add-on (recommended) | `py -m pip install -U mcp-for-blender`, copies the add-on (`blender_mcp`), enables it headlessly, **Launch Blender + MCP** starts its server on `127.0.0.1:9876` (remote connections off) | — | https://github.com/ahujasid/blender-mcp |
+| 10 | ffmpeg / oxipng / uv | `winget install Gyan.FFmpeg`, `Shssoichiro.Oxipng`, `astral-sh.uv` | — | https://ffmpeg.org/ · https://github.com/shssoichiro/oxipng · https://docs.astral.sh/uv/ |
+| 11 | GitHub / GitLab CLI (optional, for PRs) | `winget install GitHub.cli` / `GLab.GLab`; **Log in** opens `gh auth login --web` | *you do:* approve the device code in the browser | https://cli.github.com/ · https://gitlab.com/gitlab-org/cli |
+| 12 | API keys (optional) | stores them in **Windows Credential Manager** and injects them only into `codex app-server` | `TRIPO_API_KEY` (Tripo 3D) · `ELEVENLABS_API_KEY` (ElevenLabs) | https://platform.tripo3d.ai (API Keys page) · https://elevenlabs.io/app/settings/api-keys |
+| 13 | Sculta (optional) | registers it as an MCP server for the 3D roles | the path to your `sculta.exe` (no public package was found) | — |
+| — | Bezi (optional) | — | *you do:* install Bezi's Unity package and sign in inside Unity | https://www.bezi.com/ |
+
+Secrets appear in **Control Panel → Credential Manager → Windows
+Credentials** as `<NAME>.gamedev-studio` (e.g. `TRIPO_API_KEY.gamedev-studio`).
+
+## 2. Project
+
+* **New game:** Setup → *New Game Project* → pick a folder, URP/HDRP/Builtin,
+  Git LFS on/off and a **starter** (Empty, Third-person 3D, First-person 3D,
+  Top-down 3D, Platformer 2D, Top-down 2D) → **Create project**. The app runs
+  Unity's `-createProject`, adds URP/HDRP, Input System, Test Framework,
+  Localization and Newtonsoft **at the versions bundled with that exact
+  Editor** (registry versions only as a fallback), installs the studio bundle
+  and the Unity bridge, commits the bundle, opens Unity and — once the bridge
+  connects — creates the render-pipeline asset, enables the Input System,
+  builds the `Assets/_Project/…` folders and a Main scene, then installs the
+  starter kit and builds a playable starter scene. Press Play.
+* **Existing game:** Setup → *Existing Unity project* → **Browse…** (or drag
+  the project folder onto the window) → **Initialize Game Project**, then
+  **Open in Unity** once so the bridge package compiles.
+
+Agents work from your **last commit** (each one gets its own git worktree), so
+commit your own work before starting a feature; the app warns you when there are
+uncommitted changes, and **Commit studio bundle** appears if the rules/bridge
+are not committed yet.
+
+Starter kits can also be added later: Setup → **Starter kits** → *Install* or
+*Install + scene* (files go to `Assets/_Project/Scripts/Starter/<Kit>/`; files
+you edited are never overwritten).
+
+## 2b. Capabilities & skills (per project)
+
+Settings → **Capabilities & Skills** turns optional engines/tools on for *this* project
+(stored in `.gamedev-agent/project.toml`, so the team shares the choice). Each one adds
+Unity packages, native tools and **agent skills**, plus a routing rule in `GLOBAL_RULES.md`
+("pathfinding → MUST use `recast-navigation`"), and the matching skills are attached to agent
+turns automatically.
+
+**Installed once per machine, switched on per project.** Tools (gltfpack, ImageMagick, Node,
+Godot, uv, the pixelfx library, the Aseprite build, the Effekseer toolchain) and skills live
+outside your projects — `%LOCALAPPDATA%\gamedev-studio\{bin,tools,build,skills}` and the
+tools' own install folders — and are reused by every project. Enabling a capability in a second
+project downloads nothing; it only switches it on (skills are handed to Codex from the shared
+store). The only per-project part is the Unity packages, because Unity needs them inside the
+project. Tool paths you pick (e.g. your own Aseprite.exe) are remembered for the machine, not
+written into the committed `project.toml`. Put your own skills, or an edited copy of a studio
+skill, in `<project>\.agents\skills\<name>\` to override the shared one for that project.
+
+| Capability | What you get | Installs |
+|---|---|---|
+| Recast navigation | NavMesh/crowds without custom A* | `com.unity.ai.navigation` (or UniRecast `com.ikpil.unirecast#2026.1.137`) |
+| Effekseer VFX | VFX authored as code → EffekseerCore build → filmstrip review → Unity | EffekseerForUnity 1.80.8 (git, pinned), the `effekseer-vfx` + `vfx-review` skills (kanaworksai-hue, MIT, pinned commit + content hash), Godot 4 + uv (winget), the skill's own setup (~250 MB) |
+| meshoptimizer | `.glb` compressed with gltfpack on Accept & Import | gltfpack 1.3 (SHA-256 pinned), glTFast + meshopt.decompress (+ KTX optional) |
+| pixelfx | 244 code-driven pixel effects (patch-gg/pixelfx, MIT) → sprite sheets → Unity clips | Node.js LTS (winget), pinned pixelfx copy (`PIXELFX_HOME`), its `pixelfx` skill |
+| Jolt Physics *(experimental)* | deterministic / high-body-count physics | `com.seep.jolt#v0.6.0` |
+| Aseprite CLI | headless sheet/tag exports | **built from source on your PC** (v1.3.18.6 + Skia m124; EULA allows personal-use builds; ~30 min; needs VS 2022 C++ tools, CMake, Ninja — installed if missing) |
+| ImageMagick | URP/HDRP mask maps, normal-map flips, batch resizing | winget `ImageMagick.ImageMagick` |
+| UniTask · VContainer | async/await and DI conventions for agents' C# | git packages pinned to 2.5.11 / 1.19.0 |
+| Graphy | FPS/RAM overlay in play-mode checks | `com.tayx.graphy#v4.0.0` |
+| Addressables | async content loading instead of Resources/ | `com.unity.addressables` (editor-matched) |
+
+The first time you enable one on a machine, the app lists everything it will install or run
+(URLs, versions, hashes, licenses) — **Enable & install** is the only click. After that it
+re-syncs automatically whenever a project opens (idempotent). A project you clone with
+capabilities already on never downloads anything until you confirm on your machine. New Game
+Projects start with Recast, meshoptimizer and UniTask on. Disabling a capability removes its
+skills (your own edits and skills are never touched) but leaves Unity packages in place.
+
+Notes: Unity packages are added through the running Editor when it's open, otherwise to
+`Packages/manifest.json` — use **Save point** so agent worktrees get them. Third-party skill
+instructions to publish anything publicly (pixelfx's "publish on Patch") are overridden.
+
+## 3. Where everything lives
+
+| What | Path |
+|---|---|
+| App config | `%APPDATA%\gamedev-studio\config.toml` |
+| Toolchain config | `%APPDATA%\gamedev-studio\toolchain.toml` |
+| App + MCP logs | `%LOCALAPPDATA%\gamedev-studio\logs\studio.log`, `mcp-<role>.log` |
+| Installed app / tools | `%LOCALAPPDATA%\gamedev-studio\app\`, `…\bin\` |
+| Codex login | `%USERPROFILE%\.codex\auth.json` (global config `%USERPROFILE%\.codex\config.toml`) |
+| Unity Editors | `C:\Program Files\Unity\Hub\Editor\<version>\Editor\Unity.exe` |
+| Unity Editor log | `%LOCALAPPDATA%\Unity\Editor\Editor.log` (streamed into the app's event view) |
+| Per project | `.codex\config.toml`, `.gamedev-agent\` (rules, style bible, memories), `.gamedev-studio\studio.db` (+ `index.db`, `previews\`, `refs\`), `worktrees\<role>-<idea>\`, `_Staging\<idea>\`, `Packages\com.studio.agentbridge\`, `Library\AgentBridge\heartbeat.json` |
+| Unity window ↔ app | `Library\AgentBridge\requests\*.json` (from the Agent Studio window), `Library\AgentBridge\studio-status.json` (shown in it) |
+| Reports / credits | `Docs\Reports\<date>.md` (autopilot session reports), `Docs\CREDITS.md` (CC0 / pack licenses of fetched assets — commit it with **Save point**) |
+| Starter kits | `Assets\_Project\Scripts\Starter\<Kit>\` |
+| Capabilities | per project: `.gamedev-agent\project.toml` (+ optional overrides in `.agents\skills\`); per machine (shared by all projects): skills `%LOCALAPPDATA%\gamedev-studio\skills\`, gltfpack `…\bin\`, pixelfx `…\tools\`, Aseprite + Skia `…\build\`, tool paths/consent in `%APPDATA%\gamedev-studio\config.toml` |
+| Asset library | Settings → *Asset library*: your pack folders, plus (optional) `%APPDATA%\Unity\Asset Store-5.x`, `%USERPROFILE%\GameAssets`, `%USERPROFILE%\Downloads` |
+
+The Setup tab shows all of these with ✓/· and opens any of them in Explorer on click;
+**Copy diagnostics** puts versions, paths and statuses (secrets redacted) on the clipboard.
+
+## 4. Making things
+
+* **Prompt box** — type anything; ideas go to the Ideation agent, everything
+  else gets a Feature Blueprint Card to approve.
+* **Asset Forge** tab — one click for a 3D prop (or hero asset), a rigged
+  character with a chosen clip set (Idle/Walk/Run/Jump/Attack/Hit/Death…), a
+  modular environment kit, a UI screen, sprites/icons, an SFX pack or a music
+  loop. Budgets, folders, checks and the right agents are filled in for you.
+* **Reference images** — drag `.png/.jpg` concept art onto the window; they are
+  attached to the next request (agents open them) and can be added to the Style
+  Bible with one click.
+* **Review** tab — 3D turntable / wireframe / skeleton / per-clip scrubber,
+  audio waveform + loop test + LUFS, sprite inspector, UI at 4 aspect ratios.
+  **Accept & Import** moves the asset into `Assets/_Project/…`, writes a stable
+  `.meta` GUID and applies the right import preset (humanoid rig, loop clips,
+  sprite/UI/audio settings).
+* **Open in Unity** (top bar / per feature / per agent), **Build Windows (Dev)**
+  and **Run game** are one click each.
+* **Quick Edit** — start a prompt with `quick:` (or press ⚡ / Ctrl+Shift+Enter)
+  for small tweaks: one agent, no blueprint gate, compile-checked, then
+  *Apply to my project* or *Discard*.
+* **Backlog / Autopilot** — queue requests (or *Plan backlog from GDD*) and let
+  the autopilot work through them; its auto-approve/accept/merge rules are in
+  Settings → Autopilot (all off by default). A report lands in `Docs/Reports/`.
+* **Merge into my project** — finished features merge into your current branch
+  locally (no push); **Undo merge** creates a revert commit. **Save point**
+  (Ctrl+Shift+S) commits your own work so agents see it.
+* **Inside Unity** — Window ▸ Studio ▸ **Agent Studio**: send prompts or quick
+  edits, *Fix console errors*, *Explain selection*; right-click assets or
+  GameObjects → Studio → *Ask agent* / *Make variant*; **Ctrl+Alt+B** files a bug
+  report with a screenshot, the console tail and your note.
+* **Free assets & no-key tools** — agents search Poly Haven / ambientCG (CC0)
+  and your own packs before generating anything, make retro/UI SFX with
+  `sfx_generate`, process sprites with `sprite_tool`, and run Blender headless
+  (`blender_batch`) for Unity-ready FBX and LODs. Asset Forge has one-click
+  templates for *Retro / UI SFX*, *PBR material / skybox* and *Level greybox*.
+* **Ctrl+K** opens the command palette with every action.

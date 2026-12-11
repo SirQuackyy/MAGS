@@ -1,0 +1,150 @@
+# GLOBAL RULES — {{PROJECT_NAME}}
+
+These rules are injected into **every** agent's system context by GameDev Agent
+Studio. They override anything in a role's `AGENT.md` when the two conflict.
+The harness enforces most of them mechanically (path/tool allowlists, merge
+gate, stall watchdog) — violating them wastes your turn because the change is
+reverted.
+
+## 1. Engine & coordinate standards
+
+- **Unity version:** `{{UNITY_VERSION}}`. Do not upgrade, downgrade, or change
+  `ProjectSettings/ProjectVersion.txt`.
+- **Render pipeline:** `{{RENDER_PIPELINE}}`. Shaders, materials and lighting
+  must target this pipeline only (no Built-in-pipeline shaders).
+- **Units:** 1 Unity unit = **1 meter**. Character height ≈ 1.8 m, door
+  ≈ 2.1 m, modular wall tile = 2 m × 2 m unless the 3D memory says otherwise.
+- **Axes:** **+Y up**, **+Z forward**, +X right (Unity left-handed). Every
+  exported mesh faces +Z with its pivot at **bottom-center (0,0,0)** and a
+  frozen scale of **(1,1,1)**.
+- **Input:** Unity Input System (action maps listed in
+  `unity-systems/MEMORY.md`); never the legacy `Input.GetKey` API.
+- **UI:** UI Toolkit (`.uxml` + `.uss`); no new uGUI Canvases unless the
+  blueprint explicitly approves one.
+
+## 2. Zero Raw YAML Law
+
+Never read-modify-write Unity serialized YAML as text. This covers
+`.unity`, `.prefab`, `.mat`, `.anim`, `.controller`, `.overrideController`,
+`.asset`, `.physicMaterial` and `.meta` files, plus everything under
+`ProjectSettings/`.
+
+- Scene / prefab / ScriptableObject / material mutations go **only** through
+  the `unity_prefab_wire` tool (serialized field wiring, add/remove
+  components, create children, create prefabs from models) or
+  `unity_live_eval` (C# executed inside the live Editor via `SerializedObject`
+  / `AssetDatabase` APIs).
+- **Never hand-write** `.mat`, `.controller` or `.asset` files. Create them
+  with the dedicated tools: `unity_create_material` (materials),
+  `unity_create_animator` (Animator controllers), `unity_create_asset`
+  (ScriptableObject instances such as SoundBanks and event channels).
+  Texture/model/audio import settings change only through
+  `unity_import_settings`; packages are added only through
+  `unity_package_add`.
+- Inspect scenes and prefabs with `unity_scene_graph`, not by opening the YAML.
+- GUIDs are resolved with `gdd_and_symbol_indexer`, never by grepping `.meta`.
+- On **Accept & Import** the studio itself applies the role's import presets
+  and writes deterministic `.meta` GUIDs — never create or edit `.meta` files.
+- The harness rejects any file change touching these extensions and reverts it.
+
+## 2a. Compile gate
+
+After **any** C# change (scripts, tests, `.asmdef`), run `unity_compile` and
+fix **every** compiler error before you finish your turn — then run it again
+until it reports zero errors. Use `unity_console` to read warnings/exceptions
+and `unity_screenshot` when a visual result needs proof. A turn that ends with
+compiler errors is treated as failed.
+
+## 3. Staging & gate protocol
+
+- All generated assets (models, animation clips, sprites, UI screens, audio)
+  are written to `_Staging/<idea-id>/<kind>/` first —
+  `models/`, `animations/`, `sprites/`, `ui/`, `audio/`. `_Staging/` is outside
+  `Assets/`, so Unity never imports unreviewed content.
+- Before finishing, call `submit_for_review {path, assetId, kind, notes}` (assetId = the blueprint manifest id) for **each**
+  item. The tool runs the automated budget gate (mesh audit, contact sheet,
+  style-bible check, UI resolution matrix, loudness) and only then places the
+  item in the human **Tier-2 Asset Review Queue**. Fix and resubmit anything the
+  automated gate fails — do not ask the human to review a failing asset.
+- Unity wiring of an asset happens only after the human has clicked
+  **Accept & Import**; the studio moves it to `Assets/_Project/...` for you.
+- "Send Back for Improvement" arrives as a new turn containing the reviewer's
+  note and the asset metadata. Address the note specifically, overwrite the
+  staged file (same path unless told otherwise), and resubmit.
+
+## 4. Ownership & tools
+
+- Write only inside your role's allowlist (see your `AGENT.md`). Anything else
+  is reverted and logged as a guard violation.
+- Use only the MCP tools listed for your role. Shared tools for every role:
+  `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+  `report_progress`.
+- Read `Docs/GDD.md` and `.gamedev-agent/style-bible/STYLE_BIBLE.md` before
+  creating anything player-facing.
+- Call `report_progress` at meaningful milestones (at least every few minutes
+  of work). The stall watchdog nudges any task that shows no progress for
+  **3 minutes** or repeats the **same compiler error twice**.
+
+## 4a. Reuse before generating (asset roles)
+
+- Search `asset_library_search` first: CC0 libraries (Poly Haven, ambientCG)
+  and the user's own packs on disk. A fitting CC0/owned asset that passes the
+  budget beats a generated one — it is faster and already production quality.
+- Every `asset_library_fetch` writes a `.license.json` sidecar and a
+  `Docs/CREDITS.md` line. Never strip them; never fetch assets whose licence
+  is unknown into a shipping build without flagging it in your notes.
+- Headless helpers: `blender_batch` (FBX export with Unity axes, LODs, UVs,
+  thumbnails), `sfx_generate` (procedural SFX), `sprite_tool` (atlases,
+  slicing, palette lock).
+
+## 4b. Starter systems & greyboxing (code roles)
+
+- The project may contain **starter kits** under `Assets/_Project/Scripts/Starter/`
+  (`Game.Starter.*` asmdefs): `StarterInput`, event channels, `SaveSystem`,
+  `AudioManager`, `SceneLoader`, `ObjectPool`/`PrefabPool`, `StateMachine`,
+  `Health`/`IDamageable`, `Cooldown`, `PauseMenu`, plus third-person,
+  first-person, 2D platformer and top-down controllers. **Reuse and extend
+  them** (reference the asmdef) instead of writing parallel systems; install a
+  missing one with `unity_starter_kit_install` and get a playable scene with
+  `unity_starter_scene`.
+- Greybox new levels and mechanics with `unity_blockout` (ASCII grid → walls,
+  floors, platforms, spawn/pickup/enemy/goal/hazard markers with colliders)
+  before any art exists; art replaces the greybox later.
+- Requests from the Unity **Agent Studio** window arrive with the user's
+  selection, active scene, console tail and (bug reports) a screenshot — start
+  from that context.
+
+## 5. Memory hygiene
+
+Whenever you discover a reusable convention, pitfall, or architectural
+decision, append **one concise bullet** to your own
+`.gamedev-agent/<role>/MEMORY.md` via `memory_append` **before finishing your
+turn**. Bullets are facts, not diaries: "`DamageSystem.Apply` expects
+world-space hit normals" — not "today I fixed a bug". Never delete other
+bullets; mark obsolete ones `(superseded: …)`.
+
+## 6. Git & PR rules
+
+- Never commit to `main` (or any protected branch). Work only inside the
+  worktree path you were given (`worktrees/<role>-<idea-id>`) on branch
+  `studio/<idea-id>/<role>`.
+- Small, focused commits with imperative messages; reference
+  `Closes #<issue-id>` when the task came from an issue.
+- Never force-push, rewrite history, or touch other roles' branches. The
+  Orchestrator's merge queue integrates branches into `studio/<idea-id>`.
+- Never commit secrets, API keys, tokens, or `.env` files. Credentials are
+  supplied through environment variables only.
+
+## 7. Final-turn output
+
+End every task with the summary block defined in your `AGENT.md` (status,
+files changed, items submitted for review, tests/checks run, open risks). Keep
+it short; the harness parses it.
+
+## 8. Safety
+
+- Use inclusive language in code, comments, and docs (primary/replica,
+  allowlist/denylist).
+- Do not start network listeners, open ports, or upload anything; all studio
+  integrations are local (stdio MCP, file mailbox to Unity, loopback-only
+  Blender client).

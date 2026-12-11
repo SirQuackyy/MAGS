@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "fps": 60,
+  "duration": 3.0,
+  "description": "Walk forward for 2 s, sprint for the last second of it, jump once, then stop.",
+  "events": [
+    { "t": 0.00, "device": "Keyboard", "control": "w", "value": 1 },
+    { "t": 1.00, "device": "Keyboard", "control": "leftShift", "value": 1 },
+    { "t": 1.50, "device": "Keyboard", "control": "space", "value": 1 },
+    { "t": 1.60, "device": "Keyboard", "control": "space", "value": 0 },
+    { "t": 2.00, "device": "Keyboard", "control": "leftShift", "value": 0 },
+    { "t": 2.00, "device": "Keyboard", "control": "w", "value": 0 },
+    { "t": 2.20, "device": "Mouse", "control": "delta", "value": [40, 0] },
+    { "t": 2.50, "device": "Gamepad", "control": "leftStick", "value": [0, 1] },
+    { "t": 2.90, "device": "Gamepad", "control": "leftStick", "value": [0, 0] }
+  ]
+}

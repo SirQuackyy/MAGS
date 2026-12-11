@@ -1,0 +1,88 @@
+# Changelog
+
+All notable changes to this package are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.4.0] - 2026-12-11
+
+### Added
+- `sprite_animation` command: builds a frame-by-frame AnimationClip from a sliced
+  sprite sheet (natural name order, optional `from`/`to` range and `namePrefix`)
+  or an explicit sprite list, keying `m_Sprite` on a SpriteRenderer or a uGUI
+  Image at `1/fps` with a closing key, sets loop time, and optionally creates or
+  extends an AnimatorController state. Rebuilding an existing clip keeps its GUID.
+- `import_settings` preset `sprite-pixel`: Point filter, uncompressed, no
+  mipmaps, alpha is transparency, Clamp wrap, optional `pixelsPerUnit`; keeps an
+  already sliced (Multiple) sheet sliced.
+
+## [0.3.0] - 2026-12-11
+
+### Added
+- **Agent Studio window** (Window > Studio > Agent Studio): prompt box with
+  Send / Quick edit, Fix console errors, Explain selection, Bug report, and a
+  live studio status panel (agents, features, review queue, autopilot,
+  rate-limit pause) read from `Library/AgentBridge/studio-status.json`.
+- Unity → Studio requests in `Library/AgentBridge/requests/<id>.json`
+  (prompt, quick-edit, fix-console, explain, bug-report, variant) carrying the
+  selection, active scene / prefab stage, play state, console tail and an
+  optional screenshot.
+- Context menus `Assets/Studio/Ask Agent About This...`,
+  `Assets/Studio/Make Variant...`, `GameObject/Studio/Ask Agent About This...`,
+  `Window/Studio/Fix Console Errors`, `Window/Studio/Bug Report...` and the
+  `Studio/Bug Report` shortcut (Ctrl+Alt+B).
+- `import_unitypackage`: non-interactive .unitypackage import that reports the
+  package's asset paths; completion tracked across script reloads.
+- `blockout`: ASCII-grid greybox levels (3D primitives or 2D sprite tiles,
+  colliders, spawn/pickup/enemy/goal/hazard markers, one-way platforms,
+  merged runs, undoable).
+- `starter_scene`: playable scene for an installed starter kit (third-person,
+  first-person, top-down 2D/3D, 2D platformer).
+- `sprite_slice`: grid or explicit-rect sprite slicing through
+  `ISpriteEditorDataProvider` (stable sprite IDs) with a
+  `TextureImporter.spritesheet` fallback.
+- `import_settings` presets `texture-mask` (linear masks) and `texture-hdri`
+  (equirect HDR/EXR to cubemap).
+
+### Changed
+- Emission materials resolve `BakedEmission`/`BakedEmissive` by name (renamed
+  in Unity 6), so no obsolete-API warning on either version.
+- Optional reference to `Unity.2D.Sprite.Editor` (define `STUDIO_HAS_2D_SPRITE`).
+
+## [0.2.0] - 2026-12-11
+
+### Added
+- `bridgeVersion` and `projectName` in `heartbeat.json` and `ping` (plus
+  `productName` in `ping`); `Bridge.Version` is kept in sync with package.json.
+- `compile`: refresh + recompile, collects `CompilerMessage`s into the job file
+  before the domain reload; forces one clean-cache build when nothing changed
+  but the project is already broken.
+- `console`: 2000-entry log ring buffer persisted to
+  `Library/AgentBridge/console.jsonl` across domain reloads.
+- `screenshot`: Game view (play mode), camera, or Scene view camera to
+  `Library/AgentBridge/shots/<id>.png`.
+- `play_mode`: enter / exit (async across the reload) / pause / resume / step / status.
+- `create_asset`, `create_material`, `create_animator`: SerializedObject-based
+  authoring of ScriptableObjects, pipeline-aware materials and AnimatorControllers.
+- `import_settings`: texture / sprite / model / animation / audio importer presets
+  with SerializedObject overrides and clip loop rules.
+- `setup_project`: URP asset + renderer, Active Input Handling = Both, player
+  names, `_Project` folder tree, Main scene first in Build Settings.
+- `package_add`: Package Manager install that survives the resulting reload.
+
+### Changed
+- Job files left by a dead batch-mode Editor are failed instead of resumed in an
+  interactive Editor.
+
+## [0.1.0] - 2026-12-10
+
+### Added
+- File mailbox bridge (`Library/AgentBridge/{inbox,outbox,jobs}`) implementing
+  protocol v1, with a 1 s heartbeat, atomic tmp+rename writes, per-tick budget,
+  timeouts and log capture.
+- Async jobs (`CliAsync` / `ICliJob`) persisted to `jobs/<id>.json` so they
+  survive domain reloads (play-mode entry, recompiles).
+- Batch-mode entry point `Studio.AgentBridge.BatchEntry.Run`.
+- Commands: `ping`, `scene_graph`, `prefab_wire`, `eval`, `asset_refresh`,
+  `run_tests`, `input_replay`, `profiler_capture`, `build_player`,
+  `localization_sync`, `import_staged`.
+- `Window > Studio > Agent Bridge` status window.

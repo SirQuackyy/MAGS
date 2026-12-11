@@ -1,0 +1,65 @@
+name: unity-csharp
+# Compiles the Unity bridge package and the starter kits exactly like the Unity
+# Editor would (asmdefs, versionDefines, Editor defines) against real Unity
+# managed assemblies — no Unity license needed. See tools/unity-check/.
+on:
+  push:
+    branches: [main]
+    paths: ['crates/studio-templates/**', 'tools/unity-check/**', '.github/workflows/unity-csharp.yml']
+  pull_request:
+    paths: ['crates/studio-templates/**', 'tools/unity-check/**', '.github/workflows/unity-csharp.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: 2022.3.62f3, changeset: 96770f904ca7 }
+          - { version: 6000.3.30f1, changeset: 2fdaaa454674 }
+          - { version: 6000.7.0f1, changeset: ea2b73bb28cf }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Cache Unity managed assemblies
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: unity
+          key: unity-managed-${{ matrix.version }}
+      - name: Download Unity ${{ matrix.version }} (managed assemblies + bundled packages only)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p unity
+          curl -fsSL "https://download.unity3d.com/download_unity/${{ matrix.changeset }}/LinuxEditorInstaller/Unity-${{ matrix.version }}.tar.xz" \
+            | xz -dc -T0 | tar -x -C unity --wildcards \
+              'Editor/Data/Managed/*' 'Editor/Data/UnityReferenceAssemblies/*' 'Editor/Data/NetStandard/*' \
+              'Editor/Data/Resources/PackageManager/BuiltInPackages/*' 'Editor/Data/Resources/PackageManager/Editor/*'
+      - name: Compile bridge (minimal manifest — no optional packages)
+        run: >
+          python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}
+          --dotnet "$(command -v dotnet)" --registry --manifest minimal --out build/min
+          --package crates/studio-templates/bundle/Packages/com.studio.agentbridge
+      - name: Compile bridge + starter kits (full manifest — Input System, Localization, URP)
+        run: |
+          extra=""
+          [ -d crates/studio-templates/starter ] && extra="--assets crates/studio-templates/starter"
+          python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }} \
+            --dotnet "$(command -v dotnet)" --registry --manifest full --out build/full \
+            --package crates/studio-templates/bundle/Packages/com.studio.agentbridge $extra
+      - name: Static API check (documented Unity 6000.7 API; #if-gated code is not evaluated, so newest editor only)
+        if: always() && matrix.version == '6000.7.0f1'
+        run: |
+          ref=$(ls -d "$DOTNET_ROOT"/packs/Microsoft.NETCore.App.Ref/*/ref/net8.0 | tail -1)
+          mkdir -p build/docs && tar -xzf unity/Editor/Data/Resources/PackageManager/Editor/com.unity.nuget.newtonsoft-json-*.tgz -C build/docs package/Runtime/Newtonsoft.Json.xml || true
+          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor"
+          [ -d crates/studio-templates/starter ] && dirs="$dirs crates/studio-templates/starter"
+          python3 tools/unity-check/api_check.py --unity unity/Editor/Data --dotnet-ref "$ref" \
+            --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml $dirs

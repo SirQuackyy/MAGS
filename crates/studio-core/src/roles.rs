@@ -1,0 +1,285 @@
+//! The eight agent roles, their owned folders and their MCP tool allowlists.
+//! Source of truth: `docs/project-layout.md`.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    Orchestrator,
+    IdeationGeneralist,
+    UnitySystems,
+    #[serde(rename = "3d-modeling")]
+    Modeling3d,
+    AnimationRigging,
+    #[serde(rename = "2d-ui-design")]
+    UiDesign2d,
+    AudioSound,
+    QaTelemetry,
+}
+
+pub const ALL_ROLES: [Role; 8] = [
+    Role::Orchestrator,
+    Role::IdeationGeneralist,
+    Role::UnitySystems,
+    Role::Modeling3d,
+    Role::AnimationRigging,
+    Role::UiDesign2d,
+    Role::AudioSound,
+    Role::QaTelemetry,
+];
+
+/// Globs denied for every role (the "Zero Raw YAML Law" and harness files).
+pub const GLOBAL_DENY: &[&str] = &[
+    "**/*.unity",
+    "**/*.prefab",
+    "**/*.mat",
+    "**/*.anim",
+    "**/*.controller",
+    "**/*.overrideController",
+    "**/*.asset",
+    "**/*.meta",
+    "ProjectSettings/**",
+    "Library/**",
+    ".git/**",
+    ".gamedev-agent/GLOBAL_RULES.md",
+    ".gamedev-agent/*/AGENT.md",
+    ".gamedev-agent/style-bible/**",
+    ".codex/**",
+    ".gamedev-studio/**",
+];
+
+/// Tools every role may call.
+pub const COMMON_TOOLS: &[&str] =
+    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot"];
+
+impl Role {
+    /// Folder name under `.gamedev-agent/`.
+    pub fn dir(self) -> &'static str {
+        match self {
+            Role::Orchestrator => "orchestrator",
+            Role::IdeationGeneralist => "ideation-generalist",
+            Role::UnitySystems => "unity-systems",
+            Role::Modeling3d => "3d-modeling",
+            Role::AnimationRigging => "animation-rigging",
+            Role::UiDesign2d => "2d-ui-design",
+            Role::AudioSound => "audio-sound",
+            Role::QaTelemetry => "qa-telemetry",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Role::Orchestrator => "Lead Orchestrator",
+            Role::IdeationGeneralist => "Ideation & Generalist",
+            Role::UnitySystems => "Unity Systems",
+            Role::Modeling3d => "3D Modeling",
+            Role::AnimationRigging => "Animation & Rigging",
+            Role::UiDesign2d => "2D / UI Design",
+            Role::AudioSound => "Audio & Sound",
+            Role::QaTelemetry => "QA & Telemetry",
+        }
+    }
+
+    /// Short badge for lanes / DAG nodes.
+    pub fn badge(self) -> &'static str {
+        match self {
+            Role::Orchestrator => "ORC",
+            Role::IdeationGeneralist => "IDEA",
+            Role::UnitySystems => "SYS",
+            Role::Modeling3d => "3D",
+            Role::AnimationRigging => "ANIM",
+            Role::UiDesign2d => "UI",
+            Role::AudioSound => "SFX",
+            Role::QaTelemetry => "QA",
+        }
+    }
+
+    /// RGB accent used by the UI.
+    pub fn color(self) -> u32 {
+        match self {
+            Role::Orchestrator => 0xC792EA,
+            Role::IdeationGeneralist => 0xFFCB6B,
+            Role::UnitySystems => 0x82AAFF,
+            Role::Modeling3d => 0xF78C6C,
+            Role::AnimationRigging => 0xFF5370,
+            Role::UiDesign2d => 0x89DDFF,
+            Role::AudioSound => 0xC3E88D,
+            Role::QaTelemetry => 0x7FDBCA,
+        }
+    }
+
+    /// Write allowlist (globs relative to the worktree root). `{idea}` is
+    /// replaced with the idea id when an idea is known, otherwise `*`.
+    pub fn write_globs(self) -> &'static [&'static str] {
+        match self {
+            Role::Orchestrator => &["Docs/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**"],
+            Role::UnitySystems => &[
+                "Assets/_Project/Scripts/**",
+                "Assets/_Project/Tests/**",
+                "Assets/_Project/Localization/**",
+                "Packages/manifest.json",
+            ],
+            Role::Modeling3d => &["_Staging/{idea}/models/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
+            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
+            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
+            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**"],
+        }
+    }
+
+    /// Role-specific MCP tools (in addition to [`COMMON_TOOLS`]).
+    pub fn tools(self) -> &'static [&'static str] {
+        match self {
+            // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
+            Role::Orchestrator | Role::IdeationGeneralist => &["asset_library_search"],
+            Role::UnitySystems => &[
+                "unity_scene_graph",
+                "unity_prefab_wire",
+                "unity_live_eval",
+                "unity_run_tests",
+                "unity_compile",
+                "unity_console",
+                "unity_screenshot",
+                "unity_play_mode",
+                "unity_create_asset",
+                "unity_create_material",
+                "unity_import_settings",
+                "unity_create_animator",
+                "unity_package_add",
+                "unity_setup_project",
+                "unity_import_unitypackage",
+                "unity_blockout",
+                "unity_starter_kit_install",
+                "unity_starter_scene",
+                "unity_sprite_slice",
+                "unity_sprite_animation",
+                "localization_string_extractor",
+                "asset_library_search",
+            ],
+            Role::Modeling3d => &[
+                "mesh_budget_and_rig_auditor",
+                "style_bible_checker",
+                "blender_queue_lock",
+                "blender_batch",
+                "asset_library_search",
+                "asset_library_fetch",
+                "submit_for_review",
+            ],
+            Role::AnimationRigging => &[
+                "mesh_budget_and_rig_auditor",
+                "animation_contact_sheet_renderer",
+                "blender_queue_lock",
+                "blender_batch",
+                "unity_sprite_slice",
+                "unity_sprite_animation",
+                "unity_import_settings",
+                "asset_library_search",
+                "asset_library_fetch",
+                "submit_for_review",
+            ],
+            Role::UiDesign2d => &[
+                "ui_resolution_matrix_renderer",
+                "style_bible_checker",
+                "localization_string_extractor",
+                "unity_screenshot",
+                "sprite_tool",
+                "unity_sprite_slice",
+                "unity_sprite_animation",
+                "unity_import_settings",
+                "asset_library_search",
+                "asset_library_fetch",
+                "submit_for_review",
+            ],
+            Role::AudioSound => &[
+                "audio_batch_master",
+                "sfx_generate",
+                "unity_create_asset",
+                "asset_library_search",
+                "asset_library_fetch",
+                "submit_for_review",
+            ],
+            Role::QaTelemetry => &[
+                "unity_input_replay",
+                "unity_profiler_gate",
+                "unity_run_tests",
+                "unity_compile",
+                "unity_console",
+                "unity_screenshot",
+                "unity_play_mode",
+                "unity_scene_graph",
+                "unity_live_eval",
+                "ui_resolution_matrix_renderer",
+                "localization_string_extractor",
+            ],
+        }
+    }
+
+    pub fn may_call(self, tool: &str) -> bool {
+        COMMON_TOOLS.contains(&tool) || self.tools().contains(&tool)
+    }
+
+    /// Roles that only read the repository (no worktree needed).
+    pub fn needs_worktree(self) -> bool {
+        !matches!(self, Role::Orchestrator | Role::IdeationGeneralist)
+    }
+
+    /// Asset-producing roles whose output goes through the Tier-2 gate.
+    pub fn produces_assets(self) -> bool {
+        matches!(self, Role::Modeling3d | Role::AnimationRigging | Role::UiDesign2d | Role::AudioSound)
+    }
+
+    /// Roles that should receive the style bible in their context.
+    pub fn uses_style_bible(self) -> bool {
+        matches!(
+            self,
+            Role::Modeling3d | Role::AnimationRigging | Role::UiDesign2d | Role::AudioSound | Role::IdeationGeneralist
+        )
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.dir())
+    }
+}
+
+impl FromStr for Role {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        ALL_ROLES
+            .iter()
+            .copied()
+            .find(|r| r.dir().eq_ignore_ascii_case(s.trim()))
+            .ok_or_else(|| format!("unknown role `{s}`"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_round_trip() {
+        for r in ALL_ROLES {
+            assert_eq!(r.dir().parse::<Role>().unwrap(), r);
+            let j = serde_json::to_string(&r).unwrap();
+            assert_eq!(j, format!("\"{}\"", r.dir()));
+            assert_eq!(serde_json::from_str::<Role>(&j).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn tool_allowlists() {
+        assert!(Role::QaTelemetry.may_call("unity_profiler_gate"));
+        assert!(!Role::Modeling3d.may_call("unity_live_eval"));
+        assert!(Role::AudioSound.may_call("memory_append"));
+        assert!(Role::AudioSound.may_call("sfx_generate") && !Role::UnitySystems.may_call("sfx_generate"));
+        assert!(Role::UiDesign2d.may_call("sprite_tool") && Role::Modeling3d.may_call("blender_batch"));
+        assert!(Role::Orchestrator.may_call("asset_library_search") && !Role::Orchestrator.may_call("asset_library_fetch"));
+        assert!(!Role::QaTelemetry.may_call("asset_library_fetch"));
+    }
+}

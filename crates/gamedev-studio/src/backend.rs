@@ -1,0 +1,492 @@
+//! Bridges the gpui foreground thread and the tokio runtime that hosts the
+//! studio engine. UI code never blocks: commands are spawned on tokio and
+//! results come back as `StudioEvent`s.
+
+pub mod caps;
+
+use anyhow::{bail, Context, Result};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use studio_core::codex::protocol::{method, AccountState, ModelInfo, WindowsSandboxReadiness, WindowsSandboxSetupMode};
+use studio_core::codex::{CodexAppServer, ServerEvent, SpawnOptions};
+use studio_core::config::StudioConfig;
+use studio_core::engine::Studio;
+use studio_core::events::{self, EventRx, EventTx, Level, StudioEvent};
+use studio_core::unity::{CallOptions, UnityBridge};
+
+#[derive(Clone, Default)]
+pub struct CodexStatus {
+    pub account: Option<AccountState>,
+    pub sandbox: Option<WindowsSandboxReadiness>,
+    pub models: Vec<ModelInfo>,
+    pub error: Option<String>,
+    pub signing_in: bool,
+}
+
+pub struct Backend {
+    pub rt: tokio::runtime::Runtime,
+    pub tx: EventTx,
+    pub rx: EventRx,
+    pub studio: Mutex<Option<Arc<Studio>>>,
+    pub config_path: Option<PathBuf>,
+    pub config: Mutex<StudioConfig>,
+    pub toolchain_cfg: Mutex<toolchain_manager::ToolchainConfig>,
+    pub vault: toolchain_manager::SecretsVault,
+    pub codex: Mutex<CodexStatus>,
+    admin: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
+}
+
+impl Backend {
+    pub fn new() -> Result<Arc<Self>> {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("studio-rt").build()?;
+        let (tx, rx) = events::channel();
+        let config_path = StudioConfig::default_path();
+        let config = config_path.as_deref().map(StudioConfig::load).transpose()?.unwrap_or_default();
+        let tc_path = toolchain_manager::ToolchainConfig::default_path();
+        let toolchain_cfg = tc_path.as_deref().and_then(|p| toolchain_manager::ToolchainConfig::load(p).ok()).unwrap_or_default();
+        Ok(Arc::new(Self {
+            rt,
+            tx,
+            rx,
+            studio: Mutex::new(None),
+            config_path,
+            config: Mutex::new(config),
+            toolchain_cfg: Mutex::new(toolchain_cfg),
+            vault: toolchain_manager::SecretsVault::new(vec![]),
+            codex: Mutex::new(CodexStatus::default()),
+            admin: Default::default(),
+        }))
+    }
+
+    pub fn studio(&self) -> Option<Arc<Studio>> {
+        self.studio.lock().unwrap().clone()
+    }
+
+    pub fn config(&self) -> StudioConfig {
+        self.config.lock().unwrap().clone()
+    }
+
+    pub fn save_config(&self, cfg: StudioConfig) {
+        if let Some(p) = &self.config_path {
+            if let Err(e) = cfg.save(p) {
+                self.log(Level::Error, "config", format!("saving config: {e:#}"));
+            }
+        }
+        if let Some(s) = self.studio() {
+            s.set_config(cfg.clone());
+        }
+        *self.config.lock().unwrap() = cfg;
+    }
+
+    pub fn log(&self, level: Level, source: &str, msg: impl Into<String>) {
+        let _ = self.tx.try_send(StudioEvent::log(level, source, msg));
+    }
+
+    /// Run a fallible future on tokio; errors surface in the event log.
+    pub fn spawn<F>(self: &Arc<Self>, what: &'static str, fut: F)
+    where
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = fut.await {
+                let _ = tx.send(StudioEvent::log(Level::Error, what, format!("{e:#}"))).await;
+            }
+        });
+    }
+
+    fn secret_env(&self) -> Vec<(String, String)> {
+        let names: Vec<&str> = toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| *n).collect();
+        toolchain_manager::secret_env(&self.vault, &names).iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
+    }
+
+    // ------------------------------------------------------------ toolchain
+
+    pub fn scan(&self, project: Option<&Path>) -> toolchain_manager::ToolchainStatus {
+        let cfg = self.toolchain_cfg.lock().unwrap().clone();
+        toolchain_manager::scan(project, &cfg)
+    }
+
+    /// Fill in tool paths the user would otherwise have to type: the Unity
+    /// Editor matching the project's `ProjectVersion.txt` (else the newest).
+    pub fn auto_configure(&self, status: &toolchain_manager::ToolchainStatus, project: Option<&Path>) {
+        let mut cfg = self.config();
+        let mut changed = false;
+        let wanted = project
+            .and_then(|p| std::fs::read_to_string(p.join("ProjectSettings/ProjectVersion.txt")).ok())
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("m_EditorVersion:").map(|v| v.trim().to_owned())));
+        let pick = wanted
+            .as_ref()
+            .and_then(|w| status.unity_editors.iter().find(|e| &e.version == w))
+            .or_else(|| status.unity_editors.first());
+        if let Some(e) = pick {
+            let current_ok = cfg.unity.editor_path.as_ref().is_some_and(|p| p.is_file());
+            let mismatch = wanted.as_ref().is_some_and(|w| &e.version == w && cfg.unity.editor_path.as_ref() != Some(&e.path));
+            if !current_ok || mismatch {
+                cfg.unity.editor_path = Some(e.path.clone());
+                cfg.unity.version = e.version.clone();
+                changed = true;
+                self.log(Level::Info, "setup", format!("using Unity {} at {}", e.version, e.path.display()));
+            }
+        }
+        if let Some(w) = &wanted {
+            if !status.unity_editors.iter().any(|e| &e.version == w) {
+                self.log(Level::Warn, "setup", format!("this project was made with Unity {w}, which is not installed — Setup → Unity Editor can install it"));
+            }
+        }
+        if cfg.sculta_path.is_none() {
+            if let Some(p) = status.path_of("sculta") {
+                cfg.sculta_path = Some(p.to_path_buf());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_config(cfg);
+        }
+    }
+
+    /// Run an install recipe the user confirmed, then rescan.
+    pub fn run_install(self: &Arc<Self>, recipe: toolchain_manager::InstallRecipe) {
+        let tx = self.tx.clone();
+        self.spawn("install", async move {
+            let tx2 = tx.clone();
+            let sink = toolchain_manager::ProgressSink::new(move |p| {
+                let msg = match &p {
+                    toolchain_manager::InstallProgress::StepStarted { step, total, description } => format!("[{}/{total}] {description}", step + 1),
+                    toolchain_manager::InstallProgress::Output { line, .. } => line.clone(),
+                    toolchain_manager::InstallProgress::StepFinished { step, success, message } => {
+                        format!("step {} {}{}", step + 1, if *success { "done" } else { "FAILED" }, message.as_ref().map(|m| format!(": {m}")).unwrap_or_default())
+                    }
+                };
+                let _ = tx2.try_send(StudioEvent::log(Level::Info, "install", msg));
+            });
+            let r = toolchain_manager::install(&recipe, &sink).await;
+            let _ = tx.try_send(StudioEvent::SetupChanged);
+            match r {
+                Ok(_) => {
+                    let _ = tx.try_send(StudioEvent::log(Level::Info, "install", format!("{} finished", recipe.title)));
+                    let _ = tx.try_send(StudioEvent::Toast { title: "Install finished".into(), body: recipe.title.clone() });
+                    Ok(())
+                }
+                Err(e) => bail!("{} failed: {e:#}", recipe.title),
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- codex
+
+    /// A project-independent app-server used for sign-in, sandbox setup and the model list.
+    async fn admin(&self) -> Result<Arc<CodexAppServer>> {
+        let mut g = self.admin.lock().await;
+        if let Some(s) = g.as_ref() {
+            if s.is_alive() {
+                return Ok(s.clone());
+            }
+        }
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let mut opts = SpawnOptions::new(home);
+        opts.codex_path = self.config().codex.path.clone();
+        opts.env = self.secret_env();
+        opts.request_timeout = Duration::from_secs(60);
+        let s = CodexAppServer::spawn(opts).await.context("starting codex app-server — install the Codex CLI in Setup first")?;
+        *g = Some(s.clone());
+        Ok(s)
+    }
+
+    pub fn refresh_codex(self: &Arc<Self>) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let r: Result<()> = async {
+                let s = this.admin().await?;
+                let account = s.account_state().await?;
+                let sandbox = if cfg!(windows) { s.windows_sandbox_readiness().await.ok() } else { None };
+                let models = s.models().await.unwrap_or_default();
+                let mut st = this.codex.lock().unwrap();
+                st.account = Some(account);
+                st.sandbox = sandbox;
+                st.models = models.into_iter().filter(|m| !m.hidden).collect();
+                st.error = None;
+                Ok(())
+            }
+            .await;
+            if let Err(e) = r {
+                this.codex.lock().unwrap().error = Some(format!("{e:#}"));
+            }
+            let _ = this.tx.try_send(StudioEvent::SetupChanged);
+        });
+    }
+
+    /// In-app "Sign in with ChatGPT": opens the browser, waits for completion.
+    pub fn codex_sign_in(self: &Arc<Self>) {
+        let this = self.clone();
+        self.codex.lock().unwrap().signing_in = true;
+        self.spawn("sign-in", async move {
+            let s = this.admin().await?;
+            let mut events = s.subscribe_all();
+            let login = s.login_chatgpt().await?;
+            let _ = this.tx.try_send(StudioEvent::OpenUrl { url: login.auth_url.clone() });
+            this.log(Level::Info, "codex", "browser opened for ChatGPT sign-in — finish it there (waiting up to 10 min)");
+            let done = tokio::time::timeout(Duration::from_secs(600), async {
+                while let Some(ev) = events.recv().await {
+                    if let ServerEvent::Notification { method: m, params } = ev {
+                        if m == method::ACCOUNT_LOGIN_COMPLETED {
+                            return Some((params["success"].as_bool().unwrap_or(false), params["error"].as_str().map(str::to_owned)));
+                        }
+                    }
+                }
+                None
+            })
+            .await;
+            this.codex.lock().unwrap().signing_in = false;
+            match done {
+                Ok(Some((true, _))) => {
+                    this.log(Level::Info, "codex", "signed in with ChatGPT — agents use your subscription");
+                    let _ = this.tx.try_send(StudioEvent::Toast { title: "Codex".into(), body: "Signed in with ChatGPT".into() });
+                }
+                Ok(Some((false, e))) => this.log(Level::Error, "codex", format!("sign-in failed: {}", e.unwrap_or_default())),
+                _ => {
+                    let _ = s.login_cancel(&login.login_id).await;
+                    this.log(Level::Warn, "codex", "sign-in timed out or was cancelled");
+                }
+            }
+            this.refresh_codex();
+            Ok(())
+        });
+    }
+
+    /// One-time Windows sandbox setup Codex needs for workspace-write agents.
+    pub fn codex_setup_sandbox(self: &Arc<Self>, elevated: bool) {
+        let this = self.clone();
+        self.spawn("sandbox", async move {
+            let s = this.admin().await?;
+            let mut events = s.subscribe_all();
+            let mode = if elevated { WindowsSandboxSetupMode::Elevated } else { WindowsSandboxSetupMode::Unelevated };
+            s.windows_sandbox_setup(mode, None).await?;
+            this.log(Level::Info, "codex", format!("Windows sandbox setup started ({mode:?}) — accept the Windows prompt if one appears"));
+            let r = tokio::time::timeout(Duration::from_secs(600), async {
+                while let Some(ev) = events.recv().await {
+                    if let ServerEvent::Notification { method: m, params } = ev {
+                        if m == method::WINDOWS_SANDBOX_SETUP_COMPLETED {
+                            return Some((params["success"].as_bool().unwrap_or(false), params["error"].as_str().map(str::to_owned)));
+                        }
+                    }
+                }
+                None
+            })
+            .await;
+            match r {
+                Ok(Some((true, _))) => this.log(Level::Info, "codex", "Windows sandbox ready"),
+                Ok(Some((false, e))) => this.log(Level::Error, "codex", format!("sandbox setup failed: {}", e.unwrap_or_default())),
+                _ => this.log(Level::Warn, "codex", "sandbox setup did not report completion"),
+            }
+            this.refresh_codex();
+            Ok(())
+        });
+    }
+
+    // -------------------------------------------------------------- project
+
+    /// Open (and remember) a project; starts the engine for it.
+    pub fn open_project(self: &Arc<Self>, root: &Path) {
+        let this = self.clone();
+        let root = root.to_path_buf();
+        self.spawn("project", async move {
+            if !root.is_dir() {
+                bail!("{} does not exist", root.display());
+            }
+            let old = this.studio.lock().unwrap().take();
+            if let Some(old) = old {
+                old.shutdown().await;
+            }
+            let status = this.scan(Some(&root));
+            this.auto_configure(&status, Some(&root));
+            let mut cfg = this.config();
+            cfg.add_project(&root);
+            this.save_config(cfg.clone());
+            let studio = Studio::open(&root, cfg, this.tx.clone()).await?;
+            studio.set_secret_env(this.secret_env());
+            let resumed = studio.resume_incomplete()?;
+            *this.studio.lock().unwrap() = Some(studio);
+            this.log(Level::Info, "project", format!("opened {} ({resumed} feature(s) resumed)", root.display()));
+            if !root.join(".gamedev-agent/GLOBAL_RULES.md").is_file() {
+                this.log(Level::Warn, "project", "this folder is not initialized yet — click Initialize Game Project");
+            } else if !studio_core::bootstrap::bundle_committed(&root) {
+                this.log(Level::Warn, "project", "studio bundle not committed — click Commit studio bundle so agent worktrees can see it");
+            }
+            let _ = this.tx.try_send(StudioEvent::SetupChanged);
+            // capabilities: skills/rules/packages always; machine installs only with consent
+            if let Err(e) = this.bootstrap_capabilities(&root).await {
+                this.log(Level::Warn, "capabilities", format!("{e:#}"));
+            }
+            Ok(())
+        });
+    }
+
+    async fn initialize_inner(self: &Arc<Self>, root: &Path, use_lfs: bool) -> Result<()> {
+        let cfg = self.config();
+        let r = tokio::task::spawn_blocking({
+            let root = root.to_path_buf();
+            let cfg = cfg.clone();
+            move || studio_core::bootstrap::initialize(&root, &cfg, studio_core::bootstrap::OverwritePolicy::SkipExisting)
+        })
+        .await??;
+        let status = self.scan(Some(root));
+        let tc = self.toolchain_cfg.lock().unwrap().clone();
+        let ctx = toolchain_manager::ConfigContext::from_status(root, cfg.studio_mcp_exe(), &status, &tc);
+        let written = toolchain_manager::write_project_config(root, &ctx)?;
+        if use_lfs {
+            match studio_core::bootstrap::enable_lfs(root) {
+                Ok(n) => self.log(Level::Info, "git", format!("Git LFS enabled for {n} binary pattern(s)")),
+                Err(e) => self.log(Level::Warn, "git", format!("Git LFS not enabled: {e:#}")),
+            }
+        }
+        match studio_core::bootstrap::commit_bundle(root) {
+            Ok(Some(c)) => self.log(Level::Info, "git", format!("committed the studio bundle ({}) so agent worktrees include it", &c[..8.min(c.len())])),
+            Ok(None) => {}
+            Err(e) => self.log(Level::Warn, "git", format!("could not commit the bundle: {e:#}")),
+        }
+        self.log(
+            Level::Info,
+            "init",
+            format!("initialized: {} written, {} kept, {} merged; codex config at {}", r.written.len(), r.skipped.len(), r.merged.len(), written.display()),
+        );
+        Ok(())
+    }
+
+    /// "Initialize Game Project" on an existing Unity project.
+    pub fn initialize_project(self: &Arc<Self>, root: &Path, use_lfs: bool) {
+        let this = self.clone();
+        let root = root.to_path_buf();
+        self.spawn("init", async move {
+            this.initialize_inner(&root, use_lfs).await?;
+            // New projects start with the recommended capabilities (creating the project is the consent).
+            if !studio_core::capabilities::ProjectCapabilities::path(&root).exists() {
+                let rec = studio_core::capabilities::ProjectCapabilities::recommended_for_new_project();
+                rec.save(&root)?;
+                let mut cfg = this.config();
+                cfg.capability_consent.extend(rec.enabled().iter().map(|c| c.id.to_owned()));
+                this.save_config(cfg);
+            }
+            this.open_project(&root);
+            Ok(())
+        });
+    }
+
+    /// "New Game Project": create a Unity project in batch mode, add the
+    /// recommended packages, install the studio bundle, open the Editor and
+    /// run the bridge's `setup_project` (render pipeline, Input System,
+    /// folders, Main scene) once it connects. Fully automatic.
+    pub fn create_new_project(self: &Arc<Self>, root: PathBuf, pipeline: String, use_lfs: bool, starter: Option<(String, String)>) {
+        let this = self.clone();
+        self.spawn("new-project", async move {
+            let cfg = this.config();
+            let unity = cfg.unity.editor_path.clone().filter(|p| p.is_file()).context("install a Unity Editor first (Setup → Unity Editor)")?;
+            if root.join("Assets").is_dir() {
+                bail!("{} already contains a Unity project — use Initialize instead", root.display());
+            }
+            std::fs::create_dir_all(&root)?;
+            this.log(Level::Info, "new-project", format!("creating Unity project at {} (takes a few minutes)…", root.display()));
+            let recipe = toolchain_manager::create_unity_project_recipe(&unity, &root);
+            let sink = toolchain_manager::ProgressSink::new({
+                let tx = this.tx.clone();
+                move |p| {
+                    let _ = tx.try_send(StudioEvent::log(Level::Info, "new-project", format!("{p:?}")));
+                }
+            });
+            toolchain_manager::install(&recipe, &sink).await.context("Unity -createProject failed")?;
+            let manifest = root.join("Packages/manifest.json");
+            if let Ok(text) = std::fs::read_to_string(&manifest) {
+                // Versions bundled with this exact Editor win (Unity 6000.7 ships Input System 6.x,
+                // Localization 2.x, URP 17.x); registry pins are only a fallback.
+                match toolchain_manager::recommended_packages_patch_for_editor(&text, &pipeline, &unity) {
+                    Ok(patched) => std::fs::write(&manifest, patched)?,
+                    Err(e) => this.log(Level::Warn, "new-project", format!("packages not added: {e:#}")),
+                }
+            }
+            if studio_core::worktree::git(&root, &["rev-parse", "--git-dir"]).is_err() {
+                studio_core::worktree::git(&root, &["init", "-q"])?;
+            }
+            this.initialize_inner(&root, use_lfs).await?;
+            this.open_project(&root);
+            studio_core::unity_meta::launch_editor(&unity, &root)?;
+            this.log(Level::Info, "new-project", "Unity is opening the project; the studio will configure it as soon as the bridge connects");
+            let bridge = UnityBridge::new(&root, Some(unity.clone()));
+            let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+            while !bridge.is_online() {
+                if std::time::Instant::now() > deadline {
+                    bail!("Unity did not connect within 30 min — open the project manually, then use Setup → Configure Unity project");
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            this.configure_unity_project(&root, &pipeline).await?;
+            let _ = studio_core::bootstrap::commit_bundle(&root);
+            if let Some((kit, scene)) = &starter {
+                this.install_starter(&root, kit, Some(scene)).await?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Run the bridge's `setup_project` against a live Editor.
+    /// Copy a deterministic starter kit into `Assets/_Project/Scripts/Starter/` (never overwriting
+    /// edited files) and, when `scene` is given and the Editor is connected, wait for the
+    /// recompile and build its playable scene through the bridge.
+    pub async fn install_starter(&self, root: &Path, kit: &str, scene: Option<&str>) -> Result<()> {
+        let rep = studio_core::unity_requests::install_starter_kit(root, kit)?;
+        self.log(
+            Level::Info,
+            "starter",
+            format!(
+                "{}: {} written, {} unchanged{}",
+                rep.kits.join(" + "),
+                rep.written.len(),
+                rep.unchanged.len(),
+                if rep.skipped_modified.is_empty() { String::new() } else { format!(", {} kept (you edited them)", rep.skipped_modified.len()) }
+            ),
+        );
+        let Some(scene) = scene else { return Ok(()) };
+        let bridge = UnityBridge::new(root, self.config().unity.editor_path.clone());
+        if !bridge.is_online() {
+            self.log(Level::Warn, "starter", "open the project in Unity, then click the scene button again to build the playable scene");
+            return Ok(());
+        }
+        let opts = CallOptions { timeout: Duration::from_secs(600), role: "studio".into(), allow_batch: false };
+        let c = bridge.call("compile", serde_json::json!({}), &opts).await?.into_result()?;
+        let failed = c.get("succeeded").and_then(|v| v.as_bool()) == Some(false) || c.get("errors").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
+        if failed {
+            bail!("the project has compile errors after installing the kit — fix them (or ask an agent via Unity → Window → Studio → Fix console errors), then build the scene again: {c}");
+        }
+        let r = bridge.call("starter_scene", serde_json::json!({ "kit": scene }), &opts).await?.into_result()?;
+        self.log(Level::Info, "starter", format!("playable scene ready: {} — press Play in Unity", r.get("scene").and_then(|v| v.as_str()).unwrap_or("?")));
+        let _ = self.tx.try_send(StudioEvent::Toast { title: "Starter scene ready".into(), body: "Press Play in Unity to try it.".into() });
+        Ok(())
+    }
+
+    pub async fn configure_unity_project(&self, root: &Path, pipeline: &str) -> Result<()> {
+        let bridge = UnityBridge::new(root, self.config().unity.editor_path.clone());
+        let opts = CallOptions { timeout: Duration::from_secs(600), role: "studio".into(), allow_batch: true };
+        let r = bridge
+            .call("setup_project", serde_json::json!({ "pipeline": pipeline, "inputSystem": true, "createFolders": true, "createMainScene": true }), &opts)
+            .await?
+            .into_result()?;
+        self.log(Level::Info, "unity", format!("project configured: {r}"));
+        if r.get("needsRestart").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let _ = self.tx.try_send(StudioEvent::Toast { title: "Restart Unity".into(), body: "Input System was enabled — restart the Editor once.".into() });
+        }
+        if let Some(m) = r.get("missingPackages").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+            self.log(Level::Warn, "unity", format!("missing packages (added on next Editor focus via the manifest): {m:?}"));
+        }
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(s) = self.studio() {
+            self.rt.block_on(s.shutdown());
+        }
+        if let Some(a) = self.rt.block_on(self.admin.lock()).take() {
+            self.rt.block_on(a.shutdown());
+        }
+    }
+}

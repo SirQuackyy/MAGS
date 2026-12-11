@@ -1,0 +1,18 @@
+[package]
+name = "studio-templates"
+description = "Embedded project bootstrap bundle (.gamedev-agent/, .codex/config.toml, com.studio.agentbridge) injected by 'Initialize Game Project'"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+include_dir.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tree-sitter.workspace = true
+tree-sitter-c-sharp.workspace = true
+toml.workspace = true

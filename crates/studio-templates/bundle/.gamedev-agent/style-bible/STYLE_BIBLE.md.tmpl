@@ -1,0 +1,90 @@
+# STYLE BIBLE — {{PROJECT_NAME}}
+
+The single source of truth for look and sound. `style_bible_checker` parses
+the palette hex codes and value ranges in this file and compares rendered
+previews against the reference images in this folder (`hero_ref_01.png`, …)
+before anything reaches the human review queue. Replace the defaults below
+with your project's direction; keep the headings and the table formats so the
+checker can parse them.
+
+## Visual direction
+
+**Art style keywords:** stylized low-poly painterly · soft hand-painted
+gradients · chunky readable silhouettes · light hard-surface sci-fi accents on
+props and UI.
+
+**Rendering:** {{RENDER_PIPELINE}}, linear color space, ACES tonemapping, soft
+shadows, no film grain, minimal bloom (threshold ≥ 1.1).
+
+### Silhouette language
+
+- Heroes and friendly NPCs: rounded, top-heavy shapes, large heads/hands,
+  readable at 32 px tall.
+- Enemies: angular, forward-leaning, spikes and wedges; one dominant accent
+  color per archetype.
+- Props: broad bases, slight taper upward; nothing thinner than 4 cm at
+  gameplay camera distance.
+- Every gameplay-relevant object must read in a pure-black silhouette test.
+
+### Palette
+
+| role | hex | notes |
+|---|---|---|
+| primary | `#2E4057` | deep slate blue — environment base, UI panels |
+| secondary | `#66A182` | sage green — foliage, friendly accents |
+| accent | `#EDAE49` | warm amber — interactables, highlights, hero trim |
+| danger | `#D1495B` | coral red — enemies, damage, warnings |
+| neutral-light | `#F4F1DE` | parchment — UI text on dark, skies |
+| neutral-dark | `#1B1B1E` | near-black — outlines, deep shadow |
+
+Rules: max 3 hues per asset plus neutrals; saturated accents cover ≤ 15 % of
+an asset's visible surface; avoid pure `#000000` and `#FFFFFF`.
+
+### Value ranges
+
+| channel | min | max |
+|---|---|---|
+| albedo value (HSV V) | 0.15 | 0.92 |
+| albedo saturation | 0.10 | 0.75 |
+| roughness | 0.45 | 0.95 |
+| metallic | 0.0 | 1.0 (binary only: 0 or 1; hard-surface trims only) |
+
+### Materials & textures
+
+- PBR metal/roughness; texture sets named `T_<Asset>_<Map>` (`_BaseColor`,
+  `_Normal`, `_MaskMap`).
+- Texel density target and material slot names live in
+  `3d-modeling/MEMORY.md` (`M_Body`, `M_Trim`, …).
+- Max texture size: props 1024², characters 2048², hero assets 2048² (4096²
+  only with blueprint approval).
+
+### UI typography & shape
+
+- Header font: geometric sans, bold, all-caps for titles (`--font-header`).
+- Body font: humanist sans, regular, ≥ 18 px at 1080p.
+- Corner radius: 8 px panels, 4 px buttons, fully rounded pills for tags.
+- Borders 2 px; focus ring 3 px `#EDAE49`.
+- Minimum contrast ratio 4.5:1 for body text.
+
+## Audio direction
+
+- **Genre instrumentation:** warm acoustic core (nylon guitar, marimba,
+  upright bass, hand percussion) layered with soft analog-synth pads for
+  sci-fi moments.
+- **Acoustic vs. synth palette:** exploration = 70 % acoustic / 30 % synth;
+  combat = 40 / 60 with punchier synth bass; menus = sparse pads.
+- **Reference games / tone:** cozy-adventurous, curious, never grim; combat is
+  energetic but not aggressive.
+- **Emotional tone by context:** exploration — wonder; combat — momentum;
+  victory — bright resolution; failure — gentle, encouraging.
+- **Loudness:** music −14 LUFS integrated, SFX −18 LUFS, true peak ≤ −1 dBTP.
+- **SFX character:** short attacks, rounded transients, no harsh > 8 kHz
+  content on UI sounds.
+
+## Reference images
+
+| file | what it anchors |
+|---|---|
+| `hero_ref_01.png` | palette swatches + hero silhouette proportions |
+
+Add more references (`env_ref_01.png`, `ui_ref_01.png`, …) and list them here.

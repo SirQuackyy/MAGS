@@ -1,0 +1,319 @@
+//! Command palette (Ctrl+K / Ctrl+Shift+P) and global keyboard shortcuts.
+
+use super::{forge, StudioApp, Tab};
+use crate::widgets::{chip, theme::*};
+use gpui::{actions, div, prelude::*, px, rgb, App, Context, KeyBinding, SharedString, Window};
+use studio_core::events::Level;
+use studio_core::review::ReviewDecision;
+
+actions!(studio, [TogglePalette, RunGame, BuildDev, OpenInUnity, SavePoint, ToggleAutopilot]);
+
+/// Global key bindings (registered once at startup).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-k", TogglePalette, None),
+        KeyBinding::new("ctrl-shift-p", TogglePalette, None),
+        KeyBinding::new("f5", RunGame, None),
+        KeyBinding::new("ctrl-b", BuildDev, None),
+        KeyBinding::new("ctrl-shift-u", OpenInUnity, None),
+        KeyBinding::new("ctrl-shift-s", SavePoint, None),
+        KeyBinding::new("ctrl-shift-a", ToggleAutopilot, None),
+    ]);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Send,
+    QuickEdit,
+    Enqueue,
+    RunGame,
+    Build,
+    OpenUnity,
+    OpenFeatureUnity,
+    SavePoint,
+    MergeFeature,
+    UndoMerge,
+    DiscardQuick,
+    Autopilot,
+    PlanGdd,
+    Report,
+    PauseAll,
+    ResumeAll,
+    AcceptAllPassing,
+    CommitBundle,
+    UpdateBridge,
+    CopyDiagnostics,
+    SyncCapabilities,
+    Tab(Tab),
+    Forge(forge::ForgeKind),
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub cmd: Cmd,
+    pub label: String,
+    pub keys: &'static str,
+}
+
+/// Every palette entry (labels double as search text).
+pub fn entries() -> Vec<Entry> {
+    let e = |cmd, label: &str, keys| Entry { cmd, label: label.to_owned(), keys };
+    let mut v = vec![
+        e(Cmd::Send, "Send prompt (blueprint / ideation)", "Enter"),
+        e(Cmd::QuickEdit, "Quick edit — run the prompt as a small tweak (no blueprint)", "Ctrl+Shift+Enter"),
+        e(Cmd::Enqueue, "Add prompt to backlog", ""),
+        e(Cmd::RunGame, "Run game (last build)", "F5"),
+        e(Cmd::Build, "Build Windows (Dev)", "Ctrl+B"),
+        e(Cmd::OpenUnity, "Open project in Unity", "Ctrl+Shift+U"),
+        e(Cmd::OpenFeatureUnity, "Open selected feature in Unity", ""),
+        e(Cmd::SavePoint, "Save point — commit my work so agents see it", "Ctrl+Shift+S"),
+        e(Cmd::MergeFeature, "Merge selected feature into my project / Apply quick edit", ""),
+        e(Cmd::UndoMerge, "Undo merge of selected feature", ""),
+        e(Cmd::DiscardQuick, "Discard selected quick edit", ""),
+        e(Cmd::Autopilot, "Autopilot on/off", "Ctrl+Shift+A"),
+        e(Cmd::PlanGdd, "Plan backlog from GDD", ""),
+        e(Cmd::Report, "Write session report", ""),
+        e(Cmd::PauseAll, "Pause all agents", ""),
+        e(Cmd::ResumeAll, "Resume agents", ""),
+        e(Cmd::AcceptAllPassing, "Accept all review items that passed the automated checks", ""),
+        e(Cmd::CommitBundle, "Commit studio bundle", ""),
+        e(Cmd::UpdateBridge, "Update Unity bridge package", ""),
+        e(Cmd::CopyDiagnostics, "Copy diagnostics (secrets redacted)", ""),
+        e(Cmd::SyncCapabilities, "Sync capabilities & skills (packages, tools, .agents/skills)", ""),
+        e(Cmd::Tab(Tab::Backlog), "Go to Backlog / Autopilot", ""),
+        e(Cmd::Tab(Tab::Blueprint), "Go to Blueprint", ""),
+        e(Cmd::Tab(Tab::Review), "Go to Review queue", ""),
+        e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
+        e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
+        e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
+        e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
+        e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
+        e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
+    ];
+    for (k, label) in forge::KINDS.iter().copied() {
+        v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: "" });
+    }
+    v
+}
+
+/// Case-insensitive match: every whitespace-separated word must occur in the label.
+pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
+    let q = query.to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    all.iter().filter(|e| {
+        let l = e.label.to_lowercase();
+        words.iter().all(|w| l.contains(w))
+    }).cloned().collect()
+}
+
+impl StudioApp {
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = !self.palette_open;
+        self.palette_sel = 0;
+        if self.palette_open {
+            self.palette_input.update(cx, |i, _| i.text.clear());
+            let fh = self.palette_input.read(cx).focus_handle();
+            window.focus(&fh, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn palette_matches(&self, cx: &Context<Self>) -> Vec<Entry> {
+        filter(&entries(), &self.palette_input.read(cx).text)
+    }
+
+    pub(super) fn run_cmd(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
+        let studio = self.backend.studio();
+        let idea = self.model.selected_idea.clone();
+        let prompt_text = self.prompt.read(cx).text.trim().to_owned();
+        match cmd {
+            Cmd::Send => {
+                if !prompt_text.is_empty() {
+                    self.submit_prompt(prompt_text, cx);
+                } else {
+                    self.backend.log(Level::Warn, "palette", "type a prompt first");
+                }
+            }
+            Cmd::QuickEdit => {
+                if !prompt_text.is_empty() {
+                    self.prompt.update(cx, |p, _| p.text.clear());
+                    self.quick_edit(prompt_text, cx);
+                } else {
+                    self.backend.log(Level::Warn, "palette", "type the tweak in the prompt box first (e.g. \"increase jump height to 7\")");
+                }
+            }
+            Cmd::Enqueue => {
+                if !prompt_text.is_empty() {
+                    self.prompt.update(cx, |p, _| p.text.clear());
+                    self.enqueue_text(prompt_text, false);
+                    self.tab = Tab::Backlog;
+                }
+            }
+            Cmd::RunGame => self.run_game(),
+            Cmd::Build => self.build_dev(),
+            Cmd::OpenUnity => {
+                if let Some(s) = studio {
+                    self.backend.spawn("unity", async move { s.open_in_unity(None, None).await.map(|_| ()) });
+                }
+            }
+            Cmd::OpenFeatureUnity => {
+                if let (Some(s), Some(i)) = (studio, idea) {
+                    self.backend.spawn("unity", async move { s.open_in_unity(Some(i), None).await.map(|_| ()) });
+                }
+            }
+            Cmd::SavePoint => self.save_point(),
+            Cmd::MergeFeature => {
+                if let Some(i) = idea {
+                    self.merge_feature(i);
+                }
+            }
+            Cmd::UndoMerge => {
+                if let Some(i) = idea {
+                    self.undo_merge(i);
+                }
+            }
+            Cmd::DiscardQuick => {
+                if let Some(i) = idea {
+                    self.discard(i);
+                }
+            }
+            Cmd::Autopilot => self.toggle_autopilot(),
+            Cmd::PlanGdd => {
+                self.plan_from_gdd();
+                self.tab = Tab::Backlog;
+            }
+            Cmd::Report => {
+                self.write_report_now();
+                self.tab = Tab::Backlog;
+            }
+            Cmd::PauseAll => {
+                if let Some(s) = studio {
+                    s.pause_all();
+                }
+            }
+            Cmd::ResumeAll => {
+                if let Some(s) = studio {
+                    s.resume_all();
+                }
+                self.model.paused_until_ms = None;
+            }
+            Cmd::AcceptAllPassing => {
+                let ids: Vec<i64> = self.review.iter().filter(|i| i.status == studio_core::db::ReviewStatus::Pending && i.auto_pass).map(|i| i.id).collect();
+                for id in ids {
+                    self.review_decide(id, ReviewDecision::Accept, cx);
+                }
+            }
+            Cmd::CommitBundle => {
+                if let Some(s) = studio {
+                    if let Err(e) = s.commit_bundle() {
+                        self.backend.log(Level::Error, "git", format!("{e:#}"));
+                    }
+                }
+                self.scan_toolchain();
+            }
+            Cmd::UpdateBridge => {
+                if let Some(s) = studio {
+                    if let Err(e) = s.update_bridge() {
+                        self.backend.log(Level::Error, "unity", format!("{e:#}"));
+                    }
+                }
+            }
+            Cmd::SyncCapabilities => {
+                if let Some(root) = studio.map(|s| s.paths.root.clone()) {
+                    self.backend.sync_capabilities(root);
+                }
+            }
+            Cmd::CopyDiagnostics => {
+                if let Some(st) = self.toolchain.as_ref() {
+                    let project = studio.map(|s| s.paths.root.clone());
+                    let text = toolchain_manager::diagnostics(st, &self.backend.toolchain_cfg.lock().unwrap(), project.as_deref());
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.backend.log(Level::Info, "setup", "diagnostics copied to the clipboard (secrets redacted)");
+                }
+            }
+            Cmd::Tab(t) => {
+                self.tab = t;
+                self.refresh_lists();
+            }
+            Cmd::Forge(k) => {
+                self.forge.kind = k;
+                self.tab = Tab::Forge;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn palette_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let matches = self.palette_matches(cx);
+        let sel = self.palette_sel.min(matches.len().saturating_sub(1));
+        div()
+            .absolute()
+            .top(px(48.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("palette")
+                    .w(px(560.))
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(PANEL2))
+                    .border_1()
+                    .border_color(rgb(ACCENT))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.palette_input.clone())
+                    .children(matches.into_iter().take(14).enumerate().map(|(i, e)| {
+                        let cmd = e.cmd.clone();
+                        div()
+                            .id(SharedString::from(format!("pal-{i}")))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .when(i == sel, |d| d.bg(rgb(BORDER)))
+                            .hover(|d| d.bg(rgb(BORDER)))
+                            .child(div().flex_1().text_sm().text_color(rgb(TEXT)).child(e.label.clone()))
+                            .when(!e.keys.is_empty(), |d| d.child(chip(e.keys, MUTED)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_palette(window, cx);
+                                this.run_cmd(cmd.clone(), cx);
+                            }))
+                    }))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("↑/↓ select · Enter run · Esc close")),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_filters_by_words() {
+        let all = entries();
+        assert!(all.len() > 25);
+        let m = filter(&all, "quick");
+        assert_eq!(m[0].cmd, Cmd::QuickEdit);
+        let m = filter(&all, "forge char");
+        assert_eq!(m.len(), 1);
+        assert!(matches!(m[0].cmd, Cmd::Forge(forge::ForgeKind::Character)));
+        assert_eq!(filter(&all, "").len(), all.len());
+        assert!(filter(&all, "zzz nothing").is_empty());
+        assert!(filter(&all, "SAVE point").iter().any(|e| e.cmd == Cmd::SavePoint));
+    }
+}

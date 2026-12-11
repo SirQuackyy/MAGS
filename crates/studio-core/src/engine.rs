@@ -1,0 +1,2280 @@
+//! The orchestration runtime the UI drives.
+//!
+//! prompt → [`router::classify`] → (Ideation: ideation agent only, no
+//! worktrees) | (others: orchestrator drafts a Feature Blueprint → Unity
+//! Systems + QA adversarial critique → Tier-1 gate) → approve → DAG
+//! scheduler runs role agents in parallel in lazy worktrees → assets flow
+//! through the Tier-2 review queue → QA → merge queue → (user) PR.
+
+use crate::autopilot::{self, BacklogProposal, Outcome};
+use crate::blueprint::{self, CritiqueFinding, CritiqueOutput, FeatureBlueprint, GateDecision, GateState};
+use crate::checkpoint;
+use crate::codex::agent::{AgentEvent, AgentSession, AgentSpec, McpBinding, Sink, TurnControl};
+use crate::codex::protocol::{AskForApproval, ItemView, SandboxMode, TurnStatus};
+use crate::codex::{CodexAppServer, ServerEvent, SpawnOptions};
+use crate::config::{ProjectPaths, StudioConfig};
+use crate::dag::{Dag, TaskStatus};
+use crate::db::{BacklogItem, BacklogStatus, Db, ReviewStatus};
+use crate::gitops::{self, DiffSummary, MainMerge};
+use crate::events::{EventTx, LaneState, Level, StudioEvent};
+use crate::forge;
+use crate::instructions;
+use crate::resilience::RateLimitGate;
+use crate::review::{self, ReviewDecision};
+use crate::roles::Role;
+use crate::router::{self, Classification, TaskKind};
+use crate::unity::{CallOptions, UnityBridge};
+use crate::worktree::{self, MergeOutcome, WorktreeManager};
+use anyhow::{bail, Context, Result};
+use parking_lot::{Mutex, RwLock};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{watch, Notify, Semaphore};
+
+type SessionKey = (String, Role);
+type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
+
+pub struct Studio {
+    pub paths: ProjectPaths,
+    cfg: RwLock<StudioConfig>,
+    pub db: Db,
+    events: EventTx,
+    pub gate: RateLimitGate,
+    pub worktrees: WorktreeManager,
+    server: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
+    sessions: tokio::sync::Mutex<HashMap<SessionKey, SharedSession>>,
+    ideation: tokio::sync::Mutex<Option<AgentSession>>,
+    cancel_tx: watch::Sender<bool>,
+    parallel: Arc<Semaphore>,
+    wake: Arc<Notify>,
+    running: Mutex<HashSet<(String, String)>>,
+    executing: Mutex<HashSet<String>>,
+    secret_env: Mutex<Vec<(String, String)>>,
+    /// Resolved capability tool executables (from the app's detection) whose folders go on PATH,
+    /// plus tool env vars such as `GODOT`.
+    tool_paths: Mutex<(Vec<PathBuf>, Vec<(String, String)>)>,
+    /// Machine-wide skill store shared by all projects (see `capabilities::skill_store`).
+    skill_store: parking_lot::RwLock<PathBuf>,
+    background: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    autopilot: Mutex<AutopilotState>,
+    /// Feed for `Library/AgentBridge/studio-status.json` (the Unity "Agent Studio" window).
+    unity_feed: Mutex<UnityFeed>,
+}
+
+#[derive(Debug, Default)]
+struct UnityFeed {
+    events: std::collections::VecDeque<crate::unity_requests::StatusEvent>,
+    accepted: std::collections::VecDeque<String>,
+}
+
+/// In-memory state of the backlog runner (the queue itself lives in SQLite).
+#[derive(Debug, Default, Clone)]
+pub struct AutopilotState {
+    /// Session start (first item launched since the last report).
+    pub session_started_ms: Option<i64>,
+    /// Stopped after a failure (`stop_on_failure`); cleared when autopilot is toggled.
+    pub stopped: Option<String>,
+    pub rate_limit_pauses: u32,
+    pub paused_ms: i64,
+    paused_since: Option<i64>,
+    /// Backlog ids whose submit() is in flight.
+    submitting: HashSet<i64>,
+    last_detail: String,
+}
+
+/// Meta key holding the merge commit of an idea merged into the developer's branch.
+fn main_merge_key(idea: &str) -> String {
+    format!("main-merge:{idea}")
+}
+
+fn title_from(prompt: &str) -> String {
+    let first = prompt.lines().next().unwrap_or(prompt);
+    let words: Vec<&str> = first.split_whitespace().take(8).collect();
+    let t = words.join(" ");
+    if t.is_empty() { "Untitled idea".into() } else { t }
+}
+
+fn tail(s: &str, n: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    chars[chars.len().saturating_sub(n)..].iter().collect()
+}
+
+pub fn ideation_schema() -> Value {
+    let scope = json!({"type":"object","additionalProperties":false,
+        "properties":{"scripts":{"type":"integer"},"models":{"type":"integer"},"animations":{"type":"integer"},"uiScreens":{"type":"integer"},"sfx":{"type":"integer"}},
+        "required":["scripts","models","animations","uiScreens","sfx"]});
+    let pitch = json!({"type":"object","additionalProperties":false,
+        "properties":{"title":{"type":"string"},"pitch":{"type":"string"},"buildsOn":{"type":"array","items":{"type":"string"}},"scope":scope},
+        "required":["title","pitch","buildsOn","scope"]});
+    json!({"type":"object","additionalProperties":false,
+        "properties":{"reply":{"type":"string"},"pitches":{"type":"array","items":pitch}},
+        "required":["reply","pitches"]})
+}
+
+impl Studio {
+    /// Open a managed project. Starts the health/review/progress pollers;
+    /// the Codex app-server is spawned lazily on first use.
+    pub async fn open(root: &Path, cfg: StudioConfig, events: EventTx) -> Result<Arc<Self>> {
+        let paths = ProjectPaths::new(root);
+        let db = Db::open(&paths.db_path())?;
+        let parallel = cfg.harness.max_parallel_agents.max(1);
+        let (cancel_tx, _) = watch::channel(false);
+        let studio = Arc::new(Self {
+            worktrees: WorktreeManager::new(&paths.root),
+            paths,
+            cfg: RwLock::new(cfg),
+            db,
+            events,
+            gate: RateLimitGate::new(),
+            server: Default::default(),
+            sessions: Default::default(),
+            ideation: Default::default(),
+            cancel_tx,
+            parallel: Arc::new(Semaphore::new(parallel)),
+            wake: Arc::new(Notify::new()),
+            running: Default::default(),
+            executing: Default::default(),
+            secret_env: Default::default(),
+            tool_paths: Default::default(),
+            skill_store: parking_lot::RwLock::new(crate::capabilities::skill_store()),
+            background: Default::default(),
+            autopilot: Default::default(),
+            unity_feed: Default::default(),
+        });
+        studio.start_pollers();
+        Ok(studio)
+    }
+
+    pub fn config(&self) -> StudioConfig {
+        self.cfg.read().clone()
+    }
+
+    pub fn set_config(&self, cfg: StudioConfig) {
+        *self.cfg.write() = cfg;
+    }
+
+    /// Secrets (from the Windows Credential Manager vault) injected into the
+    /// `codex app-server` environment; MCP servers receive them via `env_vars`.
+    /// Capability tool executables found on this machine and extra tool env vars (applied when
+    /// the app-server next starts — see [`Self::recycle_server_if_idle`]).
+    pub fn set_tool_env(&self, exes: Vec<PathBuf>, vars: Vec<(String, String)>) {
+        *self.tool_paths.lock() = (exes, vars);
+    }
+
+    pub fn skill_store(&self) -> PathBuf {
+        self.skill_store.read().clone()
+    }
+
+    /// Use another skill store (tests; portable installs).
+    pub fn set_skill_store(&self, dir: PathBuf) {
+        *self.skill_store.write() = dir;
+    }
+
+    /// Restart `codex app-server` (new PATH / skills) when no agent turn is running.
+    /// Returns `false` (and keeps the server) while agents are busy.
+    pub async fn recycle_server_if_idle(&self) -> bool {
+        if !self.running.lock().is_empty() {
+            return false;
+        }
+        // Idle sessions hold the old server; drop them (task threads are re-created on next use).
+        let (Ok(mut sessions), Ok(mut ideation)) = (self.sessions.try_lock(), self.ideation.try_lock()) else { return false };
+        sessions.clear();
+        *ideation = None;
+        drop((sessions, ideation));
+        if let Some(s) = self.server.lock().await.take() {
+            s.shutdown().await;
+        }
+        true
+    }
+
+    /// Environment for `codex app-server` from the enabled capabilities (PATH + tool homes).
+    fn capability_env(&self) -> Vec<(String, String)> {
+        let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
+        let (exes, extra) = self.tool_paths.lock().clone();
+        let (dirs, mut vars) = crate::capabilities::agent_env(&caps, &exes);
+        vars.extend(extra);
+        let dirs: Vec<PathBuf> = dirs.into_iter().filter(|d| d.is_dir()).collect();
+        if !dirs.is_empty() {
+            let existing = std::env::var_os("PATH").unwrap_or_default();
+            if let Ok(joined) = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(&existing))) {
+                vars.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+            }
+        }
+        vars
+    }
+
+    pub fn set_secret_env(&self, env: Vec<(String, String)>) {
+        *self.secret_env.lock() = env;
+    }
+
+    fn emit(&self, e: StudioEvent) {
+        let feed = match &e {
+            StudioEvent::Log { ts, level, source, message } if *level != Level::Debug && source != "unity" => {
+                Some((*ts, format!("{level:?}").to_ascii_lowercase(), format!("{source}: {message}")))
+            }
+            StudioEvent::Toast { title, body } => Some((crate::db::now_ms(), "info".to_owned(), format!("{title} — {body}"))),
+            _ => None,
+        };
+        if let Some((utc_ms, level, text)) = feed {
+            let mut f = self.unity_feed.lock();
+            f.events.push_back(crate::unity_requests::StatusEvent { utc_ms, level, text: text.chars().take(300).collect() });
+            while f.events.len() > crate::unity_requests::StudioStatus::MAX_EVENTS {
+                f.events.pop_front();
+            }
+        }
+        let _ = self.events.try_send(e);
+    }
+
+    /// Snapshot for the Unity window (`studio-status.json`).
+    fn unity_status(&self) -> crate::unity_requests::StudioStatus {
+        use crate::unity_requests::{AgentStatus, GateStatus as UGate, StudioStatus};
+        let agents = self
+            .running
+            .lock()
+            .iter()
+            .map(|(idea, task)| {
+                let role = self.db.tasks(idea).ok().and_then(|ts| ts.into_iter().find(|(n, _, _)| &n.id == task).map(|(n, _, _)| n.role.dir().to_owned()));
+                AgentStatus { role: role.unwrap_or_default(), idea: Some(idea.clone()), task: Some(task.clone()), state: "running".into(), detail: String::new() }
+            })
+            .collect();
+        let gates = self
+            .db
+            .ideas()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| matches!(i.gate, GateState::Drafting | GateState::Critiquing | GateState::AwaitingApproval | GateState::Revising | GateState::Approved))
+            .take(10)
+            .map(|i| UGate { idea: i.id, title: i.title, state: serde_json::to_value(i.gate).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default() })
+            .collect();
+        let feed = self.unity_feed.lock();
+        StudioStatus {
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            agents,
+            awaiting_review: self.db.review_items(Some(ReviewStatus::Pending)).map(|v| v.len() as u32).unwrap_or(0),
+            gates,
+            events: feed.events.iter().cloned().collect(),
+            autopilot: self.config().autopilot.enabled,
+            paused_until: match self.gate.status() {
+                crate::resilience::GateStatus::Paused { until_ms, .. } => Some(until_ms),
+                crate::resilience::GateStatus::Open => None,
+            },
+            accepted_requests: feed.accepted.iter().cloned().collect(),
+            updated_at: crate::db::now_ms(),
+        }
+    }
+
+    /// Route one request from the Unity "Agent Studio" window.
+    async fn handle_unity_request(self: Arc<Self>, r: crate::unity_requests::UnityRequest) -> Result<()> {
+        let p = crate::unity_requests::to_prompt(&self.paths.root, &r);
+        {
+            let mut f = self.unity_feed.lock();
+            f.accepted.push_back(r.id.clone());
+            while f.accepted.len() > crate::unity_requests::StudioStatus::MAX_ACCEPTED {
+                f.accepted.pop_front();
+            }
+        }
+        self.log(Level::Info, "studio", format!("request from the Unity window: {} ({})", r.kind.label(), r.id));
+        if r.wants_quick_edit() {
+            let body = router::strip_quick_prefix(&p.prompt).unwrap_or(p.prompt.clone());
+            self.start_quick_edit(&body, Some(p.source))?;
+        } else if !p.refs.is_empty() {
+            self.submit_with_refs(p.prompt, p.labels, p.refs).await?;
+        } else {
+            self.submit(p.prompt, p.labels, Some(p.source)).await?;
+        }
+        Ok(())
+    }
+
+    fn log(&self, level: Level, source: &str, msg: impl Into<String>) {
+        self.emit(StudioEvent::log(level, source, msg));
+    }
+
+    fn toast(&self, title: &str, body: &str) {
+        if self.cfg.read().harness.notifications {
+            crate::notify::toast(title, body);
+        }
+        self.emit(StudioEvent::Toast { title: title.into(), body: body.into() });
+    }
+
+    fn start_pollers(self: &Arc<Self>) {
+        let mut bg = self.background.lock();
+        // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
+        let s = self.clone();
+        bg.push(tokio::spawn(async move {
+            let mut last_review = s.db.max_review_id().unwrap_or(0);
+            let mut last_progress = s.db.progress_since(i64::MAX).map(|_| 0).unwrap_or(0);
+            if let Ok(rows) = s.db.progress_since(0) {
+                last_progress = rows.last().map(|r| r.0).unwrap_or(0);
+            }
+            loop {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                if let Ok(max) = s.db.max_review_id() {
+                    if max > last_review {
+                        let pending = s.db.review_items(Some(ReviewStatus::Pending)).map(|v| v.len()).unwrap_or(0);
+                        last_review = max;
+                        s.emit(StudioEvent::ReviewQueueChanged);
+                        s.toast("Assets awaiting review", &format!("{pending} item(s) in the Tier-2 review queue"));
+                        s.wake.notify_waiters();
+                    }
+                }
+                if let Ok(rows) = s.db.progress_since(last_progress) {
+                    for (id, _ts, role, idea, msg, pct) in rows {
+                        last_progress = id;
+                        if let Ok(role) = role.parse::<Role>() {
+                            s.emit(StudioEvent::Lane {
+                                role,
+                                idea,
+                                task: None,
+                                state: LaneState::Thinking,
+                                detail: match pct { Some(p) => format!("{msg} ({p}%)"), None => msg },
+                                tokens: None,
+                                context_pct: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }));
+        // Unity Editor.log tail → event stream (compile errors, exceptions, bridge lines)
+        let s = self.clone();
+        bg.push(tokio::spawn(async move {
+            let Some(path) = crate::config::unity_editor_log() else { return };
+            let mut offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            loop {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                if meta.len() < offset {
+                    offset = 0; // Editor restarted and truncated the log
+                }
+                if meta.len() == offset {
+                    continue;
+                }
+                let Ok(bytes) = (|| -> std::io::Result<Vec<u8>> {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let mut f = std::fs::File::open(&path)?;
+                    f.seek(SeekFrom::Start(offset))?;
+                    let mut buf = Vec::new();
+                    f.take(1 << 20).read_to_end(&mut buf)?;
+                    Ok(buf)
+                })() else { continue };
+                offset += bytes.len() as u64;
+                for line in String::from_utf8_lossy(&bytes).lines().take(300) {
+                    let l = line.trim();
+                    let level = if l.contains("error CS") || l.contains("Exception") || l.starts_with("Error") {
+                        Level::Error
+                    } else if l.contains("warning CS") || l.starts_with("Warning") {
+                        Level::Warn
+                    } else if l.contains("[AgentBridge]") || l.contains("Compilation") || l.contains("Reloading assemblies") {
+                        Level::Info
+                    } else {
+                        continue;
+                    };
+                    s.emit(StudioEvent::log(level, "unity", l.chars().take(600).collect::<String>()));
+                }
+            }
+        }));
+        // Unity "Agent Studio" window: requests in (1 s), status out (2 s). File mailbox only.
+        let s = self.clone();
+        bg.push(tokio::spawn(async move {
+            let root = s.paths.root.clone();
+            let purged = crate::unity_requests::purge_taken(&root, 7 * 24 * 3600 * 1000);
+            if purged > 0 {
+                s.log(Level::Debug, "unity", format!("purged {purged} old Unity request file(s)"));
+            }
+            let mut tick = 0u64;
+            loop {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                tick += 1;
+                if root.join("Library").is_dir() {
+                    for r in crate::unity_requests::poll(&root) {
+                        let this = s.clone();
+                        tokio::spawn(async move {
+                            let id = r.id.clone();
+                            if let Err(e) = this.clone().handle_unity_request(r).await {
+                                this.log(Level::Error, "unity", format!("request {id} failed: {e:#}"));
+                            }
+                        });
+                    }
+                    if tick % 2 == 0 {
+                        if let Err(e) = crate::unity_requests::write_status(&root, &s.unity_status()) {
+                            s.log(Level::Debug, "unity", format!("status file: {e:#}"));
+                        }
+                    }
+                }
+            }
+        }));
+        // Autopilot backlog runner (3 s ticks; idle unless [autopilot].enabled)
+        let s = self.clone();
+        bg.push(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = s.wake.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                }
+                if let Err(e) = s.clone().autopilot_tick().await {
+                    s.log(Level::Warn, "autopilot", format!("{e:#}"));
+                }
+            }
+        }));
+        // Health poller (2 s)
+        let s = self.clone();
+        bg.push(tokio::spawn(async move {
+            loop {
+                let cfg = s.config();
+                let targets = crate::health::HealthTargets {
+                    unity_project: s.paths.root.clone(),
+                    blender_host: cfg.blender.host.clone(),
+                    blender_port: cfg.blender.port,
+                    sculta: cfg.sculta_path.clone(),
+                    codex: cfg.codex.path.clone(),
+                };
+                let snap = crate::health::snapshot(&targets).await;
+                s.emit(StudioEvent::Health(snap));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }));
+    }
+
+    /// Lazily spawn the shared `codex app-server` and mirror its traffic into the event stream.
+    pub async fn server(&self) -> Result<Arc<CodexAppServer>> {
+        let mut g = self.server.lock().await;
+        if let Some(s) = g.as_ref() {
+            if s.is_alive() {
+                return Ok(s.clone());
+            }
+        }
+        let cfg = self.config();
+        let mut opts = SpawnOptions::new(&self.paths.root);
+        opts.codex_path = cfg.codex.path.clone();
+        opts.env = self.secret_env.lock().clone();
+        opts.env.extend(self.capability_env());
+        let s = CodexAppServer::spawn(opts).await.context("starting codex app-server (is `codex login` done?)")?;
+        // The project's enabled skills (shared store, one copy per machine) and its own
+        // .agents/skills are visible to agents in every worktree; then check what Codex sees.
+        let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
+        let roots = crate::capabilities::skill_roots(&self.paths.root, &self.skill_store(), &caps);
+        if !roots.is_empty() {
+            if let Err(e) = s.skills_extra_roots_set(&roots).await {
+                self.log(Level::Warn, "skills", format!("skills/extraRoots/set failed ({e:#}); skills are still attached explicitly per turn"));
+            }
+            let want: Vec<&str> = crate::capabilities::desired_skills(&caps).into_keys().collect();
+            if !want.is_empty() {
+                match s.skills_list(&self.paths.root).await {
+                    Ok(seen) => {
+                        let missing: Vec<&str> = want.iter().copied().filter(|w| !seen.iter().any(|n| n == w)).collect();
+                        if missing.is_empty() {
+                            self.log(Level::Info, "skills", format!("Codex sees {} capability skill(s)", want.len()));
+                        } else {
+                            self.log(Level::Warn, "skills", format!("Codex does not list: {} (not installed yet? Settings → Capabilities → Sync)", missing.join(", ")));
+                        }
+                    }
+                    Err(e) => self.log(Level::Debug, "skills", format!("skills/list: {e:#}")),
+                }
+            }
+        }
+        let mut rx = s.subscribe_all();
+        let tx = self.events.clone();
+        let gate = self.gate.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                // account-wide notifications carry no threadId → only the global stream sees them
+                if let ServerEvent::Notification { method, params } = &ev {
+                    if method == crate::codex::protocol::method::ACCOUNT_RATE_LIMITS_UPDATED {
+                        if let Ok(n) = serde_json::from_value::<crate::codex::protocol::AccountRateLimitsUpdatedNotification>(params.clone()) {
+                            gate.on_snapshot(n.rate_limits);
+                        }
+                    }
+                }
+                let e = match ev {
+                    ServerEvent::Notification { method, params } => StudioEvent::Rpc {
+                        ts: crate::db::now_ms(),
+                        thread_id: params.get("threadId").and_then(Value::as_str).map(str::to_owned),
+                        method,
+                        raw: params.to_string().into(),
+                    },
+                    ServerEvent::Request { method, params, .. } => StudioEvent::Rpc {
+                        ts: crate::db::now_ms(),
+                        thread_id: params.get("threadId").and_then(Value::as_str).map(str::to_owned),
+                        method: format!("⇠ {method}"),
+                        raw: params.to_string().into(),
+                    },
+                    ServerEvent::Stderr(line) => StudioEvent::log(Level::Debug, "codex", line),
+                    ServerEvent::Exited(code) => StudioEvent::log(Level::Error, "codex", format!("app-server exited ({code:?})")),
+                };
+                if tx.send(e).await.is_err() {
+                    break;
+                }
+            }
+        });
+        *g = Some(s.clone());
+        self.log(Level::Info, "codex", "app-server started (subscription auth via `codex login`)");
+        Ok(s)
+    }
+
+    fn sink(&self, role: Role, idea: Option<String>, task: Option<String>) -> Sink {
+        let tx = self.events.clone();
+        let db = self.db.clone();
+        let toast_on = self.cfg.read().harness.notifications;
+        Arc::new(move |e: AgentEvent| {
+            let lane = |state: LaneState, detail: String, tokens: Option<i64>, pct: Option<f32>| StudioEvent::Lane {
+                role,
+                idea: idea.clone(),
+                task: task.clone(),
+                state,
+                detail,
+                tokens,
+                context_pct: pct,
+            };
+            let ev = match e {
+                AgentEvent::ThreadStarted { thread_id } => Some(lane(LaneState::Starting, format!("thread {thread_id}"), None, None)),
+                AgentEvent::TurnStarted { .. } => Some(lane(LaneState::Thinking, "thinking…".into(), None, None)),
+                AgentEvent::Delta { text } => Some(StudioEvent::AgentText { role, idea: idea.clone(), thread_id: String::new(), delta: text }),
+                AgentEvent::Item { view } => match view {
+                    ItemView::CommandExecution { command, exit_code, .. } => Some(lane(
+                        LaneState::RunningCommand,
+                        format!("$ {} {}", command.chars().take(80).collect::<String>(), exit_code.map(|c| format!("→ {c}")).unwrap_or_default()),
+                        None,
+                        None,
+                    )),
+                    ItemView::McpToolCall { tool, .. } => Some(lane(LaneState::CallingTool, format!("⚙ {tool}"), None, None)),
+                    ItemView::FileChange { paths, .. } => Some(lane(LaneState::Thinking, format!("edited {} file(s)", paths.len()), None, None)),
+                    _ => None,
+                },
+                AgentEvent::Usage { usage } => {
+                    let _ = db.telemetry(idea.as_deref(), task.as_deref(), Some(role), "tokens", Some(usage.last.total_tokens as f64), None);
+                    let pct = crate::resilience::context_fraction(&usage).map(|f| f * 100.0);
+                    Some(lane(LaneState::Thinking, String::new(), Some(usage.total.total_tokens), pct))
+                }
+                AgentEvent::Violation { path, reason } => Some(StudioEvent::Violation { role, idea: idea.clone(), path, reason }),
+                AgentEvent::Approval { method, accepted, detail } => Some(StudioEvent::log(
+                    if accepted { Level::Info } else { Level::Warn },
+                    role.dir(),
+                    format!("{method}: {} — {detail}", if accepted { "accepted" } else { "declined" }),
+                )),
+                AgentEvent::Stall { reason } => {
+                    if toast_on {
+                        crate::notify::toast(&format!("{} stalled", role.display_name()), &reason.summary());
+                    }
+                    let _ = tx.try_send(lane(LaneState::Stalled, reason.summary(), None, None));
+                    Some(StudioEvent::Stall { role, idea: idea.clone(), task: task.clone(), reason })
+                }
+                AgentEvent::Error { message, will_retry } => Some(StudioEvent::log(
+                    if will_retry { Level::Warn } else { Level::Error },
+                    role.dir(),
+                    message,
+                )),
+                AgentEvent::RateLimited { until_ms, message } => {
+                    if toast_on {
+                        crate::notify::toast("Codex usage limit reached", "Agents paused; they will resume automatically.");
+                    }
+                    let _ = tx.try_send(lane(LaneState::Paused, "rate limited".into(), None, None));
+                    Some(StudioEvent::RateLimit { paused_until_ms: Some(until_ms), reason: message })
+                }
+                AgentEvent::Compacted => Some(StudioEvent::log(Level::Info, role.dir(), "context compacted")),
+                AgentEvent::Handoff { new_thread_id } => {
+                    Some(StudioEvent::log(Level::Info, role.dir(), format!("fresh-worker handoff → thread {new_thread_id}")))
+                }
+                AgentEvent::TurnCompleted { status, .. } => Some(lane(
+                    match status {
+                        TurnStatus::Completed => LaneState::Idle,
+                        TurnStatus::Failed => LaneState::Failed,
+                        _ => LaneState::Idle,
+                    },
+                    format!("turn {status:?}"),
+                    None,
+                    None,
+                )),
+            };
+            if let Some(ev) = ev {
+                let _ = tx.try_send(ev);
+            }
+        })
+    }
+
+    fn ctl(&self, sink: Sink) -> TurnControl {
+        let cfg = self.cfg.read();
+        TurnControl {
+            gate: self.gate.clone(),
+            lease: Duration::from_secs(cfg.harness.lease_secs.max(30)),
+            sink,
+            cancel: self.cancel_tx.subscribe(),
+            auto_approve_commands: Arc::new(cfg.harness.auto_approve_commands.iter().filter_map(|r| Regex::new(r).ok()).collect()),
+            compaction: cfg.harness.compaction,
+            max_transient_retries: 3,
+        }
+    }
+
+    fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
+        let cfg = self.cfg.read();
+        AgentSpec {
+            role,
+            idea: idea.map(str::to_owned),
+            task: task.map(str::to_owned),
+            cwd: cwd.to_path_buf(),
+            sandbox,
+            approval: AskForApproval::OnRequest,
+            model: cfg.model_for(role),
+            effort: cfg.codex.effort.clone(),
+            developer_instructions: crate::capabilities::with_live_rules(
+                &instructions::developer_instructions(cwd, role, idea, extra),
+                &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+            ),
+            mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone() }),
+            extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
+        }
+    }
+
+    async fn new_session(&self, spec: AgentSpec) -> Result<AgentSession> {
+        let server = self.server().await?;
+        let s = AgentSession::start(server, spec.clone()).await?;
+        self.db.record_thread(&s.thread_id, spec.idea.as_deref(), spec.task.as_deref(), spec.role, &spec.cwd, None)?;
+        (self.sink(spec.role, spec.idea.clone(), spec.task.clone()))(AgentEvent::ThreadStarted { thread_id: s.thread_id.clone() });
+        Ok(s)
+    }
+
+    // ------------------------------------------------------------------ entry
+
+    /// Route a prompt (or issue) to the minimal set of agents.
+    pub async fn submit(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>) -> Result<Option<String>> {
+        let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
+        let c = router::classify_opts(&prompt, &labels, quick_auto);
+        self.emit(StudioEvent::Classified { idea: None, prompt: prompt.clone(), classification: c.clone() });
+        self.log(
+            Level::Info,
+            "router",
+            format!("{} → {} (confidence {}%)", c.kind.label(), c.roles.iter().map(|r| r.dir()).collect::<Vec<_>>().join(", "), c.confidence),
+        );
+        if c.quick_edit_suggested && c.kind != TaskKind::QuickEdit {
+            self.log(Level::Info, "router", "this looks like a small tweak — next time use Quick Edit (Ctrl+Shift+Enter or a `quick:` prefix) to skip the blueprint");
+        }
+        if c.kind == TaskKind::QuickEdit {
+            let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
+            return self.start_quick_edit(&body, source).map(Some);
+        }
+        if c.kind == TaskKind::Ideation {
+            self.ideate(&prompt).await?;
+            return Ok(None);
+        }
+        let idea = self.db.create_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref())?;
+        self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&prompt) });
+        self.clone().plan(&idea, &c).await?;
+        Ok(Some(idea))
+    }
+
+    async fn ideate(&self, prompt: &str) -> Result<()> {
+        let mut guard = self.ideation.lock().await;
+        if guard.is_none() {
+            let spec = self.spec(Role::IdeationGeneralist, None, None, &self.paths.root, SandboxMode::WorkspaceWrite, None);
+            *guard = Some(self.new_session(spec).await?);
+        }
+        let session = guard.as_mut().unwrap();
+        let ctl = self.ctl(self.sink(Role::IdeationGeneralist, None, None));
+        let text = format!(
+            "{prompt}\n\n(Call game_context_snapshot first. Every pitch must build on existing systems and include the \
+             Scope & Asset Cost Estimate. Respond with JSON matching the output schema: `reply` is your markdown answer.)"
+        );
+        let out = session.drive(&text, Some(ideation_schema()), &ctl).await?;
+        let parsed = blueprint::extract_json(&out.final_message).unwrap_or_else(|| json!({"reply": out.final_message, "pitches": []}));
+        let mut ids = vec![];
+        for p in parsed["pitches"].as_array().cloned().unwrap_or_default() {
+            let title = p["title"].as_str().unwrap_or("Pitch").to_owned();
+            let body = format!(
+                "{}\n\n**Builds on:** {}",
+                p["pitch"].as_str().unwrap_or_default(),
+                p["buildsOn"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+            );
+            ids.push(self.db.insert_pitch(&title, &body, &p["scope"])?);
+        }
+        self.emit(StudioEvent::IdeationReply {
+            thread_id: session.thread_id.clone(),
+            text: parsed["reply"].as_str().unwrap_or(&out.final_message).to_owned(),
+            pitch_ids: ids,
+        });
+        Ok(())
+    }
+
+    pub async fn promote_pitch(self: Arc<Self>, pitch_id: i64) -> Result<Option<String>> {
+        let p = self.db.pitches()?.into_iter().find(|p| p.id == pitch_id).context("pitch not found")?;
+        let prompt = format!("Implement this approved pitch as a full feature.\n\n# {}\n\n{}\n\nScope estimate: {}", p.title, p.body, p.cost);
+        let idea = self.clone().submit(prompt, vec!["feature".into()], Some(format!("pitch:{pitch_id}"))).await?;
+        self.db.set_pitch_status(pitch_id, "promoted", None, idea.as_deref())?;
+        Ok(idea)
+    }
+
+    /// Reject a pitch and log it in the ideation agent's rejected-ideas memory so it is never re-pitched.
+    pub fn reject_pitch(&self, pitch_id: i64, reason: &str) -> Result<()> {
+        let p = self.db.pitches()?.into_iter().find(|p| p.id == pitch_id).context("pitch not found")?;
+        self.db.set_pitch_status(pitch_id, "rejected", Some(reason), None)?;
+        crate::context::memory_append(&self.paths.root, Role::IdeationGeneralist, &format!("{} — rejected: {reason}", p.title), Some("Rejected ideas"))?;
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- quick edit
+
+    /// Quick Edit: one Unity Systems agent in its own worktree, no Tier-1
+    /// blueprint gate; the result is a compile-checked diff you Apply or Discard.
+    pub async fn quick_edit(self: Arc<Self>, prompt: String) -> Result<String> {
+        let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
+        self.start_quick_edit(&body, None)
+    }
+
+    fn start_quick_edit(self: &Arc<Self>, prompt: &str, source: Option<String>) -> Result<String> {
+        if prompt.trim().is_empty() {
+            bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
+        }
+        if !crate::bootstrap::bundle_committed(&self.paths.root) {
+            bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
+        }
+        let dirty = crate::bootstrap::uncommitted_changes(&self.paths.root);
+        if dirty > 0 {
+            self.log(Level::Warn, "quick-edit", format!("{dirty} uncommitted change(s) are NOT visible to the agent (it works from your last commit) — use Save point first if the tweak depends on them"));
+        }
+        let bp = blueprint::quick_edit_blueprint(prompt);
+        let idea = self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?;
+        self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
+        self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
+        self.db.set_blueprint(&idea, &bp)?;
+        let nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
+        self.db.upsert_tasks(&idea, &nodes)?;
+        self.worktrees.ensure_integration_branch(&idea)?;
+        self.set_gate(&idea, GateState::Approved)?;
+        self.emit(StudioEvent::BlueprintReady { idea: idea.clone(), blueprint: Box::new(bp) });
+        self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
+        self.log(Level::Info, "quick-edit", format!("{idea}: Unity Systems is on it (no blueprint gate)"));
+        tokio::spawn(self.clone().execute(idea.clone()));
+        Ok(idea)
+    }
+
+    pub fn is_quick_edit(&self, idea: &str) -> bool {
+        self.db.meta_get(&format!("quick-edit:{idea}")).ok().flatten().is_some()
+    }
+
+    /// Throw a Quick Edit (or any feature that is not running) away: worktrees and
+    /// `studio/<idea>/*` branches are deleted, the idea is marked rejected.
+    pub fn discard(&self, idea: &str) -> Result<()> {
+        if self.running.lock().iter().any(|(i, _)| i == idea) {
+            bail!("{idea} still has running tasks — pause or wait before discarding");
+        }
+        if self.db.meta_get(&main_merge_key(idea))?.is_some() {
+            bail!("{idea} is merged into your project — use Undo merge instead");
+        }
+        let mut removed = 0;
+        for (name, _, _) in self.worktrees.list().unwrap_or_default() {
+            if name.ends_with(&format!("-{idea}")) {
+                let prefix = name.trim_end_matches(&format!("-{idea}"));
+                let branch = if prefix == "integration" {
+                    worktree::integration_branch(idea)
+                } else {
+                    match prefix.parse::<Role>() {
+                        Ok(r) => worktree::role_branch(idea, r),
+                        Err(_) => continue,
+                    }
+                };
+                self.worktrees.remove(&name, Some(&branch))?;
+                removed += 1;
+            }
+        }
+        // branches without a worktree (e.g. the integration branch)
+        let _ = worktree::git(&self.paths.root, &["branch", "-D", &worktree::integration_branch(idea)]);
+        self.set_gate(idea, GateState::Rejected)?;
+        self.db.meta_set(&format!("discarded:{idea}"), &crate::db::now_ms().to_string())?;
+        self.log(Level::Info, "quick-edit", format!("discarded {idea} ({removed} worktree(s) removed)"));
+        self.emit(StudioEvent::Discarded { idea: idea.into() });
+        Ok(())
+    }
+
+    // ------------------------------------------------------ your own branch
+
+    /// Commit everything in your project (respecting .gitignore) so agents see it.
+    pub fn save_point(&self, message: Option<&str>) -> Result<Option<String>> {
+        let msg = message.filter(|m| !m.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| {
+            let when = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string();
+            format!("Save point {when}")
+        });
+        let r = gitops::save_point(&self.paths.root, &msg)?;
+        self.log(Level::Info, "git", match &r { Some(c) => format!("save point {} — agents now see your latest work", &c[..8.min(c.len())]), None => "nothing to save — working tree is clean".into() });
+        Ok(r)
+    }
+
+    /// Save point, then approve the blueprint.
+    pub async fn save_point_and_approve(self: Arc<Self>, idea: String) -> Result<()> {
+        self.save_point(None)?;
+        self.decide_gate(idea, GateDecision::Approve).await
+    }
+
+    /// Diff of an idea's integration branch against your current HEAD.
+    pub fn feature_diff(&self, idea: &str) -> Result<DiffSummary> {
+        gitops::diff_summary(&self.paths.root, "HEAD", &worktree::integration_branch(idea))
+    }
+
+    /// Merge a finished feature into your project's current branch (local only).
+    pub fn merge_to_main(&self, idea: &str) -> Result<String> {
+        let row = self.db.idea(idea)?.context("idea not found")?;
+        if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
+            bail!("{idea} has not passed the merge queue yet — wait for all tasks (and QA) to finish");
+        }
+        let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
+        let msg = format!("Merge {title} ({idea}) from GameDev Agent Studio");
+        let r = gitops::merge_into_current(&self.paths.root, &worktree::integration_branch(idea), &msg);
+        let (ok, message, commit) = match r {
+            Ok(MainMerge::Merged { commit }) => {
+                self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
+                self.toast("Merged into your project", &format!("{title} — Unity re-imports on focus. Undo merge reverts it."));
+                (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
+            }
+            Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
+            Ok(MainMerge::Conflict { paths }) => (false, format!("merge aborted (your project is unchanged) — conflicts in: {}. Resolve by hand or re-run the feature on top of your latest save point.", paths.join(", ")), None),
+            Err(e) => (false, format!("{e:#}"), None),
+        };
+        self.log(if ok { Level::Info } else { Level::Warn }, "git", format!("{idea}: {message}"));
+        self.emit(StudioEvent::MainMerge { idea: idea.into(), ok, message: message.clone(), commit: commit.clone(), undone: false });
+        if ok { Ok(message) } else { bail!(message) }
+    }
+
+    /// Revert a merge made by [`Self::merge_to_main`] (new commit; history is kept).
+    pub fn undo_merge(&self, idea: &str) -> Result<String> {
+        let raw = self.db.meta_get(&main_merge_key(idea))?.context("this feature was not merged into your project by the studio")?;
+        let v: Value = serde_json::from_str(&raw).unwrap_or(json!({"commit": raw}));
+        let commit = v["commit"].as_str().context("bad merge record")?.to_owned();
+        let title = v["title"].as_str().unwrap_or(idea).to_owned();
+        match gitops::revert_merge(&self.paths.root, &commit, &format!("Undo {title} ({idea}) — revert of {}", &commit[..8.min(commit.len())])) {
+            Ok(rev) => {
+                self.db.meta_delete(&main_merge_key(idea))?;
+                self.db.meta_set(&format!("main-merge-undone:{idea}"), &rev)?;
+                let message = format!("merge reverted by {}", &rev[..8.min(rev.len())]);
+                self.log(Level::Info, "git", format!("{idea}: {message}"));
+                self.emit(StudioEvent::MainMerge { idea: idea.into(), ok: true, message: message.clone(), commit: Some(rev), undone: true });
+                Ok(message)
+            }
+            Err(e) => {
+                self.emit(StudioEvent::MainMerge { idea: idea.into(), ok: false, message: format!("{e:#}"), commit: None, undone: false });
+                Err(e)
+            }
+        }
+    }
+
+    /// The commit an idea was merged into your branch with, if any.
+    pub fn main_merge_commit(&self, idea: &str) -> Option<String> {
+        let raw = self.db.meta_get(&main_merge_key(idea)).ok().flatten()?;
+        serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["commit"].as_str().map(str::to_owned))
+    }
+
+    // -------------------------------------------------------------- backlog
+
+    pub fn enqueue(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
+        if prompt.trim().is_empty() {
+            bail!("empty backlog item");
+        }
+        let id = self.db.backlog_add(prompt.trim(), labels, refs, priority)?;
+        self.emit(StudioEvent::BacklogChanged);
+        self.wake.notify_waiters();
+        Ok(id)
+    }
+
+    pub fn backlog(&self) -> Result<Vec<BacklogItem>> {
+        self.db.backlog_items()
+    }
+
+    pub fn backlog_move(&self, id: i64, delta: i64) -> Result<()> {
+        self.db.backlog_move(id, delta)?;
+        self.emit(StudioEvent::BacklogChanged);
+        Ok(())
+    }
+
+    pub fn backlog_remove(&self, id: i64) -> Result<()> {
+        if !self.db.backlog_remove(id)? {
+            bail!("item #{id} is running (or gone) — it cannot be removed now");
+        }
+        self.emit(StudioEvent::BacklogChanged);
+        Ok(())
+    }
+
+    /// Put a failed/skipped item back at the end of the queue.
+    pub fn backlog_retry(&self, id: i64) -> Result<()> {
+        let it = self.db.backlog_item(id)?.context("backlog item not found")?;
+        if !it.status.is_terminal() {
+            bail!("item #{id} is not finished");
+        }
+        self.db.backlog_remove(id)?;
+        self.db.backlog_add(&it.prompt, &it.labels, &it.refs, it.priority)?;
+        self.emit(StudioEvent::BacklogChanged);
+        Ok(())
+    }
+
+    pub fn autopilot_state(&self) -> AutopilotState {
+        self.autopilot.lock().clone()
+    }
+
+    /// Clear a `stop_on_failure` stop (called when the user toggles autopilot back on).
+    pub fn autopilot_clear_stop(&self) {
+        self.autopilot.lock().stopped = None;
+        self.wake.notify_waiters();
+    }
+
+    /// Ask the ideation agent for a prioritized backlog drawn from `Docs/GDD.md`.
+    pub async fn plan_backlog_from_gdd(self: Arc<Self>) -> Result<Vec<BacklogProposal>> {
+        let gdd_path = self.paths.gdd();
+        let gdd = std::fs::read_to_string(&gdd_path).with_context(|| format!("{} not found — write your Game Design Document there first (Initialize Game Project creates a starter)", gdd_path.display()))?;
+        if gdd.trim().len() < 40 {
+            bail!("Docs/GDD.md is almost empty — describe your game (core loop, controls, levels, art style) first");
+        }
+        let mut guard = self.ideation.lock().await;
+        if guard.is_none() {
+            let spec = self.spec(Role::IdeationGeneralist, None, None, &self.paths.root, SandboxMode::WorkspaceWrite, None);
+            *guard = Some(self.new_session(spec).await?);
+        }
+        let session = guard.as_mut().unwrap();
+        let ctl = self.ctl(self.sink(Role::IdeationGeneralist, None, Some("backlog".into())));
+        let out = session.drive(&autopilot::gdd_prompt(&gdd), Some(autopilot::backlog_schema()), &ctl).await?;
+        let v = blueprint::extract_json(&out.final_message).context("the ideation agent did not return a backlog")?;
+        let items = autopilot::parse_proposals(&v);
+        self.log(Level::Info, "backlog", format!("{} backlog proposal(s) from Docs/GDD.md — tick the ones to queue", items.len()));
+        self.emit(StudioEvent::BacklogProposals { items: items.clone() });
+        Ok(items)
+    }
+
+    /// Write `Docs/Reports/<YYYY-MM-DD-HHMM>.md` for the window since `since_ms`.
+    pub fn write_report(&self, since_ms: Option<i64>) -> Result<PathBuf> {
+        let now = crate::db::now_ms();
+        let st = self.autopilot.lock().clone();
+        let since = since_ms.or(st.session_started_ms).unwrap_or(now - 24 * 3600 * 1000);
+        let items: Vec<BacklogItem> = self
+            .db
+            .backlog_items()?
+            .into_iter()
+            .filter(|i| i.status == BacklogStatus::Queued || i.status == BacklogStatus::Running || i.finished_ms.unwrap_or(0) >= since || i.started_ms.unwrap_or(0) >= since)
+            .collect();
+        let ideas = self.db.ideas()?;
+        let title_of = |id: &str| ideas.iter().find(|i| i.id == id).map(|i| i.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(i.title.clone())).unwrap_or_else(|| id.to_owned());
+        let mut merges = vec![];
+        for (k, v) in self.db.meta_prefixed("main-merge:")? {
+            let v: Value = serde_json::from_str(&v).unwrap_or_default();
+            if v["at"].as_i64().unwrap_or(0) >= since {
+                let idea = k.trim_start_matches("main-merge:").to_owned();
+                merges.push((idea.clone(), title_of(&idea), v["commit"].as_str().unwrap_or_default().to_owned()));
+            }
+        }
+        let mut unmerged = vec![];
+        let mut awaiting = vec![];
+        for i in ideas.iter().filter(|i| i.created_ms >= since) {
+            if i.gate == GateState::AwaitingApproval {
+                awaiting.push((i.id.clone(), title_of(&i.id)));
+            }
+            let finished = self.db.meta_get(&format!("merge-done:{}", i.id))?.is_some();
+            if finished && self.db.meta_get(&main_merge_key(&i.id))?.is_none() && self.db.meta_get(&format!("discarded:{}", i.id))?.is_none() {
+                unmerged.push((i.id.clone(), title_of(&i.id)));
+            }
+        }
+        let data = autopilot::ReportData {
+            project: self.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into()),
+            started_ms: since,
+            finished_ms: now,
+            items,
+            unmerged,
+            merges,
+            pending_reviews: self.db.review_items(Some(ReviewStatus::Pending))?,
+            awaiting_approval: awaiting,
+            rate_limit_pauses: st.rate_limit_pauses,
+            paused_ms: st.paused_ms,
+        };
+        let md = autopilot::render_report(&data);
+        let dir = self.paths.root.join("Docs").join("Reports");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(autopilot::report_file_name(now));
+        std::fs::write(&path, &md)?;
+        self.emit(StudioEvent::Report { path: path.display().to_string(), markdown: md });
+        self.log(Level::Info, "report", format!("session report written to {}", path.display()));
+        Ok(path)
+    }
+
+    /// One pass of the backlog runner: settle running items, auto-approve /
+    /// auto-accept per policy, launch the next item, write the report when done.
+    async fn autopilot_tick(self: Arc<Self>) -> Result<()> {
+        let p = self.cfg.read().autopilot.clone();
+        let now = crate::db::now_ms();
+        let paused = matches!(self.gate.status(), crate::resilience::GateStatus::Paused { .. });
+        {
+            let mut st = self.autopilot.lock();
+            match (paused, st.paused_since) {
+                (true, None) => {
+                    st.paused_since = Some(now);
+                    if st.session_started_ms.is_some() {
+                        st.rate_limit_pauses += 1;
+                    }
+                }
+                (false, Some(t)) => {
+                    if st.session_started_ms.is_some() {
+                        st.paused_ms += now - t;
+                    }
+                    st.paused_since = None;
+                }
+                _ => {}
+            }
+        }
+        if !p.enabled {
+            self.autopilot_detail(false, "off");
+            return Ok(());
+        }
+        let items = self.db.backlog_items()?;
+        let running: Vec<&BacklogItem> = items.iter().filter(|i| i.status == BacklogStatus::Running).collect();
+        let mut needs_human = vec![];
+        for it in &running {
+            let Some(idea) = it.idea_id.clone() else {
+                if !self.autopilot.lock().submitting.contains(&it.id) {
+                    // running without an idea and no submit in flight: the app closed while it was being planned
+                    self.db.backlog_set_status(it.id, BacklogStatus::Failed, None, Some("interrupted while planning (app closed) — Re-queue it"))?;
+                    self.emit(StudioEvent::BacklogChanged);
+                }
+                continue;
+            };
+            let Some(row) = self.db.idea(&idea)? else { continue };
+            let tasks: Vec<_> = self.db.tasks(&idea)?.into_iter().map(|(n, _, _)| n).collect();
+            let merge_done = self.db.meta_get(&format!("merge-done:{idea}"))?.is_some();
+            let executing = self.executing.lock().contains(&idea);
+            match autopilot::idea_outcome(row.gate, &tasks, merge_done, executing) {
+                Outcome::InProgress => {}
+                Outcome::NeedsHuman(why) => {
+                    if row.gate == GateState::AwaitingApproval {
+                        if let Some(bp) = row.blueprint.as_ref() {
+                            let blockers = autopilot::auto_approve_blockers(bp, &p);
+                            let key = format!("autopilot-approved:{idea}");
+                            if blockers.is_empty() && self.db.meta_get(&key)?.is_none() {
+                                self.db.meta_set(&key, &now.to_string())?;
+                                self.log(Level::Info, "autopilot", format!("auto-approving {idea} (no blocker/major findings, scope within limits)"));
+                                if let Err(e) = self.clone().decide_gate(idea.clone(), GateDecision::Approve).await {
+                                    self.db.backlog_set_status(it.id, BacklogStatus::Failed, None, Some(&format!("auto-approve failed: {e:#}")))?;
+                                    self.emit(StudioEvent::BacklogChanged);
+                                    self.autopilot_failed(&p, &format!("{e:#}"));
+                                }
+                                continue;
+                            }
+                            if !blockers.is_empty() {
+                                needs_human.push(format!("{idea}: {}", blockers.join("; ")));
+                                continue;
+                            }
+                        }
+                    }
+                    needs_human.push(format!("{idea}: {why}"));
+                }
+                Outcome::Done(note) => {
+                    let note = if self.is_quick_edit(&idea) && self.main_merge_commit(&idea).is_none() { "quick edit ready — Apply to my project".to_owned() } else { note };
+                    self.db.backlog_set_status(it.id, BacklogStatus::Done, None, Some(&note))?;
+                    self.emit(StudioEvent::BacklogChanged);
+                }
+                Outcome::Failed(why) => {
+                    self.db.backlog_set_status(it.id, BacklogStatus::Failed, None, Some(&why))?;
+                    self.emit(StudioEvent::BacklogChanged);
+                    self.autopilot_failed(&p, &format!("{idea}: {why}"));
+                }
+            }
+        }
+        // Tier-2: accept items whose automated gate passed with zero warnings.
+        if p.auto_accept_passing_assets {
+            let ideas: HashSet<String> = running.iter().filter_map(|i| i.idea_id.clone()).collect();
+            for item in self.db.review_items(Some(ReviewStatus::Pending))? {
+                if ideas.contains(&item.idea_id) && autopilot::should_auto_accept(&item, &p) {
+                    self.log(Level::Info, "autopilot", format!("auto-accepting #{} {} (gate passed, no warnings)", item.id, item.path));
+                    if let Err(e) = self.clone().review_decision(item.id, ReviewDecision::Accept).await {
+                        self.log(Level::Warn, "autopilot", format!("auto-accept #{} failed: {e:#}", item.id));
+                    }
+                }
+            }
+        }
+        // Launch.
+        let items = self.db.backlog_items()?;
+        let active = items.iter().filter(|i| i.status == BacklogStatus::Running).count();
+        let queued = items.iter().filter(|i| i.status == BacklogStatus::Queued).count();
+        let stopped = self.autopilot.lock().stopped.clone();
+        if let Some(why) = &stopped {
+            self.autopilot_detail(true, &format!("stopped after a failure: {why}"));
+        } else if paused {
+            self.autopilot_detail(true, "waiting for the rate limit to reset");
+        } else if active < p.max_parallel_features.max(1) {
+            if let Some(next) = self.db.backlog_next()? {
+                self.launch_backlog_item(next);
+                return Ok(());
+            }
+        }
+        if stopped.is_none() && !paused {
+            if active > 0 {
+                let detail = if needs_human.is_empty() { format!("{active} running · {queued} queued") } else { format!("{active} running · {queued} queued · waiting on you: {}", needs_human.join(" | ")) };
+                self.autopilot_detail(true, &detail);
+            } else if queued == 0 {
+                let session = self.autopilot.lock().session_started_ms;
+                if let Some(since) = session {
+                    let path = self.write_report(Some(since))?;
+                    {
+                        let mut st = self.autopilot.lock();
+                        st.session_started_ms = None;
+                        st.rate_limit_pauses = 0;
+                        st.paused_ms = 0;
+                    }
+                    self.toast("Autopilot finished", &format!("Backlog done — report: {}", path.display()));
+                }
+                self.autopilot_detail(true, "idle — backlog empty");
+            }
+        }
+        Ok(())
+    }
+
+    fn launch_backlog_item(self: &Arc<Self>, item: BacklogItem) {
+        {
+            let mut st = self.autopilot.lock();
+            st.session_started_ms.get_or_insert(crate::db::now_ms());
+            st.submitting.insert(item.id);
+        }
+        let _ = self.db.backlog_set_status(item.id, BacklogStatus::Running, None, Some("starting"));
+        self.emit(StudioEvent::BacklogChanged);
+        self.log(Level::Info, "autopilot", format!("starting backlog #{}: {}", item.id, item.prompt.lines().next().unwrap_or_default()));
+        self.autopilot_detail(true, &format!("starting #{}", item.id));
+        let this = self.clone();
+        tokio::spawn(async move {
+            let r = this.clone().submit_with_refs(item.prompt.clone(), item.labels.clone(), item.refs.clone()).await;
+            match r {
+                Ok(Some(idea)) => {
+                    let _ = this.db.backlog_set_status(item.id, BacklogStatus::Running, Some(&idea), Some("in progress"));
+                }
+                Ok(None) => {
+                    let _ = this.db.backlog_set_status(item.id, BacklogStatus::Done, None, Some("answered by the Ideation agent (see Pitches)"));
+                }
+                Err(e) => {
+                    let _ = this.db.backlog_set_status(item.id, BacklogStatus::Failed, None, Some(&format!("{e:#}")));
+                    let p = this.cfg.read().autopilot.clone();
+                    this.autopilot_failed(&p, &format!("#{}: {e:#}", item.id));
+                }
+            }
+            // only after the row reflects the result, so a tick never sees "running, no idea, not submitting"
+            this.autopilot.lock().submitting.remove(&item.id);
+            this.emit(StudioEvent::BacklogChanged);
+            this.wake.notify_waiters();
+        });
+    }
+
+    fn autopilot_failed(&self, p: &crate::config::AutopilotConfig, why: &str) {
+        self.log(Level::Warn, "autopilot", format!("backlog item failed: {why}"));
+        if p.stop_on_failure {
+            self.autopilot.lock().stopped = Some(why.chars().take(200).collect());
+            self.toast("Autopilot stopped", &format!("A backlog item failed: {}", why.chars().take(120).collect::<String>()));
+        }
+    }
+
+    fn autopilot_detail(&self, running: bool, detail: &str) {
+        let mut st = self.autopilot.lock();
+        let key = format!("{running}{detail}");
+        if st.last_detail != key {
+            st.last_detail = key;
+            drop(st);
+            self.emit(StudioEvent::Autopilot { running, detail: detail.into() });
+        }
+    }
+
+    // --------------------------------------------------------------- Tier 1
+
+    async fn plan(self: Arc<Self>, idea: &str, c: &Classification) -> Result<()> {
+        let row = self.db.idea(idea)?.context("idea vanished")?;
+        self.set_gate(idea, GateState::Drafting)?;
+        let spec = self.spec(Role::Orchestrator, Some(idea), None, &self.paths.root, SandboxMode::ReadOnly, None);
+        let mut orch = self.new_session(spec).await?;
+        let ctl = self.ctl(self.sink(Role::Orchestrator, Some(idea.into()), None));
+        let suggested: Vec<Role> = c.roles.iter().copied().collect();
+        let prompt = blueprint::drafting_prompt(&row.prompt, c.kind, &suggested, &row.constraints, row.blueprint.as_ref());
+        let mut bp = self.draft(&mut orch, &prompt, &ctl).await?;
+
+        self.set_gate(idea, GateState::Critiquing)?;
+        let mut findings = vec![];
+        let critics = [Role::UnitySystems, Role::QaTelemetry];
+        let futs = critics.iter().map(|&role| {
+            let bp = bp.clone();
+            let this = self.clone();
+            let idea = idea.to_owned();
+            async move {
+                let spec = this.spec(role, Some(&idea), None, &this.paths.root, SandboxMode::ReadOnly, None);
+                let mut s = this.new_session(spec).await?;
+                let ctl = this.ctl(this.sink(role, Some(idea.clone()), Some("critique".into())));
+                let out = s.drive(&blueprint::critique_prompt(role, &bp), Some(blueprint::critique_schema()), &ctl).await?;
+                let parsed: CritiqueOutput = blueprint::extract_json(&out.final_message)
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or(CritiqueOutput { findings: vec![] });
+                anyhow::Ok(parsed.findings.into_iter().map(move |f| CritiqueFinding {
+                    role,
+                    severity: f.severity,
+                    title: f.title,
+                    detail: f.detail,
+                    suggestion: f.suggestion,
+                }).collect::<Vec<_>>())
+            }
+        });
+        for r in futures::future::join_all(futs).await {
+            match r {
+                Ok(f) => findings.extend(f),
+                Err(e) => self.log(Level::Warn, "critique", format!("critique pass failed: {e:#}")),
+            }
+        }
+        bp.critique = findings.clone();
+        if bp.has_blockers() {
+            self.set_gate(idea, GateState::Revising)?;
+            let revise = blueprint::drafting_prompt(&row.prompt, c.kind, &suggested, &row.constraints, Some(&bp));
+            match self.draft(&mut orch, &revise, &ctl).await {
+                Ok(mut revised) => {
+                    revised.critique = findings;
+                    bp = revised;
+                }
+                Err(e) => self.log(Level::Warn, "orchestrator", format!("revision failed, keeping first draft: {e:#}")),
+            }
+        }
+        bp.constraints = row.constraints.clone();
+        self.db.set_blueprint(idea, &bp)?;
+        self.set_gate(idea, GateState::AwaitingApproval)?;
+        self.emit(StudioEvent::BlueprintReady { idea: idea.into(), blueprint: Box::new(bp.clone()) });
+        self.toast("Feature Blueprint ready", &format!("{} — approve, edit constraints, or reject", bp.title));
+        Ok(())
+    }
+
+    async fn draft(&self, orch: &mut AgentSession, prompt: &str, ctl: &TurnControl) -> Result<FeatureBlueprint> {
+        let mut text = prompt.to_owned();
+        let mut last_err = String::new();
+        for _ in 0..3 {
+            let out = orch.drive(&text, Some(blueprint::blueprint_schema()), ctl).await?;
+            if out.status != TurnStatus::Completed {
+                bail!("orchestrator turn {:?}: {}", out.status, out.error.map(|e| e.message).unwrap_or_default());
+            }
+            let parsed = blueprint::extract_json(&out.final_message)
+                .context("no JSON in orchestrator reply")
+                .and_then(|v| serde_json::from_value::<FeatureBlueprint>(v).map_err(Into::into))
+                .and_then(|bp| bp.to_dag().map(|_| bp).map_err(Into::into));
+            match parsed {
+                Ok(bp) => return Ok(bp),
+                Err(e) => {
+                    last_err = format!("{e:#}");
+                    text = format!("Your blueprint was invalid: {last_err}. Reply again with the corrected JSON only.");
+                }
+            }
+        }
+        bail!("orchestrator could not produce a valid blueprint: {last_err}")
+    }
+
+    fn set_gate(&self, idea: &str, g: GateState) -> Result<()> {
+        self.db.set_gate(idea, g)?;
+        self.emit(StudioEvent::Gate { idea: idea.into(), state: g });
+        Ok(())
+    }
+
+    /// Tier-1 controls: Approve Idea / Edit Constraints / Reject.
+    pub async fn decide_gate(self: Arc<Self>, idea: String, decision: GateDecision) -> Result<()> {
+        let row = self.db.idea(&idea)?.context("idea not found")?;
+        match decision {
+            GateDecision::Approve => {
+                if !crate::bootstrap::bundle_committed(&self.paths.root) {
+                    bail!("the studio bundle is not committed yet — agent worktrees are checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
+                }
+                let dirty = crate::bootstrap::uncommitted_changes(&self.paths.root);
+                if dirty > 0 {
+                    self.log(Level::Warn, "gate", format!("{dirty} uncommitted change(s) in the main project are NOT visible to agents (they work from your last commit)"));
+                }
+                let bp = row.blueprint.context("no blueprint to approve")?;
+                let dag = bp.to_dag()?;
+                let nodes: Vec<_> = dag.nodes().cloned().collect();
+                self.db.upsert_tasks(&idea, &nodes)?;
+                self.worktrees.ensure_integration_branch(&idea)?;
+                self.set_gate(&idea, GateState::Approved)?;
+                self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
+                tokio::spawn(self.clone().execute(idea));
+            }
+            GateDecision::EditConstraints { constraints } => {
+                let mut all = row.constraints.clone();
+                all.extend(constraints.into_iter().filter(|c| !c.trim().is_empty()));
+                self.db.set_constraints(&idea, &all)?;
+                self.set_gate(&idea, GateState::Revising)?;
+                let c = router::classify(&row.prompt, &[]);
+                self.plan(&idea, &c).await?;
+            }
+            GateDecision::Reject { reason } => {
+                self.set_gate(&idea, GateState::Rejected)?;
+                self.log(Level::Info, "gate", format!("{idea} rejected: {reason}"));
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ scheduler
+
+    fn load_dag(&self, idea: &str) -> Result<Dag> {
+        let nodes = self.db.tasks(idea)?.into_iter().map(|(n, _, _)| n).collect();
+        Ok(Dag::from_nodes(nodes)?)
+    }
+
+    /// Accepted assets plus assets whose latest decision is a rejection (waived).
+    fn satisfied_assets(&self, idea: &str) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+        let mut accepted = BTreeSet::new();
+        let mut waived = BTreeSet::new();
+        for it in self.db.review_items(None)?.into_iter().filter(|i| i.idea_id == idea) {
+            let Some(a) = it.asset_id.clone() else { continue };
+            match it.status {
+                ReviewStatus::Accepted | ReviewStatus::Imported => {
+                    accepted.insert(a.clone());
+                    waived.remove(&a);
+                }
+                ReviewStatus::Rejected if !accepted.contains(&a) => {
+                    waived.insert(a);
+                }
+                ReviewStatus::Pending | ReviewStatus::SentBack => {
+                    waived.remove(&a);
+                }
+                _ => {}
+            }
+        }
+        let mut all = accepted;
+        all.extend(waived.iter().cloned());
+        Ok((all, waived))
+    }
+
+    /// DAG scheduler for one approved idea.
+    pub async fn execute(self: Arc<Self>, idea: String) {
+        if !self.executing.lock().insert(idea.clone()) {
+            return;
+        }
+        let mut warned_deadlock = false;
+        loop {
+            let dag = match self.load_dag(&idea) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.log(Level::Error, "scheduler", format!("{idea}: {e:#}"));
+                    break;
+                }
+            };
+            self.emit(StudioEvent::Dag { idea: idea.clone(), nodes: dag.nodes().cloned().collect() });
+            if dag.is_finished() {
+                break;
+            }
+            let (satisfied, _) = self.satisfied_assets(&idea).unwrap_or_default();
+            let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
+            let ready: Vec<String> = dag.ready(&satisfied).into_iter().filter(|t| !running.contains(t)).collect();
+            let awaiting = dag.nodes().any(|n| n.status == TaskStatus::AwaitingReview);
+            if ready.is_empty() && running.is_empty() && !awaiting && !warned_deadlock {
+                warned_deadlock = true;
+                self.log(Level::Warn, "scheduler", format!("{idea}: no runnable tasks — waiting on assets that were never submitted or a failed dependency"));
+            }
+            for t in ready {
+                warned_deadlock = false;
+                self.running.lock().insert((idea.clone(), t.clone()));
+                let _ = self.db.set_task_status(&idea, &t, TaskStatus::Running);
+                self.emit(StudioEvent::Task { idea: idea.clone(), task: t.clone(), status: TaskStatus::Running });
+                tokio::spawn(self.clone().run_task(idea.clone(), t));
+            }
+            tokio::select! {
+                _ = self.wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+            }
+        }
+        // Stay in `executing` until the merge queue is through, so observers (the
+        // autopilot) never see "all done, not merged, not executing" mid-merge.
+        if let Ok(dag) = self.load_dag(&idea) {
+            let (done, total) = dag.progress();
+            if done == total && total > 0 {
+                self.clone().merge_queue(&idea).await;
+            } else {
+                self.log(Level::Warn, "scheduler", format!("{idea}: finished with {done}/{total} tasks done"));
+                self.toast("Feature finished with failures", &format!("{idea}: {done}/{total} tasks done"));
+            }
+        }
+        self.executing.lock().remove(&idea);
+        self.wake.notify_waiters();
+    }
+
+    async fn run_task(self: Arc<Self>, idea: String, task: String) {
+        let r = self.clone().run_task_inner(&idea, &task).await;
+        if let Err(e) = r {
+            self.log(Level::Error, "task", format!("{idea}/{task}: {e:#}"));
+            let _ = self.db.set_task_summary(&idea, &task, &format!("harness error: {e:#}"));
+            self.fail_or_retry(&idea, &task, &format!("{e:#}"));
+        }
+        self.running.lock().remove(&(idea.clone(), task));
+        self.wake.notify_waiters();
+    }
+
+    fn fail_or_retry(&self, idea: &str, task: &str, why: &str) {
+        let max = self.cfg.read().harness.max_task_retries as i64;
+        let n = self.db.bump_retry(idea, task).unwrap_or(i64::MAX);
+        if n <= max {
+            let _ = self.db.set_task_status(idea, task, TaskStatus::Pending);
+            self.emit(StudioEvent::Task { idea: idea.into(), task: task.into(), status: TaskStatus::Pending });
+            self.log(Level::Warn, "task", format!("{idea}/{task}: retry {n}/{max} — {}", tail(why, 200)));
+        } else {
+            let _ = self.db.set_task_status(idea, task, TaskStatus::Failed);
+            self.emit(StudioEvent::Task { idea: idea.into(), task: task.into(), status: TaskStatus::Failed });
+            if let Ok(mut dag) = self.load_dag(idea) {
+                dag.set_status(task, TaskStatus::Failed);
+                for d in dag.cancel_dependents(task) {
+                    let _ = self.db.set_task_status(idea, &d, TaskStatus::Cancelled);
+                }
+            }
+            self.toast("Task failed — intervention needed", &format!("{idea}/{task}: {}", tail(why, 120)));
+        }
+    }
+
+    async fn session_for(&self, idea: &str, role: Role, cwd: &Path) -> Result<SharedSession> {
+        let key = (idea.to_owned(), role);
+        if let Some(s) = self.sessions.lock().await.get(&key) {
+            return Ok(s.clone());
+        }
+        let spec = self.spec(role, Some(idea), None, cwd, SandboxMode::WorkspaceWrite, None);
+        let s = Arc::new(tokio::sync::Mutex::new(self.new_session(spec).await?));
+        self.sessions.lock().await.insert(key, s.clone());
+        Ok(s)
+    }
+
+    async fn run_task_inner(self: Arc<Self>, idea: &str, task_id: &str) -> Result<()> {
+        let _permit = self.parallel.clone().acquire_owned().await?;
+        let row = self.db.idea(idea)?.context("idea not found")?;
+        let bp = row.blueprint.clone().context("idea has no blueprint")?;
+        let tasks = self.db.tasks(idea)?;
+        let (node, _, _) = tasks.iter().find(|(n, _, _)| n.id == task_id).cloned().context("task not found")?;
+        let role = node.role;
+
+        // Lazy worktree only for the activated role.
+        let wt: PathBuf = if role.needs_worktree() {
+            let info = self.worktrees.ensure(role, idea)?;
+            if info.created {
+                self.log(Level::Info, "worktree", format!("created {} on {}{}", info.path.display(), info.branch,
+                    if info.package_cache_linked { " (PackageCache junction)" } else { "" }));
+                if matches!(role, Role::UnitySystems | Role::QaTelemetry) {
+                    let (main, wt, max) = (self.paths.root.clone(), info.path.clone(), self.cfg.read().harness.seed_library_max_gb);
+                    match tokio::task::spawn_blocking(move || crate::unity_meta::seed_library(&main, &wt, max)).await? {
+                        Ok(Some(bytes)) => self.log(Level::Info, "worktree", format!("seeded Library ({:.1} GB) so Unity opens {} without a full re-import", bytes as f64 / 1e9, info.name)),
+                        Ok(None) => {}
+                        Err(e) => self.log(Level::Warn, "worktree", format!("Library seed skipped: {e:#}")),
+                    }
+                }
+            }
+            info.path
+        } else {
+            self.paths.root.clone()
+        };
+
+        // DAG edges are git merges: pull finished dependency branches in.
+        let mut upstream = vec![];
+        for dep in &node.deps {
+            if let Some((dn, _, summary)) = tasks.iter().find(|(n, _, _)| &n.id == dep) {
+                if let Some(s) = summary {
+                    upstream.push(format!("{} ({}): {}", dn.title, dn.role, tail(s, 600)));
+                }
+                if dn.role != role && dn.role.needs_worktree() && role.needs_worktree() {
+                    if let MergeOutcome::Conflict(files) = worktree::merge_branch(&wt, &worktree::role_branch(idea, dn.role), &format!("Bring in {} output for {task_id}", dn.role))? { bail!("merge conflict pulling {} into {role}: {}", dn.role, files.join(", ")) }
+                }
+            }
+        }
+        if !node.consumes_assets.is_empty() {
+            let accepted: Vec<String> = self
+                .db
+                .review_items(None)?
+                .into_iter()
+                .filter(|i| i.idea_id == idea && matches!(i.status, ReviewStatus::Imported | ReviewStatus::Accepted))
+                .filter(|i| i.asset_id.as_ref().is_some_and(|a| node.consumes_assets.contains(a)))
+                .filter_map(|i| {
+                    let dest = i.destination.clone()?;
+                    let preset = crate::unity_meta::import_preset(i.kind, &dest, &i.auto_report).map(|(p, _)| p).unwrap_or_else(|| "none".into());
+                    Some(format!("{dest} (import preset `{preset}` — apply with unity_import_settings if the Editor was offline at accept time)"))
+                })
+                .collect();
+            if !accepted.is_empty() {
+                upstream.push(format!("ACCEPTED ASSETS now in Assets/ (merged into your worktree): {}", accepted.join("; ")));
+            }
+        }
+        let (_, waived) = self.satisfied_assets(idea)?;
+        let waived_here: Vec<&String> = node.consumes_assets.iter().filter(|a| waived.contains(*a)).collect();
+        if !waived_here.is_empty() {
+            upstream.push(format!(
+                "The human reviewer REJECTED these assets; proceed without them (use placeholders or skip wiring): {}",
+                waived_here.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if node.attempts > 0 || tasks.iter().any(|(n, _, s)| n.id == task_id && s.as_deref().is_some_and(|s| s.starts_with("harness error"))) {
+            if let Some((_, _, Some(prev))) = tasks.iter().find(|(n, _, _)| n.id == task_id) {
+                upstream.push(format!("PREVIOUS ATTEMPT FAILED: {}", tail(prev, 500)));
+            }
+        }
+
+        let session = self.session_for(idea, role, &wt).await?;
+        let mut s = session.lock().await;
+        let thread_before = s.thread_id.clone();
+        // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
+        let cp = if role.needs_worktree() {
+            let cp = checkpoint::create(&self.db, &wt, idea, task_id, &format!("before {}", node.title), Some(&s.thread_id), &json!({"turns": s.turns.len()}))?;
+            self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp.step, id: cp.id, label: cp.label.clone() });
+            Some(cp)
+        } else {
+            None
+        };
+        self.db.set_task_thread(idea, task_id, &s.thread_id, None)?;
+
+        let base_sink = self.sink(role, Some(idea.into()), Some(task_id.into()));
+        let db = self.db.clone();
+        let cp_id = cp.as_ref().map(|c| c.id);
+        let first_turn = Arc::new(Mutex::new(true));
+        let sink: Sink = Arc::new(move |e: AgentEvent| {
+            if let (AgentEvent::TurnStarted { turn_id }, Some(id)) = (&e, cp_id) {
+                let mut f = first_turn.lock();
+                if *f {
+                    let _ = db.set_checkpoint_turn(id, turn_id);
+                    *f = false;
+                }
+            }
+            base_sink(e)
+        });
+        let ctl = self.ctl(sink);
+        let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
+        // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
+        let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
+        let skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
+        if !skills.is_empty() {
+            self.log(Level::Info, "skills", format!("{role}/{task_id}: {}", skills.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        s.queue_skills(skills);
+        let outcome = s.drive(&prompt, None, &ctl).await?;
+        if s.thread_id != thread_before {
+            self.db.record_thread(&s.thread_id, Some(idea), Some(task_id), role, &wt, Some(&thread_before))?;
+            self.db.retire_thread(&thread_before)?;
+        }
+        self.db.set_task_thread(idea, task_id, &s.thread_id, Some(&outcome.turn_id))?;
+        drop(s);
+
+        if role.needs_worktree() {
+            // Shell writes never produce fileChange items: sweep the whole worktree too.
+            let reverted = self.guard_sweep(&wt, role, idea)?;
+            for r in &reverted {
+                self.emit(StudioEvent::Violation { role, idea: Some(idea.into()), path: r.clone(), reason: "written outside the role allowlist (shell write) — reverted".into() });
+            }
+            crate::unity_meta::ensure_meta_files(&wt)?;
+            worktree::commit_all(&wt, &format!("{role}: {} ({idea})", node.title))?;
+            let cp2 = checkpoint::create(&self.db, &wt, idea, task_id, &format!("after {}", node.title), None, &json!({"status": format!("{:?}", outcome.status)}))?;
+            self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp2.step, id: cp2.id, label: cp2.label.clone() });
+        }
+        self.db.set_task_summary(idea, task_id, &tail(&outcome.final_message, 2000))?;
+
+        let blocked = outcome.final_message.contains("STATUS: BLOCKED");
+        if outcome.status == TurnStatus::Completed && !blocked {
+            let pending = self.pending_reviews(idea, role)?;
+            let status = if role.produces_assets() && pending > 0 { TaskStatus::AwaitingReview } else { TaskStatus::Done };
+            if role.produces_assets() && pending == 0 && !outcome.tool_calls.iter().any(|t| t == "submit_for_review") {
+                self.log(Level::Warn, role.dir(), format!("{idea}/{task_id} finished without submit_for_review"));
+            }
+            self.db.set_task_status(idea, task_id, status)?;
+            self.emit(StudioEvent::Task { idea: idea.into(), task: task_id.into(), status });
+            self.emit(StudioEvent::Lane {
+                role,
+                idea: Some(idea.into()),
+                task: Some(task_id.into()),
+                state: if status == TaskStatus::AwaitingReview { LaneState::AwaitingReview } else { LaneState::Done },
+                detail: node.title.clone(),
+                tokens: None,
+                context_pct: None,
+            });
+        } else {
+            let why = if blocked {
+                "agent reported STATUS: BLOCKED".to_owned()
+            } else if let Some(st) = &outcome.stall {
+                format!("stalled: {}", st.summary())
+            } else {
+                format!("turn {:?}: {}", outcome.status, outcome.error.map(|e| e.message).unwrap_or_default())
+            };
+            self.fail_or_retry(idea, task_id, &why);
+        }
+        Ok(())
+    }
+
+    /// Revert every uncommitted change in `wt` the role may not make (catches shell writes).
+    fn guard_sweep(&self, wt: &Path, role: Role, idea: &str) -> Result<Vec<String>> {
+        let guard = crate::guard::WriteGuard::new(role, Some(idea));
+        let dirs: Vec<String> = self
+            .db
+            .review_items(None)?
+            .into_iter()
+            .filter(|i| i.idea_id == idea && i.role == role)
+            .filter_map(|i| i.destination.and_then(|d| d.rsplit_once('/').map(|(a, _)| a.to_owned())))
+            .chain(forge::bridge_paths(&self.db, idea, role))
+            .collect();
+        worktree::sweep(wt, |f| f.starts_with("_Staging/") && guard.check_rel(f).is_allowed() || forge::gate_allows(&guard, idea, &dirs, f))
+    }
+
+    fn pending_reviews(&self, idea: &str, role: Role) -> Result<usize> {
+        Ok(self
+            .db
+            .review_items(None)?
+            .into_iter()
+            .filter(|i| i.idea_id == idea && i.role == role && matches!(i.status, ReviewStatus::Pending | ReviewStatus::SentBack))
+            .count())
+    }
+
+    // --------------------------------------------------------------- Tier 2
+
+    /// Tier-2 controls per item: Accept & Import / Reject / Send Back for Improvement.
+    pub async fn review_decision(self: Arc<Self>, item_id: i64, decision: ReviewDecision) -> Result<()> {
+        let item = self.db.review_item(item_id)?.context("review item not found")?;
+        match decision {
+            ReviewDecision::Accept => {
+                let (item, dest) = review::accept(&self.db, item_id)?;
+                let cfg = self.config();
+                // meshoptimizer capability: compress imported glTF meshes (the gate audited the uncompressed file).
+                let lower = dest.to_ascii_lowercase();
+                if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+                    let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
+                    if caps.is_enabled("meshoptimizer") {
+                        let set = caps.settings("meshoptimizer");
+                        match crate::capabilities::compress_imported_mesh(&item.worktree.join(&dest), &set).await {
+                            Ok((a, b)) => self.log(Level::Info, "meshopt", format!("{dest}: {} KB → {} KB with gltfpack", a / 1024, b / 1024)),
+                            Err(e) => self.log(Level::Warn, "meshopt", format!("{dest} kept uncompressed: {e:#}")),
+                        }
+                    }
+                }
+                let bridge = UnityBridge::new(&item.worktree, cfg.unity.editor_path.clone());
+                if bridge.is_online() {
+                    let opts = CallOptions { allow_batch: false, ..Default::default() };
+                    if let Err(e) = bridge.call("asset_refresh", json!({ "paths": [dest] }), &opts).await {
+                        self.log(Level::Warn, "unity", format!("asset_refresh failed: {e:#}"));
+                    }
+                    if cfg.harness.auto_import_presets {
+                        let pixel_project = item.kind == crate::blueprint::AssetKind::Sprite
+                            && crate::capabilities::ProjectCapabilities::load(&self.paths.root).map(|c| c.is_enabled("pixelfx")).unwrap_or(false);
+                        let preset = crate::unity_meta::import_preset(item.kind, &dest, &item.auto_report)
+                            .map(|(p, extra)| if pixel_project { ("sprite-pixel".to_owned(), extra) } else { (p, extra) });
+                        if let Some((preset, extra)) = preset {
+                            let mut args = json!({ "path": dest, "preset": preset });
+                            if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
+                                a.extend(e.clone());
+                            }
+                            match bridge.call("import_settings", args, &opts).await.and_then(|r| r.into_result()) {
+                                Ok(_) => self.log(Level::Info, "unity", format!("applied import preset `{preset}` to {dest}")),
+                                Err(e) => self.log(Level::Warn, "unity", format!("import preset `{preset}` failed: {e:#}")),
+                            }
+                        }
+                    }
+                }
+                self.log(Level::Info, "review", format!("accepted #{item_id} → {dest}"));
+                self.settle_asset_task(&item.idea_id, item.role)?;
+            }
+            ReviewDecision::Reject { reason } => {
+                let item = review::reject(&self.db, item_id, &reason)?;
+                self.settle_asset_task(&item.idea_id, item.role)?;
+                let this = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = this.inject_turn(&item.idea_id, item.role, &item.worktree, &review::rejection_prompt(&item, &reason)).await {
+                        this.log(Level::Warn, "review", format!("could not notify agent: {e:#}"));
+                    }
+                });
+            }
+            ReviewDecision::SendBack { feedback } => {
+                let item = review::send_back(&self.db, item_id, &feedback)?;
+                self.reopen_asset_task(&item.idea_id, item.role)?;
+                let this = self.clone();
+                tokio::spawn(async move {
+                    let prompt = review::feedback_prompt(&item, &feedback);
+                    if let Err(e) = this.inject_turn(&item.idea_id, item.role, &item.worktree, &prompt).await {
+                        this.log(Level::Error, "review", format!("send-back turn failed: {e:#}"));
+                    }
+                    let _ = worktree::commit_all(&item.worktree, &format!("{}: revise {} after review", item.role, item.path));
+                    // No (passing) resubmission? Hand the decision back to the human instead of waiting forever.
+                    if let Ok(Some(now)) = this.db.review_item(item.id) {
+                        if now.status == ReviewStatus::SentBack {
+                            let _ = this.db.decide_review(item.id, ReviewStatus::Pending, Some(&format!("{feedback}\n(agent finished without a passing resubmission — decide again)")), None);
+                            this.log(Level::Warn, "review", format!("#{} returned to the queue: the agent did not resubmit a passing revision", item.id));
+                            this.emit(StudioEvent::ReviewQueueChanged);
+                        }
+                    }
+                    let _ = this.settle_asset_task(&item.idea_id, item.role);
+                    this.wake.notify_waiters();
+                });
+            }
+        }
+        let _ = item;
+        self.emit(StudioEvent::ReviewQueueChanged);
+        self.wake.notify_waiters();
+        if !self.executing.lock().contains(&self.db.review_item(item_id)?.map(|i| i.idea_id).unwrap_or_default()) {
+            if let Some(i) = self.db.review_item(item_id)? {
+                tokio::spawn(self.clone().execute(i.idea_id));
+            }
+        }
+        Ok(())
+    }
+
+    async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
+        let session = self.session_for(idea, role, wt).await?;
+        let mut s = session.lock().await;
+        let ctl = self.ctl(self.sink(role, Some(idea.into()), None));
+        s.drive(text, None, &ctl).await?;
+        Ok(())
+    }
+
+    fn settle_asset_task(&self, idea: &str, role: Role) -> Result<()> {
+        if self.pending_reviews(idea, role)? > 0 {
+            return Ok(());
+        }
+        for (n, _, _) in self.db.tasks(idea)? {
+            if n.role == role && n.status == TaskStatus::AwaitingReview {
+                self.db.set_task_status(idea, &n.id, TaskStatus::Done)?;
+                self.emit(StudioEvent::Task { idea: idea.into(), task: n.id, status: TaskStatus::Done });
+            }
+        }
+        Ok(())
+    }
+
+    fn reopen_asset_task(&self, idea: &str, role: Role) -> Result<()> {
+        let _ = self.db.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [format!("merge-done:{idea}")]).map(|_| ()));
+        for (n, _, _) in self.db.tasks(idea)? {
+            if n.role == role && matches!(n.status, TaskStatus::AwaitingReview | TaskStatus::Done) {
+                self.db.set_task_status(idea, &n.id, TaskStatus::AwaitingReview)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- time travel
+
+    /// "Rewind to step X": restore files and revert the agent thread.
+    pub async fn rewind(self: Arc<Self>, checkpoint_id: i64) -> Result<()> {
+        let cp = self.db.checkpoint(checkpoint_id)?.context("checkpoint not found")?;
+        if self.running.lock().contains(&(cp.idea_id.clone(), cp.task_id.clone())) {
+            bail!("task {} is running; pause or wait before rewinding", cp.task_id);
+        }
+        if cp.worktree == self.paths.root {
+            bail!("this checkpoint was taken in your main project folder; rewinding it would reset your own branch — only agent worktree checkpoints can be rewound");
+        }
+        checkpoint::restore_files(&cp.worktree, &cp.commit_oid)?;
+        let _ = self.db.meta_set(&format!("merge-done:{}", cp.idea_id), "");
+        let _ = self.db.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [format!("merge-done:{}", cp.idea_id)]).map(|_| ()));
+        if let Some(plan) = checkpoint::rewind_plan(&cp) {
+            let server = self.server().await?;
+            server.thread_revert(&plan.thread_id, &plan.before_turn_id).await.context("thread/revert")?;
+        }
+        let mut dag = self.load_dag(&cp.idea_id)?;
+        let mut reset = vec![cp.task_id.clone()];
+        let mut frontier = vec![cp.task_id.clone()];
+        while let Some(t) = frontier.pop() {
+            let deps: Vec<String> = dag.nodes().filter(|n| n.deps.contains(&t)).map(|n| n.id.clone()).collect();
+            for d in deps {
+                if !reset.contains(&d) {
+                    reset.push(d.clone());
+                    frontier.push(d);
+                }
+            }
+        }
+        for t in &reset {
+            dag.set_status(t, TaskStatus::Pending);
+            self.db.set_task_status(&cp.idea_id, t, TaskStatus::Pending)?;
+        }
+        self.log(Level::Info, "checkpoint", format!("rewound {}/{} to step {} ({}); reset {} task(s)", cp.idea_id, cp.task_id, cp.step, cp.label, reset.len()));
+        self.emit(StudioEvent::Dag { idea: cp.idea_id.clone(), nodes: dag.nodes().cloned().collect() });
+        tokio::spawn(self.clone().execute(cp.idea_id));
+        Ok(())
+    }
+
+    // ------------------------------------------------------- merge & ship
+
+    async fn merge_queue(self: Arc<Self>, idea: &str) {
+        let order: Vec<Role> = match self.load_dag(idea) {
+            Ok(d) => {
+                let mut seen = vec![];
+                for id in d.topo_order() {
+                    let r = d.get(&id).unwrap().role;
+                    if r.needs_worktree() && !seen.contains(&r) {
+                        seen.push(r);
+                    }
+                }
+                seen
+            }
+            Err(_) => return,
+        };
+        let base = forge::default_branch(&self.paths.root);
+        let done_key = format!("merge-done:{idea}");
+        if self.db.meta_get(&done_key).ok().flatten().is_some() {
+            return; // already merged for this DAG state (re-opened by a late review / resume)
+        }
+        let mut accepted_dirs: std::collections::BTreeMap<Role, Vec<String>> = Default::default();
+        for it in self.db.review_items(None).unwrap_or_default() {
+            if it.idea_id == idea && matches!(it.status, ReviewStatus::Imported | ReviewStatus::Accepted) {
+                if let Some(d) = it.destination.as_deref().and_then(|d| d.rsplit_once('/').map(|(dir, _)| dir.to_owned())) {
+                    accepted_dirs.entry(it.role).or_default().push(d);
+                }
+            }
+        }
+        for r in crate::roles::ALL_ROLES {
+            let extra = forge::bridge_paths(&self.db, idea, r);
+            if !extra.is_empty() {
+                accepted_dirs.entry(r).or_default().extend(extra);
+            }
+        }
+        match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
+            Ok(r) => {
+                let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
+                let msg = format!(
+                    "merged {} branch(es) into {}{}{}",
+                    r.merged.len(),
+                    r.integration_branch,
+                    if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}", r.conflicts) },
+                    if r.gate_violations.is_empty() { String::new() } else { format!("; merge-gate violations: {}", r.gate_violations.join(", ")) },
+                );
+                self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
+                if ok {
+                    let _ = self.db.meta_set(&done_key, &crate::db::now_ms().to_string());
+                    let quick = self.is_quick_edit(idea);
+                    match self.feature_diff(idea) {
+                        Ok(diff) => {
+                            if quick {
+                                self.toast("Quick edit ready", &format!("{} — Apply to my project or Discard", diff.headline()));
+                            }
+                            self.emit(StudioEvent::DiffReady { idea: idea.into(), quick, diff });
+                        }
+                        Err(e) => self.log(Level::Warn, "git", format!("diff summary for {idea}: {e:#}")),
+                    }
+                    if !quick {
+                        self.toast("Feature ready", &format!("{idea}: {msg}. Merge into your project, build, or open a PR."));
+                    }
+                    let ap = self.cfg.read().autopilot.clone();
+                    let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
+                    let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
+                    if autopilot::should_auto_merge(&tasks, &ap, clean) {
+                        self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (QA passed, tree clean)"));
+                        let _ = self.merge_to_main(idea);
+                    }
+                    if self.cfg.read().harness.auto_open_pr && !quick {
+                        if let Err(e) = self.clone().open_pr(idea.to_owned()).await {
+                            self.log(Level::Error, "forge", format!("{e:#}"));
+                        }
+                    }
+                } else {
+                    self.toast("Merge queue needs attention", &msg);
+                }
+            }
+            Err(e) => self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: format!("{e:#}"), ok: false }),
+        }
+    }
+
+    /// Push the integration branch and open a PR/MR (explicit user action).
+    pub async fn open_pr(self: Arc<Self>, idea: String) -> Result<String> {
+        let row = self.db.idea(&idea)?.context("idea not found")?;
+        let bp = row.blueprint.context("no blueprint")?;
+        let integ = self.worktrees.ensure_integration(&idea)?;
+        let forge_kind = forge::detect_forge(&self.paths.root, self.cfg.read().harness.forge);
+        let qa: Vec<String> = self
+            .db
+            .tasks(&idea)?
+            .into_iter()
+            .filter(|(n, _, _)| n.role == Role::QaTelemetry)
+            .filter_map(|(n, _, s)| s.map(|s| format!("### {}\n{}", n.title, s)))
+            .collect();
+        let mut body = bp.to_markdown();
+        if !qa.is_empty() {
+            body += &format!("\n## QA verification\n{}\n", qa.join("\n\n"));
+        }
+        if let Some(src) = row.source.as_deref().and_then(|s| s.strip_prefix("issue:")) {
+            body += &format!("\nCloses {src}\n");
+        }
+        body += "\n_Generated by GameDev Agent Studio._\n";
+        let pr = forge::PrRequest { title: bp.title.clone(), body, head: integ.branch.clone(), base: forge::default_branch(&self.paths.root) };
+        let root = integ.path.clone();
+        let url = tokio::task::spawn_blocking(move || forge::open_pr(&root, forge_kind, &pr)).await??;
+        self.emit(StudioEvent::PullRequest { idea, url: url.clone() });
+        Ok(url)
+    }
+
+    /// One-click playable Windows build (Development Build by default) from an
+    /// idea's integration worktree, or from the main project when `idea` is None.
+    pub async fn build_player(self: Arc<Self>, idea: Option<String>, development: bool) -> Result<PathBuf> {
+        let cfg = self.config();
+        let project = match &idea {
+            Some(i) => self.worktrees.ensure_integration(i)?.path,
+            None => self.paths.root.clone(),
+        };
+        let name = self.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Game".into());
+        let out = project.join(&cfg.unity.build_output_dir).join(format!("{name}.exe"));
+        let mut bridge = UnityBridge::new(&project, cfg.unity.editor_path.clone());
+        bridge.eval_cli = cfg.unity.eval_cli.clone();
+        self.emit(StudioEvent::Build { ok: true, message: format!("building {}…", out.display()), output: None });
+        match bridge.build_windows_player(&out, development, Duration::from_secs(3600)).await {
+            Ok(v) => {
+                self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
+                Ok(out)
+            }
+            Err(e) => {
+                self.emit(StudioEvent::Build { ok: false, message: format!("{e:#}"), output: None });
+                Err(e)
+            }
+        }
+    }
+
+    /// Project path for "Open in Unity": an idea's integration worktree, a role worktree, or the main project.
+    pub fn unity_project_for(&self, idea: Option<&str>, role: Option<Role>) -> Result<PathBuf> {
+        Ok(match (idea, role) {
+            (Some(i), Some(r)) if r.needs_worktree() => self.worktrees.ensure(r, i)?.path,
+            (Some(i), _) => self.worktrees.ensure_integration(i)?.path,
+            _ => self.paths.root.clone(),
+        })
+    }
+
+    /// Launch the Unity Editor GUI on the chosen project (seeding its Library first for worktrees).
+    pub async fn open_in_unity(self: Arc<Self>, idea: Option<String>, role: Option<Role>) -> Result<PathBuf> {
+        let cfg = self.config();
+        let exe = cfg.unity.editor_path.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context(
+            "Unity Editor path is not set — install an Editor from the Setup tab (Unity Hub) or set it in Settings",
+        )?;
+        let project = self.unity_project_for(idea.as_deref(), role)?;
+        if project != self.paths.root {
+            let (main, wt, max) = (self.paths.root.clone(), project.clone(), cfg.harness.seed_library_max_gb);
+            if let Ok(Some(b)) = tokio::task::spawn_blocking(move || crate::unity_meta::seed_library(&main, &wt, max)).await? {
+                self.log(Level::Info, "unity", format!("seeded Library ({:.1} GB) for faster first open", b as f64 / 1e9));
+            }
+        }
+        crate::unity_meta::launch_editor(&exe, &project)?;
+        self.log(Level::Info, "unity", format!("opening {} in Unity", project.display()));
+        Ok(project)
+    }
+
+    /// Commit the studio bundle so worktrees (checked out from HEAD) include it.
+    pub fn commit_bundle(&self) -> Result<Option<String>> {
+        let r = crate::bootstrap::commit_bundle(&self.paths.root)?;
+        self.log(Level::Info, "git", match &r { Some(c) => format!("committed studio bundle ({})", &c[..8.min(c.len())]), None => "studio bundle already committed".into() });
+        Ok(r)
+    }
+
+    /// Replace `Packages/com.studio.agentbridge` with the bundled version.
+    pub fn update_bridge(&self) -> Result<usize> {
+        let n = crate::unity_meta::update_bridge_package(&self.paths.root)?;
+        self.log(Level::Info, "unity", format!("updated com.studio.agentbridge ({n} files); Unity recompiles it on focus. Commit it (\"Commit studio bundle\") so agent worktrees get it too."));
+        Ok(n)
+    }
+
+    /// Like [`Self::submit`], with reference images (concept art, screenshots) the agents can open.
+    pub async fn submit_with_refs(self: Arc<Self>, prompt: String, labels: Vec<String>, refs: Vec<PathBuf>) -> Result<Option<String>> {
+        if refs.is_empty() {
+            return self.submit(prompt, labels, None).await;
+        }
+        let dir = self.paths.studio_dir().join("refs").join(crate::db::now_ms().to_string());
+        std::fs::create_dir_all(&dir)?;
+        let mut lines = vec![];
+        for r in refs {
+            let name = r.file_name().map(|n| n.to_owned()).context("bad reference path")?;
+            let dst = dir.join(&name);
+            std::fs::copy(&r, &dst).with_context(|| format!("copying {}", r.display()))?;
+            lines.push(format!("- {}", dst.display()));
+        }
+        let prompt = format!(
+            "{prompt}\n\nREFERENCE IMAGES (open them with your image viewing tool before planning; match their style, proportions and palette):\n{}",
+            lines.join("\n")
+        );
+        self.submit(prompt, labels, None).await
+    }
+
+    pub async fn list_issues(&self) -> Result<Vec<forge::Issue>> {
+        let root = self.paths.root.clone();
+        let f = forge::detect_forge(&root, self.cfg.read().harness.forge);
+        tokio::task::spawn_blocking(move || forge::list_issues(&root, f)).await?
+    }
+
+    pub async fn start_issue(self: Arc<Self>, issue: forge::Issue) -> Result<Option<String>> {
+        let prompt = format!("{}\n\n{}", issue.title, issue.body);
+        self.submit(prompt, issue.labels.clone(), Some(format!("issue:#{}", issue.number))).await
+    }
+
+    // --------------------------------------------------------------- control
+
+    pub fn pause_all(&self) {
+        self.gate.pause_manual("Paused by user");
+        self.emit(StudioEvent::RateLimit { paused_until_ms: None, reason: "Paused by user".into() });
+    }
+
+    pub fn resume_all(&self) {
+        self.gate.resume_now();
+        self.emit(StudioEvent::RateLimit { paused_until_ms: Some(0), reason: "resumed".into() });
+    }
+
+    /// Interrupt every running turn (tasks are retried / marked by the scheduler).
+    pub fn interrupt_all(&self) {
+        self.cancel_tx.send_replace(true);
+        self.cancel_tx.send_replace(false);
+    }
+
+    /// After an app restart: requeue tasks that were running and restart schedulers.
+    pub fn resume_incomplete(self: &Arc<Self>) -> Result<usize> {
+        let mut n = 0;
+        for idea in self.db.ideas()? {
+            if idea.gate != GateState::Approved {
+                continue;
+            }
+            let tasks = self.db.tasks(&idea.id)?;
+            if tasks.iter().all(|(t, _, _)| t.status.is_terminal()) {
+                continue;
+            }
+            for (t, _, _) in &tasks {
+                if t.status == TaskStatus::Running {
+                    self.db.set_task_status(&idea.id, &t.id, TaskStatus::Pending)?;
+                }
+            }
+            tokio::spawn(self.clone().execute(idea.id.clone()));
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Tests: use a scripted app-server instead of spawning `codex`.
+    #[cfg(test)]
+    pub(crate) async fn inject_server(&self, s: Arc<CodexAppServer>) {
+        *self.server.lock().await = Some(s);
+    }
+
+    pub async fn shutdown(&self) {
+        for h in self.background.lock().drain(..) {
+            h.abort();
+        }
+        if let Some(s) = self.server.lock().await.take() {
+            s.shutdown().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_and_schema() {
+        assert_eq!(title_from("Add a grapple hook ability with rope physics and a cool hook model please"), "Add a grapple hook ability with rope physics");
+        let s = ideation_schema();
+        assert_eq!(s["required"], json!(["reply", "pitches"]));
+    }
+
+    #[tokio::test]
+    async fn open_project_and_satisfied_assets() {
+        let repo = crate::worktree::tests::init_repo();
+        let (tx, rx) = crate::events::channel();
+        let studio = Studio::open(repo.path(), StudioConfig::default(), tx).await.unwrap();
+        let idea = studio.db.create_idea("Crate", "make a crate prop", "Asset-Only", None).unwrap();
+        let wt = repo.path();
+        let a = studio.db.insert_review_item(&idea, Some("crate"), crate::blueprint::AssetKind::Model, Role::Modeling3d, wt, "_Staging/x/models/a.glb", &json!({}), true, "", &[], "h").unwrap();
+        studio.db.insert_review_item(&idea, Some("barrel"), crate::blueprint::AssetKind::Model, Role::Modeling3d, wt, "_Staging/x/models/b.glb", &json!({}), true, "", &[], "h").unwrap();
+        studio.db.decide_review(a, ReviewStatus::Rejected, Some("ugly"), None).unwrap();
+        let (sat, waived) = studio.satisfied_assets(&idea).unwrap();
+        assert!(sat.contains("crate") && waived.contains("crate"));
+        assert!(!sat.contains("barrel"));
+        // health poller emits within ~2 s
+        let ev = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(StudioEvent::Health(h)) = rx.recv().await {
+                    return h;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(ev.get("blender").is_some());
+        studio.shutdown().await;
+    }
+
+    async fn next_event<T>(rx: &crate::events::EventRx, secs: u64, mut f: impl FnMut(StudioEvent) -> Option<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(secs), async {
+            loop {
+                let e = rx.recv().await.unwrap();
+                if let StudioEvent::Log { level, source, message, .. } = &e {
+                    eprintln!("[{level:?}] {source}: {message}");
+                }
+                if let Some(v) = f(e) {
+                    return v;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for event")
+    }
+
+    /// Backlog → autopilot → Quick Edit (no Tier-1 gate) → scripted agent turn →
+    /// merge queue → diff → report → merge into the user's branch → undo → discard.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn autopilot_runs_a_quick_edit_end_to_end() {
+        use crate::codex::client::fake::pair;
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path().to_path_buf();
+        std::fs::write(root.join(".gitignore"), "/worktrees/\n/Library/\n/_Staging/\n/.gamedev-studio/\n").unwrap();
+        std::fs::create_dir_all(root.join(".gamedev-agent")).unwrap();
+        std::fs::write(root.join(".gamedev-agent/GLOBAL_RULES.md"), "rules").unwrap();
+        std::fs::create_dir_all(root.join("Packages/com.studio.agentbridge")).unwrap();
+        std::fs::write(root.join("Packages/com.studio.agentbridge/package.json"), "{}").unwrap();
+        worktree::commit_all(&root, "bundle").unwrap();
+
+        let mut cfg = StudioConfig::default();
+        cfg.autopilot.enabled = true;
+        cfg.harness.notifications = false;
+        let (tx, rx) = crate::events::channel();
+        let studio = Studio::open(&root, cfg, tx).await.unwrap();
+        let (client, mut fake) = pair();
+        studio.inject_server(client).await;
+
+        let id = studio.enqueue("quick: increase Dash speed to 7", &[], &[], 1).unwrap();
+        let ts = tokio::time::timeout(Duration::from_secs(10), fake.recv()).await.expect("autopilot should start the item");
+        assert_eq!(ts["method"], "thread/start");
+        assert!(ts["params"]["cwd"].as_str().unwrap().contains("unity-systems-idea-0001"), "own worktree: {}", ts["params"]["cwd"]);
+        fake.reply(&ts, json!({"thread":{"id":"th1"},"model":"m"})).await;
+        let turn = fake.recv().await;
+        assert_eq!(turn["method"], "turn/start");
+        assert!(turn["params"]["input"][0]["text"].as_str().unwrap().contains("unity_compile"));
+        fake.reply(&turn, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+
+        let wt = PathBuf::from(ts["params"]["cwd"].as_str().unwrap());
+        std::fs::write(wt.join("Assets/_Project/Scripts/A.cs"), "class A { float speed = 7f; }\n").unwrap();
+        fake.send(json!({"method":"item/agentMessage/delta","params":{"threadId":"th1","turnId":"u1","itemId":"m","delta":"Set speed to 7 in A.cs; unity_compile: 0 errors."}})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"u1","items":[],"status":"completed"}}})).await;
+
+        let (idea, diff) = next_event(&rx, 30, |e| match e {
+            StudioEvent::DiffReady { idea, quick: true, diff } => Some((idea, diff)),
+            _ => None,
+        })
+        .await;
+        assert!(studio.is_quick_edit(&idea));
+        assert!(diff.files.iter().any(|f| f.path == "Assets/_Project/Scripts/A.cs" && f.status == "modified"), "{diff:?}");
+        assert_eq!(studio.db.idea(&idea).unwrap().unwrap().gate, GateState::Approved, "no Tier-1 gate");
+
+        // runner marks the item done, then writes the session report when the queue is empty
+        let md = next_event(&rx, 20, |e| match e {
+            StudioEvent::Report { markdown, .. } => Some(markdown),
+            _ => None,
+        })
+        .await;
+        let item = studio.db.backlog_item(id).unwrap().unwrap();
+        assert_eq!(item.status, BacklogStatus::Done);
+        assert_eq!(item.idea_id.as_deref(), Some(idea.as_str()));
+        assert!(md.contains("1 done"), "{md}");
+        assert!(md.contains("Ready but not merged"), "{md}");
+        assert!(std::fs::read_dir(root.join("Docs/Reports")).unwrap().count() == 1);
+
+        // Apply to my project (the untracked report does not block it)
+        let msg = studio.merge_to_main(&idea).unwrap();
+        assert!(msg.contains("merged"), "{msg}");
+        assert!(std::fs::read_to_string(root.join("Assets/_Project/Scripts/A.cs")).unwrap().contains("speed = 7f"));
+        assert!(studio.discard(&idea).is_err(), "merged ideas are undone, not discarded");
+        studio.undo_merge(&idea).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("Assets/_Project/Scripts/A.cs")).unwrap(), "class A {}\n");
+        studio.discard(&idea).unwrap();
+        assert!(!wt.exists());
+        assert!(worktree::git(&root, &["rev-parse", "--verify", &worktree::integration_branch(&idea)]).is_err());
+        assert_eq!(studio.db.idea(&idea).unwrap().unwrap().gate, GateState::Rejected);
+        studio.shutdown().await;
+    }
+
+    /// Unity "Agent Studio" window → request file → Quick Edit thread in its own worktree,
+    /// and the status file the window reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unity_window_request_becomes_a_quick_edit() {
+        use crate::codex::client::fake::pair;
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path().to_path_buf();
+        std::fs::write(root.join(".gitignore"), "/worktrees/\n/Library/\n/_Staging/\n/.gamedev-studio/\n").unwrap();
+        std::fs::create_dir_all(root.join(".gamedev-agent")).unwrap();
+        std::fs::write(root.join(".gamedev-agent/GLOBAL_RULES.md"), "rules").unwrap();
+        std::fs::create_dir_all(root.join("Packages/com.studio.agentbridge")).unwrap();
+        std::fs::write(root.join("Packages/com.studio.agentbridge/package.json"), "{}").unwrap();
+        worktree::commit_all(&root, "bundle").unwrap();
+        let mut cfg = StudioConfig::default();
+        cfg.harness.notifications = false;
+        let (tx, _rx) = crate::events::channel();
+        let studio = Studio::open(&root, cfg, tx).await.unwrap();
+        let (client, mut fake) = pair();
+        studio.inject_server(client).await;
+
+        let dir = crate::unity_requests::requests_dir(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let req = json!({
+            "id": "req-1", "kind": "quick-edit", "text": "make the player jump higher (jumpHeight 7)",
+            "selection": [{"hierarchyPath": "Player", "type": "GameObject"}], "scene": "Assets/_Project/Scenes/Main.unity",
+            "playMode": false, "consoleTail": [], "screenshot": "../../etc/passwd", "createdAt": crate::db::now_ms()
+        });
+        std::fs::write(dir.join("req-1.json"), req.to_string()).unwrap();
+
+        let ts = tokio::time::timeout(Duration::from_secs(10), fake.recv()).await.expect("request should start a thread");
+        assert_eq!(ts["method"], "thread/start");
+        assert!(ts["params"]["cwd"].as_str().unwrap().contains("unity-systems-idea-"), "Quick Edit worktree: {}", ts["params"]["cwd"]);
+        fake.reply(&ts, json!({"thread":{"id":"th1"},"model":"m"})).await;
+        let turn = fake.recv().await;
+        let text = turn["params"]["input"][0]["text"].as_str().unwrap().to_owned();
+        assert!(text.contains("jumpHeight 7") && text.contains("scene object `Player`"), "{text}");
+        assert!(dir.join("req-1.json.taken").exists() && !dir.join("req-1.json").exists());
+
+        // status for the Unity window: the request is acknowledged
+        let status_path = crate::unity_requests::status_path(&root);
+        let status = tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if let Ok(t) = std::fs::read_to_string(&status_path) {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["acceptedRequests"].as_array().is_some_and(|a| a.iter().any(|x| x == "req-1")) {
+                        return v;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("studio-status.json should list the accepted request");
+        assert!(status["updatedAt"].as_i64().unwrap() > 0);
+        assert!(status["events"].as_array().unwrap().iter().any(|e| e["text"].as_str().unwrap_or("").contains("req-1")));
+        studio.shutdown().await;
+    }
+
+    /// Capabilities: an enabled capability's skill is attached to the agent's first turn as an
+    /// explicit `skill` input, and the live rules block reaches the developer instructions.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn capability_skills_are_attached_on_turn_one() {
+        use crate::codex::client::fake::pair;
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path().to_path_buf();
+        std::fs::write(root.join(".gitignore"), "/worktrees/\n/Library/\n/_Staging/\n/.gamedev-studio/\n").unwrap();
+        std::fs::create_dir_all(root.join(".gamedev-agent")).unwrap();
+        std::fs::write(root.join(".gamedev-agent/GLOBAL_RULES.md"), "rules").unwrap();
+        std::fs::create_dir_all(root.join("Packages/com.studio.agentbridge")).unwrap();
+        std::fs::write(root.join("Packages/com.studio.agentbridge/package.json"), "{}").unwrap();
+        worktree::commit_all(&root, "bundle").unwrap();
+        // enabled after the commit: agents must still get it (skills + rules are read live)
+        let mut caps = crate::capabilities::ProjectCapabilities::default();
+        caps.set_enabled("unitask", true);
+        caps.save(&root).unwrap();
+        let store = tempfile::tempdir().unwrap();
+        crate::capabilities::sync_skills(&root, store.path(), &caps).unwrap();
+        assert!(crate::capabilities::skill_md(&root, store.path(), "unitask-async").is_some());
+
+        let mut cfg = StudioConfig::default();
+        cfg.harness.notifications = false;
+        let (tx, _rx) = crate::events::channel();
+        let studio = Studio::open(&root, cfg, tx).await.unwrap();
+        studio.set_skill_store(store.path().to_path_buf());
+        let (client, mut fake) = pair();
+        studio.inject_server(client).await;
+        studio.clone().quick_edit("quick: load the level asynchronously".into()).await.unwrap();
+
+        let ts = tokio::time::timeout(Duration::from_secs(10), fake.recv()).await.unwrap();
+        assert_eq!(ts["method"], "thread/start");
+        let dev = ts["params"]["developerInstructions"].as_str().unwrap();
+        assert!(dev.contains("Active Project Capabilities") && dev.contains("unitask-async"), "live rules block missing");
+        fake.reply(&ts, json!({"thread":{"id":"th1"},"model":"m"})).await;
+        let turn = fake.recv().await;
+        assert_eq!(turn["method"], "turn/start");
+        let skills: Vec<&Value> = turn["params"]["input"].as_array().unwrap().iter().filter(|i| i["type"] == "skill").collect();
+        assert_eq!(skills.len(), 1, "{}", turn["params"]["input"]);
+        assert_eq!(skills[0]["name"], "unitask-async");
+        let path = PathBuf::from(skills[0]["path"].as_str().unwrap());
+        assert!(path.starts_with(store.path()) && path.ends_with("unitask-async/SKILL.md"), "served from the shared store: {}", path.display());
+        studio.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn save_point_and_quick_edit_preconditions() {
+        let repo = crate::worktree::tests::init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let studio = Studio::open(repo.path(), StudioConfig::default(), tx).await.unwrap();
+        let e = studio.clone().quick_edit("quick: set jump to 7".into()).await.unwrap_err().to_string();
+        assert!(e.contains("Commit studio bundle"), "{e}");
+        std::fs::write(repo.path().join("Assets/_Project/Scripts/B.cs"), "class B {}\n").unwrap();
+        assert!(studio.save_point(Some("my work")).unwrap().is_some());
+        assert!(worktree::git(repo.path(), &["log", "-1", "--format=%s"]).unwrap().contains("my work"));
+        assert!(studio.backlog_remove(999).is_err());
+        studio.shutdown().await;
+    }
+}

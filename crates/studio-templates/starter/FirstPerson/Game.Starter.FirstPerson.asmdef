@@ -1,0 +1,16 @@
+{
+    "name": "Game.Starter.FirstPerson",
+    "rootNamespace": "Game.Starter.FirstPerson",
+    "references": [
+        "Game.Starter.Core"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

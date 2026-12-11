@@ -1,0 +1,327 @@
+//! GitHub (`gh`) / GitLab (`glab`) issues, the merge queue and PR creation.
+
+use crate::config::Forge;
+use crate::roles::Role;
+use crate::worktree::{self, MergeOutcome, WorktreeManager};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub url: String,
+}
+
+pub fn detect_forge(repo: &Path, configured: Forge) -> Forge {
+    if configured != Forge::Auto {
+        return configured;
+    }
+    let url = worktree::git(repo, &["remote", "get-url", "origin"]).unwrap_or_default().to_lowercase();
+    if url.contains("gitlab") {
+        Forge::Gitlab
+    } else if url.contains("github") {
+        Forge::Github
+    } else {
+        Forge::None
+    }
+}
+
+fn run(tool: studio_proc::Tool, dir: &Path, args: &[&str]) -> Result<String> {
+    let prog = tool.resolve(None).with_context(|| format!("{} not found on PATH", tool.default_program()))?;
+    let out = studio_proc::std_command(prog).args(args).current_dir(dir).output()?;
+    if !out.status.success() {
+        bail!("{} {} failed: {}", tool.default_program(), args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn parse_gh_issues(json: &str) -> Result<Vec<Issue>> {
+    #[derive(Deserialize)]
+    struct L {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct I {
+        number: u64,
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        labels: Vec<L>,
+        #[serde(default)]
+        url: String,
+    }
+    let v: Vec<I> = serde_json::from_str(json)?;
+    Ok(v.into_iter()
+        .map(|i| Issue { number: i.number, title: i.title, body: i.body, labels: i.labels.into_iter().map(|l| l.name).collect(), url: i.url })
+        .collect())
+}
+
+pub fn parse_glab_issues(json: &str) -> Result<Vec<Issue>> {
+    #[derive(Deserialize)]
+    struct I {
+        iid: u64,
+        title: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        labels: Vec<String>,
+        #[serde(default)]
+        web_url: String,
+    }
+    let v: Vec<I> = serde_json::from_str(json)?;
+    Ok(v.into_iter()
+        .map(|i| Issue { number: i.iid, title: i.title, body: i.description.unwrap_or_default(), labels: i.labels, url: i.web_url })
+        .collect())
+}
+
+pub fn list_issues(repo: &Path, forge: Forge) -> Result<Vec<Issue>> {
+    match forge {
+        Forge::Github => parse_gh_issues(&run(
+            studio_proc::Tool::Gh,
+            repo,
+            &["issue", "list", "--state", "open", "--limit", "50", "--json", "number,title,body,labels,url"],
+        )?),
+        Forge::Gitlab => parse_glab_issues(&run(studio_proc::Tool::Glab, repo, &["issue", "list", "--output", "json"])?),
+        _ => bail!("no GitHub/GitLab remote detected (configure harness.forge)"),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MergeReport {
+    pub integration_branch: String,
+    pub merged: Vec<String>,
+    pub conflicts: Vec<(String, Vec<String>)>,
+    pub gate_violations: Vec<String>,
+}
+
+/// Merge every role branch (in the given order) into the integration
+/// branch, after a final diff audit of the role's *own* commits against its
+/// write allowlist. `accepted_dirs` = destination folders of Tier-2 items
+/// the studio imported for each role (those files are harness-written).
+pub fn run_merge_queue(
+    mgr: &WorktreeManager,
+    idea: &str,
+    roles_in_order: &[Role],
+    base: &str,
+    accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
+) -> Result<MergeReport> {
+    let integ = mgr.ensure_integration(idea)?;
+    let mut report = MergeReport { integration_branch: integ.branch.clone(), merged: vec![], conflicts: vec![], gate_violations: vec![] };
+    for role in roles_in_order {
+        let branch = worktree::role_branch(idea, *role);
+        let wt = mgr.path_for(&format!("{}-{idea}", role.dir()));
+        if !wt.exists() {
+            continue;
+        }
+        let guard = crate::guard::WriteGuard::new(*role, Some(idea));
+        let dirs = accepted_dirs.get(role).cloned().unwrap_or_default();
+        let bad: Vec<String> = own_changes(&wt, base)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| !gate_allows(&guard, idea, &dirs, f))
+            .collect();
+        if !bad.is_empty() {
+            report.gate_violations.extend(bad.iter().map(|f| format!("{role}: {f}")));
+            continue;
+        }
+        match worktree::merge_branch(&integ.path, &branch, &format!("Merge {role} work for {idea}"))? {
+            MergeOutcome::Merged | MergeOutcome::UpToDate => report.merged.push(branch),
+            MergeOutcome::Conflict(files) => report.conflicts.push((branch, files)),
+        }
+    }
+    Ok(report)
+}
+
+/// Files changed by the branch's own (first-parent, non-merge) commits since
+/// `base` — files merged in from dependency branches are audited on their own branch.
+pub fn own_changes(wt: &Path, base: &str) -> Result<Vec<String>> {
+    let out = worktree::git(wt, &["log", "--first-parent", "--no-merges", "--name-only", "--format=", &format!("{base}..HEAD")])?;
+    let mut v: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    v.sort();
+    v.dedup();
+    Ok(v)
+}
+
+/// Merge-gate rule for one changed path of `guard.role`'s branch.
+fn bridge_key(idea: &str, role: Role) -> String {
+    format!("bridge-paths:{idea}:{}", role.dir())
+}
+
+/// Remember paths a bridge command wrote outside the role's allowlist (e.g. the contents of an
+/// imported `.unitypackage`, blockout textures) so the post-turn sweep and the merge gate keep
+/// them. Only `Assets/` paths are recorded; nested files are widened to their folder, files at
+/// the `Assets/` root stay exact.
+pub fn record_bridge_paths(db: &crate::db::Db, idea: &str, role: Role, paths: &[String]) -> anyhow::Result<usize> {
+    let key = bridge_key(idea, role);
+    let mut set: std::collections::BTreeSet<String> =
+        db.meta_get(&key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let before = set.len();
+    for p in paths {
+        let p = p.replace('\\', "/");
+        let p = p.trim_end_matches('/');
+        if !p.starts_with("Assets/") || p.split('/').any(|c| c == ".." || c.is_empty()) {
+            continue;
+        }
+        match p.rsplit_once('/') {
+            Some((dir, _)) if dir != "Assets" => set.insert(dir.to_owned()),
+            _ => set.insert(p.to_owned()),
+        };
+    }
+    db.meta_set(&key, &serde_json::to_string(&set)?)?;
+    Ok(set.len() - before)
+}
+
+/// Paths recorded by [`record_bridge_paths`].
+pub fn bridge_paths(db: &crate::db::Db, idea: &str, role: Role) -> Vec<String> {
+    db.meta_get(&bridge_key(idea, role)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+pub fn gate_allows(guard: &crate::guard::WriteGuard, _idea: &str, accepted_dirs: &[String], f: &str) -> bool {
+    let role = guard.role;
+    // Tier-2 assets the studio itself imported for this role (+ their .meta / sidecars), and
+    // paths the Unity bridge wrote for it (see [`record_bridge_paths`]).
+    if accepted_dirs.iter().any(|d| {
+        let d = d.trim_end_matches('/');
+        f == d || f.strip_suffix(".meta") == Some(d) || f.starts_with(&format!("{d}/"))
+    }) {
+        return true;
+    }
+    let unity_tools = role.tools().iter().any(|t| t.starts_with("unity_"));
+    // .meta files Unity (or the studio's deterministic GUID pass) writes next to files the role may own
+    if f.starts_with("Assets/") && f.ends_with(".meta") {
+        let owner = f.trim_end_matches(".meta");
+        if unity_tools || guard.check_rel(owner).is_allowed() || owner.ends_with('/') || !owner.contains('.') {
+            return true;
+        }
+    }
+    // assets created through the bridge (create_asset/material/animator, prefab_wire)
+    if unity_tools && f.starts_with("Assets/_Project/") && crate::guard::is_raw_unity_yaml(f) {
+        return true;
+    }
+    // project-level settings changed through the Editor (setup_project, package_add) and
+    // Addressables' settings/groups (written by the Addressables editor API, never by hand)
+    if role == Role::UnitySystems && (f.starts_with("ProjectSettings/") || f == "Packages/packages-lock.json" || f.starts_with("Assets/AddressableAssetsData/")) {
+        return true;
+    }
+    guard.check_rel(f).is_allowed()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PrRequest {
+    pub title: String,
+    pub body: String,
+    pub head: String,
+    pub base: String,
+}
+
+/// Push the integration branch and open a PR/MR. Outward-facing: only called
+/// on an explicit user action (or `auto_open_pr = true`).
+pub fn open_pr(repo: &Path, forge: Forge, pr: &PrRequest) -> Result<String> {
+    worktree::git(repo, &["push", "-u", "origin", &pr.head])?;
+    let body_file = repo.join(".gamedev-studio").join("pr-body.md");
+    std::fs::create_dir_all(body_file.parent().unwrap())?;
+    std::fs::write(&body_file, &pr.body)?;
+    let body_path = body_file.to_string_lossy().into_owned();
+    let out = match forge {
+        Forge::Github => run(
+            studio_proc::Tool::Gh,
+            repo,
+            &["pr", "create", "--base", &pr.base, "--head", &pr.head, "--title", &pr.title, "--body-file", &body_path],
+        )?,
+        Forge::Gitlab => run(
+            studio_proc::Tool::Glab,
+            repo,
+            &["mr", "create", "--source-branch", &pr.head, "--target-branch", &pr.base, "--title", &pr.title, "--description", &pr.body, "--yes"],
+        )?,
+        _ => bail!("no forge configured"),
+    };
+    Ok(out.lines().rev().find(|l| l.starts_with("http")).unwrap_or(out.trim()).to_owned())
+}
+
+pub fn default_branch(repo: &Path) -> String {
+    worktree::git(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .ok()
+        .map(|s| s.trim().trim_start_matches("origin/").to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| worktree::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).ok().map(|s| s.trim().to_owned()))
+        .unwrap_or_else(|| "main".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_issue_json() {
+        let gh = r#"[{"number":12,"title":"Grapple hook","body":"add it","labels":[{"name":"feature"}],"url":"https://github.com/o/r/issues/12"}]"#;
+        let i = parse_gh_issues(gh).unwrap();
+        assert_eq!(i[0].labels, vec!["feature"]);
+        let gl = r#"[{"iid":3,"title":"Fix save","description":null,"labels":["bug"],"web_url":"https://gitlab.com/o/r/-/issues/3"}]"#;
+        assert_eq!(parse_glab_issues(gl).unwrap()[0].number, 3);
+    }
+
+    #[test]
+    fn bridge_paths_widen_the_gate_narrowly() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let idea = "idea-0002-pack";
+        let paths = vec![
+            "Assets/PolygonCity/Models/Car.fbx".to_string(),
+            "Assets/PolygonCity/Models/Car.fbx.meta".to_string(),
+            "Assets/readme.txt".to_string(),
+            "Assets/../ProjectSettings/x.asset".to_string(),
+            "Packages/manifest.json".to_string(),
+        ];
+        assert_eq!(record_bridge_paths(&db, idea, Role::UnitySystems, &paths).unwrap(), 2);
+        let dirs = bridge_paths(&db, idea, Role::UnitySystems);
+        assert_eq!(dirs, vec!["Assets/PolygonCity/Models".to_string(), "Assets/readme.txt".to_string()]);
+        assert!(bridge_paths(&db, idea, Role::QaTelemetry).is_empty(), "per role");
+        let guard = crate::guard::WriteGuard::new(Role::UnitySystems, Some(idea));
+        assert!(gate_allows(&guard, idea, &dirs, "Assets/PolygonCity/Models/Car.fbx"));
+        assert!(gate_allows(&guard, idea, &dirs, "Assets/readme.txt.meta"));
+        assert!(!gate_allows(&guard, idea, &dirs, "Assets/readme.txt.bak"));
+        assert!(!gate_allows(&guard, idea, &dirs, "Assets/PolygonCity/Editor/Evil.cs"), "siblings of the recorded folder stay gated");
+    }
+
+    #[test]
+    fn merge_queue_with_gate() {
+        let repo = crate::worktree::tests::init_repo();
+        let mgr = WorktreeManager::new(repo.path());
+        let idea = "idea-0001-x";
+        let sys = mgr.ensure(Role::UnitySystems, idea).unwrap();
+        std::fs::write(sys.path.join("Assets/_Project/Scripts/X.cs"), "class X{}").unwrap();
+        worktree::commit_all(&sys.path, "x").unwrap();
+        let model = mgr.ensure(Role::Modeling3d, idea).unwrap();
+        // a modeling branch that sneaks in a script → blocked by the merge gate
+        std::fs::write(model.path.join("Assets/_Project/Scripts/Evil.cs"), "class Evil{}").unwrap();
+        worktree::commit_all(&model.path, "evil").unwrap();
+        // QA merges systems' branch, then adds its own test: the merged script must not count against QA
+        let qa = mgr.ensure(Role::QaTelemetry, idea).unwrap();
+        worktree::merge_branch(&qa.path, &sys.branch, "deps").unwrap();
+        std::fs::create_dir_all(qa.path.join("Assets/_Project/Tests/PlayMode")).unwrap();
+        std::fs::write(qa.path.join("Assets/_Project/Tests/PlayMode/XTests.cs"), "class XTests{}").unwrap();
+        worktree::commit_all(&qa.path, "qa").unwrap();
+        assert_eq!(own_changes(&qa.path, "main").unwrap(), vec!["Assets/_Project/Tests/PlayMode/XTests.cs"]);
+        let r = run_merge_queue(&mgr, idea, &[Role::UnitySystems, Role::Modeling3d, Role::QaTelemetry], "main", &Default::default()).unwrap();
+        assert_eq!(r.merged, vec!["studio/idea-0001-x/unity-systems", "studio/idea-0001-x/qa-telemetry"]);
+        assert_eq!(r.gate_violations, vec!["3d-modeling: Assets/_Project/Scripts/Evil.cs"]);
+        let g = crate::guard::WriteGuard::new(Role::UnitySystems, Some(idea));
+        assert!(gate_allows(&g, idea, &[], "Assets/_Project/Scripts/X.cs.meta"));
+        assert!(gate_allows(&g, idea, &[], "Assets/_Project/Prefabs/Hook.prefab"));
+        assert!(gate_allows(&g, idea, &[], "ProjectSettings/ProjectSettings.asset"));
+        assert!(!gate_allows(&g, idea, &[], "Docs/GDD.md"));
+        let m = crate::guard::WriteGuard::new(Role::Modeling3d, Some(idea));
+        assert!(!gate_allows(&m, idea, &[], "Assets/_Project/Prefabs/Hook.prefab"), "no YAML for roles without Unity tools");
+        assert!(!gate_allows(&m, idea, &[], "Assets/_Project/Art/Models/idea-0001-x/x.fbx"), "only recorded imports");
+        let dirs = vec!["Assets/_Project/Art/Models/idea-0001-x".to_string()];
+        assert!(gate_allows(&m, idea, &dirs, "Assets/_Project/Art/Models/idea-0001-x/x.fbx"));
+        assert!(gate_allows(&m, idea, &dirs, "Assets/_Project/Art/Models/idea-0001-x/x.fbx.meta"));
+        let integ = mgr.ensure_integration(idea).unwrap();
+        assert!(integ.path.join("Assets/_Project/Scripts/X.cs").exists());
+        assert!(!integ.path.join("Assets/_Project/Scripts/Evil.cs").exists());
+    }
+}

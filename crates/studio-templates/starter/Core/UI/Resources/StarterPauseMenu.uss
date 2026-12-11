@@ -1,0 +1,36 @@
+/* Starter pause menu. Edit freely (UI Builder: Window > UI Toolkit > UI Builder). */
+.pause-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    align-items: center;
+    justify-content: center;
+    background-color: rgba(0, 0, 0, 0.6);
+}
+
+.pause-panel {
+    width: 520px;
+    padding: 24px 32px;
+    border-radius: 12px;
+    background-color: rgba(30, 33, 41, 0.95);
+}
+
+.pause-title {
+    font-size: 36px;
+    -unity-text-align: middle-center;
+    -unity-font-style: bold;
+    color: rgb(255, 255, 255);
+    margin-bottom: 16px;
+}
+
+.pause-panel Label {
+    color: rgb(220, 224, 232);
+}
+
+.pause-button {
+    height: 44px;
+    margin-top: 10px;
+    font-size: 18px;
+}

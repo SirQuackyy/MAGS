@@ -1,0 +1,123 @@
+# GameDev Agent Studio (`gamedev-studio`)
+
+A native Windows desktop app (Rust + [gpui](https://gpui.rs) on DirectX 11) that
+runs a **multi-agent Unity game-dev studio** on your existing **Codex
+subscription** (`codex login`). It drives `codex app-server` over stdio JSON-RPC,
+spins up only the agents a task needs, and puts two human approval gates in
+front of everything they produce.
+
+```
+prompt / GitHub·GitLab issue
+        │  router::classify  (Ideation | Code-Only | Asset-Only | Full-Feature)
+        ├─ Ideation ─────────► ideation-generalist only (no worktrees, no engine)
+        └─ others ──► orchestrator drafts Feature Blueprint (structured output)
+                       └─► unity-systems + qa-telemetry adversarial critique
+                            └─► TIER-1 GATE: Approve / Edit Constraints / Reject
+                                 └─► DAG scheduler: role agents in parallel, each in a lazy
+                                     git worktree (worktrees/<role>-<idea>), PackageCache junction
+                                      ├─ assets → _Staging/<idea>/ → automated gate → TIER-2 GATE
+                                      │           (Accept & Import / Reject / Send Back w/ note)
+                                      ├─ wiring tasks wait for accepted assets
+                                      └─ QA (UTF, input replay, 5 s profiler gate) → merge queue → PR
+```
+
+## Workspace
+
+| crate | what it is |
+|---|---|
+| `crates/gamedev-studio` | the gpui app: 3 panes (projects / health / agent lanes · DAG + virtualized JSON-RPC stream · inspector: blueprint gate, review queue with native previews, pitches, checkpoints, toolchain wizard, transcripts), tray icon, toasts |
+| `crates/studio-core` | harness: Codex app-server client + wire types, agent turn loop, router, blueprint/critique, DAG, SQLite WAL store, worktrees + junctions, git+SQLite checkpoints, guard, watchdog, rate-limit gate, compaction/handoff, Unity bridge client, symbol index, context snapshot, merge queue / PRs, engine |
+| `crates/studio-mcp` | `gamedev-studio-mcp.exe`, the stdio MCP server agents call (38 role-scoped tools incl. `unity_compile`, `unity_screenshot` (returns an image), `unity_blockout`, `unity_starter_scene`, `unity_import_unitypackage`, `unity_sprite_slice`, `asset_library_search/fetch` (free CC0 + your packs), `sfx_generate`, `sprite_tool`, `blender_batch`, `submit_for_review`) |
+| `crates/studio-mesh` | glTF/FBX loading (`gltf`, `ufbx`), budget & rig audit, animation sampling/skinning, headless wgpu renderer with CPU fallback, contact sheets |
+| `crates/studio-media` | audio analysis/mastering (EBU R128 via `ebur128`, trim, loop crossfade, wav/ogg), rodio playback (Windows), sprite inspection + oxipng, UI Toolkit UXML/USS layout matrix (taffy), localization extraction (tree-sitter C#), style-bible heuristics |
+| `crates/studio-templates` | embedded "Initialize Game Project" bundle: `.gamedev-agent/` (GLOBAL_RULES, STYLE_BIBLE, 8 × AGENT.md/MEMORY.md), `.codex/config.toml`, `.gitattributes` (UnityYAMLMerge), `.gitignore`, GDD starter, the Unity package **`com.studio.agentbridge`** (0.3.0, 25 commands + the in-Editor *Agent Studio* window) and the **starter kits** (Core, Third-/First-person, Platformer 2D, Top-down) |
+| `crates/toolchain-manager` | Setup checklist backend: detection, confirm-before-run installers (winget/pip/Unity CLI), Unity project creation, Blender add-on enable/launch, Windows Credential Manager secrets, resolved `.codex/config.toml`, locations + diagnostics |
+| `crates/studio-proc` | the only place child processes are created — always `CREATE_NO_WINDOW` (0x08000000) |
+
+Contracts: [`docs/project-layout.md`](docs/project-layout.md) (folders, roles,
+write allowlists, staging) and
+[`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
+mailbox protocol, input-replay format).
+
+## Install & set up (Windows 10/11 x64)
+
+**→ Full step-by-step guide, what you must provide, and every file location: [`docs/SETUP.md`](docs/SETUP.md).**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install.ps1   # prereqs + build + install + shortcuts + launch
+```
+
+(or download the zip built by `.github/workflows/windows.yml`). The app opens on
+the **Setup** tab: one click installs everything missing; ChatGPT sign-in,
+Windows sandbox setup, Unity Editor install, Blender MCP enable/launch, API keys
+and **New Game Project / Initialize** all happen in-app.
+
+## Going fast
+
+| | what it does |
+|---|---|
+| **Quick Edit** (`quick:` prefix, ⚡ button, Ctrl+Shift+Enter) | one Unity Systems agent, no blueprint gate, compile-checked; shows the diff → *Apply to my project* / *Discard* / *Undo* |
+| **Backlog + Autopilot** | queue requests (or *Plan backlog from GDD*), the autopilot works through them — optional auto-approve (no blocker/major findings, within scope limits), auto-accept of assets that passed with zero warnings, auto-merge when QA passed; waits out rate limits; writes `Docs/Reports/<date>.md` |
+| **Merge into my project / Undo merge / Save point** | local git only (never pushes); undo is a revert commit; Save point commits your own work so agents see it |
+| **Agent Studio window in Unity** (Window ▸ Studio ▸ Agent Studio) | send prompts / quick edits without leaving Unity, *Fix console errors*, *Explain selection*, right-click *Ask agent* / *Make variant*, **Ctrl+Alt+B bug report** (screenshot + console + note), live studio status |
+| **Starter kits** (Setup tab or New Game Project) | deterministic, tested-pattern C# you own: event channels, save system, audio manager, scene loader, pooling, state machine, health, pause/settings menu, and Third-person / First-person / Platformer 2D / Top-down controllers + a one-click playable scene |
+| **Greybox levels** | `unity_blockout` turns an ASCII grid into a 3D/2D blockout with colliders; Asset Forge → *Level greybox* |
+| **Free assets first** | `asset_library_search/fetch`: Poly Haven + ambientCG (CC0 models, PBR textures, HDRIs) and your own packs / Asset Store cache; license sidecar + `Docs/CREDITS.md` written automatically; textures/HDRIs get the right import preset on accept |
+| **No-API-key audio & 2D** | `sfx_generate` (16 retro/UI presets, mastered), `sprite_tool` (atlas packing, slicing, pixelate, palette quantize/swap, outline, trim) |
+| **Blender without the GUI** | `blender_batch`: Unity-ready FBX export, `_LOD0.._LODn` decimation (Unity builds the LOD Group), auto-UV, apply transforms, thumbnails |
+| **Capabilities & Skills** (Settings, per project) | Recast navigation, Effekseer VFX, meshoptimizer/gltfpack, pixelfx, Jolt, Aseprite (built from source), ImageMagick, UniTask, VContainer, Graphy, Addressables — one consent click per machine installs pinned tools and Codex skills once (shared by all projects — other projects just switch them on; Unity packages are the only per-project part); agents get the matching skills attached on turn 1 and a routing rule in GLOBAL_RULES.md |
+| **Command palette** (Ctrl+K) | every action; F5 run game, Ctrl+B build, Ctrl+Shift+U open in Unity, Ctrl+Shift+S save point, Ctrl+Shift+A autopilot |
+
+## Guardrails (what the harness enforces)
+
+* **Write allowlists per role** + global deny of `.unity/.prefab/.mat/.anim/.controller/.asset/.meta`
+  and harness files — enforced on approval requests, post-hoc on every
+  `fileChange` item (auto-revert + steer message), and again by the merge-queue diff gate.
+* **Tool allowlists per role**: the MCP server only lists/accepts the role's tools.
+* **Paths**: every agent-supplied path is resolved inside the worktree (no `..`, no
+  symlink/junction escapes).
+* **Stall watchdog**: 3-minute lease, identical compiler error twice ⇒ `turn/steer`
+  diagnostic nudge + toast; interrupt after a second idle lease.
+* **Rate limits**: `usageLimitExceeded` pauses all loops account-wide until the
+  window's `resetsAt` (from `account/rateLimits/updated`) and resumes the same
+  thread with a continue prompt; UI shows a countdown.
+* **Context**: `thread/compact/start` at 75 % of the window, fresh-worker handoff
+  (handoff note + refreshed MEMORY.md) at 90 % or after 2 compactions.
+* **Checkpoints**: snapshot commit at `refs/checkpoints/<idea>.<task>/<step>` +
+  SQLite row before/after every task; *Rewind* restores files and calls `thread/revert`.
+* **No network listeners anywhere.** MCP is stdio; the Unity bridge is a file
+  mailbox under `Library/AgentBridge/`; Blender is reached as a client on
+  loopback only (config rejects non-loopback hosts). Pushing branches / opening
+  PRs happens only when you click **Open PR** (or opt into `auto_open_pr`).
+* **Secrets** live in Windows Credential Manager and are injected only into the
+  `codex app-server` environment; `.codex/config.toml` uses `env_vars` passthrough,
+  never literal values.
+
+## Verification status
+
+| | status |
+|---|---|
+| Rust workspace, Linux host | `cargo test --workspace`: **202 passed**, 0 failed (4 ignored: live network / timing); clippy clean apart from style lints |
+| Windows target | `tools/win-check/check.sh` → `cargo check --target x86_64-pc-windows-msvc` passes for every crate incl. gpui's Windows backend, tray icon, WinRT toasts, junctions, native-tls (C deps stubbed; **not linked or run on Windows yet**) |
+| Codex app-server protocol | every request the client sends, every method it subscribes to and every reply it gives to server requests is validated against the **official JSON Schema** from `openai/codex` `rust-v0.177.0` (vendored in `crates/studio-core/tests/fixtures/`), incl. negative cases; flows tested against a scripted fake server. **Not yet run against a live `codex app-server`.** |
+| MCP server | end-to-end stdio tests drive the real binary (role-scoped listing, gate, mastering, SFX generation, asset library, traversal denial); live Poly Haven / ambientCG download tests pass (`--ignored`) |
+| Unity C# (bridge 0.3.0 + starter kits, 57 files) | tree-sitter syntax test (C# 9 / Unity 2022.3 level) in `cargo test`; static API check against Unity **6000.7** XML API docs + package sources: 0 problems (it caught and fixed a Unity 6 rename, `BakedEmissive` → `BakedEmission`). **Real compile** runs in CI (`.github/workflows/unity-csharp.yml`, Unity 2022.3 / 6000.3 / 6000.7 via `tools/unity-check/compile.py`) — **not run yet** |
+| CI | `windows.yml` (tests + release zip on windows-latest) and `unity-csharp.yml` — **not run yet** (repo not pushed) |
+| Blender recipes | `py_compile`-checked, plumbing tested with a fake Blender; **not run in real Blender** |
+| GPU preview path | wgpu path compiles; only the CPU fallback was exercised (no GPU on the build host) |
+
+## Known deviations / honest limits
+
+* `codex-app-server-protocol` is **mirrored**, not linked: the official crate pulls
+  the whole Codex runtime (patched `tokio-tungstenite`, `sqlx`/`libsqlite3-sys`
+  that collides with `rusqlite`). The crates.io package of that name is a third-party fork.
+* `unity_live_eval` uses `unity command eval` only if you configure
+  `unity.eval_cli`; otherwise the bridge's in-Editor Roslyn eval.
+* `style_bible_checker` is a deterministic perceptual heuristic (palette ΔE,
+  HSV histograms, edge density) — **not CLIP**.
+* **Sculta** could not be found on crates.io, so it has no default installer; point Setup at your binary.
+  Unity Hub 4+ dropped its `-- --headless` CLI; the official **Unity CLI** (`winget Unity.CLI`,
+  `unity install`, `unity mcp`) is used instead when present, with Hub as fallback.
+  Tripo is off by default (its PyPI package installs a module named `server`).
+* Text input is minimal (no IME composition).
+* UI layout checks approximate UI Toolkit's Yoga layout with taffy.

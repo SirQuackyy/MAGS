@@ -1,0 +1,160 @@
+//! `gamedev-studio-mcp` — the studio's MCP server (stdio, newline-delimited
+//! JSON-RPC 2.0). Codex spawns one instance per agent thread with
+//! `--role/--idea/--worktree`, so every tool call is scoped and checked
+//! against that role's allowlists. No network listener is ever opened.
+
+mod assets;
+mod blender;
+mod blender_batch;
+mod gate;
+mod tools;
+mod unity_extra;
+
+use anyhow::Result;
+use clap::Parser;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use studio_core::Role;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+#[derive(Parser, Debug, Clone)]
+#[command(name = "gamedev-studio-mcp", version, about = "GameDev Agent Studio MCP server (stdio)")]
+pub struct Args {
+    /// Main project root (holds .gamedev-studio/studio.db).
+    #[arg(long, env = "STUDIO_PROJECT_ROOT")]
+    pub project: PathBuf,
+    /// The agent's worktree (defaults to the project root).
+    #[arg(long, env = "STUDIO_WORKTREE")]
+    pub worktree: Option<PathBuf>,
+    /// Calling agent role (`unity-systems`, `3d-modeling`, ...).
+    #[arg(long, env = "STUDIO_AGENT_ROLE", default_value = "orchestrator")]
+    pub role: String,
+    #[arg(long, env = "STUDIO_IDEA_ID")]
+    pub idea: Option<String>,
+}
+
+pub struct Ctx {
+    pub project: PathBuf,
+    pub worktree: PathBuf,
+    pub role: Role,
+    pub idea: Option<String>,
+    pub db: studio_core::db::Db,
+    pub cfg: studio_core::config::StudioConfig,
+    pub blender: blender::BlenderProxy,
+}
+
+impl Ctx {
+    pub fn new(args: &Args) -> Result<Self> {
+        let project = studio_core::guard::dunce_canonical(&args.project);
+        let worktree = args
+            .worktree
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| studio_core::guard::dunce_canonical(&p))
+            .unwrap_or_else(|| project.clone());
+        let role: Role = args.role.parse().map_err(anyhow::Error::msg)?;
+        let db = studio_core::db::Db::open(&project.join(".gamedev-studio").join("studio.db"))?;
+        let cfg = studio_core::config::StudioConfig::default_path()
+            .and_then(|p| studio_core::config::StudioConfig::load(&p).ok())
+            .unwrap_or_default();
+        let blender = blender::BlenderProxy::new(cfg.blender.mcp_command.clone());
+        Ok(Self { project, worktree, role, idea: args.idea.clone().filter(|s| !s.is_empty()), db, cfg, blender })
+    }
+}
+
+fn response(id: &Value, result: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+}
+
+fn error(id: &Value, code: i64, message: &str) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
+}
+
+pub async fn handle(ctx: Arc<Ctx>, msg: Value) -> Option<String> {
+    let id = msg.get("id").cloned();
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let id = id?; // notifications get no response
+    Some(match method.as_str() {
+        "initialize" => {
+            let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSIONS[0]);
+            let version = if PROTOCOL_VERSIONS.contains(&requested) { requested } else { PROTOCOL_VERSIONS[0] };
+            response(
+                &id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "gamedev-studio", "title": "GameDev Agent Studio", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": format!(
+                        "Studio tools for the {} agent. Paths are relative to your worktree. Raw .unity/.prefab/.mat/.anim/.controller/.asset YAML edits are forbidden: use unity_prefab_wire / unity_live_eval.",
+                        ctx.role.display_name()
+                    ),
+                }),
+            )
+        }
+        "ping" => response(&id, json!({})),
+        "tools/list" => response(&id, json!({ "tools": tools::list(ctx.role) })),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            response(&id, tools::call(ctx, &name, args).await)
+        }
+        "resources/list" => response(&id, json!({"resources": []})),
+        "prompts/list" => response(&id, json!({"prompts": []})),
+        other => error(&id, -32601, &format!("method not found: {other}")),
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // stdout is the protocol channel: logs go to %LOCALAPPDATA%\gamedev-studio\logs\mcp-<role>.log (or stderr).
+    let args = Args::parse();
+    let filter = tracing_subscriber::EnvFilter::try_from_env("STUDIO_MCP_LOG").unwrap_or_else(|_| "info".into());
+    let log_file = studio_core::config::logs_dir().and_then(|d| {
+        std::fs::create_dir_all(&d).ok()?;
+        std::fs::OpenOptions::new().create(true).append(true).open(d.join(format!("mcp-{}.log", args.role))).ok()
+    });
+    match log_file {
+        Some(f) => tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
+        None => tracing_subscriber::fmt().with_writer(std::io::stderr).with_env_filter(filter).init(),
+    }
+    tracing::info!(role = %args.role, idea = ?args.idea, "gamedev-studio-mcp starting");
+    let ctx = Arc::new(Ctx::new(&args)?);
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        let mut out = tokio::io::stdout();
+        while let Some(line) = rx.recv().await {
+            if out.write_all(line.as_bytes()).await.is_err() || out.write_all(b"\n").await.is_err() {
+                break;
+            }
+            let _ = out.flush().await;
+        }
+    });
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tx.send(error(&Value::Null, -32700, &format!("parse error: {e}")));
+                continue;
+            }
+        };
+        let ctx = ctx.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            if let Some(resp) = handle(ctx, msg).await {
+                let _ = tx.send(resp);
+            }
+        });
+    }
+    drop(tx);
+    let _ = writer.await;
+    Ok(())
+}

@@ -1,0 +1,11 @@
+[package]
+name = "studio-proc"
+description = "Windows-hygienic child process construction (CREATE_NO_WINDOW) shared by every GameDev Agent Studio crate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process"] }
+which = "8"

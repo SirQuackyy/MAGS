@@ -1,0 +1,559 @@
+//! Tier-1 gate: the Feature Blueprint Card and its adversarial critique.
+
+use crate::dag::{Dag, DagError, TaskNode, TaskStatus};
+use crate::roles::Role;
+use crate::router::TaskKind;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AssetKind {
+    Model,
+    Animation,
+    Sprite,
+    Ui,
+    Audio,
+    /// Real-time VFX (Effekseer `.efkefc`/`.efk` + their textures).
+    Vfx,
+}
+
+impl AssetKind {
+    pub fn staging_dir(self) -> &'static str {
+        match self {
+            AssetKind::Model => "models",
+            AssetKind::Animation => "animations",
+            AssetKind::Sprite => "sprites",
+            AssetKind::Ui => "ui",
+            AssetKind::Audio => "audio",
+            AssetKind::Vfx => "vfx",
+        }
+    }
+    pub fn destination_dir(self) -> &'static str {
+        match self {
+            AssetKind::Model => "Assets/_Project/Art/Models",
+            AssetKind::Animation => "Assets/_Project/Art/Animations",
+            AssetKind::Sprite => "Assets/_Project/Art/Sprites",
+            AssetKind::Ui => "Assets/_Project/UI",
+            AssetKind::Audio => "Assets/_Project/Audio",
+            AssetKind::Vfx => "Assets/_Project/Art/VFX",
+        }
+    }
+    pub fn owner(self) -> Role {
+        match self {
+            AssetKind::Model => Role::Modeling3d,
+            AssetKind::Animation => Role::AnimationRigging,
+            AssetKind::Sprite | AssetKind::Ui => Role::UiDesign2d,
+            AssetKind::Audio => Role::AudioSound,
+            AssetKind::Vfx => Role::UiDesign2d,
+        }
+    }
+    pub fn from_path(path: &str) -> Option<Self> {
+        let lower = path.to_ascii_lowercase();
+        let ext = lower.rsplit('.').next().unwrap_or_default();
+        Some(match ext {
+            "fbx" | "glb" | "gltf" | "obj" | "blend" if lower.contains("/animations/") => AssetKind::Animation,
+            "fbx" | "glb" | "gltf" | "obj" | "blend" => AssetKind::Model,
+            "png" | "tga" if lower.contains("/vfx/") => AssetKind::Vfx,
+            "png" | "tga" | "psd" | "jpg" | "jpeg" if lower.contains("/ui/") => AssetKind::Ui,
+            "png" | "tga" | "psd" | "jpg" | "jpeg" => AssetKind::Sprite,
+            "uxml" | "uss" => AssetKind::Ui,
+            "wav" | "ogg" | "mp3" | "flac" => AssetKind::Audio,
+            "efkefc" | "efk" | "efkmat" | "efkmodel" => AssetKind::Vfx,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassSpec {
+    pub name: String,
+    /// `pure-csharp` | `monobehaviour` | `scriptable-object` | `event-channel` | `editor`
+    pub kind: String,
+    pub responsibility: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleSpec {
+    pub name: String,
+    pub namespace: String,
+    pub asmdef: String,
+    pub classes: Vec<ClassSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Architecture {
+    pub modules: Vec<ModuleSpec>,
+    pub event_channels: Vec<String>,
+    pub save_data_impact: String,
+    pub integration_points: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetSpec {
+    pub id: String,
+    pub kind: AssetKind,
+    pub name: String,
+    pub description: String,
+    /// e.g. "Prop < 3k tris", "-18 LUFS, < 1.5 s", "loop, in-place, 30 fps"
+    pub budget: String,
+    /// For animations: clip names (`Idle`, `Walk`, `Attack_01`...). Empty otherwise.
+    pub clips: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSpec {
+    pub name: String,
+    /// `play-mode` | `edit-mode` | `input-replay` | `profiler`
+    pub kind: String,
+    pub asserts: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintTask {
+    pub id: String,
+    pub role: Role,
+    pub title: String,
+    pub detail: String,
+    pub deps: Vec<String>,
+    pub consumes_assets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeEstimate {
+    pub scripts: u32,
+    pub models: u32,
+    pub animations: u32,
+    pub ui_screens: u32,
+    pub sfx: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CritiqueFinding {
+    pub role: Role,
+    /// `blocker` | `major` | `minor`
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub suggestion: String,
+}
+
+/// The Feature Blueprint Card shown at the Tier-1 gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureBlueprint {
+    pub title: String,
+    pub summary: String,
+    pub activated_agents: Vec<Role>,
+    pub architecture: Architecture,
+    pub assets: Vec<AssetSpec>,
+    pub test_plan: Vec<TestSpec>,
+    pub tasks: Vec<BlueprintTask>,
+    pub risks: Vec<String>,
+    pub scope: ScopeEstimate,
+    #[serde(default)]
+    pub critique: Vec<CritiqueFinding>,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GateState {
+    Drafting,
+    Critiquing,
+    AwaitingApproval,
+    Revising,
+    Approved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum GateDecision {
+    Approve,
+    EditConstraints { constraints: Vec<String> },
+    Reject { reason: String },
+}
+
+impl FeatureBlueprint {
+    /// Validate and convert the task list into a schedulable DAG.
+    /// Also enforces that the QA role runs last and that asset ids exist.
+    pub fn to_dag(&self) -> Result<Dag, DagError> {
+        let asset_ids: std::collections::BTreeSet<&str> = self.assets.iter().map(|a| a.id.as_str()).collect();
+        let nodes: Vec<TaskNode> = self
+            .tasks
+            .iter()
+            .map(|t| TaskNode {
+                id: t.id.clone(),
+                role: t.role,
+                title: t.title.clone(),
+                detail: t.detail.clone(),
+                deps: t.deps.clone(),
+                consumes_assets: t
+                    .consumes_assets
+                    .iter()
+                    .filter(|a| asset_ids.contains(a.as_str()))
+                    .cloned()
+                    .collect(),
+                status: TaskStatus::Pending,
+                attempts: 0,
+            })
+            .collect();
+        // Accepted assets reach a consumer only through git merges of its deps, so every
+        // consumer must depend on the tasks of the role that produces each asset kind.
+        let owner_of: std::collections::BTreeMap<&str, Role> = self.assets.iter().map(|a| (a.id.as_str(), a.kind.owner())).collect();
+        let mut with_implicit = nodes.clone();
+        for n in with_implicit.iter_mut() {
+            for a in n.consumes_assets.clone() {
+                let Some(owner) = owner_of.get(a.as_str()) else { continue };
+                for p in nodes.iter().filter(|p| p.role == *owner && p.id != n.id) {
+                    if !n.deps.contains(&p.id) {
+                        n.deps.push(p.id.clone());
+                    }
+                }
+            }
+        }
+        Dag::from_nodes(with_implicit).or_else(|_| Dag::from_nodes(nodes))
+    }
+
+    pub fn has_blockers(&self) -> bool {
+        self.critique.iter().any(|c| c.severity == "blocker")
+    }
+
+    /// Markdown rendering (PR bodies, logs, clipboard).
+    pub fn to_markdown(&self) -> String {
+        let mut s = format!("# {}\n\n{}\n\n## Activated agents\n", self.title, self.summary);
+        for r in &self.activated_agents {
+            s += &format!("- {}\n", r.display_name());
+        }
+        s += "\n## C# architecture\n";
+        for m in &self.architecture.modules {
+            s += &format!("- **{}** (`{}`, asmdef `{}`)\n", m.name, m.namespace, m.asmdef);
+            for c in &m.classes {
+                s += &format!("  - `{}` [{}] — {}\n", c.name, c.kind, c.responsibility);
+            }
+        }
+        if !self.architecture.event_channels.is_empty() {
+            s += &format!("- Event channels: {}\n", self.architecture.event_channels.join(", "));
+        }
+        s += &format!("- Save-data impact: {}\n", self.architecture.save_data_impact);
+        s += "\n## Asset & animation manifest\n";
+        for a in &self.assets {
+            s += &format!("- `{}` {:?} **{}** — {} _(budget: {})_", a.id, a.kind, a.name, a.description, a.budget);
+            if !a.clips.is_empty() {
+                s += &format!(" clips: {}", a.clips.join(", "));
+            }
+            s += "\n";
+        }
+        s += "\n## UTF test plan\n";
+        for t in &self.test_plan {
+            s += &format!("- [{}] {} — {}\n", t.kind, t.name, t.asserts);
+        }
+        if !self.critique.is_empty() {
+            s += "\n## Adversarial critique\n";
+            for c in &self.critique {
+                s += &format!("- **{}** ({}) {} — {} → {}\n", c.severity, c.role, c.title, c.detail, c.suggestion);
+            }
+        }
+        s
+    }
+}
+
+/// Task id of the single Unity Systems task of a Quick Edit.
+pub const QUICK_EDIT_TASK: &str = "quick-edit";
+
+/// Minimal blueprint for a Quick Edit: one Unity Systems task, no assets, no
+/// critique — stored like any blueprint so the scheduler, checkpoints and the
+/// merge queue work unchanged.
+pub fn quick_edit_blueprint(prompt: &str) -> FeatureBlueprint {
+    let first = prompt.lines().next().unwrap_or(prompt).trim();
+    let title: String = first.chars().take(60).collect();
+    let detail = format!(
+        "QUICK EDIT requested by the developer:\n\n{prompt}\n\n\
+         Rules for a quick edit:\n\
+         - Make the smallest change that does exactly what is asked. No refactors, no renames beyond the request, no new assets, no new packages.\n\
+         - Call gdd_and_symbol_indexer to find the code first; edit existing files rather than adding new systems.\n\
+         - After every C# edit call unity_compile and fix errors until it reports 0 errors (if the Editor is offline, say so in your summary).\n\
+         - If an EditMode test covers the code you touched, run unity_run_tests for it.\n\
+         - Finish with a short summary: files changed, what changed, how to verify it in Play Mode. If the request is ambiguous or too large for a quick edit, reply `STATUS: BLOCKED` with the reason instead of guessing."
+    );
+    FeatureBlueprint {
+        title: if title.is_empty() { "Quick edit".into() } else { format!("Quick edit: {title}") },
+        summary: prompt.to_owned(),
+        activated_agents: vec![Role::UnitySystems],
+        architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none expected".into(), integration_points: vec![] },
+        assets: vec![],
+        test_plan: vec![],
+        tasks: vec![BlueprintTask {
+            id: QUICK_EDIT_TASK.into(),
+            role: Role::UnitySystems,
+            title: if title.is_empty() { "Quick edit".into() } else { title },
+            detail,
+            deps: vec![],
+            consumes_assets: vec![],
+        }],
+        risks: vec![],
+        scope: ScopeEstimate { scripts: 1, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
+        critique: vec![],
+        constraints: vec!["Quick Edit: minimal change, compile-clean".into()],
+    }
+}
+
+fn strict_object(props: Value) -> Value {
+    let required: Vec<String> = props.as_object().unwrap().keys().cloned().collect();
+    json!({ "type": "object", "additionalProperties": false, "properties": props, "required": required })
+}
+
+fn str_array() -> Value {
+    json!({ "type": "array", "items": { "type": "string" } })
+}
+
+fn role_enum() -> Value {
+    json!({ "type": "string", "enum": crate::roles::ALL_ROLES.iter().map(|r| r.dir()).collect::<Vec<_>>() })
+}
+
+/// JSON Schema for `turn/start.outputSchema` (OpenAI strict-structured-output compatible:
+/// every object closed, every property required).
+pub fn blueprint_schema() -> Value {
+    let class = strict_object(json!({
+        "name": {"type":"string"},
+        "kind": {"type":"string","enum":["pure-csharp","monobehaviour","scriptable-object","event-channel","editor"]},
+        "responsibility": {"type":"string"}
+    }));
+    let module = strict_object(json!({
+        "name": {"type":"string"}, "namespace": {"type":"string"}, "asmdef": {"type":"string"},
+        "classes": {"type":"array","items": class}
+    }));
+    let architecture = strict_object(json!({
+        "modules": {"type":"array","items": module},
+        "eventChannels": str_array(),
+        "saveDataImpact": {"type":"string"},
+        "integrationPoints": str_array()
+    }));
+    let asset = strict_object(json!({
+        "id": {"type":"string"},
+        "kind": {"type":"string","enum":["model","animation","sprite","ui","audio","vfx"]},
+        "name": {"type":"string"}, "description": {"type":"string"}, "budget": {"type":"string"},
+        "clips": str_array()
+    }));
+    let test = strict_object(json!({
+        "name": {"type":"string"},
+        "kind": {"type":"string","enum":["play-mode","edit-mode","input-replay","profiler"]},
+        "asserts": {"type":"string"}
+    }));
+    let task = strict_object(json!({
+        "id": {"type":"string"}, "role": role_enum(), "title": {"type":"string"}, "detail": {"type":"string"},
+        "deps": str_array(), "consumesAssets": str_array()
+    }));
+    let scope = strict_object(json!({
+        "scripts": {"type":"integer"}, "models": {"type":"integer"}, "animations": {"type":"integer"},
+        "uiScreens": {"type":"integer"}, "sfx": {"type":"integer"}
+    }));
+    strict_object(json!({
+        "title": {"type":"string"},
+        "summary": {"type":"string"},
+        "activatedAgents": {"type":"array","items": role_enum()},
+        "architecture": architecture,
+        "assets": {"type":"array","items": asset},
+        "testPlan": {"type":"array","items": test},
+        "tasks": {"type":"array","items": task},
+        "risks": str_array(),
+        "scope": scope
+    }))
+}
+
+/// Schema for one critique pass (`unity-systems` / `qa-telemetry`).
+pub fn critique_schema() -> Value {
+    let finding = strict_object(json!({
+        "severity": {"type":"string","enum":["blocker","major","minor"]},
+        "title": {"type":"string"}, "detail": {"type":"string"}, "suggestion": {"type":"string"}
+    }));
+    strict_object(json!({ "findings": {"type":"array","items": finding} }))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CritiqueOutput {
+    pub findings: Vec<RawFinding>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawFinding {
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub suggestion: String,
+}
+
+/// Extract a JSON object from an agent message (raw JSON, fenced ```json, or
+/// the first balanced `{...}` block).
+pub fn extract_json(text: &str) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
+        return Some(v);
+    }
+    if let Some(start) = text.find("```") {
+        let rest = &text[start + 3..];
+        let rest = rest.strip_prefix("json").unwrap_or(rest);
+        if let Some(end) = rest.find("```") {
+            if let Ok(v) = serde_json::from_str(rest[..end].trim()) {
+                return Some(v);
+            }
+        }
+    }
+    let bytes = text.as_bytes();
+    let start = text.find('{')?;
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if in_str {
+            match (esc, b) {
+                (true, _) => esc = false,
+                (false, b'\\') => esc = true,
+                (false, b'"') => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return serde_json::from_str(&text[start..=i]).ok();
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Prompt used to draft (or revise) a blueprint.
+pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constraints: &[String], previous: Option<&FeatureBlueprint>) -> String {
+    let mut p = format!(
+        "Draft a Feature Blueprint Card for this request (classified as {}).\n\nREQUEST:\n{request}\n\n\
+         Suggested agents from the router (you may add or remove, but keep the set minimal): {}.\n\
+         Call game_context_snapshot first, and gdd_and_symbol_indexer to reuse existing C# systems.\n\
+         Rules: task ids are short kebab-case; asset-producing tasks come before the unity-systems wiring \
+         task that `consumesAssets` them; exactly one qa-telemetry task depends on all implementation tasks; \
+         every asset has a budget per .gamedev-agent/GLOBAL_RULES.md; animations list individual clips.\n\
+         Respond ONLY with JSON matching the output schema.",
+        kind.label(),
+        suggested.iter().map(|r| r.dir()).collect::<Vec<_>>().join(", ")
+    );
+    if !constraints.is_empty() {
+        p += &format!("\n\nHUMAN CONSTRAINTS (must be honoured):\n- {}", constraints.join("\n- "));
+    }
+    if let Some(prev) = previous {
+        p += &format!(
+            "\n\nPREVIOUS DRAFT (revise it; address every critique finding):\n{}",
+            serde_json::to_string_pretty(prev).unwrap_or_default()
+        );
+    }
+    p
+}
+
+pub fn critique_prompt(role: Role, bp: &FeatureBlueprint) -> String {
+    let focus = match role {
+        Role::UnitySystems => "save-data compatibility breaks, physics/update-order race conditions, \
+            MonoBehaviour coupling, missing event channels, asmdef cycles, serialization pitfalls, scope bloat",
+        Role::QaTelemetry => "untestable acceptance criteria, missing Play Mode / input-replay coverage, \
+            frame-time / draw-call / GC risks, flaky timing, missing localization keys, scope bloat",
+        _ => "edge cases and scope bloat",
+    };
+    format!(
+        "ADVERSARIAL CRITIQUE PASS (fast, read-only). Review this Feature Blueprint as the {} agent. \
+         Focus on: {focus}. Report at most 6 findings; use `blocker` only for things that would break \
+         the build, save data or the frame budget. Respond ONLY with JSON matching the output schema.\n\n{}",
+        role.display_name(),
+        serde_json::to_string_pretty(bp).unwrap_or_default()
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn sample() -> FeatureBlueprint {
+        serde_json::from_value(json!({
+            "title": "Grapple Hook",
+            "summary": "Traversal ability.",
+            "activatedAgents": ["unity-systems","3d-modeling","qa-telemetry"],
+            "architecture": {"modules":[{"name":"Traversal","namespace":"Game.Traversal","asmdef":"Game.Traversal",
+                "classes":[{"name":"GrappleSolver","kind":"pure-csharp","responsibility":"rope physics"}]}],
+                "eventChannels":["OnGrappleFired"],"saveDataImpact":"none","integrationPoints":["PlayerController"]},
+            "assets":[{"id":"hook-model","kind":"model","name":"Hook","description":"metal hook","budget":"Prop < 3k tris","clips":[]}],
+            "testPlan":[{"name":"GrappleAttaches","kind":"play-mode","asserts":"attaches within 0.2s"}],
+            "tasks":[
+                {"id":"core","role":"unity-systems","title":"Solver","detail":"","deps":[],"consumesAssets":[]},
+                {"id":"hook","role":"3d-modeling","title":"Hook model","detail":"","deps":[],"consumesAssets":[]},
+                {"id":"wire","role":"unity-systems","title":"Prefab wiring","detail":"","deps":["core","hook"],"consumesAssets":["hook-model","ghost"]},
+                {"id":"qa","role":"qa-telemetry","title":"Verify","detail":"","deps":["wire"],"consumesAssets":[]}
+            ],
+            "risks":["rope jitter"],
+            "scope":{"scripts":3,"models":1,"animations":0,"uiScreens":0,"sfx":0}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn blueprint_to_dag_filters_unknown_assets() {
+        let bp = sample();
+        let mut bp2 = bp.clone();
+        bp2.tasks[2].deps = vec!["core".into()]; // forgot to depend on the modeling task
+        let dag = bp2.to_dag().unwrap();
+        assert_eq!(dag.get("wire").unwrap().consumes_assets, vec!["hook-model"]);
+        assert!(dag.get("wire").unwrap().deps.contains(&"hook".to_string()), "implicit dep on the producing role");
+        assert!(bp.to_markdown().contains("Grapple Hook"));
+    }
+
+    #[test]
+    fn quick_edit_blueprint_is_one_systems_task() {
+        let bp = quick_edit_blueprint("Increase PlayerController.jumpHeight to 7");
+        let dag = bp.to_dag().unwrap();
+        let nodes: Vec<_> = dag.nodes().collect();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].role, Role::UnitySystems);
+        assert_eq!(nodes[0].id, QUICK_EDIT_TASK);
+        assert!(nodes[0].detail.contains("unity_compile"));
+        assert!(bp.title.starts_with("Quick edit: Increase"));
+        assert!(!bp.has_blockers());
+    }
+
+    #[test]
+    fn schema_is_strict() {
+        let s = blueprint_schema();
+        fn walk(v: &Value) {
+            if v.get("type") == Some(&json!("object")) {
+                assert_eq!(v["additionalProperties"], json!(false));
+                let props = v["properties"].as_object().unwrap();
+                let req: Vec<&str> = v["required"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+                for k in props.keys() {
+                    assert!(req.contains(&k.as_str()), "{k} not required");
+                }
+                props.values().for_each(walk);
+            }
+            if let Some(items) = v.get("items") {
+                walk(items);
+            }
+        }
+        walk(&s);
+        walk(&critique_schema());
+    }
+
+    #[test]
+    fn extracts_json_from_chatter() {
+        let v = extract_json("Sure!\n```json\n{\"a\": 1}\n```\nDone").unwrap();
+        assert_eq!(v["a"], 1);
+        let v = extract_json("prefix {\"a\": {\"b\": \"}\"}} suffix").unwrap();
+        assert_eq!(v["a"]["b"], "}");
+    }
+}

@@ -1,0 +1,57 @@
+# {{PROJECT_NAME}} — Game Design Document
+
+> Living document. Agents read it through `game_context_snapshot`; keep the
+> section headings stable. Engine: Unity {{UNITY_VERSION}} ({{RENDER_PIPELINE}}).
+
+## 1. Vision
+
+- **Elevator pitch:** _one or two sentences._
+- **Target player fantasy:** _what the player gets to be/do._
+- **Platforms:** Windows (Steam) — others TBD.
+- **Target audience & session length:** _…_
+
+## 2. Pillars
+
+1. **Pillar name** — _what it means, what it rules out._
+2. **Pillar name** — _…_
+3. **Pillar name** — _…_
+
+## 3. Core loop
+
+- **Moment-to-moment (seconds):** _…_
+- **Session loop (minutes):** _…_
+- **Progression loop (hours):** _…_
+
+## 4. Systems
+
+| system | status | owner module | notes |
+|---|---|---|---|
+| Player movement | planned | `Game.Player` | |
+| Combat / damage | planned | `Game.Combat` | |
+| Save / load | planned | `Game.Core` | versioned, additive schema |
+| UI / HUD | planned | `Game.UI` | UI Toolkit |
+| Audio | planned | `Game.Audio` | SoundBanks + AudioMixer |
+
+## 5. Content
+
+- **World / levels:** _…_
+- **Characters & enemies:** _archetypes, roles._
+- **Items / abilities:** _…_
+- **Quests / objectives:** _…_
+
+## 6. Art & audio direction
+
+See `.gamedev-agent/style-bible/STYLE_BIBLE.md`.
+
+## 7. Milestones
+
+| milestone | goal | exit criteria | target date |
+|---|---|---|---|
+| M0 Prototype | core loop playable with greybox | loop is fun in a 5-minute session | |
+| M1 Vertical slice | one polished level | art/audio at target quality, 60 FPS | |
+| M2 Content complete | all levels and systems | feature freeze | |
+| M3 Release | ship | zero blocking bugs | |
+
+## 8. Open questions
+
+- _…_

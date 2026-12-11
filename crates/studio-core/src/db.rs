@@ -1,0 +1,946 @@
+//! SQLite (WAL) persistence shared by the app and every `gamedev-studio-mcp`
+//! process: ideas, DAG task state, retry counters, threads, checkpoints,
+//! Tier-2 review items, pitches and telemetry.
+
+use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
+use crate::dag::{TaskNode, TaskStatus};
+use crate::roles::Role;
+use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ideas (
+    id TEXT PRIMARY KEY, seq INTEGER NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
+    kind TEXT NOT NULL, gate TEXT NOT NULL, blueprint TEXT, constraints TEXT NOT NULL DEFAULT '[]',
+    source TEXT, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    idea_id TEXT NOT NULL, task_id TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL,
+    detail TEXT NOT NULL, deps TEXT NOT NULL, consumes TEXT NOT NULL, status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0,
+    thread_id TEXT, last_turn_id TEXT, summary TEXT, updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (idea_id, task_id)
+);
+CREATE TABLE IF NOT EXISTS threads (
+    thread_id TEXT PRIMARY KEY, idea_id TEXT, task_id TEXT, role TEXT NOT NULL, cwd TEXT NOT NULL,
+    started_ms INTEGER NOT NULL, last_activity_ms INTEGER NOT NULL, total_tokens INTEGER NOT NULL DEFAULT 0,
+    context_window INTEGER, compactions INTEGER NOT NULL DEFAULT 0, handoff_from TEXT, retired INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS checkpoints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id TEXT NOT NULL, task_id TEXT NOT NULL, step INTEGER NOT NULL,
+    label TEXT NOT NULL, worktree TEXT NOT NULL, ref_name TEXT NOT NULL, commit_oid TEXT NOT NULL,
+    thread_id TEXT, next_turn_id TEXT, state TEXT NOT NULL, created_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id TEXT NOT NULL, asset_id TEXT, kind TEXT NOT NULL,
+    role TEXT NOT NULL, worktree TEXT NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL,
+    auto_report TEXT NOT NULL, auto_pass INTEGER NOT NULL, notes TEXT NOT NULL DEFAULT '',
+    feedback TEXT, previews TEXT NOT NULL DEFAULT '[]', sha256 TEXT NOT NULL, destination TEXT,
+    revision INTEGER NOT NULL DEFAULT 1, created_ms INTEGER NOT NULL, decided_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS review_status ON review_items(status);
+CREATE TABLE IF NOT EXISTS pitches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, cost TEXT NOT NULL,
+    status TEXT NOT NULL, reason TEXT, promoted_idea TEXT, created_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telemetry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, task_id TEXT, role TEXT,
+    kind TEXT NOT NULL, value REAL, data TEXT
+);
+CREATE TABLE IF NOT EXISTS progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, role TEXT NOT NULL, idea_id TEXT,
+    message TEXT NOT NULL, percent INTEGER
+);
+CREATE TABLE IF NOT EXISTS backlog (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER NOT NULL, prompt TEXT NOT NULL,
+    labels TEXT NOT NULL DEFAULT '[]', refs TEXT NOT NULL DEFAULT '[]', priority INTEGER NOT NULL DEFAULT 3,
+    status TEXT NOT NULL DEFAULT 'queued', idea_id TEXT, note TEXT, created_ms INTEGER NOT NULL,
+    started_ms INTEGER, finished_ms INTEGER
+);
+"#;
+
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaRow {
+    pub id: String,
+    pub seq: i64,
+    pub title: String,
+    pub prompt: String,
+    pub kind: String,
+    pub gate: GateState,
+    pub blueprint: Option<FeatureBlueprint>,
+    pub constraints: Vec<String>,
+    pub source: Option<String>,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewStatus {
+    Pending,
+    Accepted,
+    Imported,
+    Rejected,
+    SentBack,
+    Superseded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewItem {
+    pub id: i64,
+    pub idea_id: String,
+    pub asset_id: Option<String>,
+    pub kind: AssetKind,
+    pub role: Role,
+    pub worktree: PathBuf,
+    /// Worktree-relative path under `_Staging/<idea-id>/`.
+    pub path: String,
+    pub status: ReviewStatus,
+    pub auto_report: serde_json::Value,
+    pub auto_pass: bool,
+    pub notes: String,
+    pub feedback: Option<String>,
+    pub previews: Vec<PathBuf>,
+    pub sha256: String,
+    pub destination: Option<String>,
+    pub revision: i64,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointRow {
+    pub id: i64,
+    pub idea_id: String,
+    pub task_id: String,
+    pub step: i64,
+    pub label: String,
+    pub worktree: PathBuf,
+    pub ref_name: String,
+    pub commit_oid: String,
+    pub thread_id: Option<String>,
+    pub next_turn_id: Option<String>,
+    pub state: serde_json::Value,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PitchRow {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub cost: serde_json::Value,
+    pub status: String,
+    pub reason: Option<String>,
+    pub promoted_idea: Option<String>,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BacklogStatus {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+}
+
+impl BacklogStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, BacklogStatus::Done | BacklogStatus::Failed | BacklogStatus::Skipped)
+    }
+}
+
+/// One queued request for the autopilot (prompt + routing labels + reference images).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BacklogItem {
+    pub id: i64,
+    pub position: i64,
+    pub prompt: String,
+    pub labels: Vec<String>,
+    pub refs: Vec<PathBuf>,
+    /// 1 (highest) … 5 (lowest); informational — the queue runs in `position` order.
+    pub priority: i64,
+    pub status: BacklogStatus,
+    pub idea_id: Option<String>,
+    pub note: Option<String>,
+    pub created_ms: i64,
+    pub started_ms: Option<i64>,
+    pub finished_ms: Option<i64>,
+}
+
+const BACKLOG_COLS: &str = "id,position,prompt,labels,refs,priority,status,idea_id,note,created_ms,started_ms,finished_ms";
+
+fn row_to_backlog(r: &rusqlite::Row<'_>) -> rusqlite::Result<BacklogItem> {
+    Ok(BacklogItem {
+        id: r.get(0)?,
+        position: r.get(1)?,
+        prompt: r.get(2)?,
+        labels: json_parse(&r.get::<_, String>(3)?)?,
+        refs: json_parse(&r.get::<_, String>(4)?)?,
+        priority: r.get(5)?,
+        status: enum_parse(&r.get::<_, String>(6)?)?,
+        idea_id: r.get(7)?,
+        note: r.get(8)?,
+        created_ms: r.get(9)?,
+        started_ms: r.get(10)?,
+        finished_ms: r.get(11)?,
+    })
+}
+
+fn enum_str<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+fn enum_parse<T: for<'de> Deserialize<'de>>(s: &str) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_owned()))
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+}
+
+fn json_parse<T: for<'de> Deserialize<'de>>(s: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(s)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+}
+
+impl Db {
+    /// Open (or create) `<project>/.gamedev-studio/studio.db` in WAL mode.
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), path: PathBuf::from(":memory:") })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<R>) -> Result<R> {
+        Ok(f(&self.conn.lock())?)
+    }
+
+    pub fn journal_mode(&self) -> Result<String> {
+        self.with(|c| c.query_row("PRAGMA journal_mode", [], |r| r.get(0)))
+    }
+
+    // ----------------------------------------------------------------- meta
+
+    pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
+        self.with(|c| c.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional())
+    }
+
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            )
+            .map(|_| ())
+        })
+    }
+
+    // ---------------------------------------------------------------- ideas
+
+    /// Allocate `idea-<seq>-<slug>`.
+    pub fn create_idea(&self, title: &str, prompt: &str, kind: &str, source: Option<&str>) -> Result<String> {
+        let slug = slugify(title, 32);
+        self.with(|c| {
+            let seq: i64 = c.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM ideas", [], |r| r.get(0))?;
+            let id = format!("idea-{seq:04}-{slug}");
+            let now = now_ms();
+            c.execute(
+                "INSERT INTO ideas(id,seq,title,prompt,kind,gate,source,created_ms,updated_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+                params![id, seq, title, prompt, kind, enum_str(&GateState::Drafting), source, now],
+            )?;
+            Ok(id)
+        })
+    }
+
+    pub fn set_gate(&self, idea: &str, gate: GateState) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE ideas SET gate=?2, updated_ms=?3 WHERE id=?1", params![idea, enum_str(&gate), now_ms()])
+                .map(|_| ())
+        })
+    }
+
+    pub fn set_blueprint(&self, idea: &str, bp: &FeatureBlueprint) -> Result<()> {
+        let j = serde_json::to_string(bp)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE ideas SET blueprint=?2, title=?3, updated_ms=?4 WHERE id=?1",
+                params![idea, j, bp.title, now_ms()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_constraints(&self, idea: &str, constraints: &[String]) -> Result<()> {
+        let j = serde_json::to_string(constraints)?;
+        self.with(|c| c.execute("UPDATE ideas SET constraints=?2 WHERE id=?1", params![idea, j]).map(|_| ()))
+    }
+
+    pub fn idea(&self, id: &str) -> Result<Option<IdeaRow>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT id,seq,title,prompt,kind,gate,blueprint,constraints,source,created_ms FROM ideas WHERE id=?1",
+                [id],
+                row_to_idea,
+            )
+            .optional()
+        })
+    }
+
+    pub fn ideas(&self) -> Result<Vec<IdeaRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id,seq,title,prompt,kind,gate,blueprint,constraints,source,created_ms FROM ideas ORDER BY seq DESC",
+            )?;
+            let rows = st.query_map([], row_to_idea)?;
+            rows.collect()
+        })
+    }
+
+    // ---------------------------------------------------------------- tasks
+
+    pub fn upsert_tasks(&self, idea: &str, nodes: &[TaskNode]) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for n in nodes {
+            tx.execute(
+                "INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,attempts,updated_ms)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                 ON CONFLICT(idea_id,task_id) DO UPDATE SET role=excluded.role,title=excluded.title,
+                   detail=excluded.detail,deps=excluded.deps,consumes=excluded.consumes,status=excluded.status,
+                   attempts=excluded.attempts,updated_ms=excluded.updated_ms",
+                params![
+                    idea,
+                    n.id,
+                    n.role.dir(),
+                    n.title,
+                    n.detail,
+                    serde_json::to_string(&n.deps).unwrap(),
+                    serde_json::to_string(&n.consumes_assets).unwrap(),
+                    enum_str(&n.status),
+                    n.attempts,
+                    now_ms()
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tasks SET status=?3, updated_ms=?4 WHERE idea_id=?1 AND task_id=?2",
+                params![idea, task, enum_str(&s), now_ms()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_task_thread(&self, idea: &str, task: &str, thread: &str, turn: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tasks SET thread_id=?3, last_turn_id=COALESCE(?4,last_turn_id), updated_ms=?5 WHERE idea_id=?1 AND task_id=?2",
+                params![idea, task, thread, turn, now_ms()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_task_summary(&self, idea: &str, task: &str, summary: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE tasks SET summary=?3 WHERE idea_id=?1 AND task_id=?2", params![idea, task, summary])
+                .map(|_| ())
+        })
+    }
+
+    /// Increment and return the retry counter for a task loop.
+    pub fn bump_retry(&self, idea: &str, task: &str) -> Result<i64> {
+        self.with(|c| {
+            c.execute("UPDATE tasks SET retries=retries+1 WHERE idea_id=?1 AND task_id=?2", params![idea, task])?;
+            c.query_row("SELECT retries FROM tasks WHERE idea_id=?1 AND task_id=?2", params![idea, task], |r| r.get(0))
+        })
+    }
+
+    pub fn tasks(&self, idea: &str) -> Result<Vec<(TaskNode, Option<String>, Option<String>)>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
+            )?;
+            let rows = st.query_map([idea], |r| {
+                let role: String = r.get(1)?;
+                Ok((
+                    TaskNode {
+                        id: r.get(0)?,
+                        role: role.parse().map_err(|e: String| {
+                            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
+                        })?,
+                        title: r.get(2)?,
+                        detail: r.get(3)?,
+                        deps: json_parse(&r.get::<_, String>(4)?)?,
+                        consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
+                        status: enum_parse(&r.get::<_, String>(6)?)?,
+                        attempts: r.get(7)?,
+                    },
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            })?;
+            rows.collect()
+        })
+    }
+
+    // -------------------------------------------------------------- threads
+
+    pub fn record_thread(&self, thread: &str, idea: Option<&str>, task: Option<&str>, role: Role, cwd: &Path, handoff_from: Option<&str>) -> Result<()> {
+        let now = now_ms();
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO threads(thread_id,idea_id,task_id,role,cwd,started_ms,last_activity_ms,handoff_from)
+                 VALUES(?1,?2,?3,?4,?5,?6,?6,?7)",
+                params![thread, idea, task, role.dir(), cwd.to_string_lossy(), now, handoff_from],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn thread_activity(&self, thread: &str, total_tokens: Option<i64>, window: Option<i64>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET last_activity_ms=?2, total_tokens=COALESCE(?3,total_tokens), context_window=COALESCE(?4,context_window) WHERE thread_id=?1",
+                params![thread, now_ms(), total_tokens, window],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn thread_compacted(&self, thread: &str) -> Result<i64> {
+        self.with(|c| {
+            c.execute("UPDATE threads SET compactions=compactions+1 WHERE thread_id=?1", [thread])?;
+            c.query_row("SELECT compactions FROM threads WHERE thread_id=?1", [thread], |r| r.get(0))
+        })
+    }
+
+    pub fn retire_thread(&self, thread: &str) -> Result<()> {
+        self.with(|c| c.execute("UPDATE threads SET retired=1 WHERE thread_id=?1", [thread]).map(|_| ()))
+    }
+
+    // ---------------------------------------------------------- checkpoints
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_checkpoint(&self, idea: &str, task: &str, step: i64, label: &str, worktree: &Path, ref_name: &str, oid: &str, thread: Option<&str>, next_turn: Option<&str>, state: &serde_json::Value) -> Result<i64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO checkpoints(idea_id,task_id,step,label,worktree,ref_name,commit_oid,thread_id,next_turn_id,state,created_ms)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![idea, task, step, label, worktree.to_string_lossy(), ref_name, oid, thread, next_turn, state.to_string(), now_ms()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn set_checkpoint_turn(&self, id: i64, turn: &str) -> Result<()> {
+        self.with(|c| c.execute("UPDATE checkpoints SET next_turn_id=?2 WHERE id=?1", params![id, turn]).map(|_| ()))
+    }
+
+    pub fn checkpoints(&self, idea: &str) -> Result<Vec<CheckpointRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id,idea_id,task_id,step,label,worktree,ref_name,commit_oid,thread_id,next_turn_id,state,created_ms
+                 FROM checkpoints WHERE idea_id=?1 ORDER BY id",
+            )?;
+            let rows = st.query_map([idea], row_to_checkpoint)?;
+            rows.collect()
+        })
+    }
+
+    pub fn checkpoint(&self, id: i64) -> Result<Option<CheckpointRow>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT id,idea_id,task_id,step,label,worktree,ref_name,commit_oid,thread_id,next_turn_id,state,created_ms
+                 FROM checkpoints WHERE id=?1",
+                [id],
+                row_to_checkpoint,
+            )
+            .optional()
+        })
+    }
+
+    pub fn next_checkpoint_step(&self, idea: &str, task: &str) -> Result<i64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COALESCE(MAX(step),0)+1 FROM checkpoints WHERE idea_id=?1 AND task_id=?2",
+                params![idea, task],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    // --------------------------------------------------------------- review
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_review_item(&self, idea: &str, asset_id: Option<&str>, kind: AssetKind, role: Role, worktree: &Path, rel_path: &str, auto_report: &serde_json::Value, auto_pass: bool, notes: &str, previews: &[PathBuf], sha256: &str) -> Result<i64> {
+        self.with(|c| {
+            // A resubmission of the same path supersedes the previous pending/sent-back item.
+            let prev_rev: i64 = c
+                .query_row(
+                    "SELECT COALESCE(MAX(revision),0) FROM review_items WHERE idea_id=?1 AND path=?2",
+                    params![idea, rel_path],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            c.execute(
+                "UPDATE review_items SET status='superseded' WHERE idea_id=?1 AND path=?2 AND status IN ('pending','sent-back')",
+                params![idea, rel_path],
+            )?;
+            c.execute(
+                "INSERT INTO review_items(idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,previews,sha256,revision,created_ms)
+                 VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9,?10,?11,?12,?13)",
+                params![
+                    idea,
+                    asset_id,
+                    enum_str(&kind),
+                    role.dir(),
+                    worktree.to_string_lossy(),
+                    rel_path,
+                    auto_report.to_string(),
+                    auto_pass,
+                    notes,
+                    serde_json::to_string(previews).unwrap(),
+                    sha256,
+                    prev_rev + 1,
+                    now_ms()
+                ],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn review_items(&self, status: Option<ReviewStatus>) -> Result<Vec<ReviewItem>> {
+        self.with(|c| {
+            let sql = "SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items";
+            let (sql, arg) = match status {
+                Some(s) => (format!("{sql} WHERE status=?1 ORDER BY id"), Some(enum_str(&s))),
+                None => (format!("{sql} ORDER BY id"), None),
+            };
+            let mut st = c.prepare(&sql)?;
+            let rows = match arg {
+                Some(a) => st.query_map([a], row_to_review)?.collect(),
+                None => st.query_map([], row_to_review)?.collect(),
+            };
+            rows
+        })
+    }
+
+    pub fn review_item(&self, id: i64) -> Result<Option<ReviewItem>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1",
+                [id],
+                row_to_review,
+            )
+            .optional()
+        })
+    }
+
+    pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1",
+                params![id, enum_str(&status), feedback, destination, now_ms()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Asset ids (blueprint manifest ids) accepted for an idea.
+    pub fn accepted_assets(&self, idea: &str) -> Result<std::collections::BTreeSet<String>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT DISTINCT asset_id FROM review_items WHERE idea_id=?1 AND asset_id IS NOT NULL AND status IN ('accepted','imported')",
+            )?;
+            let rows = st.query_map([idea], |r| r.get::<_, String>(0))?;
+            rows.collect()
+        })
+    }
+
+    pub fn max_review_id(&self) -> Result<i64> {
+        self.with(|c| c.query_row("SELECT COALESCE(MAX(id),0) FROM review_items", [], |r| r.get(0)))
+    }
+
+    // -------------------------------------------------------------- pitches
+
+    pub fn insert_pitch(&self, title: &str, body: &str, cost: &serde_json::Value) -> Result<i64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO pitches(title,body,cost,status,created_ms) VALUES(?1,?2,?3,'new',?4)",
+                params![title, body, cost.to_string(), now_ms()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn pitches(&self) -> Result<Vec<PitchRow>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id,title,body,cost,status,reason,promoted_idea,created_ms FROM pitches ORDER BY id DESC",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok(PitchRow {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    body: r.get(2)?,
+                    cost: json_parse(&r.get::<_, String>(3)?)?,
+                    status: r.get(4)?,
+                    reason: r.get(5)?,
+                    promoted_idea: r.get(6)?,
+                    created_ms: r.get(7)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn set_pitch_status(&self, id: i64, status: &str, reason: Option<&str>, idea: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE pitches SET status=?2, reason=COALESCE(?3,reason), promoted_idea=COALESCE(?4,promoted_idea) WHERE id=?1",
+                params![id, status, reason, idea],
+            )
+            .map(|_| ())
+        })
+    }
+
+    // ------------------------------------------------------------ telemetry
+
+    pub fn telemetry(&self, idea: Option<&str>, task: Option<&str>, role: Option<Role>, kind: &str, value: Option<f64>, data: Option<&serde_json::Value>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO telemetry(ts_ms,idea_id,task_id,role,kind,value,data) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![now_ms(), idea, task, role.map(|r| r.dir()), kind, value, data.map(|d| d.to_string())],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn telemetry_sum(&self, kind: &str, since_ms: i64) -> Result<f64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COALESCE(SUM(value),0) FROM telemetry WHERE kind=?1 AND ts_ms>=?2",
+                params![kind, since_ms],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    pub fn report_progress(&self, role: Role, idea: Option<&str>, message: &str, percent: Option<i64>) -> Result<i64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO progress(ts_ms,role,idea_id,message,percent) VALUES(?1,?2,?3,?4,?5)",
+                params![now_ms(), role.dir(), idea, message, percent],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    // -------------------------------------------------------------- backlog
+
+    /// Append a request to the end of the backlog.
+    pub fn backlog_add(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
+        self.with(|c| {
+            let pos: i64 = c.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
+            c.execute(
+                "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
+                params![pos, prompt, serde_json::to_string(labels).unwrap(), serde_json::to_string(refs).unwrap(), priority.clamp(1, 5), now_ms()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    /// Every backlog item in queue order.
+    pub fn backlog_items(&self) -> Result<Vec<BacklogItem>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!("SELECT {BACKLOG_COLS} FROM backlog ORDER BY position, id"))?;
+            let rows = st.query_map([], row_to_backlog)?;
+            rows.collect()
+        })
+    }
+
+    pub fn backlog_item(&self, id: i64) -> Result<Option<BacklogItem>> {
+        self.with(|c| c.query_row(&format!("SELECT {BACKLOG_COLS} FROM backlog WHERE id=?1"), [id], row_to_backlog).optional())
+    }
+
+    /// The first queued item (lowest position).
+    pub fn backlog_next(&self) -> Result<Option<BacklogItem>> {
+        self.with(|c| {
+            c.query_row(&format!("SELECT {BACKLOG_COLS} FROM backlog WHERE status='queued' ORDER BY position, id LIMIT 1"), [], row_to_backlog)
+                .optional()
+        })
+    }
+
+    /// Move a queued item up (`delta < 0`) or down among the queued items.
+    pub fn backlog_move(&self, id: i64, delta: i64) -> Result<bool> {
+        let queued: Vec<BacklogItem> = self.backlog_items()?.into_iter().filter(|i| i.status == BacklogStatus::Queued).collect();
+        let Some(ix) = queued.iter().position(|i| i.id == id) else { return Ok(false) };
+        let target = ix as i64 + delta.signum();
+        if target < 0 || target as usize >= queued.len() {
+            return Ok(false);
+        }
+        let (a, b) = (&queued[ix], &queued[target as usize]);
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE backlog SET position=?2 WHERE id=?1", params![a.id, b.position])?;
+        tx.execute("UPDATE backlog SET position=?2 WHERE id=?1", params![b.id, a.position])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Remove an item that is not running.
+    pub fn backlog_remove(&self, id: i64) -> Result<bool> {
+        self.with(|c| c.execute("DELETE FROM backlog WHERE id=?1 AND status!='running'", [id]).map(|n| n > 0))
+    }
+
+    /// Update status (stamps started/finished times) and optionally the idea / note.
+    pub fn backlog_set_status(&self, id: i64, status: BacklogStatus, idea: Option<&str>, note: Option<&str>) -> Result<()> {
+        let now = now_ms();
+        self.with(|c| {
+            c.execute(
+                "UPDATE backlog SET status=?2, idea_id=COALESCE(?3,idea_id), note=COALESCE(?4,note),
+                   started_ms=CASE WHEN ?2='running' THEN ?5 ELSE started_ms END,
+                   finished_ms=CASE WHEN ?2 IN ('done','failed','skipped') THEN ?5 WHEN ?2='queued' THEN NULL ELSE finished_ms END
+                 WHERE id=?1",
+                params![id, enum_str(&status), idea, note, now],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Meta keys with a prefix (e.g. `main-merge:`), as (key, value).
+    pub fn meta_prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT key,value FROM meta WHERE substr(key,1,length(?1))=?1 ORDER BY key")?;
+            let rows = st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
+    pub fn meta_delete(&self, key: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [key]).map(|_| ()))
+    }
+
+    /// Progress rows newer than `after_id`: (id, ts, role, idea, message, percent).
+    #[allow(clippy::type_complexity)]
+    pub fn progress_since(&self, after_id: i64) -> Result<Vec<(i64, i64, String, Option<String>, String, Option<i64>)>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id,ts_ms,role,idea_id,message,percent FROM progress WHERE id>?1 ORDER BY id LIMIT 500",
+            )?;
+            let rows = st.query_map([after_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+            rows.collect()
+        })
+    }
+}
+
+fn row_to_idea(r: &rusqlite::Row<'_>) -> rusqlite::Result<IdeaRow> {
+    Ok(IdeaRow {
+        id: r.get(0)?,
+        seq: r.get(1)?,
+        title: r.get(2)?,
+        prompt: r.get(3)?,
+        kind: r.get(4)?,
+        gate: enum_parse(&r.get::<_, String>(5)?)?,
+        blueprint: match r.get::<_, Option<String>>(6)? {
+            Some(s) => Some(json_parse(&s)?),
+            None => None,
+        },
+        constraints: json_parse(&r.get::<_, String>(7)?)?,
+        source: r.get(8)?,
+        created_ms: r.get(9)?,
+    })
+}
+
+fn row_to_checkpoint(r: &rusqlite::Row<'_>) -> rusqlite::Result<CheckpointRow> {
+    Ok(CheckpointRow {
+        id: r.get(0)?,
+        idea_id: r.get(1)?,
+        task_id: r.get(2)?,
+        step: r.get(3)?,
+        label: r.get(4)?,
+        worktree: PathBuf::from(r.get::<_, String>(5)?),
+        ref_name: r.get(6)?,
+        commit_oid: r.get(7)?,
+        thread_id: r.get(8)?,
+        next_turn_id: r.get(9)?,
+        state: json_parse(&r.get::<_, String>(10)?)?,
+        created_ms: r.get(11)?,
+    })
+}
+
+fn row_to_review(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewItem> {
+    let role: String = r.get(4)?;
+    Ok(ReviewItem {
+        id: r.get(0)?,
+        idea_id: r.get(1)?,
+        asset_id: r.get(2)?,
+        kind: enum_parse(&r.get::<_, String>(3)?)?,
+        role: role
+            .parse()
+            .map_err(|e: String| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, e.into()))?,
+        worktree: PathBuf::from(r.get::<_, String>(5)?),
+        path: r.get(6)?,
+        status: enum_parse(&r.get::<_, String>(7)?)?,
+        auto_report: json_parse(&r.get::<_, String>(8)?)?,
+        auto_pass: r.get(9)?,
+        notes: r.get(10)?,
+        feedback: r.get(11)?,
+        previews: json_parse(&r.get::<_, String>(12)?)?,
+        sha256: r.get(13)?,
+        destination: r.get(14)?,
+        revision: r.get(15)?,
+        created_ms: r.get(16)?,
+    })
+}
+
+pub fn slugify(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    let out = out.trim_matches('-').to_owned();
+    if out.is_empty() {
+        "untitled".into()
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wal_ideas_tasks_reviews() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join(".gamedev-studio/studio.db")).unwrap();
+        assert_eq!(db.journal_mode().unwrap().to_lowercase(), "wal");
+        let id = db.create_idea("Grapple Hook!", "add a grapple hook", "full-feature", None).unwrap();
+        assert_eq!(id, "idea-0001-grapple-hook");
+        let bp = crate::blueprint::tests::sample();
+        db.set_blueprint(&id, &bp).unwrap();
+        db.set_gate(&id, GateState::AwaitingApproval).unwrap();
+        let row = db.idea(&id).unwrap().unwrap();
+        assert_eq!(row.gate, GateState::AwaitingApproval);
+        assert_eq!(row.blueprint.unwrap().title, "Grapple Hook");
+
+        let dag = bp.to_dag().unwrap();
+        let nodes: Vec<_> = dag.nodes().cloned().collect();
+        db.upsert_tasks(&id, &nodes).unwrap();
+        db.set_task_status(&id, "core", TaskStatus::Done).unwrap();
+        assert_eq!(db.bump_retry(&id, "core").unwrap(), 1);
+        assert_eq!(db.bump_retry(&id, "core").unwrap(), 2);
+        let tasks = db.tasks(&id).unwrap();
+        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks[0].0.status, TaskStatus::Done);
+
+        let r1 = db
+            .insert_review_item(&id, Some("hook-model"), AssetKind::Model, Role::Modeling3d, dir.path(), "_Staging/x/models/hook.glb", &serde_json::json!({}), true, "", &[], "abc")
+            .unwrap();
+        let r2 = db
+            .insert_review_item(&id, Some("hook-model"), AssetKind::Model, Role::Modeling3d, dir.path(), "_Staging/x/models/hook.glb", &serde_json::json!({}), true, "v2", &[], "def")
+            .unwrap();
+        assert_eq!(db.review_item(r1).unwrap().unwrap().status, ReviewStatus::Superseded);
+        assert_eq!(db.review_item(r2).unwrap().unwrap().revision, 2);
+        assert!(db.accepted_assets(&id).unwrap().is_empty());
+        db.decide_review(r2, ReviewStatus::Accepted, None, Some("Assets/_Project/Art/Models/x/hook.glb")).unwrap();
+        assert!(db.accepted_assets(&id).unwrap().contains("hook-model"));
+        assert_eq!(db.review_items(Some(ReviewStatus::Pending)).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn backlog_queue_order_and_status() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.backlog_add("add a dash", &[], &[], 2).unwrap();
+        let b = db.backlog_add("quick: jump 7", &["bug".into()], &[PathBuf::from("ref.png")], 9).unwrap();
+        let c = db.backlog_add("footsteps", &[], &[], 3).unwrap();
+        let ids = |db: &Db| db.backlog_items().unwrap().into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(&db), vec![a, b, c]);
+        assert_eq!(db.backlog_item(b).unwrap().unwrap().priority, 5, "priority clamped");
+        assert_eq!(db.backlog_item(b).unwrap().unwrap().refs, vec![PathBuf::from("ref.png")]);
+        assert!(db.backlog_move(c, -1).unwrap());
+        assert_eq!(ids(&db), vec![a, c, b]);
+        assert!(!db.backlog_move(a, -1).unwrap(), "already first");
+        assert_eq!(db.backlog_next().unwrap().unwrap().id, a);
+
+        db.backlog_set_status(a, BacklogStatus::Running, None, None).unwrap();
+        let ra = db.backlog_item(a).unwrap().unwrap();
+        assert!(ra.started_ms.is_some() && ra.finished_ms.is_none());
+        assert!(!db.backlog_remove(a).unwrap(), "running items stay");
+        assert_eq!(db.backlog_next().unwrap().unwrap().id, c, "running items are skipped");
+        // moving ignores non-queued neighbours
+        assert!(db.backlog_move(b, -1).unwrap());
+        assert_eq!(db.backlog_next().unwrap().unwrap().id, b);
+        db.backlog_set_status(a, BacklogStatus::Done, Some("idea-0001-dash"), Some("merged")).unwrap();
+        let ra = db.backlog_item(a).unwrap().unwrap();
+        assert_eq!((ra.status, ra.idea_id.as_deref(), ra.note.as_deref()), (BacklogStatus::Done, Some("idea-0001-dash"), Some("merged")));
+        assert!(ra.finished_ms.is_some() && ra.status.is_terminal());
+        assert!(db.backlog_remove(c).unwrap());
+        assert_eq!(ids(&db), vec![a, b]);
+
+        db.meta_set("main-merge:x", "1").unwrap();
+        db.meta_set("main-merge:y", "2").unwrap();
+        db.meta_set("other", "3").unwrap();
+        assert_eq!(db.meta_prefixed("main-merge:").unwrap().len(), 2);
+        db.meta_delete("main-merge:x").unwrap();
+        assert_eq!(db.meta_prefixed("main-merge:").unwrap(), vec![("main-merge:y".to_string(), "2".to_string())]);
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slugify("  Grapple -- Hook v2!! ", 32), "grapple-hook-v2");
+        assert_eq!(slugify("???", 32), "untitled");
+    }
+}

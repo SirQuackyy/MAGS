@@ -1,0 +1,315 @@
+{
+ "ArmChair_01": {
+  "date_published": 1585605600,
+  "name": "Arm Chair 01",
+  "categories": [
+   "furniture",
+   "seating"
+  ],
+  "type": 2,
+  "tags": [
+   "gothic",
+   "vintage",
+   "chair",
+   "furniture",
+   "victorian",
+   "couch",
+   "wood",
+   "varnished",
+   "classic"
+  ],
+  "authors": {
+   "Kirill Sannikov": "All"
+  },
+  "sponsors": [
+   "66627515",
+   "4047949"
+  ],
+  "max_resolution": [
+   4096,
+   4096
+  ],
+  "polycount": 5626,
+  "texel_density": 1972.3631956341671,
+  "dimensions": [
+   848.4309017658234,
+   765.7602727413177,
+   1065.087635157397
+  ],
+  "files_hash": "8a04a102d4a1e1a480bc4288384d4a2dfd649608",
+  "description": "Free (CC0) vintage Victorian armchair 3D model - varnished carved wood frame, upholstered seat; gothic/classic styling ideal for interiors, period scenes, and renders.",
+  "category_id": "11261ec6-df2b-5150-9904-684d2558070d",
+  "category": "Furniture/Seating/Chairs",
+  "attributes": {
+   "condition": [
+    "worn"
+   ],
+   "material": [
+    "wood",
+    "fabric"
+   ]
+  },
+  "img_version": "abbc4732",
+  "download_count": 33717,
+  "thumbnail_url": "https://cdn.polyhaven.com/asset_img/thumbs/ArmChair_01.png?width=256&height=256&format=webp&v=abbc4732"
+ },
+ "BarberShopChair_01": {
+  "date_published": 1585605600,
+  "sponsors": [
+   "44302755"
+  ],
+  "name": "Barber Shop Chair 01",
+  "categories": [
+   "furniture",
+   "seating"
+  ],
+  "type": 2,
+  "tags": [
+   "chair",
+   "vintage",
+   "wood",
+   "leather",
+   "fancy",
+   "upholstery",
+   "barber",
+   "salon"
+  ],
+  "authors": {
+   "Fernando Quinn": "All"
+  },
+  "max_resolution": [
+   8192,
+   8192
+  ],
+  "polycount": 4280,
+  "texel_density": 3344.6078905459185,
+  "dimensions": [
+   756.5155327320099,
+   1327.9063999652863,
+   1489.0052630568675
+  ],
+  "files_hash": "f111fa76f5ccc8748e6f665ad8eca21b8e2a4001",
+  "description": "Free (CC0) vintage barber shop chair model with detailed wood, tufted leather upholstery and brass fittings - perfect for salon scenes, interiors, games, and archviz",
+  "category_id": "11261ec6-df2b-5150-9904-684d2558070d",
+  "category": "Furniture/Seating/Chairs",
+  "attributes": {
+   "condition": [
+    "worn"
+   ],
+   "material": [
+    "leather",
+    "wood",
+    "brass"
+   ]
+  },
+  "img_version": "5ed6c0ec",
+  "download_count": 20784,
+  "thumbnail_url": "https://cdn.polyhaven.com/asset_img/thumbs/BarberShopChair_01.png?width=256&height=256&format=webp&v=5ed6c0ec"
+ },
+ "aarfontein_dawn": {
+  "type": 0,
+  "name": "Aarfontein Dawn",
+  "category": "Desert & Arid/Karoo & Scrubland/Rocky Outcrops",
+  "attributes": {
+   "time_of_day": "sunrise",
+   "weather": "clear",
+   "light_type": "natural",
+   "contrast": "medium",
+   "environment": "outdoor",
+   "sky_view": "open"
+  },
+  "tags": [
+   "hilltop",
+   "moon",
+   "dawn",
+   "twilight",
+   "blue hour",
+   "scrubland",
+   "boulders",
+   "arid",
+   "rocky plateau",
+   "grassland"
+  ],
+  "description": "Free 24K unclipped HDRI of a rocky grassland at dawn, with a pale blue sky, faint stars, soft horizon glow, and bright moonlight.",
+  "authors": {
+   "Jarod Guest": "processing",
+   "Greg Zaal": "photography"
+  },
+  "date_taken": 1765168380,
+  "coords": [
+   -32.37732880673551,
+   21.29934926104316
+  ],
+  "evs_cap": 17,
+  "whitebalance": 5303,
+  "category_id": "17f5bde9-351f-5d8d-892e-b92f33187f86",
+  "max_resolution": [
+   24576,
+   12288
+  ],
+  "img_version": "01ff5c8d",
+  "files_hash": "ad9005b096cf67d5526568356f4919a73c6e3cf6",
+  "categories": [
+   "outdoor",
+   "nature",
+   "natural light",
+   "medium contrast",
+   "clear",
+   "sunrise-sunset",
+   "skies"
+  ],
+  "date_published": 1794960000,
+  "info": "Pretty cool to see that the moon was casting such a prominent shadow, even though the sun was just about to come up. Didn't notice it in person but it shows in the HDRI \ud83d\ude04",
+  "sponsors": [
+   "127083576"
+  ],
+  "download_count": 1777,
+  "thumbnail_url": "https://cdn.polyhaven.com/asset_img/thumbs/aarfontein_dawn.png?width=256&height=256&format=webp&v=01ff5c8d"
+ },
+ "aarfontein_dawn_2": {
+  "type": 0,
+  "name": "Aarfontein Dawn 2",
+  "categories": [
+   "outdoor",
+   "nature",
+   "natural light",
+   "low contrast",
+   "medium contrast",
+   "partly cloudy",
+   "sunrise-sunset"
+  ],
+  "category": "Desert & Arid/Karoo & Scrubland/Rocky Outcrops",
+  "attributes": {
+   "time_of_day": "sunrise",
+   "weather": "partly_cloudy",
+   "light_type": "natural",
+   "contrast": "low",
+   "environment": "outdoor",
+   "sky_view": "open"
+  },
+  "tags": [
+   "grass",
+   "hilltop",
+   "arid landscape",
+   "blue hour",
+   "mountain",
+   "view",
+   "horizon glow"
+  ],
+  "description": "Free, unclipped 24K HDRI of a rocky grassland at dawn: soft pre-sunrise glow, pale blue sky with pink clouds, cool ambient light and gentle warm horizon tint.",
+  "authors": {
+   "Dario Barresi": "All"
+  },
+  "info": "A bit of a hike in the dark up to this point at five in the morning, quite chilly. Seeing both the moon and the sunrise in the same sky was beautiful",
+  "date_taken": 1765169760,
+  "coords": [
+   -32.377278,
+   21.299259
+  ],
+  "evs_cap": 12,
+  "whitebalance": 5303,
+  "category_id": "17f5bde9-351f-5d8d-892e-b92f33187f86",
+  "max_resolution": [
+   24576,
+   12288
+  ],
+  "files_hash": "fd2742fa2eb5c6c7b1ba9062b35a836c5b3b636b",
+  "date_published": 1789430400,
+  "img_version": "9f3e0257",
+  "download_count": 2505,
+  "thumbnail_url": "https://cdn.polyhaven.com/asset_img/thumbs/aarfontein_dawn_2.png?width=256&height=256&format=webp&v=9f3e0257"
+ },
+ "aerial_asphalt_01": {
+  "type": 1,
+  "tags": [
+   "road",
+   "flat",
+   "cracked"
+  ],
+  "date_published": 1597061145,
+  "name": "Aerial Asphalt 01",
+  "categories": [
+   "asphalt",
+   "outdoor",
+   "floor",
+   "road",
+   "man made",
+   "aerial"
+  ],
+  "dimensions": [
+   30000,
+   30000
+  ],
+  "authors": {
+   "Rob Tuytel": "All"
+  },
+  "max_resolution": [
+   8192,
+   8192
+  ],
+  "files_hash": "cdf3c8f091b3589407bdf0697a2deb2c6b40650d",
+  "description": "Free 8K asphalt texture of a flat, worn road with subtle cracks, faint tire marks and gritty surface - ideal for aerial, outdoor, road and floor scenes.",
+  "category_id": "8871debe-40cf-5e4d-a5e5-1ddfe979f14f",
+  "category": "Asphalt & Bitumen/Asphalt/Worn Road Surface",
+  "attributes": {
+   "surface_use": "floor",
+   "condition": [
+    "weathered",
+    "cracked",
+    "worn"
+   ],
+   "origin": "man_made",
+   "setting": "outdoor",
+   "aerial": true
+  },
+  "img_version": "151f24f1",
+  "download_count": 150504,
+  "thumbnail_url": "https://cdn.polyhaven.com/asset_img/thumbs/aerial_asphalt_01.png?width=256&height=256&format=webp&v=151f24f1"
+ },
+ "aerial_beach_01": {
+  "type": 1,
+  "tags": [
+   "beach",
+   "wavy",
+   "costal",
+   "ocean",
+   "seaside"
+  ],
+  "date_published": 1601489165,
+  "name": "Aerial Beach 01",
+  "categories": [
+   "terrain",
+   "sand",
+   "outdoor",
+   "natural",
+   "aerial"
+  ],
+  "dimensions": [
+   30000,
+   30000
+  ],
+  "authors": {
+   "Rob Tuytel": "All"
+  },
+  "max_resolution": [
+   8192,
+   8192
+  ],
+  "files_hash": "b25ab01641da8f9b025dabf1f057e0ab8d2124de",
+  "description": "Free 8K texture of aerial beach sand with wavy, wind-sculpted ripples - fine-grained, low-gloss sandy surface ideal for coastal terrain and outdoor scenes.",
+  "category_id": "2bed9a9d-8f5f-5f1f-815c-e33cfa63bf69",
+  "category": "Ground & Terrain/Sand/Beach & Coastal Sand",
+  "attributes": {
+   "surface_use": "ground",
+   "origin": "natural",
+   "setting": "outdoor",
+   "aerial": true,
+   "condition": [
+    "clean"
+   ]
+  },
+  "img_version": "55c081c4",
+  "download_count": 163656,
+  "thumbnail_url": "https://cdn.polyhaven.com/asset_img/thumbs/aerial_beach_01.png?width=256&height=256&format=webp&v=55c081c4"
+ }
+}

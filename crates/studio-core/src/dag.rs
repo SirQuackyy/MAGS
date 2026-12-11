@@ -1,0 +1,245 @@
+//! Dependency DAG of agent tasks for one idea.
+
+use crate::roles::Role;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskStatus {
+    Pending,
+    Ready,
+    Running,
+    /// Produced assets that are waiting in the Tier-2 review queue.
+    AwaitingReview,
+    /// Paused by the harness (rate limit, stall intervention, user).
+    Paused,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskNode {
+    pub id: String,
+    pub role: Role,
+    pub title: String,
+    pub detail: String,
+    pub deps: Vec<String>,
+    /// Asset manifest ids that must be *accepted* in the Tier-2 gate before this task may start.
+    #[serde(default)]
+    pub consumes_assets: Vec<String>,
+    pub status: TaskStatus,
+    #[serde(default)]
+    pub attempts: u32,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum DagError {
+    #[error("duplicate task id `{0}`")]
+    Duplicate(String),
+    #[error("task `{0}` depends on unknown task `{1}`")]
+    UnknownDep(String, String),
+    #[error("dependency cycle through: {0:?}")]
+    Cycle(Vec<String>),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Dag {
+    nodes: BTreeMap<String, TaskNode>,
+    order: Vec<String>,
+}
+
+impl Dag {
+    pub fn from_nodes(nodes: Vec<TaskNode>) -> Result<Self, DagError> {
+        let mut dag = Dag::default();
+        for n in nodes {
+            if dag.nodes.contains_key(&n.id) {
+                return Err(DagError::Duplicate(n.id));
+            }
+            dag.order.push(n.id.clone());
+            dag.nodes.insert(n.id.clone(), n);
+        }
+        dag.validate()?;
+        Ok(dag)
+    }
+
+    pub fn validate(&self) -> Result<(), DagError> {
+        for n in self.nodes.values() {
+            for d in &n.deps {
+                if !self.nodes.contains_key(d) {
+                    return Err(DagError::UnknownDep(n.id.clone(), d.clone()));
+                }
+            }
+        }
+        let topo = self.topo_order();
+        if topo.len() != self.nodes.len() {
+            let done: BTreeSet<_> = topo.into_iter().collect();
+            let cyc = self.order.iter().filter(|id| !done.contains(*id)).cloned().collect();
+            return Err(DagError::Cycle(cyc));
+        }
+        Ok(())
+    }
+
+    /// Kahn's algorithm, stable w.r.t. insertion order.
+    pub fn topo_order(&self) -> Vec<String> {
+        let mut indeg: BTreeMap<&str, usize> =
+            self.nodes.values().map(|n| (n.id.as_str(), n.deps.len())).collect();
+        let mut q: VecDeque<&str> =
+            self.order.iter().map(String::as_str).filter(|id| indeg[id] == 0).collect();
+        let mut out = vec![];
+        while let Some(id) = q.pop_front() {
+            out.push(id.to_owned());
+            for other in &self.order {
+                let n = &self.nodes[other];
+                if n.deps.iter().any(|d| d == id) {
+                    let e = indeg.get_mut(other.as_str()).unwrap();
+                    *e -= 1;
+                    if *e == 0 {
+                        q.push_back(other);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Longest-path layer per node (for left-to-right DAG drawing).
+    pub fn layers(&self) -> BTreeMap<String, usize> {
+        let mut layer = BTreeMap::new();
+        for id in self.topo_order() {
+            let n = &self.nodes[&id];
+            let l = n.deps.iter().map(|d| layer.get(d).copied().unwrap_or(0) + 1).max().unwrap_or(0);
+            layer.insert(id, l);
+        }
+        layer
+    }
+
+    pub fn get(&self, id: &str) -> Option<&TaskNode> {
+        self.nodes.get(id)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut TaskNode> {
+        self.nodes.get_mut(id)
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = &TaskNode> {
+        self.order.iter().map(|id| &self.nodes[id])
+    }
+
+    pub fn set_status(&mut self, id: &str, s: TaskStatus) {
+        if let Some(n) = self.nodes.get_mut(id) {
+            n.status = s;
+        }
+    }
+
+    /// Tasks whose deps are all done and whose consumed assets are all accepted.
+    pub fn ready(&self, accepted_assets: &BTreeSet<String>) -> Vec<String> {
+        self.nodes()
+            .filter(|n| matches!(n.status, TaskStatus::Pending | TaskStatus::Ready))
+            .filter(|n| n.deps.iter().all(|d| self.nodes[d].status == TaskStatus::Done))
+            .filter(|n| n.consumes_assets.iter().all(|a| accepted_assets.contains(a)))
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
+    /// Mark every transitive dependent of a failed task as cancelled.
+    pub fn cancel_dependents(&mut self, failed: &str) -> Vec<String> {
+        let mut cancelled = vec![];
+        let mut frontier = vec![failed.to_owned()];
+        while let Some(f) = frontier.pop() {
+            let deps: Vec<String> = self
+                .nodes
+                .values()
+                .filter(|n| n.deps.contains(&f) && !n.status.is_terminal())
+                .map(|n| n.id.clone())
+                .collect();
+            for d in deps {
+                self.set_status(&d, TaskStatus::Cancelled);
+                cancelled.push(d.clone());
+                frontier.push(d);
+            }
+        }
+        cancelled
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.nodes.values().all(|n| n.status.is_terminal())
+    }
+
+    pub fn progress(&self) -> (usize, usize) {
+        (self.nodes.values().filter(|n| n.status == TaskStatus::Done).count(), self.nodes.len())
+    }
+
+    pub fn roles(&self) -> BTreeSet<Role> {
+        self.nodes.values().map(|n| n.role).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(id: &str, role: Role, deps: &[&str]) -> TaskNode {
+        TaskNode {
+            id: id.into(),
+            role,
+            title: id.into(),
+            detail: String::new(),
+            deps: deps.iter().map(|s| s.to_string()).collect(),
+            consumes_assets: vec![],
+            status: TaskStatus::Pending,
+            attempts: 0,
+        }
+    }
+
+    #[test]
+    fn schedules_parallel_then_qa() {
+        let mut dag = Dag::from_nodes(vec![
+            n("sys", Role::UnitySystems, &[]),
+            n("model", Role::Modeling3d, &[]),
+            n("wire", Role::UnitySystems, &["sys"]),
+            n("qa", Role::QaTelemetry, &["wire", "model"]),
+        ])
+        .unwrap();
+        dag.get_mut("wire").unwrap().consumes_assets = vec!["hook-model".into()];
+        let none = BTreeSet::new();
+        assert_eq!(dag.ready(&none), vec!["sys", "model"]);
+        dag.set_status("sys", TaskStatus::Done);
+        assert_eq!(dag.ready(&none), vec!["model"], "wire waits for asset acceptance");
+        let accepted: BTreeSet<String> = ["hook-model".to_string()].into();
+        assert_eq!(dag.ready(&accepted), vec!["model", "wire"]);
+        assert_eq!(dag.layers()["qa"], 2);
+    }
+
+    #[test]
+    fn rejects_cycles_and_unknown_deps() {
+        assert!(matches!(
+            Dag::from_nodes(vec![n("a", Role::UnitySystems, &["b"]), n("b", Role::UnitySystems, &["a"])]),
+            Err(DagError::Cycle(_))
+        ));
+        assert!(matches!(
+            Dag::from_nodes(vec![n("a", Role::UnitySystems, &["zzz"])]),
+            Err(DagError::UnknownDep(..))
+        ));
+    }
+
+    #[test]
+    fn failure_cancels_dependents() {
+        let mut dag = Dag::from_nodes(vec![
+            n("a", Role::UnitySystems, &[]),
+            n("b", Role::UnitySystems, &["a"]),
+            n("c", Role::QaTelemetry, &["b"]),
+        ])
+        .unwrap();
+        dag.set_status("a", TaskStatus::Failed);
+        assert_eq!(dag.cancel_dependents("a"), vec!["b", "c"]);
+        assert!(dag.is_finished());
+    }
+}

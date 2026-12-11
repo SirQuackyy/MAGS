@@ -1,0 +1,40 @@
+[package]
+name = "studio-core"
+description = "GameDev Agent Studio harness: Codex app-server bridge, dynamic routing, DAG scheduling, approval gates, worktrees, checkpoints, guardrails, watchdog, Unity bridge client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+studio-proc.workspace = true
+studio-templates.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+git2.workspace = true
+globset.workspace = true
+regex.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+toml.workspace = true
+walkdir.workspace = true
+tree-sitter.workspace = true
+tree-sitter-c-sharp.workspace = true
+parking_lot.workspace = true
+async-channel.workspace = true
+futures.workspace = true
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+junction.workspace = true
+tauri-winrt-notification.workspace = true
+
+[dev-dependencies]
+# Validates our wire messages against the official app-server JSON Schema (tests only).
+jsonschema = { version = "0.65", default-features = false }
+tempfile.workspace = true

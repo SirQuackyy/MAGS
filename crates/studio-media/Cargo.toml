@@ -1,0 +1,39 @@
+[package]
+name = "studio-media"
+description = "Audio analysis/mastering (LUFS, trim, loop crossfade), sprite inspection + oxipng, UI Toolkit UXML/USS multi-resolution layout checks, localization extraction, style-bible checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+studio-proc.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+symphonia.workspace = true
+ebur128.workspace = true
+hound.workspace = true
+image.workspace = true
+oxipng.workspace = true
+taffy.workspace = true
+quick-xml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-c-sharp.workspace = true
+regex.workspace = true
+walkdir.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+# HTTP for the CC0 asset library (Poly Haven / ambientCG). Windows: native-tls → SChannel
+# (no C build, uses the Windows certificate store and corporate CAs). Elsewhere
+# (dev/CI hosts): rustls + ring with the bundled webpki roots.
+[target.'cfg(windows)'.dependencies]
+rodio.workspace = true
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

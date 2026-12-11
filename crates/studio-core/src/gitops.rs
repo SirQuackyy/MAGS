@@ -1,0 +1,270 @@
+//! Local git operations on the developer's own checkout: save points, merging a
+//! finished feature into the current branch, undoing that merge, and diff
+//! summaries. Nothing here ever pushes.
+//!
+//! Reads (status, diff stats) use git2. Writes go through the `git` CLI on
+//! purpose: it runs Git LFS clean filters on `add` and the UnityYAMLMerge
+//! driver from `.gitattributes` on merges/reverts — libgit2 does neither, and
+//! would commit raw binaries into an LFS repo.
+
+use crate::worktree::git;
+use anyhow::{bail, Context, Result};
+use git2::{DiffOptions, Repository, StatusOptions};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub path: String,
+    /// `added` | `modified` | `deleted` | `renamed` | `other`
+    pub status: String,
+    pub insertions: usize,
+    pub deletions: usize,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffSummary {
+    /// Merge base the diff starts from.
+    pub base: String,
+    pub head: String,
+    pub files: Vec<FileDiff>,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
+impl DiffSummary {
+    pub fn headline(&self) -> String {
+        format!("{} file(s) changed, +{} −{}", self.files.len(), self.insertions, self.deletions)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum MainMerge {
+    Merged { commit: String },
+    UpToDate,
+    Conflict { paths: Vec<String> },
+}
+
+/// Uncommitted paths (tracked changes + untracked files; ignored files excluded).
+pub fn dirty_paths(root: &Path) -> Result<Vec<String>> {
+    let repo = Repository::open(root).with_context(|| format!("opening git repo {}", root.display()))?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(false).include_ignored(false).exclude_submodules(true);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    Ok(statuses.iter().filter(|s| !s.status().is_ignored()).filter_map(|s| s.path().ok().map(str::to_owned)).collect())
+}
+
+/// Tracked files with uncommitted changes (untracked files are ignored: git
+/// never overwrites them silently — a merge that would touch one fails cleanly).
+pub fn tracked_changes(root: &Path) -> Result<Vec<String>> {
+    let repo = Repository::open(root).with_context(|| format!("opening git repo {}", root.display()))?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false).exclude_submodules(true);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    Ok(statuses
+        .iter()
+        .filter(|s| !s.status().is_ignored() && !s.status().is_wt_new())
+        .filter_map(|s| s.path().ok().map(str::to_owned))
+        .collect())
+}
+
+/// `-c user.name/-c user.email` only when the developer has no git identity configured,
+/// so save points and merges are authored by them when possible.
+fn identity_args(root: &Path) -> Vec<&'static str> {
+    let has = |k: &str| git(root, &["config", "--get", k]).map(|v| !v.trim().is_empty()).unwrap_or(false);
+    if has("user.name") && has("user.email") {
+        vec![]
+    } else {
+        vec!["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost"]
+    }
+}
+
+fn head(root: &Path) -> Result<String> {
+    Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
+}
+
+/// Commit every change in the working tree (respecting `.gitignore`) so agents,
+/// which work from HEAD, see the latest work. `None` when there was nothing to commit.
+pub fn save_point(root: &Path, message: &str) -> Result<Option<String>> {
+    if dirty_paths(root)?.is_empty() {
+        return Ok(None);
+    }
+    git(root, &["add", "-A"])?;
+    if git(root, &["diff", "--cached", "--name-only"])?.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut args = identity_args(root);
+    args.extend(["commit", "-q", "-m", message]);
+    git(root, &args)?;
+    Ok(Some(head(root)?))
+}
+
+fn refuse_dirty(root: &Path, what: &str) -> Result<()> {
+    let dirty = tracked_changes(root)?;
+    if !dirty.is_empty() {
+        let shown: Vec<&str> = dirty.iter().take(5).map(String::as_str).collect();
+        bail!(
+            "{what} needs a clean working tree, but {} file(s) have uncommitted changes ({}{}). Click \"Save point\" first.",
+            dirty.len(),
+            shown.join(", "),
+            if dirty.len() > 5 { ", …" } else { "" }
+        );
+    }
+    Ok(())
+}
+
+/// Merge `branch` into the current branch of `root` with a merge commit
+/// (`--no-ff`). Refuses a dirty tree; on conflict the merge is aborted and the
+/// conflicting paths are returned — the checkout is left exactly as before.
+pub fn merge_into_current(root: &Path, branch: &str, message: &str) -> Result<MainMerge> {
+    refuse_dirty(root, "Merging into your project")?;
+    git(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).with_context(|| format!("branch {branch} not found"))?;
+    let before = head(root)?;
+    let mut args = identity_args(root);
+    args.extend(["merge", "--no-ff", "--no-edit", "-m", message, branch]);
+    let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(root).output().context("running git merge")?;
+    if out.status.success() {
+        let after = head(root)?;
+        return Ok(if after == before { MainMerge::UpToDate } else { MainMerge::Merged { commit: after } });
+    }
+    let paths: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_owned).collect();
+    let _ = git(root, &["merge", "--abort"]);
+    if paths.is_empty() {
+        bail!("git merge {branch} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(MainMerge::Conflict { paths })
+}
+
+/// Undo a merge made by [`merge_into_current`] with a new revert commit
+/// (`git revert -m 1`); history is never rewritten.
+pub fn revert_merge(root: &Path, merge_commit: &str, message: &str) -> Result<String> {
+    refuse_dirty(root, "Undoing the merge")?;
+    let parents = git(root, &["rev-list", "--parents", "-n", "1", merge_commit]).with_context(|| format!("commit {merge_commit} not found"))?;
+    if parents.split_whitespace().count() != 3 {
+        bail!("{merge_commit} is not a merge commit");
+    }
+    let mut args = identity_args(root);
+    args.extend(["revert", "--no-edit", "-m", "1", merge_commit]);
+    let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(root).output().context("running git revert")?;
+    if !out.status.success() {
+        let paths: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_owned).collect();
+        let _ = git(root, &["revert", "--abort"]);
+        bail!(
+            "could not revert {merge_commit}{}: {}",
+            if paths.is_empty() { String::new() } else { format!(" (conflicts in {})", paths.join(", ")) },
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let mut amend = identity_args(root);
+    amend.extend(["commit", "--amend", "-q", "-m", message]);
+    let _ = git(root, &amend);
+    head(root)
+}
+
+/// Files changed on `head_rev` since its merge base with `base_rev`, with line stats.
+pub fn diff_summary(root: &Path, base_rev: &str, head_rev: &str) -> Result<DiffSummary> {
+    let repo = Repository::open(root).with_context(|| format!("opening git repo {}", root.display()))?;
+    let base = repo.revparse_single(base_rev)?.peel_to_commit()?;
+    let head = repo.revparse_single(head_rev)?.peel_to_commit()?;
+    let mb = repo.merge_base(base.id(), head.id()).unwrap_or(base.id());
+    let mb_tree = repo.find_commit(mb)?.tree()?;
+    let mut opts = DiffOptions::new();
+    let mut diff = repo.diff_tree_to_tree(Some(&mb_tree), Some(&head.tree()?), Some(&mut opts))?;
+    diff.find_similar(None)?;
+    let mut out = DiffSummary { base: mb.to_string(), head: head.id().to_string(), ..Default::default() };
+    for i in 0..diff.deltas().len() {
+        let Some(delta) = diff.get_delta(i) else { continue };
+        let path = delta.new_file().path().or_else(|| delta.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let status = match delta.status() {
+            git2::Delta::Added => "added",
+            git2::Delta::Deleted => "deleted",
+            git2::Delta::Modified => "modified",
+            git2::Delta::Renamed => "renamed",
+            _ => "other",
+        }
+        .to_owned();
+        let (mut ins, mut del, mut binary) = (0, 0, delta.flags().is_binary());
+        if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
+            if let Ok((_, a, d)) = patch.line_stats() {
+                ins = a;
+                del = d;
+            }
+            binary |= patch.delta().flags().is_binary();
+        }
+        out.insertions += ins;
+        out.deletions += del;
+        out.files.push(FileDiff { path, status, insertions: ins, deletions: del, binary });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::{commit_all, tests::init_repo};
+
+    fn branch_with(root: &Path, name: &str, file: &str, body: &str) {
+        git(root, &["checkout", "-q", "-b", name]).unwrap();
+        std::fs::write(root.join(file), body).unwrap();
+        commit_all(root, &format!("edit {file}")).unwrap();
+        git(root, &["checkout", "-q", "main"]).unwrap();
+    }
+
+    #[test]
+    fn save_point_merge_and_undo() {
+        let repo = init_repo();
+        let root = repo.path();
+        assert_eq!(save_point(root, "nothing").unwrap(), None);
+        std::fs::write(root.join("Assets/_Project/Scripts/Mine.cs"), "class Mine {}\n").unwrap();
+        assert_eq!(dirty_paths(root).unwrap().len(), 1);
+        let sp = save_point(root, "Save point: my work").unwrap().unwrap();
+        assert_eq!(head(root).unwrap(), sp);
+        assert!(dirty_paths(root).unwrap().is_empty());
+
+        branch_with(root, "studio/idea-1/integration", "Assets/_Project/Scripts/Dash.cs", "class Dash {}\nint x;\n");
+        let d = diff_summary(root, "HEAD", "studio/idea-1/integration").unwrap();
+        assert_eq!(d.files.len(), 1);
+        assert_eq!((d.files[0].path.as_str(), d.files[0].status.as_str(), d.insertions), ("Assets/_Project/Scripts/Dash.cs", "added", 2));
+        assert!(d.headline().contains("1 file(s)"));
+
+        // untracked files do not block a merge; modified tracked files do (tree left untouched)
+        std::fs::write(root.join("Notes.txt"), "scratch").unwrap();
+        assert!(tracked_changes(root).unwrap().is_empty());
+        std::fs::write(root.join("Assets/_Project/Scripts/A.cs"), "class A { int y; }\n").unwrap();
+        let e = merge_into_current(root, "studio/idea-1/integration", "merge").unwrap_err().to_string();
+        assert!(e.contains("Save point"), "{e}");
+        assert!(!root.join("Assets/_Project/Scripts/Dash.cs").exists());
+        git(root, &["checkout", "--", "Assets"]).unwrap();
+
+        let MainMerge::Merged { commit } = merge_into_current(root, "studio/idea-1/integration", "Merge dash").unwrap() else { panic!() };
+        assert!(root.join("Assets/_Project/Scripts/Dash.cs").exists());
+        assert_eq!(git(root, &["rev-list", "--parents", "-n", "1", &commit]).unwrap().split_whitespace().count(), 3, "--no-ff merge commit");
+        assert_eq!(merge_into_current(root, "studio/idea-1/integration", "again").unwrap(), MainMerge::UpToDate);
+
+        let rev = revert_merge(root, &commit, "Undo dash").unwrap();
+        assert_ne!(rev, commit);
+        assert!(!root.join("Assets/_Project/Scripts/Dash.cs").exists());
+        assert!(git(root, &["log", "--format=%s", "-n", "1"]).unwrap().contains("Undo dash"));
+        assert!(git(root, &["cat-file", "-e", &commit]).is_ok(), "history kept");
+        assert!(revert_merge(root, &sp, "x").unwrap_err().to_string().contains("not a merge"));
+    }
+
+    #[test]
+    fn conflicting_merge_is_aborted_cleanly() {
+        let repo = init_repo();
+        let root = repo.path();
+        branch_with(root, "studio/idea-2/integration", "Assets/_Project/Scripts/A.cs", "class A { int agent; }\n");
+        std::fs::write(root.join("Assets/_Project/Scripts/A.cs"), "class A { int mine; }\n").unwrap();
+        commit_all(root, "my edit").unwrap();
+        let before = head(root).unwrap();
+        let r = merge_into_current(root, "studio/idea-2/integration", "merge").unwrap();
+        assert_eq!(r, MainMerge::Conflict { paths: vec!["Assets/_Project/Scripts/A.cs".into()] });
+        assert_eq!(head(root).unwrap(), before);
+        assert!(dirty_paths(root).unwrap().is_empty(), "merge aborted, tree clean");
+        assert_eq!(std::fs::read_to_string(root.join("Assets/_Project/Scripts/A.cs")).unwrap(), "class A { int mine; }\n");
+    }
+}

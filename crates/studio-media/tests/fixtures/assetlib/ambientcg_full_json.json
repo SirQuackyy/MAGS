@@ -1,0 +1,169 @@
+{
+ "searchQuery": {
+  "forceSpecificAssetId": false,
+  "category": [],
+  "assetId": [],
+  "dataType": [],
+  "creationMethod": null,
+  "queryString": "brick",
+  "sort": "Popular",
+  "createdUsingAssetId": null,
+  "basedOnAssetId": null,
+  "variationsOfAssetId": null,
+  "limit": 2,
+  "offset": 0
+ },
+ "numberOfResults": 36,
+ "nextPageHttp": "https://ambientcg.com/api/v2/full_json?q=brick&sort=popular&limit=2&offset=2&include=statisticsData%2ClabelData%2CpreviewData%2CtechnicalData%2CfileData",
+ "currentPageHttp": "https://ambientcg.com/api/v2/full_json?q=brick&sort=popular&limit=2&include=statisticsData%2ClabelData%2CpreviewData%2CtechnicalData%2CfileData",
+ "foundAssets": [
+  {
+   "assetId": "Ground111",
+   "releaseDate": "2026-09-12 14:00:00",
+   "earlyReleaseDate": "2026-08-03 14:27:00",
+   "dataType": "Material",
+   "creationMethod": "PBRPhotogrammetry",
+   "category": null,
+   "downloadCount": 34316,
+   "downloadCountMonth": 17642,
+   "downloadCountWeek": 5460,
+   "popularityScore": 160.90133845233441,
+   "tags": [
+    "111",
+    "brick",
+    "brown",
+    "construction",
+    "debris",
+    "dirt",
+    "fragments",
+    "gravel",
+    "gray",
+    "ground",
+    "ground111",
+    "orange",
+    "rock",
+    "rough",
+    "rubble",
+    "scattered",
+    "urban"
+   ],
+   "dataTypeName": "Material",
+   "dataTypeDescription": "A photo texture with PBR maps.",
+   "creationMethodName": "Height field photogrammetry",
+   "creationMethodDescription": "Displacement generated using photogrammetry.",
+   "displayName": "Ground 111",
+   "customDisplayName": "",
+   "description": "",
+   "displayCategory": "Ground",
+   "shortLink": "https://ambientcg.com/a/Ground111",
+   "dimensionX": 280,
+   "dimensionY": 280,
+   "dimensionZ": 0,
+   "createdUsing": [],
+   "basedOnThis": [],
+   "variations": [],
+   "nextVariationAssetId": null,
+   "previousVariationAssetId": null,
+   "nextAssetId": null,
+   "previousAssetId": null,
+   "downloadFolders": {
+    "default": {
+     "title": "default",
+     "downloadFiletypeCategories": {
+      "zip": {
+       "title": "zip",
+       "downloads": [
+        {
+         "fullDownloadPath": "https://ambientcg.com/get?file=Ground111_1K-JPG.zip",
+         "downloadLink": "https://ambientcg.com/get?file=Ground111_1K-JPG.zip",
+         "fileName": "Ground111_1K-JPG.zip",
+         "size": 9761806,
+         "filetype": "zip",
+         "attribute": "1K-JPG",
+         "zipContent": []
+        },
+        {
+         "fullDownloadPath": "https://ambientcg.com/get?file=Ground111_2K-JPG.zip",
+         "downloadLink": "https://ambientcg.com/get?file=Ground111_2K-JPG.zip",
+         "fileName": "Ground111_2K-JPG.zip",
+         "size": 34401646,
+         "filetype": "zip",
+         "attribute": "2K-JPG",
+         "zipContent": []
+        },
+        {
+         "fullDownloadPath": "https://ambientcg.com/get?file=Ground111_1K-PNG.zip",
+         "downloadLink": "https://ambientcg.com/get?file=Ground111_1K-PNG.zip",
+         "fileName": "Ground111_1K-PNG.zip",
+         "size": 20316735,
+         "filetype": "zip",
+         "attribute": "1K-PNG",
+         "zipContent": []
+        }
+       ]
+      }
+     }
+    }
+   },
+   "previewLinks": [
+    {
+     "url": "https://releases.pbr.one/main/material-shading.html#normal_type=directx&color_url=https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_Color.jpg?49605&displacement_url=https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_Displacement.jpg?832&normal_url=https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_NormalDX.jpg?61308&roughness_url=https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_Roughness.jpg?6965&ambientocclusion_url=https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_AmbientOcclusion.jpg?88690",
+     "name": {
+      "id": 4,
+      "slug": "pbr-one-material-shading",
+      "title": "3D Preview",
+      "description": "description"
+     },
+     "displayName": "",
+     "iconName": ""
+    },
+    {
+     "url": "https://releases.pbr.one/main/texture-tiling.html#texture_url=https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_Color.jpg?62164,https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_Displacement.jpg?15370,https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_NormalDX.jpg?61,https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_Roughness.jpg?68694,https://f003.backblazeb2.com/file/ambientCG-Web/media/surface-preview/Ground111/Ground111_SQ_AmbientOcclusion.jpg?59418&texture_name=Color,Displacement,Normal,Roughness,Ambient Occlusion",
+     "name": {
+      "id": 3,
+      "slug": "pbr-one-material-maps",
+      "title": "Tiling Preview",
+      "description": "description"
+     },
+     "displayName": "",
+     "iconName": ""
+    }
+   ],
+   "previewType": "Default",
+   "maps": [
+    "color",
+    "displacement",
+    "normal",
+    "roughness",
+    "ambient-occlusion"
+   ],
+   "hasUsd": false,
+   "previewImage": {
+    "64-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-PNG/Ground111.png",
+    "128-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/Ground111.png",
+    "256-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-PNG/Ground111.png",
+    "512-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/512-PNG/Ground111.png",
+    "1024-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/1024-PNG/Ground111.png",
+    "2048-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/2048-PNG/Ground111.png",
+    "64-JPG-FFFFFF": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-JPG-FFFFFF/Ground111.jpg",
+    "128-JPG-FFFFFF": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-JPG-FFFFFF/Ground111.jpg",
+    "256-JPG-FFFFFF": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-JPG-FFFFFF/Ground111.jpg",
+    "512-JPG-FFFFFF": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/512-JPG-FFFFFF/Ground111.jpg",
+    "1024-JPG-FFFFFF": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/1024-JPG-FFFFFF/Ground111.jpg",
+    "2048-JPG-FFFFFF": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/2048-JPG-FFFFFF/Ground111.jpg",
+    "64-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-JPG-242424/Ground111.jpg",
+    "128-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-JPG-242424/Ground111.jpg",
+    "256-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-JPG-242424/Ground111.jpg",
+    "512-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/512-JPG-242424/Ground111.jpg",
+    "1024-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/1024-JPG-242424/Ground111.jpg",
+    "2048-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/2048-JPG-242424/Ground111.jpg",
+    "64-WEBP": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-WEBP/Ground111.webp",
+    "128-WEBP": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-WEBP/Ground111.webp",
+    "256-WEBP": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-WEBP/Ground111.webp",
+    "512-WEBP": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/512-WEBP/Ground111.webp",
+    "1024-WEBP": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/1024-WEBP/Ground111.webp",
+    "2048-WEBP": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/2048-WEBP/Ground111.webp"
+   }
+  }
+ ]
+}

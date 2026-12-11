@@ -1,0 +1,535 @@
+//! Native asset previews for the Tier-2 review queue: interactive mesh
+//! turntable / wireframe / skeleton / per-clip scrubber (studio-mesh, wgpu with
+//! CPU fallback), audio waveform + loop playback + loudness (studio-media,
+//! rodio on Windows), sprite inspector and the UXML multi-aspect matrix.
+
+use crate::widgets::{button, chip, section, theme::*};
+use gpui::{
+    canvas, div, fill, img, point, prelude::*, px, rgb, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, RenderImage, ScrollEvent, Window,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use studio_core::blueprint::AssetKind;
+use studio_mesh::render::{Previewer, RenderParams};
+use studio_mesh::scene::Scene;
+
+pub struct MeshState {
+    scene: Arc<Scene>,
+    previewer: Previewer,
+    params: RenderParams,
+    image: Option<Arc<RenderImage>>,
+    stale: Vec<Arc<RenderImage>>,
+    dirty: bool,
+    playing: bool,
+    last_tick: Option<Instant>,
+    drag_from: Option<gpui::Point<Pixels>>,
+    render_ms: f32,
+}
+
+pub struct AudioState {
+    stats: Value,
+    waveform: Vec<(f32, f32)>,
+    duration: f32,
+    looped: bool,
+    started: Option<Instant>,
+    player: Option<studio_media::player::AudioPlayer>,
+    player_err: Option<String>,
+}
+
+pub enum Content {
+    Empty,
+    Loading,
+    Error(String),
+    Mesh(Box<MeshState>),
+    Audio(Box<AudioState>),
+    Image { path: PathBuf, report: Value },
+    Ui { pngs: Vec<PathBuf>, report: Value },
+}
+
+pub struct AssetPreview {
+    pub path: Option<PathBuf>,
+    pub kind: Option<AssetKind>,
+    pub previews: Vec<PathBuf>,
+    pub report: Value,
+    content: Content,
+}
+
+fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
+    let mut img = img;
+    for p in img.pixels_mut() {
+        p.0.swap(0, 2); // gpui expects BGRA
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+}
+
+impl AssetPreview {
+    pub fn new() -> Self {
+        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.stop_audio();
+        self.path = None;
+        self.content = Content::Empty;
+        cx.notify();
+    }
+
+    fn stop_audio(&mut self) {
+        if let Content::Audio(a) = &mut self.content {
+            if let Some(p) = &mut a.player {
+                p.stop();
+            }
+        }
+    }
+
+    pub fn load(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, cx: &mut Context<Self>) {
+        if self.path.as_ref() == Some(&path) {
+            return;
+        }
+        self.stop_audio();
+        self.path = Some(path.clone());
+        self.kind = Some(kind);
+        self.previews = previews.clone();
+        self.report = report.clone();
+        match kind {
+            AssetKind::Model | AssetKind::Animation => {
+                self.content = Content::Loading;
+                cx.spawn(async move |this, cx| {
+                    let p = path.clone();
+                    let loaded = cx.background_executor().spawn(async move { studio_mesh::scene::load_scene(&p) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.path.as_ref() != Some(&path) {
+                            return;
+                        }
+                        this.content = match loaded {
+                            Ok(scene) => {
+                                let mut params = RenderParams { width: 512, height: 400, ..Default::default() };
+                                if !scene.clips.is_empty() {
+                                    params.clip = Some(0);
+                                }
+                                Content::Mesh(Box::new(MeshState {
+                                    scene: Arc::new(scene),
+                                    previewer: Previewer::new(true),
+                                    params,
+                                    image: None,
+                                    stale: vec![],
+                                    dirty: true,
+                                    playing: false,
+                                    last_tick: None,
+                                    drag_from: None,
+                                    render_ms: 0.0,
+                                }))
+                            }
+                            Err(e) => Content::Error(format!("{e:#}")),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            AssetKind::Audio => {
+                self.content = Content::Loading;
+                cx.spawn(async move |this, cx| {
+                    let p = path.clone();
+                    let data = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let stats = studio_media::audio::analyze(&p)?;
+                            let wf = studio_media::audio::waveform(&p, 480)?;
+                            anyhow::Ok((serde_json::to_value(&stats)?, stats.duration_s as f32, wf))
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.path.as_ref() != Some(&path) {
+                            return;
+                        }
+                        this.content = match data {
+                            Ok((stats, duration, waveform)) => {
+                                let (player, player_err) = match studio_media::player::AudioPlayer::new() {
+                                    Ok(p) => (Some(p), None),
+                                    Err(e) => (None, Some(format!("{e:#}"))),
+                                };
+                                Content::Audio(Box::new(AudioState { stats, waveform, duration, looped: false, started: None, player, player_err }))
+                            }
+                            Err(e) => Content::Error(format!("{e:#}")),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            AssetKind::Sprite => self.content = Content::Image { path, report },
+            AssetKind::Vfx => {
+                // the review filmstrip (or the texture itself) rendered by the gate
+                let shown = previews.first().cloned().unwrap_or(path);
+                self.content = Content::Image { path: shown, report };
+            }
+            AssetKind::Ui => {
+                let pngs = previews.into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png")).collect();
+                self.content = Content::Ui { pngs, report };
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle(cx: &mut Context<Self>, id: &'static str, label: &'static str, on: bool, f: fn(&mut RenderParams)) -> gpui::Stateful<gpui::Div> {
+        button(id, format!("{}{label}", if on { "● " } else { "○ " }), if on { ACCENT } else { MUTED }).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if let Content::Mesh(m) = &mut this.content {
+                    f(&mut m.params);
+                    m.dirty = true;
+                    cx.notify();
+                }
+            },
+        ))
+    }
+
+    fn mesh_controls(m: &MeshState, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = m.params.clone();
+        let clips: Vec<(usize, String, f32)> = m.scene.clips.iter().enumerate().map(|(i, c)| (i, c.name.clone(), c.duration_s)).collect();
+        let dur = p.clip.and_then(|c| m.scene.clips.get(c)).map(|c| c.duration_s).unwrap_or(0.0);
+        let mut toggles = vec![
+            Self::toggle(cx, "wire", "Wireframe", p.wireframe, |p| p.wireframe = !p.wireframe),
+            Self::toggle(cx, "skel", "Skeleton", p.show_skeleton, |p| p.show_skeleton = !p.show_skeleton),
+            Self::toggle(cx, "grid", "1 m grid", p.show_grid, |p| p.show_grid = !p.show_grid),
+            Self::toggle(cx, "rootm", "Root motion", p.root_motion, |p| p.root_motion = !p.root_motion),
+        ];
+        toggles.push(button("front", "Front", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            if let Content::Mesh(m) = &mut this.content {
+                m.params.yaw_deg = 0.0;
+                m.params.pitch_deg = 10.0;
+                m.dirty = true;
+                cx.notify();
+            }
+        })));
+        let mut clip_buttons = vec![];
+        for (i, name, len) in clips.iter().cloned() {
+            let selected = p.clip == Some(i);
+            clip_buttons.push(button(("clip", i as u64), format!("{name} {len:.2}s"), if selected { WARN } else { MUTED }).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Content::Mesh(m) = &mut this.content {
+                        m.params.clip = Some(i);
+                        m.params.time_s = 0.0;
+                        m.dirty = true;
+                        cx.notify();
+                    }
+                },
+            )));
+        }
+        let mut transport = vec![button("play", if m.playing { "❚❚ Pause" } else { "▶ Play" }, OK).on_click(cx.listener(|this, _, _, cx| {
+            if let Content::Mesh(m) = &mut this.content {
+                m.playing = !m.playing;
+                m.last_tick = None;
+                cx.notify();
+            }
+        }))];
+        for (i, f) in [0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
+            transport.push(button(("key", i as u64), format!("{:.0}%", f * 100.0), MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                if let Content::Mesh(m) = &mut this.content {
+                    m.params.time_s = dur * f;
+                    m.playing = false;
+                    m.dirty = true;
+                    cx.notify();
+                }
+            })));
+        }
+        let scrub = Self::scrubber(p.time_s, dur, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().flex().flex_wrap().gap_1().children(toggles))
+            .when(!clips.is_empty(), |d| {
+                d.child(div().flex().flex_wrap().gap_1().children(clip_buttons))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(transport)
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("t = {:.3}s / {dur:.2}s", p.time_s))),
+                    )
+                    .child(scrub)
+            })
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "{} · {:.1} ms/frame · drag to orbit, wheel to zoom",
+                m.previewer.backend_name(),
+                m.render_ms
+            )))
+    }
+
+    /// Click/drag-to-seek timeline drawn on a canvas.
+    fn scrubber(t: f32, dur: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |bounds: Bounds<Pixels>, _, window, _cx| {
+                window.paint_quad(fill(bounds, rgb(PANEL2)));
+                if dur > 0.0 {
+                    let x = bounds.origin.x + bounds.size.width * (t / dur).clamp(0.0, 1.0);
+                    window.paint_quad(fill(Bounds::new(point(x - px(1.), bounds.origin.y), gpui::size(px(2.), bounds.size.height)), rgb(WARN)));
+                }
+                let seek = move |pos: gpui::Point<Pixels>, cx: &mut gpui::App| {
+                    if !bounds.contains(&pos) || dur <= 0.0 {
+                        return;
+                    }
+                    let f = ((pos.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+                    let _ = entity.update(cx, |this: &mut AssetPreview, cx| {
+                        if let Content::Mesh(m) = &mut this.content {
+                            m.params.time_s = f * dur;
+                            m.playing = false;
+                            m.dirty = true;
+                            cx.notify();
+                        }
+                    });
+                };
+                let seek2 = seek.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _w, cx| {
+                    if phase.bubble() && ev.button == MouseButton::Left {
+                        seek(ev.position, cx);
+                    }
+                });
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _w, cx| {
+                    if phase.bubble() && ev.pressed_button == Some(MouseButton::Left) {
+                        seek2(ev.position, cx);
+                    }
+                });
+            },
+        )
+        .w_full()
+        .h(px(14.))
+    }
+
+    fn waveform(a: &AudioState, progress: f32) -> impl IntoElement {
+        let wf = a.waveform.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                window.paint_quad(fill(bounds, rgb(BG)));
+                let n = wf.len().max(1) as f32;
+                let mid = bounds.origin.y + bounds.size.height / 2.0;
+                let half = bounds.size.height / 2.0;
+                let w = bounds.size.width / n;
+                for (i, (lo, hi)) in wf.iter().enumerate() {
+                    let x = bounds.origin.x + w * i as f32;
+                    let top = mid - half * hi.clamp(0.0, 1.0);
+                    let bottom = mid - half * lo.clamp(-1.0, 0.0);
+                    let played = (i as f32 / n) < progress;
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, top), gpui::size((w - px(0.5)).max(px(1.)), (bottom - top).max(px(1.)))),
+                        rgb(if played { WARN } else { OK }),
+                    ));
+                }
+            },
+        )
+        .w_full()
+        .h(px(120.))
+    }
+}
+
+impl Render for AssetPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.path.as_ref().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let body = match &mut self.content {
+            Content::Empty => div().text_xs().text_color(rgb(MUTED)).child("Select an item in the review queue."),
+            Content::Loading => div().text_xs().text_color(rgb(MUTED)).child("Loading…"),
+            Content::Error(e) => div().text_xs().text_color(rgb(ERR)).child(e.clone()),
+            Content::Mesh(m) => {
+                if m.playing {
+                    let now = Instant::now();
+                    if let Some(prev) = m.last_tick {
+                        let dur = m.params.clip.and_then(|c| m.scene.clips.get(c)).map(|c| c.duration_s).unwrap_or(0.0);
+                        if dur > 0.0 {
+                            m.params.time_s = (m.params.time_s + (now - prev).as_secs_f32()) % dur;
+                            m.dirty = true;
+                        }
+                    }
+                    m.last_tick = Some(now);
+                    window.request_animation_frame();
+                }
+                if m.dirty {
+                    let t0 = Instant::now();
+                    match m.previewer.render(&m.scene, &m.params) {
+                        Ok(img) => {
+                            if let Some(old) = m.image.replace(to_render_image(img)) {
+                                m.stale.push(old);
+                            }
+                        }
+                        Err(e) => tracing::warn!("preview render failed: {e:#}"),
+                    }
+                    m.render_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    m.dirty = false;
+                }
+                for old in m.stale.drain(..) {
+                    let _ = window.drop_image(old);
+                }
+                let image = m.image.clone();
+                let controls = Self::mesh_controls(m, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("viewport")
+                            .w(px(512.))
+                            .h(px(400.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(rgb(BG))
+                            .cursor_grab()
+                            .when_some(image, |d, im| d.child(img(im).size_full()))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                                if let Content::Mesh(m) = &mut this.content {
+                                    m.drag_from = Some(ev.position);
+                                }
+                            }))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                                if let Content::Mesh(m) = &mut this.content {
+                                    m.drag_from = None;
+                                }
+                            }))
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                if let Content::Mesh(m) = &mut this.content {
+                                    if let (Some(from), Some(MouseButton::Left)) = (m.drag_from, ev.pressed_button) {
+                                        let d = ev.position - from;
+                                        m.params.yaw_deg += f32::from(d.x) * 0.5;
+                                        m.params.pitch_deg = (m.params.pitch_deg + f32::from(d.y) * 0.3).clamp(-80.0, 80.0);
+                                        m.drag_from = Some(ev.position);
+                                        m.dirty = true;
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                if let Content::Mesh(m) = &mut this.content {
+                                    let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
+                                    m.params.zoom = (m.params.zoom * (1.0 + dy * 0.002)).clamp(0.2, 8.0);
+                                    m.dirty = true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(controls)
+            }
+            Content::Audio(a) => {
+                let progress = match (a.started, a.duration > 0.0) {
+                    (Some(s), true) => {
+                        let mut f = s.elapsed().as_secs_f32() / a.duration;
+                        if a.looped {
+                            f %= 1.0;
+                        } else if f >= 1.0 {
+                            a.started = None;
+                            f = 0.0;
+                        }
+                        window.request_animation_frame();
+                        f
+                    }
+                    _ => 0.0,
+                };
+                let lufs = a.stats.get("integratedLufs").and_then(Value::as_f64);
+                let tp = a.stats.get("truePeakDbtp").and_then(Value::as_f64);
+                let seam = a.stats.get("loopSeamDb").and_then(Value::as_f64);
+                let path = self.path.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(Self::waveform(a, progress))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child({
+                                let p = path.clone();
+                                button("aplay", "▶ Play", OK).on_click(cx.listener(move |this, _, _, cx| {
+                                    if let (Content::Audio(a), Some(p)) = (&mut this.content, p.clone()) {
+                                        let looped = a.looped;
+                                        if let Some(pl) = &mut a.player {
+                                            match pl.play(&p, looped) {
+                                                Ok(_) => a.started = Some(Instant::now()),
+                                                Err(e) => a.player_err = Some(format!("{e:#}")),
+                                            }
+                                        }
+                                        cx.notify();
+                                    }
+                                }))
+                            })
+                            .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                if let Content::Audio(a) = &mut this.content {
+                                    if let Some(pl) = &mut a.player {
+                                        pl.stop();
+                                    }
+                                    a.started = None;
+                                    cx.notify();
+                                }
+                            })))
+                            .child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                                if let Content::Audio(a) = &mut this.content {
+                                    a.looped = !a.looped;
+                                    cx.notify();
+                                }
+                            }))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(chip(format!("{} LUFS", lufs.map(|v| format!("{v:.1}")).unwrap_or("—".into())), ACCENT))
+                            .child(chip(format!("TP {} dBTP", tp.map(|v| format!("{v:.2}")).unwrap_or("—".into())), if tp.unwrap_or(-9.0) > -1.0 { ERR } else { OK }))
+                            .child(chip(format!("{:.2}s", a.duration), MUTED))
+                            .child(chip(format!("seam {} dB", seam.map(|v| format!("{v:.1}")).unwrap_or("—".into())), MUTED)),
+                    )
+                    .when_some(a.player_err.clone(), |d, e| d.child(div().text_xs().text_color(rgb(WARN)).child(e)))
+            }
+            Content::Image { path, report } => {
+                let sprite = report.get("sprite").cloned().unwrap_or(Value::Null);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().bg(rgb(0x3a3f4b)).rounded_md().p_2().child(img(path.clone()).max_w(px(480.)).max_h(px(360.))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(chip(format!("{}×{}", sprite["width"], sprite["height"]), MUTED))
+                            .child(chip(if sprite["powerOfTwo"] == true { "POT" } else { "non-POT" }, if sprite["powerOfTwo"] == true { OK } else { WARN }))
+                            .child(chip(format!("alpha {}", sprite["alphaCoverage"]), MUTED))
+                            .child(chip(format!("mips {}", sprite["mipLevels"]), MUTED))
+                            .when(!sprite["suggestedNineSlice"].is_null(), |d| d.child(chip(format!("9-slice {}", sprite["suggestedNineSlice"]), ACCENT))),
+                    )
+            }
+            Content::Ui { pngs, report } => {
+                let pass = report.pointer("/uiMatrix/pass").and_then(Value::as_bool);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(chip(match pass { Some(true) => "matrix PASS", Some(false) => "matrix FAIL", None => "stylesheet" }, if pass == Some(false) { ERR } else { OK }))
+                    .children(pngs.iter().map(|p| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()))
+                            .child(img(p.clone()).max_w(px(480.)))
+                    }))
+            }
+        };
+        let previews: Vec<PathBuf> = if matches!(self.kind, Some(AssetKind::Animation)) { self.previews.clone() } else { vec![] };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when_some(header, |d, h| d.child(div().text_sm().text_color(rgb(TEXT)).child(h)))
+            .child(body)
+            .when(!previews.is_empty(), |d| {
+                d.child(section("KEYFRAME CONTACT SHEETS"))
+                    .children(previews.into_iter().map(|p| img(p).max_w(px(512.))))
+            })
+    }
+}

@@ -1,0 +1,362 @@
+//! Client for the `com.studio.agentbridge` Editor mailbox
+//! (`docs/agentbridge-protocol.md`), with a batch-mode fallback and the
+//! one-click Windows player build.
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const PROTOCOL: u32 = 1;
+pub const HEARTBEAT_FRESH_MS: i64 = 5_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Heartbeat {
+    #[serde(default)]
+    pub protocol: u32,
+    #[serde(default)]
+    pub unity_version: String,
+    #[serde(default)]
+    pub project_path: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub is_playing: bool,
+    #[serde(default)]
+    pub is_compiling: bool,
+    #[serde(default)]
+    pub is_updating: bool,
+    #[serde(default)]
+    pub busy_job_id: Option<String>,
+    /// `com.studio.agentbridge` version running in the Editor (0.2.0+).
+    #[serde(default)]
+    pub bridge_version: Option<String>,
+    pub utc_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeResponse {
+    #[serde(default)]
+    pub protocol: u32,
+    pub id: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub result: Value,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub logs: Vec<String>,
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+impl BridgeResponse {
+    pub fn into_result(self) -> Result<Value> {
+        if self.ok {
+            Ok(self.result)
+        } else {
+            Err(anyhow!(
+                "unity bridge error: {}{}",
+                self.error.unwrap_or_else(|| "unknown".into()),
+                if self.logs.is_empty() { String::new() } else { format!("\nlogs:\n{}", self.logs.join("\n")) }
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CallOptions {
+    pub timeout: Duration,
+    pub role: String,
+    /// Launch `Unity.exe -batchmode` if no Editor heartbeat is fresh.
+    pub allow_batch: bool,
+}
+
+impl Default for CallOptions {
+    fn default() -> Self {
+        Self { timeout: Duration::from_secs(60), role: "studio".into(), allow_batch: true }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UnityBridge {
+    pub project: PathBuf,
+    pub unity_exe: Option<PathBuf>,
+    /// Optional external eval CLI template, e.g. `["unity", "command", "eval", "{code}"]`.
+    pub eval_cli: Option<Vec<String>>,
+}
+
+fn now_ms() -> i64 {
+    crate::db::now_ms()
+}
+
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+impl UnityBridge {
+    pub fn new(project: impl Into<PathBuf>, unity_exe: Option<PathBuf>) -> Self {
+        Self { project: project.into(), unity_exe, eval_cli: None }
+    }
+
+    pub fn mailbox(&self) -> PathBuf {
+        self.project.join("Library").join("AgentBridge")
+    }
+
+    pub fn heartbeat(&self) -> Option<Heartbeat> {
+        let s = std::fs::read_to_string(self.mailbox().join("heartbeat.json")).ok()?;
+        serde_json::from_str(&s).ok()
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.heartbeat().map(|h| now_ms() - h.utc_ms < HEARTBEAT_FRESH_MS).unwrap_or(false)
+    }
+
+    /// Heartbeat older than "fresh" but younger than 2 minutes, or an exclusive job running.
+    pub fn is_busy(&self) -> bool {
+        self.heartbeat()
+            .map(|h| {
+                let age = now_ms() - h.utc_ms;
+                age >= HEARTBEAT_FRESH_MS && (age < 120_000 || h.busy_job_id.is_some() && age < 3_600_000)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn package_installed(&self) -> bool {
+        self.project.join("Packages/com.studio.agentbridge/package.json").is_file()
+    }
+
+    fn request_json(id: &str, command: &str, args: &Value, opts: &CallOptions) -> Value {
+        json!({
+            "protocol": PROTOCOL,
+            "id": id,
+            "command": command,
+            "args": args,
+            "timeoutMs": opts.timeout.as_millis() as u64,
+            "role": opts.role,
+            "createdUtcMs": now_ms(),
+        })
+    }
+
+    /// Execute a `[CliCommand]` in the live Editor, falling back to batch mode.
+    pub async fn call(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        if self.is_online() {
+            return self.call_live(command, args, opts).await;
+        }
+        // A recent-but-stale heartbeat means the Editor is alive but busy (domain
+        // reload, build, play-mode entry): the project is locked, so batch mode
+        // would fail. Wait for the Editor to come back instead.
+        if self.is_busy() {
+            let deadline = Instant::now() + Duration::from_secs(120).min(opts.timeout.max(Duration::from_secs(30)));
+            while Instant::now() < deadline {
+                if self.is_online() {
+                    return self.call_live(command, args, opts).await;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            bail!("Unity Editor is busy (heartbeat stale but recent); retry when compilation/import finishes");
+        }
+        if opts.allow_batch {
+            return self.call_batch(command, args, opts).await;
+        }
+        bail!(
+            "Unity Editor is not running for {} (no fresh Library/AgentBridge/heartbeat.json) and batch mode is disabled",
+            self.project.display()
+        )
+    }
+
+    pub async fn call_live(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        let mb = self.mailbox();
+        let inbox = mb.join("inbox");
+        let outbox = mb.join("outbox");
+        std::fs::create_dir_all(&inbox)?;
+        std::fs::create_dir_all(&outbox)?;
+        let id = uuid::Uuid::now_v7().to_string();
+        let req = Self::request_json(&id, command, &args, opts);
+        atomic_write(&inbox.join(format!("{id}.json")), req.to_string().as_bytes())?;
+        let out = outbox.join(format!("{id}.json"));
+        let start = Instant::now();
+        let mut delay = Duration::from_millis(2);
+        loop {
+            if out.is_file() {
+                let s = std::fs::read_to_string(&out)?;
+                let _ = std::fs::remove_file(&out);
+                return serde_json::from_str(&s).with_context(|| format!("bad bridge response: {s}"));
+            }
+            if start.elapsed() > opts.timeout {
+                let _ = std::fs::remove_file(inbox.join(format!("{id}.json")));
+                bail!("unity bridge `{command}` timed out after {:?}", opts.timeout);
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_millis(40));
+        }
+    }
+
+    pub async fn call_batch(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        let exe = self
+            .unity_exe
+            .clone()
+            .or_else(|| studio_proc::Tool::Unity.resolve(None))
+            .ok_or_else(|| anyhow!("Unity.exe not configured; open the project in the Unity Editor or set the Unity path in Settings"))?;
+        let dir = self.project.join(".gamedev-studio").join("batch");
+        std::fs::create_dir_all(&dir)?;
+        let id = uuid::Uuid::now_v7().to_string();
+        let req_path = dir.join(format!("{id}.request.json"));
+        let resp_path = dir.join(format!("{id}.response.json"));
+        let log_path = dir.join(format!("{id}.log"));
+        std::fs::write(&req_path, Self::request_json(&id, command, &args, opts).to_string())?;
+        let mut cmd = studio_proc::tokio_command(&exe);
+        cmd.args(["-batchmode", "-nographics", "-projectPath"])
+            .arg(&self.project)
+            .args(["-executeMethod", "Studio.AgentBridge.BatchEntry.Run", "-agentbridgeRequest"])
+            .arg(&req_path)
+            .arg("-agentbridgeResponse")
+            .arg(&resp_path)
+            .arg("-logFile")
+            .arg(&log_path);
+        // Batch startup includes asset import; give it generous headroom.
+        let budget = opts.timeout + Duration::from_secs(600);
+        let status = tokio::time::timeout(budget, cmd.status())
+            .await
+            .map_err(|_| anyhow!("Unity batch mode timed out after {budget:?}"))??;
+        let _ = std::fs::remove_file(&req_path);
+        match std::fs::read_to_string(&resp_path) {
+            Ok(s) => {
+                let _ = std::fs::remove_file(&resp_path);
+                Ok(serde_json::from_str(&s)?)
+            }
+            Err(_) => bail!(
+                "Unity batch mode exited with {status} without a response; see {}",
+                log_path.display()
+            ),
+        }
+    }
+
+    /// `unity_live_eval`: external eval CLI when configured, otherwise the bridge `eval` command.
+    pub async fn eval(&self, code: &str, opts: &CallOptions) -> Result<Value> {
+        if let Some(tpl) = &self.eval_cli {
+            if let Some((prog, rest)) = tpl.split_first() {
+                if studio_proc::Tool::Unity.resolve(Some(Path::new(prog))).is_some() || which_exists(prog) {
+                    let args: Vec<String> = rest.iter().map(|a| a.replace("{code}", code)).collect();
+                    let out = tokio::time::timeout(
+                        opts.timeout,
+                        studio_proc::tokio_command(prog).args(&args).current_dir(&self.project).output(),
+                    )
+                    .await
+                    .map_err(|_| anyhow!("eval CLI timed out"))??;
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                    if !out.status.success() {
+                        bail!("eval CLI failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    }
+                    return Ok(serde_json::from_str(&stdout).unwrap_or(Value::String(stdout)));
+                }
+            }
+        }
+        self.call("eval", json!({ "code": code }), opts).await?.into_result()
+    }
+
+    /// One-click playable build. Development builds go through the bridge
+    /// (`build_player`, `BuildOptions.Development`); release builds without an
+    /// open Editor use Unity's own `-buildWindows64Player`.
+    pub async fn build_windows_player(&self, output_exe: &Path, development: bool, timeout: Duration) -> Result<Value> {
+        if self.is_online() || development {
+            let opts = CallOptions { timeout, role: "studio".into(), allow_batch: true };
+            return self
+                .call("build_player", json!({ "outputPath": output_exe, "development": development }), &opts)
+                .await?
+                .into_result();
+        }
+        let exe = self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity.exe not configured")?;
+        let log = self.project.join(".gamedev-studio").join("build.log");
+        std::fs::create_dir_all(log.parent().unwrap())?;
+        let status = tokio::time::timeout(
+            timeout,
+            studio_proc::tokio_command(&exe)
+                .args(["-batchmode", "-quit", "-projectPath"])
+                .arg(&self.project)
+                .arg("-buildWindows64Player")
+                .arg(output_exe)
+                .arg("-logFile")
+                .arg(&log)
+                .status(),
+        )
+        .await
+        .map_err(|_| anyhow!("build timed out"))??;
+        if !status.success() {
+            bail!("Unity build failed ({status}); see {}", log.display());
+        }
+        Ok(json!({ "result": "Succeeded", "outputPath": output_exe, "log": log }))
+    }
+}
+
+fn which_exists(prog: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file() || d.join(format!("{prog}.exe")).is_file()))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A fake Editor: writes heartbeats and answers `ping`/`eval`.
+    pub fn spawn_fake_editor(project: &Path) -> tokio::task::JoinHandle<()> {
+        let mb = project.join("Library/AgentBridge");
+        std::fs::create_dir_all(mb.join("inbox")).unwrap();
+        std::fs::create_dir_all(mb.join("outbox")).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let hb = json!({"protocol":1,"unityVersion":"6000.0.32f1","projectPath":"x","pid":1,"isPlaying":false,"isCompiling":false,"utcMs": now_ms()});
+                atomic_write(&mb.join("heartbeat.json"), hb.to_string().as_bytes()).unwrap();
+                for e in std::fs::read_dir(mb.join("inbox")).unwrap().flatten() {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let req: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+                    std::fs::remove_file(&p).unwrap();
+                    let id = req["id"].as_str().unwrap().to_owned();
+                    let resp = match req["command"].as_str().unwrap() {
+                        "ping" => json!({"protocol":1,"id":id,"ok":true,"result":{"unityVersion":"6000.0.32f1"},"logs":[],"durationMs":1}),
+                        "eval" => json!({"protocol":1,"id":id,"ok":true,"result":{"value": req["args"]["code"], "valueType":"System.String","compiler":"fake"},"logs":[],"durationMs":3}),
+                        other => json!({"protocol":1,"id":id,"ok":false,"result":null,"error":format!("unknown command {other}"),"logs":[],"durationMs":0}),
+                    };
+                    atomic_write(&mb.join("outbox").join(format!("{id}.json")), resp.to_string().as_bytes()).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn live_mailbox_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        assert!(!bridge.is_online());
+        let h = spawn_fake_editor(dir.path());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(bridge.is_online());
+        let opts = CallOptions { allow_batch: false, ..Default::default() };
+        let r = bridge.call("ping", json!({}), &opts).await.unwrap();
+        assert!(r.ok);
+        let v = bridge.eval("1+1", &opts).await.unwrap();
+        assert_eq!(v["value"], "1+1");
+        let err = bridge.call("nope", json!({}), &opts).await.unwrap().into_result().unwrap_err();
+        assert!(err.to_string().contains("unknown command"));
+        h.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_without_batch_fails_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        let opts = CallOptions { allow_batch: false, ..Default::default() };
+        assert!(bridge.call("ping", json!({}), &opts).await.is_err());
+    }
+}

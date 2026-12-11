@@ -1,0 +1,36 @@
+name: windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace
+      - name: Build release
+        run: cargo build --release -p gamedev-studio -p studio-mcp
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "gamedev-studio-windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/gamedev-studio.exe, target/release/gamedev-studio-mcp.exe, README.md, docs/SETUP.md $out
+          Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamedev-studio-windows-x64
+          path: gamedev-studio-windows-x64.zip
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: gamedev-studio-windows-x64.zip
