@@ -17,7 +17,7 @@ namespace Game.Starter.UI
     /// anything): UI/text scale, screen-shake strength, reduce flashing, colour-blind mode and
     /// hold-to-toggle. <see cref="Changed"/> fires after <see cref="Set"/>.
     /// Hooks: the starter screens rescale through <see cref="ScreenHost"/>; the feel kit's
-    /// <c>FeelSettings</c> (camera shake / impact flashes) is updated when that kit is installed;
+    /// <c>FeelAccessibility</c> (camera shake / impact flashes) is updated when that kit is installed;
     /// subscribe a colour-blind filter (post-process or palette swap) to <see cref="Changed"/>.
     /// </summary>
     public static class AccessibilityOptions
@@ -53,12 +53,12 @@ namespace Game.Starter.UI
         }
 
         /// <summary>
-        /// The feel kit is optional (no assembly reference): set its static FeelSettings by
+        /// The feel kit is optional (no assembly reference): set its static FeelAccessibility by
         /// name when it is compiled into the game.
         /// </summary>
         static void PushToFeelKit()
         {
-            Type t = Type.GetType("Game.Starter.Feel.FeelSettings, Game.Starter.Feel");
+            Type t = Type.GetType("Game.Starter.Feel.FeelAccessibility, Game.Starter.Feel");
             if (t == null) return;
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
             FieldInfo shake = t.GetField("ScreenShakeScale", flags);

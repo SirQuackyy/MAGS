@@ -49,9 +49,9 @@ namespace Game.Starter.Feel
         {
             if (seconds <= 0f) return;
             if (_t < 0f) Capture(); // keep the originals of a flash that is still running
-            _length = FeelSettings.ReduceFlashing ? Mathf.Max(seconds, 0.4f) : seconds;
+            _length = FeelAccessibility.ReduceFlashing ? Mathf.Max(seconds, 0.4f) : seconds;
             _t = 0f;
-            Apply(FeelSettings.ReduceFlashing ? 0.35f : 1f); // reduce flashing: a soft, slower tint
+            Apply(FeelAccessibility.ReduceFlashing ? 0.35f : 1f); // reduce flashing: a soft, slower tint
         }
 
         void Capture()
@@ -120,7 +120,7 @@ namespace Game.Starter.Feel
                 _t = -1f;
                 return;
             }
-            Apply((1f - _t / _length) * (FeelSettings.ReduceFlashing ? 0.35f : 1f));
+            Apply((1f - _t / _length) * (FeelAccessibility.ReduceFlashing ? 0.35f : 1f));
         }
 
         void OnDisable()
