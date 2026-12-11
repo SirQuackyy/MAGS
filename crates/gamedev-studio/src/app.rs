@@ -23,6 +23,7 @@ mod knowledge;
 mod doctor;
 mod forge;
 mod graph_view;
+mod golden;
 mod heatmaps;
 mod l10n;
 mod models;
@@ -34,6 +35,7 @@ mod plugins;
 mod narrative;
 mod progression;
 mod settings;
+mod soak;
 mod timeline;
 mod tutorial;
 mod setup;
@@ -91,6 +93,8 @@ pub enum Tab {
     Ship,
     Playtests,
     Heatmaps,
+    Golden,
+    Soak,
     Cutscenes,
     Localization,
     Accessibility,
@@ -152,6 +156,8 @@ pub struct StudioApp {
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
     heatmap_ui: heatmaps::HeatmapUi,
+    golden_ui: golden::GoldenUi,
+    soak_ui: soak::SoakUi,
     cutscene_ui: cutscenes::CutsceneUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
@@ -418,6 +424,8 @@ impl StudioApp {
             ship,
             playtest_ui: Default::default(),
             heatmap_ui: Default::default(),
+            golden_ui: Default::default(),
+            soak_ui: Default::default(),
             cutscene_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
@@ -1103,6 +1111,8 @@ impl StudioApp {
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
+            .child(tab_btn("t-gl", "Golden tests".into(), Tab::Golden, self.tab))
+            .child(tab_btn("t-soak", "Soak".into(), Tab::Soak, self.tab))
             .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
@@ -1141,6 +1151,8 @@ impl StudioApp {
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
+            Tab::Golden => self.golden_tab(cx).into_any_element(),
+            Tab::Soak => self.soak_tab(cx).into_any_element(),
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
