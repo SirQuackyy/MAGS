@@ -695,6 +695,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "difficulty",
+        title: "Dynamic difficulty (DDA)",
+        description: "DifficultyDirector: rolling skill signals (deaths, damage, checkpoint time, accuracy, custom ISkillSignal) → a 0–1 level \
+                      with hysteresis, step and min/max caps, assist-mode cap and a \"no DDA\" mode; level-driven parameter curves \
+                      (DifficultyDirector.Get(\"enemy_health\")); PlayerHealthSignals for the core kit's Health; DifficultyProfile \
+                      written by the studio's Difficulty tab (simulated and fitted on recorded playtests). Every value [Tweakable].",
+        dir: "Difficulty",
+        assembly: "Game.Starter.Difficulty",
+        requires: &["core"],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

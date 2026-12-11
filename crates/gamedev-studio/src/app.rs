@@ -14,6 +14,8 @@ mod balance;
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
 mod code_health;
+mod difficulty;
+mod perf_fixer;
 mod crashes;
 mod design_doc;
 mod devices;
@@ -108,6 +110,7 @@ pub enum Tab {
     Tutorial,
     Devices,
     CodeHealth,
+    Difficulty,
     Lane(Role),
 }
 
@@ -148,6 +151,8 @@ pub struct StudioApp {
     usage_ui: usage::UsageUi,
     perf_ui: perf::PerfUi,
     code_health: code_health::HealthUi,
+    perf_fixer: perf_fixer::PerfFixerUi,
+    difficulty_ui: difficulty::DifficultyUi,
     size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
@@ -414,6 +419,8 @@ impl StudioApp {
             usage_ui: Default::default(),
             perf_ui: Default::default(),
             code_health: Default::default(),
+            perf_fixer: Default::default(),
+            difficulty_ui: Default::default(),
             size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
@@ -1118,6 +1125,7 @@ impl StudioApp {
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
+            .child(tab_btn("t-dd", "Difficulty".into(), Tab::Difficulty, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
@@ -1139,6 +1147,7 @@ impl StudioApp {
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
+            Tab::Difficulty => self.difficulty_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),

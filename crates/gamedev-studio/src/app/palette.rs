@@ -117,6 +117,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::RunDoctor, "Run Doctor — self-test (Codex, MCP, Unity, Blender, git, GPU, disk)", ""),
         e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
         e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
+        e(Cmd::Tab(Tab::Performance), "Perf fixer — audit the open scene, apply & verify fixes (Performance tab)", ""),
+        e(Cmd::Tab(Tab::Difficulty), "Go to Difficulty — dynamic difficulty profiles, simulate & fit on playtests", ""),
         e(Cmd::Tab(Tab::Crashes), "Go to Crashes — import player logs / crash reports, file bugs", ""),
         e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
         e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),

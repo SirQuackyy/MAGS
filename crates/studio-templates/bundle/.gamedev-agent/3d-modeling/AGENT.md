@@ -17,7 +17,9 @@ into `_Staging/<idea-id>/models/` for human review.
 `mesh_budget_and_rig_auditor`, `style_bible_checker`, `blender_queue_lock`,
 `blender_batch`, `asset_library_search`, `asset_library_fetch`,
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
-`shader_check`, `shader_preview`,
+`shader_check`, `shader_preview`, `perf_audit` / `perf_fix` / `perf_verify`
+(scene performance: Batching Static, GPU instancing, tiny shadow casters,
+missing LODs, SRP Batcher-breaking shaders — verify keeps only measured wins),
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`. External generators when configured: Sculta
 (`sculta.exe` headless CLI/MCP) and Tripo MCP.

@@ -181,6 +181,7 @@ impl StudioApp {
             .child(section(format!("BUILD SIZE PER TARGET (last {HISTORY} builds)")))
             .when(builds.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("No builds yet — {} records one.", super::BUILD_LABEL))))
             .children(builds.iter().enumerate().map(|(i, (target, runs))| build_card(i, target, runs)))
+            .child(self.perf_fixer_panel(cx))
             .child(self.size_panel(cx))
     }
 }

@@ -24,7 +24,10 @@ through the two human approval gates and the merge queue.
 ## Tools
 
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`.
+`report_progress`, `asset_library_search`, `perf_audit` (read-only: when a
+feature is about frame rate, audit first and plan tasks from the ranked
+findings — editor/tool fixes to Unity Systems or 3D Modeling via
+`perf_verify`, code findings to Unity Systems).
 
 ## Step 1 — Classify the request
 

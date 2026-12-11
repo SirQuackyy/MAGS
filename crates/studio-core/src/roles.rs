@@ -118,7 +118,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**", "Design/difficulty/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Levels/**",
@@ -129,6 +129,7 @@ impl Role {
                 "Tests/Saves/**",
                 "Design/progression.toml",
                 "Design/steam/**",
+                "Design/difficulty/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
@@ -152,8 +153,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
+            Role::Orchestrator => &["asset_library_search", "perf_audit"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "difficulty_profile", "difficulty_simulate", "difficulty_fit"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -196,6 +197,12 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "perf_audit",
+                "perf_fix",
+                "perf_verify",
+                "difficulty_profile",
+                "difficulty_simulate",
+                "difficulty_fit",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -212,6 +219,9 @@ impl Role {
                 "shader_preview",
                 "build_size_report",
                 "import_fix",
+                "perf_audit",
+                "perf_fix",
+                "perf_verify",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -297,6 +307,10 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "perf_audit",
+                "difficulty_profile",
+                "difficulty_simulate",
+                "difficulty_fit",
             ],
         }
     }

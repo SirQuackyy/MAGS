@@ -22,6 +22,7 @@ and the Unity bridge. Change it here first.
 ├── Tests/Saves/                   # shipped save formats: schema_v<N>.json + sample save_v<N>.json (migration fixtures)
 ├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
 ├── Design/characters/<name>.md    # character bibles (voice, vocabulary, goals, ElevenLabs voiceId)
+├── Design/difficulty/<name>.toml  # dynamic difficulty profiles (difficulty_profile → DifficultyProfile asset)
 ├── Design/progression.toml        # quest & progression graph (progression_check)
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
@@ -52,14 +53,14 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 
 | role dir | writes | primary MCP tools |
 |---|---|---|
-| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
-| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
+| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, perf_audit (read-only) |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**`, `Design/difficulty/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap, difficulty_profile, difficulty_simulate, difficulty_fit |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, perf_audit, perf_fix, perf_verify, difficulty_profile, difficulty_simulate, difficulty_fit |
+| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, perf_audit, perf_fix, perf_verify |
 | `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap, perf_audit, difficulty_profile (read), difficulty_simulate, difficulty_fit |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
@@ -103,6 +104,21 @@ and logs the findings the branch introduced. `[code_health]` in
 `.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block-high"` | `"off"`,
 `disabled_rules = [...]`, `god_class_lines = 600`, `god_class_methods = 40`,
 `keep_paths = ["Assets/Art/Source/"]` (never reported as unused).
+
+## Perf fixer & dynamic difficulty (bridge 0.9.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `perf_audit` | unity-systems, 3D, QA, orchestrator | bridge `perf_scene_audit` (+ optional `perf_capture_detail` Play Mode capture) + C# scans → findings ranked by estimated ms: static batching, GPU instancing, duplicate materials, SRP Batcher-breaking project shaders (shader lint), missing LODs, tiny shadow casters, realtime shadow lights, colliders, Instantiate/Destroy churn (pooling), per-frame lookups (code health), GC pressure, physics cost, Update() counts. Each finding: fix plan (editor / code / tool / manual), estimated gain, `safe`, stable id. Cached in `.gamedev-studio/perf-audit.json` |
+| `perf_fix` | unity-systems, 3D | applies editor fixes by finding id (or explicit ops) through the bridge `perf_fix` (Undo group, scenes/materials saved, previous values journaled in `.gamedev-studio/perf-fixes.jsonl`; `revert:"last"` undoes); code/tool findings return the plan |
+| `perf_verify` | unity-systems, 3D | baseline capture, then per fix kind apply → capture → keep only when the kind's metric (batches / frame time / physics time) improved beyond noise and frame p95 didn't regress, else revert |
+| `difficulty_profile` | unity-systems, ideation (write), QA (read) | `Design/difficulty/<name>.toml` profiles (target deaths/10 min ± band, director gain / hysteresis / step / window, assist cap, signal weights, level-driven parameter curves); `apply` (unity-systems) writes `Assets/_Project/Settings/Difficulty/<name>.asset` via bridge `difficulty_profile_apply` |
+| `difficulty_simulate` | unity-systems, ideation, QA | Monte Carlo of the director rule (mirrored from the `difficulty` kit) over recorded playtests (`player_death` / `player_damage` / `difficulty` telemetry events): level over time, time in band, oscillations |
+| `difficulty_fit` | unity-systems, ideation, QA | grid search of gain × hysteresis × initial level for time in band; `save:true` writes the fitted profile |
+
+The studio UI has the same actions: Performance → Perf fixer (Audit, Apply / Apply all safe
+with confirmation, Verify with before/after bars, Fix code with agent, Undo last) and the
+Difficulty tab (presets, director steppers, curve editor, Simulate, Fit, Apply to Unity).
 
 ## Multiplayer & crash tools
 
