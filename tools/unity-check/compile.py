@@ -55,6 +55,10 @@ NET_REFS = [
 ]
 
 
+# Legacy assembly names Unity still resolves in asmdef `references` (Input System and
+# Localization reference uGUI as "Unity.ugui"; its assembly is UnityEngine.UI).
+REFERENCE_ALIASES = {"Unity.ugui": "UnityEngine.UI"}
+
 # ----------------------------------------------------------------------------- versions
 
 def parse_ver(s: str) -> tuple:
@@ -450,7 +454,9 @@ def main() -> int:
         return (not inc or "Editor" in inc) and "Editor" not in exc
 
     def resolve_ref(r: str) -> Asm | None:
-        return by_guid.get(r[5:]) if r.startswith("GUID:") else by_name.get(r)
+        if r.startswith("GUID:"):
+            return by_guid.get(r[5:])
+        return by_name.get(r) or by_name.get(REFERENCE_ALIASES.get(r, ""))
 
     order: list[Asm] = []
     state: dict[str, str] = {}

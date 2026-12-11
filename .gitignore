@@ -1,2 +1,10 @@
 /target
 *.log
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+
+# Python bytecode (tools/unity-check)
+__pycache__/
+*.pyc
