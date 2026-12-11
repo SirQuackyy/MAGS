@@ -128,7 +128,7 @@ pub enum AgentEvent {
     TurnStarted { turn_id: String },
     Delta { text: String },
     Item { view: ItemView },
-    Usage { usage: ThreadTokenUsage },
+    Usage { thread_id: String, usage: ThreadTokenUsage },
     Violation { path: String, reason: String },
     Approval { method: String, accepted: bool, detail: String },
     Stall { reason: StallReason },
@@ -349,7 +349,7 @@ impl AgentSession {
                                     if let Ok(n) = serde_json::from_value::<ThreadTokenUsageUpdatedNotification>(params) {
                                         self.last_usage = Some(n.token_usage.clone());
                                         out.usage = Some(n.token_usage.clone());
-                                        (ctl.sink)(AgentEvent::Usage { usage: n.token_usage });
+                                        (ctl.sink)(AgentEvent::Usage { thread_id: n.thread_id, usage: n.token_usage });
                                     }
                                 }
                                 method::ACCOUNT_RATE_LIMITS_UPDATED => {
