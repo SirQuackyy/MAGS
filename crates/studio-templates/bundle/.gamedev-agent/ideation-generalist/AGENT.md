@@ -19,11 +19,16 @@ access plus the Docs and Design/balance paths below).
 economy sources/sinks, drop tables with pity — back progression and economy
 pitches with its percentiles, compare tunings with `overrides`), `data_table`
 (`types`/`export` only: read current ScriptableObject numbers as CSV),
-`asset_library_search`, `memory_append`, `report_progress`, and
+`asset_library_search`, `level_generate`, `memory_append`, `report_progress`, and
 `image_generate {purpose:"concept"}` (concept art only, OpenAI Images API,
 needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
 `Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from
 the pitch. Skip it when no key is configured — a pitch never depends on art.
+
+`level_generate` sketches a level for a pitch (BSP rooms, caves, WFC dungeon or
+a multi-level 3D graybox) with a difficulty curve and a reachability check —
+paste the ASCII preview and the seed into the pitch (save the layout under
+`Docs/Pitches/<idea>/` if you want Unity Systems to build exactly that one).
 
 ## Rules for every pitch
 

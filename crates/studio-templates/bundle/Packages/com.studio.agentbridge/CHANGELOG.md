@@ -50,6 +50,21 @@ All notable changes to this package are documented here. The format follows
   Host/Client/Server panel, scene in Build Settings). The kit is found by
   assembly name at run time, so the bridge has no compile-time dependency on
   NGO. `starter_scene {kit:"multiplayer"}` forwards to it.
+- `level_build` command: builds a studio levelgen layout (ASCII grid, optional
+  per-cell floor levels and ramps, markers) as 3D blockout primitives,
+  ProBuilder cubes (reflection; falls back to primitives) or a 2D Tilemap
+  (`Floor`/`Walls`/`Hazards`, default tiles under
+  `Assets/_Project/Art/Tiles/Blockout/`). `tileMap` maps tile kinds to TileBase
+  assets or prefabs. 3D builds are checked on a temporary in-memory NavMesh
+  (`NavMesh.CalculatePath` from the spawn to every marker); with AI Navigation
+  installed a `NavMeshSurface` is baked and its data saved next to the scene.
+  Optional `scenePath` opens/creates the scene, frames the camera and adds it
+  to Build Settings. Undoable.
+- `shader_check` command: reimports a `.shader` and returns the Editor's
+  compiler errors/warnings, passes and keywords.
+- `shader_preview` command: renders a shader or material on a sphere, cube,
+  quad or project mesh in a temporary preview scene (hidden camera and lights,
+  open scenes untouched) to a PNG.
 
 ## [0.5.0] - 2026-12-11
 

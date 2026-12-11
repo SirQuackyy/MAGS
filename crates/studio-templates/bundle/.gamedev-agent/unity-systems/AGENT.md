@@ -6,6 +6,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 ## Write allowlist
 
 - `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`,
+  `Assets/_Project/Levels/**` (level layout JSON),
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
@@ -23,6 +24,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_create_animator`, `unity_package_add`, `unity_setup_project`,
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
+`level_generate`, `unity_level_build`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `game_context_snapshot`, `memory_append`,
@@ -78,6 +80,16 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 - **Greybox**: `unity_blockout {grid:[…], mode:"3d"|"2d"}` builds a level from
   ASCII (`#` wall, `.` floor, `=` platform, `S` spawn, `P` pickup, `E` enemy,
   `G` goal, `^` hazard). Use it to prove a mechanic before art exists.
+- **Generated levels**: `level_generate {kind:"bsp"|"cave"|"wfc"|"graybox",
+  width, height, seed, rooms?, difficultyCurve?, save?}` returns an ASCII
+  preview, a pacing curve along the critical path and a reachability check
+  (goal + every enemy/pickup reachable, path length in range). Same seed ⇒
+  same level, so iterate by changing the seed. Build it with
+  `unity_level_build {layout, mode:"blockout"|"probuilder"|"tilemap",
+  scenePath?, tileMap?}` — 3D builds are re-checked on a temporary NavMesh
+  (fix every `navmesh.unreachable` entry before calling the level done);
+  `tileMap` swaps blockout pieces for modular kit prefabs or TileBase assets.
+  Save layouts you keep to `Assets/_Project/Levels/<Name>.level.json`.
 - **Third-party packs**: `unity_import_unitypackage {path}` imports a package
   staged under `_Staging/` and returns every path it added — keep only what you
   use, under `Assets/ThirdParty/` or `Assets/_Project/`, and credit it in

@@ -121,15 +121,16 @@ impl Role {
             Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
+                "Assets/_Project/Levels/**",
                 "Assets/_Project/Tests/**",
                 "Assets/_Project/Localization/**",
                 "Packages/manifest.json",
                 "Design/balance/**",
                 "Tests/Saves/**",
             ],
-            Role::Modeling3d => &["_Staging/{idea}/models/**"],
+            Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
-            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
+            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**", "Assets/_Project/Shaders/UI/**"],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
@@ -140,7 +141,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -173,6 +174,8 @@ impl Role {
                 "netcode_check",
                 "unity_multiplayer_scene",
                 "crash_list",
+                "level_generate",
+                "unity_level_build",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -184,6 +187,9 @@ impl Role {
                 "submit_for_review",
                 "image_generate",
                 "texture_tileable",
+                "shader_create",
+                "shader_check",
+                "shader_preview",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -215,6 +221,9 @@ impl Role {
                 "image_generate",
                 "texture_tileable",
                 "accessibility_audit",
+                "shader_create",
+                "shader_check",
+                "shader_preview",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -314,5 +323,8 @@ mod tests {
         assert!(Role::UiDesign2d.may_call("sprite_tool") && Role::Modeling3d.may_call("blender_batch"));
         assert!(Role::Orchestrator.may_call("asset_library_search") && !Role::Orchestrator.may_call("asset_library_fetch"));
         assert!(!Role::QaTelemetry.may_call("asset_library_fetch"));
+        assert!(Role::UnitySystems.may_call("unity_level_build") && Role::IdeationGeneralist.may_call("level_generate"));
+        assert!(!Role::IdeationGeneralist.may_call("unity_level_build"));
+        assert!(Role::Modeling3d.may_call("shader_create") && Role::UiDesign2d.may_call("shader_preview") && !Role::UnitySystems.may_call("shader_create"));
     }
 }

@@ -283,7 +283,7 @@ namespace Studio.AgentBridge
             Count(result, tile);
         }
 
-        static void Marker3D(Result result, Settings s, string type, int row, int rows, int col)
+        internal static void Marker3D(Result result, Settings s, string type, int row, int rows, int col)
         {
             float cs = s.CellSize;
             var basePos = new Vector3((col + 0.5f) * cs, 0, (rows - 1 - row + 0.5f) * cs);
@@ -384,7 +384,7 @@ namespace Studio.AgentBridge
             Count(result, tile == "wall" ? "ground" : tile);
         }
 
-        static void Marker2D(Result result, Settings s, string type, int row, int rows, int col)
+        internal static void Marker2D(Result result, Settings s, string type, int row, int rows, int col)
         {
             float cs = s.CellSize;
             var center = new Vector3((col + 0.5f) * cs, (rows - 1 - row + 0.5f) * cs, 0);

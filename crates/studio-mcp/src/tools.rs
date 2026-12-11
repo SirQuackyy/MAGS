@@ -69,6 +69,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::accessibility::list(role));
     v.extend(crate::balance_tools::list(role));
     v.extend(crate::netcode_crash::list(role));
+    v.extend(crate::design_tools::list(role));
     v
 }
 
@@ -511,6 +512,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             Ok(json!({ "recorded": id }))
         }
         other if crate::gen::handles(other) => crate::gen::dispatch(ctx, other, a).await,
+        other if crate::design_tools::handles(other) => crate::design_tools::run(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -606,7 +608,8 @@ mod tests {
                         || crate::gen::names().any(|n| n == *t)
                         || crate::accessibility::names().any(|n| n == *t)
                         || crate::balance_tools::names().any(|n| n == *t)
-                        || crate::netcode_crash::names().any(|n| n == *t),
+                        || crate::netcode_crash::names().any(|n| n == *t)
+                        || crate::design_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

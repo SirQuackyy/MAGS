@@ -18,6 +18,7 @@
 //! * [`netcode`] / [`netcode_check`] — multiplayer packages per Editor, local multi-instance
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
+//! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -50,6 +51,7 @@ pub mod l10n;
 pub mod models;
 pub mod netcode;
 pub mod netcode_check;
+pub mod levelgen;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
@@ -61,6 +63,7 @@ pub mod review;
 pub mod review_diff;
 pub mod roles;
 pub mod team_review;
+pub mod shader;
 pub mod router;
 pub mod timeline;
 pub mod unity;
