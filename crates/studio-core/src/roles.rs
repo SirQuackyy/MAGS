@@ -47,6 +47,8 @@ pub const GLOBAL_DENY: &[&str] = &[
     ".gamedev-agent/GLOBAL_RULES.md",
     ".gamedev-agent/*/AGENT.md",
     ".gamedev-agent/style-bible/**",
+    // plugins run code on the user's machine after consent — agents never edit them
+    ".gamedev-agent/plugins/**",
     ".codex/**",
     ".gamedev-studio/**",
 ];

@@ -37,7 +37,7 @@ pub struct ProjectCapabilities {
     #[serde(default)]
     pub capabilities: BTreeMap<String, CapabilitySettings>,
     /// Every other top-level table (`[publish]`, `[github]`, `[build]`, `[playtest]`, `[localization]`,
-    /// `[budget]`, `[models]` — see [`crate::project_settings`]) is kept verbatim so saving capabilities never drops it.
+    /// `[budget]`, `[models]`, `[plugins]` — see [`crate::project_settings`]) is kept verbatim so saving capabilities never drops it.
     #[serde(flatten, default)]
     pub other: toml::Table,
 }

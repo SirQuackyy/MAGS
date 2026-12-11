@@ -19,6 +19,7 @@ mod models;
 pub mod palette;
 mod perf;
 mod playtest;
+mod plugins;
 mod settings;
 mod timeline;
 mod setup;
@@ -26,6 +27,7 @@ mod usage;
 mod updates;
 mod ship;
 mod team;
+mod voice;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -132,6 +134,9 @@ pub struct StudioApp {
     backlog_priority: i64,
     /// Uncommitted changes in the main project (agents work from HEAD).
     uncommitted: usize,
+    /// Voice Quick Edit (push-to-talk) state.
+    voice: voice::VoiceUi,
+    plugins_ui: plugins::PluginsUi,
     _tasks: Vec<Task<()>>,
 }
 
@@ -359,6 +364,8 @@ impl StudioApp {
             backlog_input,
             backlog_priority: 3,
             uncommitted: 0,
+            voice: Default::default(),
+            plugins_ui: Default::default(),
             _tasks: vec![pump, tick],
         };
         app.refresh_backlog();
@@ -813,6 +820,7 @@ impl StudioApp {
 
     fn center(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.recompute_filter();
+        let mic = self.mic_button(cx);
         let dag = self.dag_view(cx);
         let count = self.filtered.len();
         if self.follow && count > 0 {
@@ -842,6 +850,7 @@ impl StudioApp {
                     .gap_2()
                     .items_start()
                     .child(div().flex_1().child(self.prompt.clone()))
+                    .child(mic)
                     .child(primary("send", "Send", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                         let t = this.prompt.read(cx).text.trim().to_owned();
                         if !t.is_empty() {
@@ -1058,6 +1067,7 @@ impl StudioApp {
         let diff = v.and_then(|v| v.diff.clone());
         let main_merge = v.and_then(|v| v.main_merge.clone());
         let merged_commit = v.and_then(|v| v.merged_commit.clone());
+        let plugin_gates = self.backend.studio().map(|s| s.plugin_gate_results(&idea)).unwrap_or_default();
         let uncommitted = self.uncommitted;
         let Some(bp) = v.and_then(|v| v.blueprint.clone()) else {
             return div()
@@ -1144,7 +1154,7 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
             })
             .when_some(merge, |d, (msg, ok)| {
-                d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).when(ok, |d| {
+                d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).child(plugins::gate_results(&plugin_gates, !ok, cx)).when(ok, |d| {
                     d.when_some(diff.clone(), |d, diff| d.child(diff_view(&diff)))
                         .child(
                             div()
@@ -1660,6 +1670,9 @@ impl Render for StudioApp {
             .on_action(cx.listener(|this, _: &palette::OpenInUnity, _, cx| this.run_cmd(palette::Cmd::OpenUnity, cx)))
             .on_action(cx.listener(|this, _: &palette::SavePoint, _, cx| this.run_cmd(palette::Cmd::SavePoint, cx)))
             .on_action(cx.listener(|this, _: &palette::ToggleAutopilot, _, cx| this.run_cmd(palette::Cmd::Autopilot, cx)))
+            // push-to-talk works whichever input has focus
+            .capture_key_down(cx.listener(Self::voice_key_down))
+            .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 for p in paths.paths() {
                     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();

@@ -13,6 +13,8 @@
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
 //! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
 //! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
+//! * [`plugins`] — plugin SDK: custom roles, command-backed MCP tools, merge gates, skills.
+//! * [`voice`] — Voice Quick Edit settings and the pinned speech-to-text downloads.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -44,6 +46,7 @@ pub mod perf;
 pub mod project_settings;
 pub mod publish;
 pub mod playtest;
+pub mod plugins;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;
@@ -55,6 +58,7 @@ pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
 pub mod usage;
+pub mod voice;
 pub mod watchdog;
 pub mod webgl_preview;
 pub mod worktree;

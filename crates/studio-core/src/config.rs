@@ -139,6 +139,11 @@ pub struct StudioConfig {
     pub updates: UpdatesConfig,
     /// Token budget caps (per feature / day / autopilot run, rate-limit threshold).
     pub budget: crate::budget::BudgetConfig,
+    /// Voice Quick Edit (push-to-talk speech-to-text).
+    pub voice: crate::voice::VoiceConfig,
+    /// Plugins this machine agreed to run code for: plugin name → the content hash that was
+    /// reviewed. A changed plugin (different hash) must be approved again.
+    pub plugin_consent: BTreeMap<String, String>,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -277,6 +282,7 @@ impl StudioConfig {
             bail!("updates.repo must look like owner/name (got `{}`)", self.updates.repo);
         }
         self.budget.validate()?;
+        self.voice.validate()?;
         Ok(())
     }
 

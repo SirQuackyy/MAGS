@@ -990,7 +990,7 @@ mod tests {
             model: Some("gpt-b".into()),
             effort: Some("high".into()),
             developer_instructions: "rules".into(),
-            mcp: Some(McpBinding { exe: PathBuf::from("/opt/studio/gamedev-studio-mcp"), project_root: tmp.path().to_path_buf() }),
+            mcp: Some(McpBinding { exe: PathBuf::from("/opt/studio/gamedev-studio-mcp"), project_root: tmp.path().to_path_buf(), persona: None }),
             extra_mcp: vec![],
         };
         let p = spec.fork_params("thread-src", "turn-3");

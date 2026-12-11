@@ -53,7 +53,7 @@ fn spec(cwd: &Path) -> AgentSpec {
         model: Some("gpt-5.5-codex".into()),
         effort: Some("high".into()),
         developer_instructions: "rules".into(),
-        mcp: Some(McpBinding { exe: PathBuf::from("C:/Users/me/AppData/Local/gamedev-studio/app/gamedev-studio-mcp.exe"), project_root: cwd.to_path_buf() }),
+        mcp: Some(McpBinding { exe: PathBuf::from("C:/Users/me/AppData/Local/gamedev-studio/app/gamedev-studio-mcp.exe"), project_root: cwd.to_path_buf(), persona: None }),
         extra_mcp: vec![("sculta".into(), json!({"command": "C:/tools/sculta.exe", "args": ["mcp"], "env_vars": ["SCULTA_KEY"]}))],
     }
 }

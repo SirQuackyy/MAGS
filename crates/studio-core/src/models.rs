@@ -842,7 +842,7 @@ mod tests {
             model: choice.model.clone(),
             effort: choice.effort.clone(),
             developer_instructions: "rules".into(),
-            mcp: Some(McpBinding { exe: PathBuf::from("/opt/studio/gamedev-studio-mcp"), project_root: tmp.path().to_path_buf() }),
+            mcp: Some(McpBinding { exe: PathBuf::from("/opt/studio/gamedev-studio-mcp"), project_root: tmp.path().to_path_buf(), persona: None }),
             extra_mcp: vec![],
         };
         let (c, p) = (client.clone(), spec.thread_params());
