@@ -23,6 +23,8 @@ pub struct CodexConfig {
     pub effort: Option<String>,
     /// Per-role model overrides (e.g. a cheaper model for critique passes).
     pub role_models: BTreeMap<Role, String>,
+    /// Model + reasoning effort per route (role dir, `quick-edit`, `ideation-chat`); see `crate::models`.
+    pub routes: BTreeMap<String, crate::models::ModelChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
