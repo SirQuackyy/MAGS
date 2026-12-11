@@ -12,8 +12,11 @@ path = "src/main.rs"
 
 [features]
 default = []
-# Linux desktop backends (need libxkbcommon/wayland/x11 dev libs). Windows needs nothing extra.
-linux-desktop = ["gpui_platform/default", "gpui/default"]
+# Linux desktop: gpui's Wayland + X11 backends (wgpu/Vulkan renderer) and font-kit (fontconfig +
+# freetype). Needs libxkbcommon(-x11), wayland, x11-xcb, fontconfig and freetype dev packages —
+# see .github/workflows/linux.yml / tools/install-linux.sh. Windows and macOS need nothing extra.
+# (gpui_platform's own `default` is only `multithreaded`; the backends are its wayland/x11 features.)
+linux-desktop = ["gpui_platform/default", "gpui_platform/wayland", "gpui_platform/x11", "gpui/default"]
 
 [dependencies]
 toml.workspace = true

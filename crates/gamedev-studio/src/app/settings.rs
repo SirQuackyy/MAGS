@@ -20,6 +20,7 @@ pub struct SettingsForm {
     pub ap_assets: Entity<TextInput>,
     pub lib_folders: Entity<TextInput>,
     pub lib_mb: Entity<TextInput>,
+    pub update_repo: Entity<TextInput>,
     pub draft: StudioConfig,
 }
 
@@ -50,6 +51,7 @@ impl SettingsForm {
                 cfg.asset_library.folders.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; "),
             ),
             lib_mb: input(cx, "Max download per fetch (MB)", cfg.asset_library.max_download_mb.to_string()),
+            update_repo: input(cx, "Update repository (GitHub owner/name)", cfg.updates.repo.clone()),
             draft: cfg.clone(),
         }
     }
@@ -97,6 +99,7 @@ impl StudioApp {
             })));
         }
         let capabilities = self.capabilities_section(cx);
+        let updates = self.updates_section(cx);
         let effort_opts = ["default", "low", "medium", "high"];
         let mut efforts = vec![];
         for e in effort_opts {
@@ -169,6 +172,7 @@ impl StudioApp {
             .child(self.settings.lib_folders.clone())
             .child(div().flex().items_center().gap_1().child(self.settings.lib_mb.clone()).child(div().text_xs().text_color(rgb(MUTED)).child("default resolution")).children(resolutions))
             .child(div().flex().flex_col().gap_1().children(lib_toggles))
+            .child(updates)
             .child(primary("s-save", "Save settings", OK).on_click(cx.listener(|this, _, _, cx| {
                 let mut c = this.settings.draft.clone();
                 let read = |e: &Entity<TextInput>, cx: &mut Context<Self>| e.read(cx).text.trim().to_owned();
@@ -202,6 +206,7 @@ impl StudioApp {
                 if let Ok(n) = read(&this.settings.lib_mb, cx).parse() {
                     c.asset_library.max_download_mb = n;
                 }
+                c.updates.repo = read(&this.settings.update_repo, cx);
                 match c.validate() {
                     Ok(()) => {
                         this.backend.save_config(c.clone());

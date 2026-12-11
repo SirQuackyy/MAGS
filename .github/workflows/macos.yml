@@ -2,12 +2,11 @@ name: macos
 on:
   push:
     branches: [main, 'feat/**']
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write   # attach the zip to tagged releases
+  contents: read   # tagged releases are built by release.yml
 
 jobs:
   build:
@@ -37,8 +36,3 @@ jobs:
         with:
           name: gamedev-studio-macos-arm64
           path: gamedev-studio-macos-arm64.zip
-      - name: Attach to release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: gamedev-studio-macos-arm64.zip

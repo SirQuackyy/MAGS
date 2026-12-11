@@ -1,0 +1,50 @@
+name: linux
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Desktop dev packages (Wayland, X11, xkbcommon, fontconfig, freetype)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Build release (Wayland + X11)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
+      - name: Package gamedev-studio-linux-x64.tar.gz
+        run: |
+          bash tools/linux/package.sh target/release dist
+          tar -tzf dist/gamedev-studio-linux-x64.tar.gz
+      - name: Installer smoke test (prebuilt mode, no launch)
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          tar -xzf dist/gamedev-studio-linux-x64.tar.gz -C "$RUNNER_TEMP/smoke"
+          XDG_DATA_HOME="$RUNNER_TEMP/smoke/data" XDG_BIN_HOME="$RUNNER_TEMP/smoke/bin" \
+            bash "$RUNNER_TEMP/smoke/gamedev-studio-linux-x64/install.sh" --no-launch
+          test -x "$RUNNER_TEMP/smoke/data/gamedev-studio/app/gamedev-studio"
+          grep -q '^Exec="' "$RUNNER_TEMP/smoke/data/applications/gamedev-studio.desktop"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamedev-studio-linux-x64
+          path: dist/gamedev-studio-linux-x64.tar.gz

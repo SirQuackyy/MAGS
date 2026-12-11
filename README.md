@@ -1,6 +1,6 @@
 # GameDev Agent Studio (`gamedev-studio`)
 
-A native desktop app for Windows and macOS (Rust + [gpui](https://gpui.rs): DirectX 11 on Windows, Metal on macOS) that
+A native desktop app for Windows, macOS and Linux (Rust + [gpui](https://gpui.rs): DirectX 11 on Windows, Metal on macOS, Vulkan on Linux) that
 runs a **multi-agent Unity game-dev studio** on your existing **Codex
 subscription** (`codex login`). It drives `codex app-server` over stdio JSON-RPC,
 spins up only the agents a task needs, and puts two human approval gates in
@@ -39,7 +39,7 @@ write allowlists, staging) and
 [`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
 mailbox protocol, input-replay format).
 
-## Install & set up (Windows 10/11 x64 · macOS 12+)
+## Install & set up (Windows 10/11 x64 · macOS 12+ · Linux x86_64)
 
 **→ Full step-by-step guide, what you must provide, and every file location: [`docs/SETUP.md`](docs/SETUP.md).**
 
@@ -49,9 +49,14 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1   # Windows: prereqs 
 
 ```sh
 bash tools/install.sh                                         # macOS: Xcode CLT/Homebrew checks + build + ~/Applications app + launch
+bash tools/install-linux.sh                                   # Linux: dev-library checks + build (Wayland + X11) + ~/.local/share app + menu entry
 ```
 
-(or download the zips built by `.github/workflows/windows.yml` / `macos.yml`). The app opens on
+(or download `gamedev-studio-windows-x64.zip` / `gamedev-studio-macos-arm64.zip` /
+`gamedev-studio-linux-x64.tar.gz` from Releases — built, checksummed and (when the secrets
+are set) signed + notarized by `.github/workflows/release.yml`, see
+[`docs/RELEASING.md`](docs/RELEASING.md)). **Settings → Updates** checks for new releases
+(daily at startup or *Check now*) and installs them in place after a SHA-256 check. The app opens on
 the **Setup** tab: one click installs everything missing; ChatGPT sign-in,
 Windows sandbox setup, Unity Editor install, Blender MCP enable/launch, API keys
 and **New Game Project / Initialize** all happen in-app.

@@ -18,8 +18,9 @@
 //!   where to get it, exact locations, and the action that completes it).
 //!
 //! Nothing in this crate listens on a socket. The only network activity is a
-//! client-side connect to 127.0.0.1 (Blender add-on probe) and downloads
-//! performed by explicitly confirmed install recipes.
+//! client-side connect to 127.0.0.1 (Blender add-on probe), downloads
+//! performed by explicitly confirmed install recipes, and the GitHub release
+//! check / explicitly confirmed self-update in [`update`].
 
 mod capability_recipes;
 mod codex_config;
@@ -29,6 +30,7 @@ mod install;
 mod platform;
 mod secrets;
 mod setup;
+pub mod update;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

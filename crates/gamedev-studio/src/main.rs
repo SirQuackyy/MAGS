@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
         None => tracing_subscriber::fmt().with_env_filter(filter).init(),
     }
     let backend = backend::Backend::new()?;
+    backend.updates_on_startup();
     let b2 = backend.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         app::palette::bind_keys(cx);

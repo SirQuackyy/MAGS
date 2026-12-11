@@ -17,6 +17,7 @@ mod perf;
 mod settings;
 mod setup;
 mod usage;
+mod updates;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GameDev Agent Studio
+GenericName=Game development studio
+Comment=Multi-agent Unity game-dev studio on your Codex subscription
+# install.sh rewrites Exec with the absolute install path
+Exec=gamedev-studio
+Icon=applications-development
+Terminal=false
+Categories=Development;IDE;
+Keywords=Unity;Codex;game;agents;
+StartupWMClass=gamedev-studio
