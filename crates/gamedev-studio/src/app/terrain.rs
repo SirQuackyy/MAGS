@@ -1,0 +1,648 @@
+//! Terrain tab: generate a terrain (noise + erosion + roads + biomes + scatter) with a live
+//! hill-shaded preview, tune it with sliders, pick CC0 ground textures for each layer, set
+//! scatter prefabs, check instance counts, and build it in Unity (`terrain_build`) on click.
+//! Specs live in `Design/terrain/<name>.toml`.
+
+use super::lighting::{cell_value, fraction, hex_u32, to_render_image};
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use anyhow::{bail, Context as _, Result};
+use gpui::{div, img, prelude::*, px, rgb, Context, Entity, RenderImage, SharedString};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use studio_core::events::{Level, StudioEvent};
+use studio_core::terrain::{self, noise::NoiseKind, preview, IslandSpec, NoteLevel, PerfNote, PlateauSpec, ScatterKind, TerrainSpec, TerrainStats};
+use studio_core::unity::{CallOptions, UnityBridge};
+use studio_media::library::{self, AssetType, LibraryHit, Source};
+
+const CELLS: usize = 20;
+/// Interactive previews are generated at most at this resolution (the build uses the spec's).
+const PREVIEW_RES: usize = 257;
+const SIZES: [(&str, f32, usize); 4] = [("Small 250 m", 250.0, 257), ("Medium 500 m", 500.0, 513), ("Large 1 km", 1000.0, 513), ("Huge 2 km", 2000.0, 1025)];
+
+pub struct TerrainView {
+    pub image: Option<Arc<RenderImage>>,
+    pub stats: TerrainStats,
+    pub notes: Vec<PerfNote>,
+    pub counts: Vec<(String, ScatterKind, u64, bool)>,
+    pub preview_res: usize,
+}
+
+pub struct TerrainUi {
+    pub spec: TerrainSpec,
+    pub view: Option<Result<TerrainView, String>>,
+    pub busy: bool,
+    pub gen: u64,
+    pub scatter_sel: usize,
+    pub asset_input: Entity<TextInput>,
+    pub search: Option<(usize, Result<Vec<LibraryHit>, String>)>,
+    pub searching: bool,
+    pub dedicated_scene: bool,
+    pub status: Option<(bool, String)>,
+    pub building: bool,
+}
+
+impl TerrainUi {
+    pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        Self {
+            spec: TerrainSpec::default(),
+            view: None,
+            busy: false,
+            gen: 0,
+            scatter_sel: 0,
+            asset_input: cx.new(|cx| TextInput::new(cx, "Assets/… prefab (trees/props) or grass texture (details)", false)),
+            search: None,
+            searching: false,
+            dedicated_scene: true,
+            status: None,
+            building: false,
+        }
+    }
+}
+
+/// One slider: label, getter, setter, range, step.
+type Getter = fn(&TerrainSpec) -> f32;
+type Setter = fn(&mut TerrainSpec, f32);
+
+pub const SLIDERS: &[(&str, Getter, Setter, f32, f32, f32)] = &[
+    ("Height (m)", |s| s.size[1], |s, v| s.size[1] = v, 5.0, 600.0, 5.0),
+    ("Relief", |s| s.noise.amplitude, |s, v| s.noise.amplitude = v, 0.05, 1.0, 0.05),
+    ("Feature size", |s| s.noise.frequency, |s, v| s.noise.frequency = v, 0.5, 12.0, 0.25),
+    ("Detail (octaves)", |s| s.noise.octaves as f32, |s, v| s.noise.octaves = v.round().clamp(1.0, 10.0) as u32, 1.0, 9.0, 1.0),
+    ("Swirl (warp)", |s| s.noise.warp, |s, v| s.noise.warp = v, 0.0, 1.0, 0.05),
+    ("Peak sharpness", |s| s.noise.exponent, |s, v| s.noise.exponent = v, 0.5, 3.0, 0.1),
+    ("Water level", |s| s.water_level, |s, v| s.water_level = v, 0.0, 0.4, 0.01),
+    ("Rain erosion", |s| s.erosion.hydraulic_droplets as f32, |s, v| s.erosion.hydraulic_droplets = v.round().max(0.0) as u32, 0.0, 150_000.0, 5000.0),
+    ("Slope erosion", |s| s.erosion.thermal_iterations as f32, |s, v| s.erosion.thermal_iterations = v.round().max(0.0) as u32, 0.0, 60.0, 2.0),
+];
+
+fn opts(secs: u64) -> CallOptions {
+    CallOptions { timeout: Duration::from_secs(secs), role: "studio".into(), allow_batch: false }
+}
+
+/// Spec used for the interactive preview (capped resolution).
+pub fn preview_spec(spec: &TerrainSpec) -> TerrainSpec {
+    let mut s = spec.clone();
+    s.resolution = s.resolution.min(PREVIEW_RES);
+    s
+}
+
+fn render_view(spec: TerrainSpec) -> Result<(TerrainView, image::RgbaImage), String> {
+    let s = preview_spec(&spec);
+    let out = terrain::generate(&s).map_err(|e| format!("{e:#}"))?;
+    let p = preview::render(&out, &preview::PreviewOptions { max_px: 460, ..Default::default() });
+    let rgba = image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba).ok_or("preview buffer size mismatch")?;
+    let counts = out.scatter.iter().map(|x| (x.name.clone(), x.kind, x.count, x.capped)).collect();
+    // the caller turns the RGBA into a RenderImage on the UI thread
+    Ok((TerrainView { image: None, stats: out.stats, notes: out.notes, counts, preview_res: s.resolution }, rgba))
+}
+
+fn search_cache() -> Option<PathBuf> {
+    studio_core::config::studio_data_dir().map(|d| d.join("cache").join("asset-library"))
+}
+
+/// CC0 / local ground textures for a query (blocking: run off the UI thread).
+pub fn search_textures(cfg: &studio_core::config::AssetLibraryConfig, query: &str) -> Result<Vec<LibraryHit>> {
+    let http = library::http::Http::new(cfg.max_download_mb << 20);
+    let cache = search_cache();
+    let mut hits = vec![];
+    let mut errors = vec![];
+    if cfg.online {
+        match library::polyhaven::listing(&http, cache.as_deref(), AssetType::Texture) {
+            Ok(list) => hits.extend(library::polyhaven::search(&list, query, AssetType::Texture, 5)),
+            Err(e) => errors.push(format!("Poly Haven: {e:#}")),
+        }
+        match http.get_json(&library::ambientcg::search_url(query, AssetType::Texture, 5)) {
+            Ok(v) => hits.extend(library::ambientcg::parse_search(&v, query, AssetType::Texture, 5)),
+            Err(e) => errors.push(format!("ambientCG: {e:#}")),
+        }
+    }
+    let folders = cfg.search_folders(&library::local::default_folders());
+    let idx = library::local::load_or_build(cache.as_ref().map(|c| c.join("local-index.json")).as_deref(), &folders);
+    hits.extend(library::local::search(&idx, query, AssetType::Texture, 4));
+    if hits.is_empty() && !errors.is_empty() {
+        bail!("{}", errors.join("; "));
+    }
+    hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    hits.truncate(10);
+    Ok(hits)
+}
+
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
+}
+
+/// Download a texture set into `Assets/_Project/Terrain/Textures/<id>/` (user click), credit it,
+/// and return `(albedo, normal)` project paths.
+pub fn fetch_texture(cfg: &studio_core::config::AssetLibraryConfig, root: &Path, hit: &LibraryHit) -> Result<(String, Option<String>)> {
+    let folder = library::sanitize_component(&hit.id).context("invalid asset id")?;
+    let dest = root.join("Assets/_Project/Terrain/Textures").join(&folder);
+    let http = library::http::Http::new(cfg.max_download_mb << 20);
+    let req = library::FetchRequest { id: hit.id.clone(), asset_type: AssetType::Texture, resolution: cfg.default_resolution.clone(), format: None, maps: vec!["Diffuse".into(), "nor_gl".into()] };
+    let res = match hit.source {
+        Source::Polyhaven => library::polyhaven::fetch(&http, &req, &dest)?,
+        Source::Ambientcg => library::ambientcg::fetch(&http, &req, &dest)?,
+        Source::Local => library::local::fetch(&cfg.search_folders(&library::local::default_folders()), &req.id, &dest, cfg.max_download_mb << 20)?,
+    };
+    let normal = res.files.iter().find(|f| {
+        let n = f.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        n.contains("nor_gl") || n.contains("normalgl") || (n.contains("normal") && !n.contains("dx"))
+    });
+    let main = rel(root, &res.main);
+    append_credit(root, &res.credit, &main)?;
+    Ok((main, normal.map(|n| rel(root, n))))
+}
+
+fn append_credit(root: &Path, c: &library::Credit, staged: &str) -> Result<()> {
+    use std::io::Write;
+    let path = root.join("Docs").join("CREDITS.md");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let fresh = !path.exists();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    if fresh {
+        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by GameDev Agent Studio's asset library; keep entries for assets you ship.\n\n")?;
+    }
+    let clean = |s: &str| s.chars().map(|c| if c.is_control() || matches!(c, '|' | '`' | '*' | '[' | ']') { ' ' } else { c }).collect::<String>();
+    let authors = if c.authors.is_empty() { "unknown author".to_string() } else { c.authors.iter().map(|a| clean(a)).collect::<Vec<_>>().join(", ") };
+    writeln!(f, "- {} — {:?} `{}` <{}> by {} — {} — terrain layer texture, stored as {}", clean(&c.name), c.source, clean(&c.source_id), clean(&c.url), authors, clean(&c.license), clean(staged))?;
+    Ok(())
+}
+
+/// Export the data and build the terrain through the bridge (explicit click only).
+pub async fn build_in_unity(root: PathBuf, editor: Option<PathBuf>, spec: TerrainSpec, dedicated_scene: bool) -> Result<String> {
+    let bridge = UnityBridge::new(&root, editor);
+    if !bridge.is_online() {
+        bail!("Unity is not connected — open the project in the Editor, then build again");
+    }
+    let spec2 = spec.clone();
+    let out = tokio::task::spawn_blocking(move || terrain::generate(&spec2)).await??;
+    if let Some(e) = out.notes.iter().find(|n| n.level == NoteLevel::Error) {
+        bail!("{}", e.message);
+    }
+    for (p, bytes) in terrain::export_files(&spec, &out)? {
+        let abs = root.join(&p);
+        if let Some(d) = abs.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&abs, bytes)?;
+    }
+    let scene = dedicated_scene.then(|| format!("Assets/_Project/Scenes/Terrain/{}.unity", spec.stem()));
+    let mut args = terrain::build_args(&spec, &out, scene.as_deref());
+    args["replace"] = json!(true);
+    args["save"] = json!(true);
+    let r = bridge.call("terrain_build", args, &opts(900)).await?.into_result()?;
+    let warns = r["warnings"].as_array().map(|w| w.len()).unwrap_or(0);
+    Ok(format!(
+        "built {} in {}: {} trees, {} props, {} detail layers{}",
+        r["root"].as_str().unwrap_or("terrain"),
+        r["scene"].as_str().filter(|s| !s.is_empty()).unwrap_or("the open scene"),
+        r["trees"],
+        r["props"],
+        r["detailLayers"],
+        if warns > 0 { format!(" — {warns} warning(s), see the log: {}", r["warnings"]) } else { String::new() }
+    ))
+}
+
+impl StudioApp {
+    pub(super) fn terrain_regenerate(&mut self, cx: &mut Context<Self>) {
+        self.terrain.gen += 1;
+        let gen = self.terrain.gen;
+        let spec = self.terrain.spec.clone();
+        self.terrain.busy = true;
+        let task = cx.background_executor().spawn(async move { render_view(spec) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.terrain.gen != gen {
+                    return; // a newer edit is already generating
+                }
+                app.terrain.busy = false;
+                app.terrain.view = Some(r.map(|(mut v, rgba)| {
+                    v.image = Some(to_render_image(rgba));
+                    v
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn terrain_root(&self) -> Option<PathBuf> {
+        self.backend.studio().map(|s| s.paths.root.clone())
+    }
+
+    fn terrain_save(&mut self) {
+        let Some(root) = self.terrain_root() else {
+            self.terrain.status = Some((false, "open a project first".into()));
+            return;
+        };
+        let spec = &self.terrain.spec;
+        let r = spec.validate().and_then(|_| {
+            let rel = format!("{}/{}.toml", terrain::SPEC_DIR, spec.stem());
+            let abs = root.join(&rel);
+            std::fs::create_dir_all(abs.parent().unwrap())?;
+            std::fs::write(&abs, spec.to_toml()?)?;
+            Ok(rel)
+        });
+        self.terrain.status = Some(match r {
+            Ok(rel) => (true, format!("saved {rel}")),
+            Err(e) => (false, format!("{e:#}")),
+        });
+    }
+
+    fn terrain_build(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.terrain_root() else { return };
+        if let Err(e) = self.terrain.spec.validate() {
+            self.terrain.status = Some((false, format!("{e:#}")));
+            return;
+        }
+        let spec = self.terrain.spec.clone();
+        let editor = self.backend.config().unity.editor_path.clone();
+        let dedicated = self.terrain.dedicated_scene;
+        self.terrain.building = true;
+        self.terrain.status = Some((true, format!("building {} in Unity ({}² heightmap)…", spec.name, spec.resolution)));
+        self.env_bg(build_in_unity(root, editor, spec, dedicated), cx, |app, r, _| {
+            app.terrain.building = false;
+            match r {
+                Ok(msg) => {
+                    app.backend.log(Level::Info, "terrain", msg.clone());
+                    let _ = app.backend.tx.try_send(StudioEvent::Toast { title: "Terrain built".into(), body: msg.clone() });
+                    app.terrain.status = Some((true, msg));
+                }
+                Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
+            }
+        });
+    }
+
+    fn terrain_search(&mut self, layer: usize, cx: &mut Context<Self>) {
+        let Some(l) = self.terrain.spec.layers.get(layer) else { return };
+        let query = l.name.to_ascii_lowercase();
+        let cfg = self.backend.config().asset_library.clone();
+        self.terrain.searching = true;
+        self.terrain.search = Some((layer, Ok(vec![])));
+        self.env_bg(async move { tokio::task::spawn_blocking(move || search_textures(&cfg, &query)).await? }, cx, move |app, r, _| {
+            app.terrain.searching = false;
+            app.terrain.search = Some((layer, r.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    fn terrain_use_texture(&mut self, layer: usize, hit: LibraryHit, cx: &mut Context<Self>) {
+        let Some(root) = self.terrain_root() else { return };
+        let cfg = self.backend.config().asset_library.clone();
+        self.terrain.status = Some((true, format!("downloading {}…", hit.name)));
+        self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| match r {
+            Ok((albedo, normal)) => {
+                if let Some(l) = app.terrain.spec.layers.get_mut(layer) {
+                    l.texture = Some(albedo.clone());
+                    l.normal = normal;
+                }
+                app.terrain.search = None;
+                app.terrain.status = Some((true, format!("layer uses {albedo} (credited in Docs/CREDITS.md)")));
+                app.terrain_regenerate(cx);
+            }
+            Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
+        });
+    }
+
+    fn terrain_set_asset(&mut self, cx: &mut Context<Self>) {
+        let path = self.terrain.asset_input.read(cx).text.trim().replace('\\', "/");
+        let i = self.terrain.scatter_sel;
+        let Some(rule) = self.terrain.spec.scatter.get_mut(i) else { return };
+        if path.is_empty() {
+            rule.prefab = None;
+            rule.texture = None;
+        } else if !path.starts_with("Assets/") || path.contains("..") {
+            self.terrain.status = Some((false, "use an Assets/… path from your project".into()));
+            return;
+        } else if path.to_ascii_lowercase().ends_with(".prefab") || path.to_ascii_lowercase().ends_with(".fbx") {
+            rule.prefab = Some(path);
+            rule.texture = None;
+        } else if rule.kind == ScatterKind::Detail {
+            rule.texture = Some(path);
+            rule.prefab = None;
+        } else {
+            self.terrain.status = Some((false, "trees and props need a .prefab (or model) path".into()));
+            return;
+        }
+        self.terrain.status = None;
+        self.terrain_regenerate(cx);
+    }
+
+    pub(super) fn terrain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.terrain.view.is_none() && !self.terrain.busy {
+            self.terrain_regenerate(cx);
+        }
+        let root = self.terrain_root();
+        let ui = &self.terrain;
+        let s = &ui.spec;
+        let toggle = |id: SharedString, label: String, on: bool| button(id, label, if on { ACCENT } else { MUTED });
+
+        // ---- start points
+        let mut presets = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Start from:"));
+        for (id, title) in terrain::PRESETS {
+            presets = presets.child(button(SharedString::from(format!("tr-p-{id}")), title, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(p) = terrain::preset(id) {
+                    this.terrain.spec = p;
+                    this.terrain.scatter_sel = 0;
+                    this.terrain_regenerate(cx);
+                }
+            })));
+        }
+        if let Some(r) = &root {
+            for (name, path) in terrain::list_specs(r) {
+                presets = presets.child(button(SharedString::from(format!("tr-f-{name}")), format!("📄 {name}"), ACCENT).on_click(cx.listener(move |this, _, _, cx| match TerrainSpec::load(&path) {
+                    Ok(sp) => {
+                        this.terrain.spec = sp;
+                        this.terrain_regenerate(cx);
+                    }
+                    Err(e) => this.terrain.status = Some((false, format!("{e:#}"))),
+                })));
+            }
+        }
+
+        // ---- shape controls
+        let mut kinds = div().flex().flex_wrap().gap_1();
+        for k in NoiseKind::ALL {
+            kinds = kinds.child(toggle(SharedString::from(format!("tr-k-{k:?}")), k.title().into(), s.noise.kind == k).on_click(cx.listener(move |this, _, _, cx| {
+                this.terrain.spec.noise.kind = k;
+                this.terrain_regenerate(cx);
+            })));
+        }
+        kinds = kinds
+            .child(toggle("tr-island".into(), if s.island.is_some() { "● Island".into() } else { "○ Island".into() }, s.island.is_some()).on_click(cx.listener(|this, _, _, cx| {
+                this.terrain.spec.island = if this.terrain.spec.island.is_some() { None } else { Some(IslandSpec::default()) };
+                if this.terrain.spec.island.is_some() && this.terrain.spec.water_level < 0.08 {
+                    this.terrain.spec.water_level = 0.12;
+                }
+                this.terrain_regenerate(cx);
+            })))
+            .child(toggle("tr-terrace".into(), if s.plateaus.is_some() { "● Terraces".into() } else { "○ Terraces".into() }, s.plateaus.is_some()).on_click(cx.listener(|this, _, _, cx| {
+                this.terrain.spec.plateaus = if this.terrain.spec.plateaus.is_some() { None } else { Some(PlateauSpec::default()) };
+                this.terrain_regenerate(cx);
+            })));
+        let mut sizes = div().flex().flex_wrap().gap_1();
+        for (i, (label, w, res)) in SIZES.iter().copied().enumerate() {
+            let on = (s.size[0] - w).abs() < 0.5 && s.resolution == res;
+            sizes = sizes.child(toggle(SharedString::from(format!("tr-sz-{i}")), label.into(), on).on_click(cx.listener(move |this, _, _, cx| {
+                this.terrain.spec.size[0] = w;
+                this.terrain.spec.size[2] = w;
+                this.terrain.spec.resolution = res;
+                this.terrain_regenerate(cx);
+            })));
+        }
+        let seed_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(primary("tr-new", "🎲 New seed", OK).on_click(cx.listener(|this, _, _, cx| {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
+                this.terrain.spec.seed = studio_core::levelgen::rng::Rng::new(this.terrain.spec.seed ^ t).next_u64() % 1_000_000;
+                this.terrain_regenerate(cx);
+            })))
+            .child(button("tr-prev", "◀ seed", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.terrain.spec.seed = this.terrain.spec.seed.saturating_sub(1);
+                this.terrain_regenerate(cx);
+            })))
+            .child(div().text_xs().text_color(rgb(TEXT)).child(format!("seed {}", s.seed)))
+            .child(button("tr-next", "seed ▶", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.terrain.spec.seed = this.terrain.spec.seed.wrapping_add(1);
+                this.terrain_regenerate(cx);
+            })))
+            .when(ui.busy, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("generating…")));
+        let mut sliders = div().flex().flex_col().gap_1();
+        for (si, (label, get, set, lo, hi, step)) in SLIDERS.iter().copied().enumerate() {
+            let v = get(s);
+            let frac = fraction(v, lo, hi);
+            let mut bar = div().flex().flex_1().h(px(12.)).gap(px(1.));
+            for c in 0..CELLS {
+                let lit = (c as f32 + 0.5) / CELLS as f32 <= frac + 1e-6;
+                let target = cell_value(c, CELLS, lo, hi, step);
+                bar = bar.child(div().id(SharedString::from(format!("tr-s{si}-{c}"))).flex_1().h_full().rounded_xs().bg(rgb(if lit { ACCENT } else { BORDER })).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    set(&mut this.terrain.spec, target);
+                    this.terrain_regenerate(cx);
+                })));
+            }
+            let shown = if step >= 1.0 { format!("{v:.0}") } else { format!("{v:.2}") };
+            sliders = sliders.child(div().flex().items_center().gap_2().child(div().w(px(120.)).text_xs().text_color(rgb(TEXT)).child(label)).child(div().w(px(56.)).text_xs().text_color(rgb(ACCENT)).child(shown)).child(bar));
+        }
+
+        // ---- preview
+        let body = match &ui.view {
+            None => div().text_xs().text_color(rgb(MUTED)).child("Generating…").into_any_element(),
+            Some(Err(e)) => div().text_xs().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
+            Some(Ok(v)) => {
+                let st = &v.stats;
+                let mut legend = div().flex().flex_wrap().gap_1();
+                for (l, (_, pct)) in s.layers.iter().zip(&st.layer_coverage) {
+                    legend = legend.child(chip(format!("{} {pct:.0}%", l.name), hex_u32(&l.color)));
+                }
+                legend = legend.child(chip("trees", 0x1E4D22)).child(chip("props", 0xC9C2B8)).child(chip("road", 0xE8D8A8));
+                let mut notes = div().flex().flex_col().gap_0p5();
+                for n in &v.notes {
+                    let (c, icon) = match n.level {
+                        NoteLevel::Error => (ERR, "✗"),
+                        NoteLevel::Warn => (WARN, "⚠"),
+                        NoteLevel::Info => (MUTED, "·"),
+                    };
+                    notes = notes.child(div().text_xs().text_color(rgb(c)).child(format!("{icon} {}", n.message)));
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().flex().gap_2().child(div().rounded_md().bg(rgb(BG)).p_0p5().when_some(v.image.clone(), |d, im| d.child(img(im).w(px(460.)).h(px((460. * s.size[2] / s.size[0].max(1.0)).min(460.)))))).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .text_xs()
+                            .text_color(rgb(TEXT))
+                            .child(format!("{:.0} × {:.0} m, heights {:.0}–{:.0} m", s.size[0], s.size[2], st.min_m, st.max_m))
+                            .child(format!("steepest {:.0}°, average slope {:.0}°", st.steepest_deg, st.mean_slope_deg))
+                            .child(format!("under water {:.0}%", st.under_water_pct))
+                            .children(v.counts.iter().map(|(n, k, c, capped)| div().child(format!("{n} ({k:?}): {c}{}", if *capped { " (capped)" } else { "" }))))
+                            .child(div().text_color(rgb(MUTED)).child(format!("preview at {}² — the build uses {}²", v.preview_res, s.resolution))),
+                    ))
+                    .child(legend)
+                    .child(notes)
+                    .into_any_element()
+            }
+        };
+
+        // ---- layers
+        let mut layers = div().flex().flex_col().gap_1();
+        for (i, l) in s.layers.iter().enumerate() {
+            let tex = l.texture.clone().unwrap_or_else(|| "flat colour (no texture yet)".into());
+            layers = layers.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(16.)).h(px(16.)).rounded_sm().bg(rgb(hex_u32(&l.color))))
+                    .child(div().w(px(70.)).text_xs().text_color(rgb(TEXT)).child(l.name.clone()))
+                    .child(div().flex_1().text_xs().text_color(rgb(if l.texture.is_some() { TEXT } else { MUTED })).truncate().child(tex))
+                    .child(button(SharedString::from(format!("tr-find-{i}")), "🔍 Find CC0 texture", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_search(i, cx)))),
+            );
+            if let Some((li, res)) = &ui.search {
+                if *li == i {
+                    match res {
+                        Ok(hits) if hits.is_empty() && ui.searching => layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("searching Poly Haven, ambientCG and your local packs…")),
+                        Ok(hits) if hits.is_empty() => layers = layers.child(div().text_xs().text_color(rgb(MUTED)).child("no textures found — rename the layer (e.g. \"forest ground\") and search again")),
+                        Ok(hits) => {
+                            for (h, hit) in hits.iter().enumerate() {
+                                let hit2 = hit.clone();
+                                layers = layers.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .pl(px(24.))
+                                        .child(div().flex_1().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} — {:?} · {}", hit.name, hit.source, hit.license)))
+                                        .child(button(SharedString::from(format!("tr-use-{i}-{h}")), "Use", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_use_texture(i, hit2.clone(), cx)))),
+                                );
+                            }
+                        }
+                        Err(e) => layers = layers.child(div().text_xs().text_color(rgb(ERR)).child(e.clone())),
+                    }
+                }
+            }
+        }
+
+        // ---- scatter
+        let mut rules = div().flex().flex_wrap().gap_1();
+        for (i, r) in s.scatter.iter().enumerate() {
+            let count = match &ui.view {
+                Some(Ok(v)) => v.counts.get(i).map(|c| c.2).unwrap_or(0),
+                _ => 0,
+            };
+            let icon = match r.kind {
+                ScatterKind::Tree => "🌲",
+                ScatterKind::Prop => "🪨",
+                ScatterKind::Detail => "🌾",
+            };
+            rules = rules.child(toggle(SharedString::from(format!("tr-r-{i}")), format!("{icon} {} ({count})", r.name), ui.scatter_sel == i).on_click(cx.listener(move |this, _, _, cx| {
+                this.terrain.scatter_sel = i;
+                cx.notify();
+            })));
+        }
+        let mut rule_detail = div().flex().flex_col().gap_1();
+        if let Some(r) = s.scatter.get(ui.scatter_sel) {
+            let adj = |id: &'static str, label: String, f: fn(&mut terrain::ScatterRule, f32), d: f32| {
+                button(SharedString::from(id), label, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                    let i = this.terrain.scatter_sel;
+                    if let Some(r) = this.terrain.spec.scatter.get_mut(i) {
+                        f(r, d);
+                    }
+                    this.terrain_regenerate(cx);
+                }))
+            };
+            let mut row = div().flex().flex_wrap().items_center().gap_1();
+            if r.kind != ScatterKind::Detail {
+                row = row
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(format!("spacing {:.1} m", r.min_distance)))
+                    .child(adj("tr-md-", "−".into(), |r, d| r.min_distance = (r.min_distance + d).clamp(0.5, 200.0), -1.0))
+                    .child(adj("tr-md+", "+".into(), |r, d| r.min_distance = (r.min_distance + d).clamp(0.5, 200.0), 1.0));
+            }
+            row = row
+                .child(div().text_xs().text_color(rgb(TEXT)).child(format!("density {:.0}%", r.density * 100.0)))
+                .child(adj("tr-de-", "−".into(), |r, d| r.density = (r.density + d).clamp(0.0, 1.0), -0.1))
+                .child(adj("tr-de+", "+".into(), |r, d| r.density = (r.density + d).clamp(0.0, 1.0), 0.1))
+                .child(div().text_xs().text_color(rgb(TEXT)).child(format!("max slope {:.0}°", r.slope_max)))
+                .child(adj("tr-sl-", "−".into(), |r, d| r.slope_max = (r.slope_max + d).clamp(0.0, 90.0), -5.0))
+                .child(adj("tr-sl+", "+".into(), |r, d| r.slope_max = (r.slope_max + d).clamp(0.0, 90.0), 5.0));
+            let asset = r.prefab.clone().or_else(|| r.texture.clone()).unwrap_or_else(|| "no prefab yet — positions only".into());
+            rule_detail = rule_detail
+                .child(row)
+                .child(div().text_xs().text_color(rgb(if r.prefab.is_some() || r.texture.is_some() { TEXT } else { WARN })).child(format!("uses: {asset}")))
+                .child(div().flex().gap_1().items_center().child(div().w(px(380.)).child(ui.asset_input.clone())).child(button("tr-set", "Set", ACCENT).on_click(cx.listener(|this, _, _, cx| this.terrain_set_asset(cx)))));
+        }
+
+        let can_build = root.is_some() && !ui.building && matches!(&ui.view, Some(Ok(_)));
+        let build_row = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(toggle("tr-scene".into(), if ui.dedicated_scene { format!("● New scene Scenes/Terrain/{}.unity", s.stem()) } else { "○ Build into the open scene".into() }, ui.dedicated_scene).on_click(cx.listener(|this, _, _, cx| {
+                this.terrain.dedicated_scene = !this.terrain.dedicated_scene;
+                cx.notify();
+            })))
+            .child(button("tr-save", "💾 Save spec", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                this.terrain_save();
+                cx.notify();
+            })))
+            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(|this, _, _, cx| this.terrain_build(cx)))))
+            .when(ui.building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Shape a landscape, check it in the preview, then build a real Unity Terrain with painted ground layers, trees, rocks and grass. Same seed, same terrain. Agents use the same generator via terrain_generate and terrain_build.",
+            ))
+            .child(presets)
+            .child(section("SHAPE"))
+            .child(kinds)
+            .child(sizes)
+            .child(seed_row)
+            .child(sliders)
+            .child(section("PREVIEW"))
+            .child(body)
+            .child(section("GROUND LAYERS"))
+            .child(layers)
+            .child(section("TREES, PROPS & GRASS"))
+            .child(rules)
+            .child(rule_detail)
+            .child(section("BUILD"))
+            .child(build_row)
+            .when_some(ui.status.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sliders_round_trip_and_preview_spec() {
+        let mut s = TerrainSpec::default();
+        for (label, get, set, lo, hi, step) in SLIDERS {
+            set(&mut s, *hi);
+            assert!((get(&s) - hi).abs() <= step.max(1.0), "{label}");
+            set(&mut s, *lo);
+            assert!((get(&s) - lo).abs() <= step.max(1.0), "{label}");
+        }
+        s.validate().unwrap();
+        s.resolution = 1025;
+        assert_eq!(preview_spec(&s).resolution, PREVIEW_RES);
+        s.resolution = 129;
+        assert_eq!(preview_spec(&s).resolution, 129);
+    }
+
+    #[test]
+    fn preview_renders_off_thread_data() {
+        let mut s = terrain::preset("island").unwrap();
+        s.resolution = 129;
+        let (v, rgba) = render_view(s).unwrap();
+        assert!(rgba.width() > 0 && rgba.height() > 0);
+        assert_eq!(v.preview_res, 129);
+        assert_eq!(v.counts.len(), 3);
+    }
+
+    #[test]
+    fn credits_are_appended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = library::Credit { name: "Forest Ground".into(), source: Source::Ambientcg, source_id: "Ground037".into(), url: "https://ambientcg.com/a/Ground037".into(), authors: vec!["ambientCG".into()], license: "CC0".into(), license_url: None };
+        append_credit(tmp.path(), &c, "Assets/_Project/Terrain/Textures/Ground037/Ground037.jpg").unwrap();
+        append_credit(tmp.path(), &c, "x").unwrap();
+        let text = std::fs::read_to_string(tmp.path().join("Docs/CREDITS.md")).unwrap();
+        assert!(text.starts_with("# Credits"));
+        assert_eq!(text.lines().filter(|l| l.starts_with("- Forest Ground")).count(), 2);
+        assert!(text.contains("<https://ambientcg.com/a/Ground037> by ambientCG — CC0 — terrain layer texture"));
+        assert_eq!(rel(tmp.path(), &tmp.path().join("Assets/a.png")), "Assets/a.png");
+    }
+}

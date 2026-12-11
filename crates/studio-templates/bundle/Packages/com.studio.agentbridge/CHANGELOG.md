@@ -41,6 +41,36 @@ All notable changes to this package are documented here. The format follows
 - `vfx_preview` command: simulates a particle prefab in a preview scene
   (`ParticleSystem.Simulate`) and renders one PNG per requested time, plus the
   effect bounds and texture sizes (for the studio's budget).
+- `lighting_apply`: applies a studio lighting plan — directional sun (rotation,
+  colour, intensity, shadows; created if the scene has none; `RenderSettings.sun`),
+  ambient (skybox / trilight gradient / flat), fog (linear / exp / exp²),
+  reflection intensity and bounces, and with URP a global "Studio Lighting Volume"
+  whose VolumeProfile asset gets ColorAdjustments, Tonemapping, Bloom, Vignette,
+  WhiteBalance, LiftGammaGain and DepthOfField overrides (set by field name via
+  reflection, so unknown fields of other URP versions are reported, not fatal);
+  turns on post-processing on the main camera. Returns the previous
+  RenderSettings; `{restore: previous}` puts them back. Sun/volume edits are on
+  the Undo stack.
+- `lighting_probes`: `bounds` (collider/renderer bounds + Room*/Area* bounds for
+  the studio planner), `place` (ray-casts each planned column onto every floor,
+  probes at the planned heights below the next ceiling, capped; box-projected
+  baked reflection probes) and `clear`.
+- `lighting_bake` (async): LightingSettings asset per scene when none is assigned
+  (baked GI, shadowmask, lightmap resolution / max size, direct/indirect sample
+  counts — no Unity 6.7-obsolete members), sets light bake types, warns when no
+  renderer contributes GI, then `Lightmapping.BakeAsync`; `lighting_bake_status`
+  reports progress.
+- `lighting_snapshot`: main camera + up to 4 orbit renders (post-processing on)
+  and every enabled light (type, bake mode, shadows, range, intensity).
+- `terrain_build`: Terrain + TerrainData + TerrainLayers under
+  `Assets/_Project/Terrain/<name>/` from the studio's exports (16-bit RAW heights,
+  layer-major splat weights, detail density maps, normalised tree/prop
+  instances); layers without a texture get a solid-colour texture; trees as
+  terrain tree instances, props as prefab instances (≤ 2000), details as
+  instance-count detail layers.
+- `prop_scatter`: `bounds` of an object's colliders, then `place` ray-casts the
+  studio's Poisson-disk points onto them (slope limit, align to normal, yaw,
+  scale) into `<target>/Scatter_<prefab>`.
 
 ## [0.7.0] - 2026-12-11
 

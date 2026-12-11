@@ -33,6 +33,11 @@ a multi-level 3D graybox) with a difficulty curve and a reachability check —
 paste the ASCII preview and the seed into the pitch (save the layout under
 `Docs/Pitches/<idea>/` if you want Unity Systems to build exactly that one).
 
+`terrain_generate {preset, seed}` (preview only — you cannot save or build):
+sketch the world for a pitch (rolling-hills, mountains, island, canyon; change
+the seed until it fits) and put the preset, seed and what the preview shows
+in the pitch; Unity Systems or 3D builds it.
+
 `tutorial_mechanics` lists the game's Input System actions, their bindings per
 device, the code that reads them and a teaching order. Use it when designing
 onboarding (the Tutorial tab asks you for a step plan): one mechanic per step,

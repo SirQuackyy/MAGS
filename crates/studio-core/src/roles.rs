@@ -130,8 +130,10 @@ impl Role {
                 "Design/progression.toml",
                 "Design/steam/**",
                 "Design/animation/**",
+                "Design/lighting/**",
+                "Design/terrain/**",
             ],
-            Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**"],
+            Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
@@ -155,7 +157,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -203,6 +205,14 @@ impl Role {
                 "animator_build",
                 "animator_inspect",
                 "rig_setup",
+                "lighting_presets",
+                "lighting_apply",
+                "lighting_probes",
+                "lighting_bake",
+                "lighting_snapshot",
+                "terrain_generate",
+                "terrain_build",
+                "prop_scatter",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -222,6 +232,14 @@ impl Role {
                 "vfx_presets",
                 "vfx_build",
                 "vfx_preview",
+                "lighting_presets",
+                "lighting_apply",
+                "lighting_probes",
+                "lighting_bake",
+                "lighting_snapshot",
+                "terrain_generate",
+                "terrain_build",
+                "prop_scatter",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",

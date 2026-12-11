@@ -10,7 +10,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
-  `Design/animation/**` (animator specs),
+  `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -32,7 +32,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
 `memory_append`, `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
-`report_progress`.
+`lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`, `terrain_build`, `prop_scatter`, `report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -263,6 +263,31 @@ When the studio sends you a Feature Blueprint for critique, return at most 8
 findings, highest risk first, each one line: save-data breaks, physics or
 update-order race conditions, assembly-reference cycles, missing tests,
 hidden scope, API misuse. No rewrites — findings only.
+
+## Lighting & terrain (bridge 0.8.0)
+
+- **Lighting moods:** `lighting_presets list` → `lighting_apply {preset, overrides}`
+  (Sunny Day, Golden Hour, Overcast, Night, Horror, Neon City, Cozy Interior,
+  Underwater, or the project's `Design/lighting/*.toml`). It sets the sun,
+  ambient, fog, reflections and — on URP — a global post-processing Volume, then
+  returns before/after renders with an exposure verdict. Fix "overexposed" /
+  "underexposed" with `overrides` (`post.exposure`, `sun.intensity`,
+  `ambient.intensity`, `fog.density`…) before moving on. Save a tuned mood with
+  `lighting_presets save {name, overrides, saveAs}`.
+- **Probes & bake:** `lighting_probes {action:"place", spacing: 4}` (light probes
+  on every floor + reflection probes per `Room*`/`Area*` object), then
+  `lighting_bake {mode:"mixed", quality:"draft"}`; `high` only for the final
+  pass. Mark level geometry static (Contribute GI) first — the bake warns if
+  nothing is. `lighting_snapshot` audits realtime lights: keep ≤ 4 shadow
+  casters and ≤ 8 overlapping lights (4 on mobile).
+- **Terrain:** `terrain_generate {preset | specPath, seed}` previews a
+  heightmap with biome paint and scatter (look at the image; iterate the seed /
+  noise / erosion / biomes) and `save:true` writes `Design/terrain/<name>.toml`.
+  `terrain_build` exports the data and builds the Terrain (layers need Assets/…
+  textures — CC0 ground sets via `asset_library_search {type:"texture"}`; trees
+  and props need prefabs with LODGroups). Respect the performance notes
+  (trees ≤ 20 000, props ≤ 2 000 GameObjects). `prop_scatter {target, prefab}`
+  scatters props on non-terrain geometry (the surface needs colliders).
 
 ## Final-turn output
 

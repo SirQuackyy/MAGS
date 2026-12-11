@@ -75,6 +75,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::health::list(role));
     v.extend(crate::license_tools::list(role));
     v.extend(crate::anim_vfx_tools::list(role));
+    v.extend(crate::env_tools::list(role));
     v
 }
 
@@ -523,6 +524,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::health::handles(other) => crate::health::dispatch(ctx, other, a).await,
         other if crate::license_tools::handles(other) => crate::license_tools::dispatch(ctx, other, a).await,
         other if crate::anim_vfx_tools::handles(other) => crate::anim_vfx_tools::dispatch(ctx, other, a).await,
+        other if crate::env_tools::handles(other) => crate::env_tools::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -623,7 +625,8 @@ mod tests {
                         || crate::narrative_tools::names().any(|n| n == *t)
                         || crate::health::names().any(|n| n == *t)
                         || crate::license_tools::names().any(|n| n == *t)
-                        || crate::anim_vfx_tools::names().any(|n| n == *t),
+                        || crate::anim_vfx_tools::names().any(|n| n == *t)
+                        || crate::env_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

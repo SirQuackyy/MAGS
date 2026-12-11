@@ -23,6 +23,8 @@ and the Unity bridge. Change it here first.
 ├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
 ├── Design/characters/<name>.md    # character bibles (voice, vocabulary, goals, ElevenLabs voiceId)
 ├── Design/progression.toml        # quest & progression graph (progression_check)
+├── Design/lighting/<name>.toml    # lighting moods (sun, ambient, fog, reflections, URP post) — lighting_presets / Lighting tab
+├── Design/terrain/<name>.toml     # terrain specs; Design/terrain/<name>/ holds the exports (heights.r16, splat.bin, detail_<i>.bin, scatter.json)
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -53,9 +55,9 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | role dir | writes | primary MCP tools |
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/animation/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, animator_spec, animator_build, animator_inspect, rig_setup |
-| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**`, `Design/vfx/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, vfx_presets, vfx_build, vfx_preview |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap, terrain_generate (preview only) |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/animation/**`, `Design/lighting/**`, `Design/terrain/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, animator_spec, animator_build, animator_inspect, rig_setup, lighting_presets/apply/probes/bake/snapshot, terrain_generate, terrain_build, prop_scatter |
+| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**`, `Design/vfx/**`, `Design/lighting/**`, `Design/terrain/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, vfx_presets, vfx_build, vfx_preview, lighting_presets/apply/probes/bake/snapshot, terrain_generate, terrain_build, prop_scatter |
 | `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**`, `Design/animation/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview, animator_spec, animator_build, animator_inspect, rig_setup |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**`, `Design/vfx/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, vfx_presets, vfx_build, vfx_preview |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
@@ -125,6 +127,24 @@ Logs/Multiplayer/instance-<i>.log`; the studio itself opens no sockets.
 | `shader_create` | 3D, 2D/UI | HLSL templates (`studio-templates/shaders/{urp,builtin}/<kind>.shader` + partials): unlit, lit, toon, dissolve, outline, water, custom; extra properties (SRP-Batcher CBUFFER) and an HLSL hook; linted before writing; compiled (`shader_check`) and a material created when the Editor is connected. Shader Graph JSON is never generated |
 | `shader_check` | 3D, 2D/UI | structural lint (blocks, pragma functions, URP vs built-in, SRP Batcher coverage, duplicate properties) + static mobile/desktop budget (texture samples, dynamic branches, transcendental ops, variant estimate, alpha test, depth/opaque reads, float vs half) + Editor compiler messages |
 | `shader_preview` | 3D, 2D/UI | bridge `shader_preview`: sphere/cube/quad/project mesh rendered in a temporary preview scene, returned as an image |
+
+## Lighting & terrain (bridge 0.8.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `lighting_presets` | 3D, unity-systems | list / get / save mood presets: 8 built-ins (Sunny Day, Golden Hour, Overcast, Night, Horror, Neon City, Cozy Interior, Underwater) + `Design/lighting/*.toml` (project presets with the same name win) |
+| `lighting_apply` | 3D, unity-systems | preset (+ slider `overrides`) → bridge `lighting_apply`: sun, ambient, fog, reflections, URP global Volume profile (`Assets/_Project/Lighting/<Preset>_Volume.asset`); before/after renders, exposure verdict per image (studio-media `exposure`), changed-pixel % and a light audit |
+| `lighting_probes` | 3D, unity-systems | probe plan in studio-core (`probe_plan`: grid spacing widened to stay under `maxProbes`, reflection boxes per room or tile) → the Editor ray-casts each column onto every floor |
+| `lighting_bake` | 3D, unity-systems | realtime / mixed / baked × draft / medium / high LightingSettings (`bake_settings`) → `Lightmapping.BakeAsync` (the Lighting tab shows live progress) |
+| `lighting_snapshot` | 3D, unity-systems | main camera + orbit renders, exposure per image, realtime-light audit (shadow casters, overlap hotspots vs URP's per-object limit, extra suns) |
+| `terrain_generate` | 3D, unity-systems, ideation (preview) | studio-core `terrain`: fBm/ridged/billow noise + domain warp, island falloff, terraces, thermal + hydraulic erosion, spline roads, biome splat (height/slope/moisture), Poisson-disk trees/props + detail density; preview image + stats + performance notes; `save` writes the spec |
+| `terrain_build` | 3D, unity-systems | writes the spec + exports under `Design/terrain/`, bridge `terrain_build` → TerrainData/TerrainLayers in `Assets/_Project/Terrain/<name>/`, trees, props (≤ 2000), details |
+| `prop_scatter` | 3D, unity-systems | Poisson-disk points in a target's collider bounds → ray-cast + instantiate a prefab (`<target>/Scatter_<prefab>`) |
+
+The Lighting and Terrain tabs use the same code. The Terrain tab's "Find CC0
+texture" searches Poly Haven / ambientCG / local packs and downloads into
+`Assets/_Project/Terrain/Textures/<id>/` on the user's click (credited in
+`Docs/CREDITS.md`); agents go through `asset_library_fetch` + the Tier-2 gate.
 
 Network policy for the library: HTTPS client only (no listener), host allowlist
 (`polyhaven.com/.org`, `ambientcg.com`, `struffelproductions.com` CDN) re-checked
