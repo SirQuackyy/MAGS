@@ -1869,6 +1869,10 @@ impl Studio {
         if !qa.is_empty() {
             body += &format!("\n## QA verification\n{}\n", qa.join("\n\n"));
         }
+        let (s2, i2) = (self.clone(), idea.clone());
+        if let Ok(Ok(review)) = tokio::task::spawn_blocking(move || s2.review_diff(&i2)).await {
+            body += &review.markdown_overview(40);
+        }
         if let Some(src) = row.source.as_deref().and_then(|s| s.strip_prefix("issue:")) {
             body += &format!("\nCloses {src}\n");
         }

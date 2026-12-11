@@ -9,6 +9,7 @@
 //! * [`unity`] — `com.studio.agentbridge` mailbox client.
 //! * [`engine`] — the orchestration runtime the UI drives.
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
+//! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
 
 pub mod autopilot;
 pub mod blueprint;
@@ -31,6 +32,7 @@ pub mod instructions;
 pub mod notify;
 pub mod resilience;
 pub mod review;
+pub mod review_diff;
 pub mod roles;
 pub mod router;
 pub mod unity;
