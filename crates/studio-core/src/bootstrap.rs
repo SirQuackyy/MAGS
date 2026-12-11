@@ -114,6 +114,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         crate::worktree::git(root, &["init", "-q", "-b", "main"]).unwrap();
+        crate::worktree::git(root, &["config", "core.autocrlf", "false"]).unwrap();
         std::fs::write(root.join("user_change.txt"), "mine").unwrap();
         let cfg = StudioConfig::default();
         initialize(root, &cfg, OverwritePolicy::SkipExisting).unwrap();
