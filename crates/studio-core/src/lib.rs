@@ -10,6 +10,7 @@
 //! * [`engine`] — the orchestration runtime the UI drives.
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
+//! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
 
 pub mod autopilot;
 pub mod blueprint;
@@ -29,11 +30,13 @@ pub mod guard;
 pub mod health;
 pub mod index;
 pub mod instructions;
+pub mod levelgen;
 pub mod notify;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod shader;
 pub mod router;
 pub mod unity;
 pub mod unity_meta;

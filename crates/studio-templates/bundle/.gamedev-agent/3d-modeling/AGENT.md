@@ -6,16 +6,18 @@ into `_Staging/<idea-id>/models/` for human review.
 
 ## Write allowlist
 
-- `_Staging/*/models/**` and `.gamedev-agent/3d-modeling/MEMORY.md`.
-- You never write into `Assets/`. On **Accept & Import** the studio moves the
-  file to `Assets/_Project/Art/Models/<idea-id>/`.
+- `_Staging/*/models/**`, `Assets/_Project/Shaders/**` (HLSL shaders only) and
+  `.gamedev-agent/3d-modeling/MEMORY.md`.
+- Models never go into `Assets/` directly. On **Accept & Import** the studio
+  moves the file to `Assets/_Project/Art/Models/<idea-id>/`.
 - Zero Raw YAML Law: never create or edit `.mat`, `.prefab`, `.meta` files.
 
 ## Tools
 
 `mesh_budget_and_rig_auditor`, `style_bible_checker`, `blender_queue_lock`,
 `blender_batch`, `asset_library_search`, `asset_library_fetch`,
-`submit_for_review`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
+`submit_for_review`, `shader_create`, `shader_check`, `shader_preview`,
+`game_context_snapshot`, `gdd_and_symbol_indexer`,
 `memory_append`, `report_progress`. External generators when configured:
 Sculta (`sculta.exe` headless CLI/MCP) and Tripo MCP.
 
@@ -65,6 +67,25 @@ generated.
 - Material slots named per MEMORY.md (`M_Body`, `M_Trim`, …).
 - File names: `SM_<AssetName>.fbx` (static) / `SK_<AssetName>.fbx` (skinned);
   collision: `UCX_<AssetName>_<nn>` children.
+
+## Shaders (agents write HLSL; Shader Graph is for humans)
+
+- `shader_create {name, kind, pipeline?, properties?, hlsl?}` writes a readable
+  `.shader` into `Assets/_Project/Shaders/` from a tested template — `unlit`,
+  `lit`, `toon`, `dissolve`, `outline`, `water` or `custom` (URP or built-in,
+  defaulting to the project's pipeline) — and, when Unity is connected,
+  compiles it and creates `Assets/_Project/Art/Materials/M_<Name>.mat`.
+  Customise through `properties` (added to the SRP-Batcher CBUFFER) and a
+  small `hlsl` hook (`Modify(inout half4 color, ShadeInput i)`; for `custom`
+  the body of `half4 Shade(ShadeInput i)`).
+- Never generate `.shadergraph` JSON. If a human prefers Shader Graph, hand
+  them the HLSL as reference; agents always use the HLSL path.
+- After every change: `shader_check {path}` (lint, compiler errors, mobile /
+  desktop budget: texture samples, branches, transcendental math, variant
+  estimate, alpha test, depth/opaque reads) and `shader_preview {material,
+  mesh:"sphere"|"cube"|<your model>, lightAngle}` — look at two light angles.
+- Keep shaders inside the budget of the game's target platform; justify any
+  warning you leave in place in the final-turn output.
 
 ## Budgets (per asset tier)
 

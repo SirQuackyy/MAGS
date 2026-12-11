@@ -6,6 +6,7 @@
 mod assets;
 mod blender;
 mod blender_batch;
+mod design_tools;
 mod gate;
 mod tools;
 mod unity_extra;

@@ -1,0 +1,281 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.Rendering;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Studio.AgentBridge
+{
+    /// <summary>
+    /// <c>shader_check</c>: (re)import a .shader and report the Editor's compiler messages, passes and
+    /// keywords. <c>shader_preview</c>: render a shader/material on a sphere, cube, quad or project mesh
+    /// in a temporary preview scene (own camera + lights, nothing touches the open scenes) to a PNG.
+    /// </summary>
+    internal static class ShaderCommands
+    {
+        [CliCommand("shader_check", Description = "Import a .shader and return its compiler errors/warnings, passes and keywords.")]
+        public static object Check(JObject args)
+        {
+            string path = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "path"));
+            if (!path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)) throw new CliException("path must be a .shader asset");
+            if (!File.Exists(ProjectPaths.Full(path))) throw new CliException("shader not found: " + path);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+            if (shader == null) throw new CliException("Unity did not import a Shader from " + path);
+
+            var errors = new JArray();
+            var warnings = new JArray();
+            foreach (ShaderMessage m in ShaderUtil.GetShaderMessages(shader))
+            {
+                var o = new JObject
+                {
+                    ["message"] = m.message,
+                    ["details"] = m.messageDetails,
+                    ["file"] = m.file,
+                    ["line"] = m.line,
+                    ["platform"] = m.platform.ToString(),
+                };
+                if (m.severity == ShaderCompilerMessageSeverity.Error) errors.Add(o);
+                else warnings.Add(o);
+            }
+            var passes = new JArray();
+            for (int i = 0; i < shader.subshaderCount; i++) passes.Add(shader.GetPassCountInSubshader(i));
+            return new JObject
+            {
+                ["path"] = path,
+                ["name"] = shader.name,
+                ["hasError"] = ShaderUtil.ShaderHasError(shader),
+                ["isSupported"] = shader.isSupported,
+                ["renderQueue"] = shader.renderQueue,
+                ["subshaders"] = shader.subshaderCount,
+                ["passesPerSubshader"] = passes,
+                ["keywords"] = new JArray(shader.keywordSpace.keywordNames.Cast<object>().ToArray()),
+                ["errors"] = errors,
+                ["warnings"] = warnings,
+                ["note"] = "variants compile lazily in the Editor; errors in rarely used variants may only appear once they render",
+            };
+        }
+
+        [CliCommand("shader_preview", Description = "Render a shader or material on a sphere/cube/quad/project mesh in a temporary preview scene to a PNG.")]
+        public static object Preview(JObject args)
+        {
+            int size = Mathf.Clamp(CliArgs.Int(args, "size", 512), 64, 2048);
+            string background = CliArgs.Str(args, "background", "#2B2D31");
+            if (!ColorUtility.TryParseHtmlString(background, out Color bg)) throw new CliException("background must be \"#RRGGBB\"");
+            float pitch = 50f, yaw = -30f;
+            if (args["lightAngle"] is JArray la && la.Count == 2)
+            {
+                pitch = la[0].ToObject<float>();
+                yaw = la[1].ToObject<float>();
+            }
+            else if (args["lightAngle"] != null && args["lightAngle"].Type != JTokenType.Null)
+            {
+                yaw = CliArgs.Float(args, "lightAngle", yaw);
+            }
+            float meshYaw = CliArgs.Float(args, "rotation", 0f);
+
+            Material material = null;
+            bool temporaryMaterial = false;
+            string materialPath = CliArgs.Str(args, "material");
+            string shaderArg = CliArgs.Str(args, "shader");
+            if (!string.IsNullOrEmpty(materialPath))
+            {
+                materialPath = ProjectPaths.NormalizeAssetPath(materialPath);
+                material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
+                if (material == null) throw new CliException("material not found: " + materialPath);
+            }
+            else if (!string.IsNullOrEmpty(shaderArg))
+            {
+                Shader shader = shaderArg.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
+                    ? AssetDatabase.LoadAssetAtPath<Shader>(ProjectPaths.NormalizeAssetPath(shaderArg))
+                    : Shader.Find(shaderArg);
+                if (shader == null) throw new CliException("shader not found: " + shaderArg);
+                material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave, name = "StudioPreview" };
+                temporaryMaterial = true;
+            }
+            else
+            {
+                throw new CliException("pass material (Assets/...mat) or shader (Assets/...shader or a shader name)");
+            }
+
+            string meshArg = CliArgs.Str(args, "mesh", "sphere");
+            Mesh mesh = PreviewMeshes.Get(meshArg);
+            if (mesh == null)
+            {
+                string meshPath = ProjectPaths.NormalizeAssetPath(meshArg);
+                mesh = AssetDatabase.LoadAllAssetsAtPath(meshPath).OfType<Mesh>().FirstOrDefault();
+                if (mesh == null) throw new CliException("mesh must be sphere, cube, quad or an asset path containing a Mesh: " + meshArg);
+            }
+
+            string id = Bridge.CurrentRequestId;
+            if (!BridgeRequest.IsSafeId(id)) id = Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(BridgePaths.Shots);
+            string outPath = Path.Combine(BridgePaths.Shots, id + ".png");
+            AtomicFile.TryDelete(outPath);
+
+            Scene scene = EditorSceneManager.NewPreviewScene();
+            var created = new List<GameObject>();
+            try
+            {
+                GameObject Make(string name, params Type[] components)
+                {
+                    GameObject go = EditorUtility.CreateGameObjectWithHideFlags(name, HideFlags.HideAndDontSave, components);
+                    SceneManager.MoveGameObjectToScene(go, scene);
+                    created.Add(go);
+                    return go;
+                }
+
+                GameObject target = Make("PreviewMesh", typeof(MeshFilter), typeof(MeshRenderer));
+                target.GetComponent<MeshFilter>().sharedMesh = mesh;
+                var renderer = target.GetComponent<MeshRenderer>();
+                renderer.sharedMaterials = Enumerable.Repeat(material, Math.Max(1, mesh.subMeshCount)).ToArray();
+                target.transform.rotation = Quaternion.Euler(0, meshYaw, 0);
+
+                Light key = Make("PreviewKeyLight", typeof(Light)).GetComponent<Light>();
+                key.type = LightType.Directional;
+                key.intensity = 1.2f;
+                key.color = Color.white;
+                key.transform.rotation = Quaternion.Euler(pitch, yaw, 0);
+                Light fill = Make("PreviewFillLight", typeof(Light)).GetComponent<Light>();
+                fill.type = LightType.Directional;
+                fill.intensity = 0.35f;
+                fill.color = new Color(0.8f, 0.85f, 1f);
+                fill.transform.rotation = Quaternion.Euler(-pitch * 0.5f, yaw + 180f, 0);
+
+                Camera cam = Make("PreviewCamera", typeof(Camera)).GetComponent<Camera>();
+                cam.enabled = false;
+                cam.scene = scene;
+                cam.cameraType = CameraType.Preview;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = bg;
+                cam.fieldOfView = 30f;
+                Bounds bounds = renderer.bounds;
+                float radius = Mathf.Max(0.01f, bounds.extents.magnitude);
+                float distance = radius / Mathf.Sin(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * 1.05f;
+                bool flat = string.Equals(meshArg, "quad", StringComparison.OrdinalIgnoreCase);
+                Quaternion view = flat ? Quaternion.identity : Quaternion.Euler(20f, -35f, 0f);
+                cam.transform.SetPositionAndRotation(bounds.center - view * Vector3.forward * distance, view);
+                cam.nearClipPlane = Mathf.Max(0.01f, distance - radius * 2f);
+                cam.farClipPlane = distance + radius * 2f;
+
+                ScreenshotCommand.RenderToPng(cam, size, size, outPath);
+            }
+            finally
+            {
+                foreach (GameObject go in created)
+                {
+                    if (go != null) UnityEngine.Object.DestroyImmediate(go);
+                }
+                EditorSceneManager.ClosePreviewScene(scene);
+                if (temporaryMaterial) UnityEngine.Object.DestroyImmediate(material);
+            }
+
+            JObject result = ScreenshotCommand.Result(outPath, size, size, "shader_preview");
+            result["shader"] = material != null && material.shader != null ? material.shader.name : shaderArg;
+            result["material"] = materialPath;
+            result["mesh"] = meshArg;
+            return result;
+        }
+    }
+
+    /// <summary>Procedural preview meshes (never saved; shared for the session).</summary>
+    internal static class PreviewMeshes
+    {
+        static Mesh s_sphere, s_cube, s_quad;
+
+        public static Mesh Get(string kind)
+        {
+            switch ((kind ?? "").ToLowerInvariant())
+            {
+                case "sphere": return s_sphere != null ? s_sphere : (s_sphere = Sphere(48, 24));
+                case "cube": return s_cube != null ? s_cube : (s_cube = Cube());
+                case "quad": return s_quad != null ? s_quad : (s_quad = Quad());
+                default: return null;
+            }
+        }
+
+        static Mesh Finish(string name, List<Vector3> v, List<Vector3> n, List<Vector2> uv, List<int> tris)
+        {
+            var m = new Mesh { name = name, hideFlags = HideFlags.HideAndDontSave };
+            m.SetVertices(v);
+            m.SetNormals(n);
+            m.SetUVs(0, uv);
+            m.SetTriangles(tris, 0);
+            m.RecalculateTangents();
+            m.RecalculateBounds();
+            return m;
+        }
+
+        static Mesh Sphere(int lon, int lat)
+        {
+            var v = new List<Vector3>();
+            var n = new List<Vector3>();
+            var uv = new List<Vector2>();
+            var tris = new List<int>();
+            for (int y = 0; y <= lat; y++)
+            {
+                float theta = (float)y / lat * Mathf.PI;
+                for (int x = 0; x <= lon; x++)
+                {
+                    float phi = (float)x / lon * Mathf.PI * 2f;
+                    var dir = new Vector3(Mathf.Sin(theta) * Mathf.Cos(phi), Mathf.Cos(theta), Mathf.Sin(theta) * Mathf.Sin(phi));
+                    v.Add(dir * 0.5f);
+                    n.Add(dir);
+                    uv.Add(new Vector2(1f - (float)x / lon, 1f - (float)y / lat));
+                }
+            }
+            for (int y = 0; y < lat; y++)
+            {
+                for (int x = 0; x < lon; x++)
+                {
+                    int a = y * (lon + 1) + x, b = a + lon + 1;
+                    tris.AddRange(new[] { a, a + 1, b, b, a + 1, b + 1 });
+                }
+            }
+            return Finish("StudioPreviewSphere", v, n, uv, tris);
+        }
+
+        static void Face(Vector3 normal, Vector3 up, List<Vector3> v, List<Vector3> n, List<Vector2> uv, List<int> tris)
+        {
+            // viewed from outside (looking along -normal): right = up x forward
+            Vector3 right = Vector3.Cross(up, -normal) * 0.5f;
+            Vector3 u = up * 0.5f;
+            Vector3 c = normal * 0.5f;
+            int i = v.Count;
+            v.AddRange(new[] { c - right - u, c - right + u, c + right + u, c + right - u });
+            n.AddRange(new[] { normal, normal, normal, normal });
+            uv.AddRange(new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0) });
+            tris.AddRange(new[] { i, i + 1, i + 2, i, i + 2, i + 3 });
+        }
+
+        static Mesh Cube()
+        {
+            var v = new List<Vector3>();
+            var n = new List<Vector3>();
+            var uv = new List<Vector2>();
+            var tris = new List<int>();
+            Face(Vector3.forward, Vector3.up, v, n, uv, tris);
+            Face(Vector3.back, Vector3.up, v, n, uv, tris);
+            Face(Vector3.right, Vector3.up, v, n, uv, tris);
+            Face(Vector3.left, Vector3.up, v, n, uv, tris);
+            Face(Vector3.up, Vector3.forward, v, n, uv, tris);
+            Face(Vector3.down, Vector3.back, v, n, uv, tris);
+            return Finish("StudioPreviewCube", v, n, uv, tris);
+        }
+
+        static Mesh Quad()
+        {
+            var v = new List<Vector3>();
+            var n = new List<Vector3>();
+            var uv = new List<Vector2>();
+            var tris = new List<int>();
+            Face(Vector3.back, Vector3.up, v, n, uv, tris);
+            return Finish("StudioPreviewQuad", v, n, uv, tris);
+        }
+    }
+}

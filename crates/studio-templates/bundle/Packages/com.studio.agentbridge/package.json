@@ -1,9 +1,9 @@
 {
   "name": "com.studio.agentbridge",
   "displayName": "Studio Agent Bridge",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "unity": "2022.3",
-  "description": "Editor bridge for GameDev Agent Studio. Exposes scene inspection, serialized-field wiring, C# eval, test runs, deterministic input replay, profiler capture, compilation, console access, screenshots, play-mode control, asset/material/animator authoring, import presets, project setup, package installs, .unitypackage imports, ASCII-grid level blockouts, starter-kit scenes, sprite-sheet slicing, player builds and localization sync to the studio, plus the Agent Studio window (prompts, quick edits, fix-console, bug reports from Unity) - all through a file mailbox in Library/AgentBridge (no network listener).",
+  "description": "Editor bridge for GameDev Agent Studio. Exposes scene inspection, serialized-field wiring, C# eval, test runs, deterministic input replay, profiler capture, compilation, console access, screenshots, play-mode control, asset/material/animator authoring, import presets, project setup, package installs, .unitypackage imports, ASCII-grid level blockouts, generated level builds (3D blockout, ProBuilder or Tilemap with NavMesh reachability checks), shader compile checks and previews, starter-kit scenes, sprite-sheet slicing, player builds and localization sync to the studio, plus the Agent Studio window (prompts, quick edits, fix-console, bug reports from Unity) - all through a file mailbox in Library/AgentBridge (no network listener).",
   "keywords": [
     "agents",
     "automation",

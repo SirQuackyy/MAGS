@@ -45,11 +45,11 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | role dir | writes | primary MCP tools |
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search |
-| `3d-modeling` | `_Staging/*/models/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, level_generate |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Levels/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, level_generate, unity_level_build |
+| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
 | `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
-| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**` | sprite_tool, asset_library_search/fetch, ui_resolution_matrix_renderer, style_bible_checker, localization_string_extractor, submit_for_review |
+| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**` | sprite_tool, asset_library_search/fetch, ui_resolution_matrix_renderer, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, asset_library_search/fetch, audio_batch_master, submit_for_review |
 | `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, localization_string_extractor |
 
@@ -81,6 +81,16 @@ Scene/prefab/ScriptableObject-asset mutations happen **only** through
 | `sfx_generate` | audio | sfxr-style synth (16 presets), N seeded variations → `audio/raw/` → mastered into `audio/` with a gate preview per take |
 | `sprite_tool` | 2D/UI | `pack_atlas`, `slice_grid`, `pixelate`, `quantize_palette`, `outline`, `trim`, `pad`, `palette_swap` |
 | `blender_batch` | 3D, animation | headless `blender -b --factory-startup --disable-autoexec` recipes: `unity_fbx_export`, `glb_to_fbx`, `decimate_lods`, `auto_uv`, `apply_transforms`, `render_thumbnail`; serialized with `blender_queue_lock`'s machine lock |
+
+## Level generator & shader assistant
+
+| tool | roles | what it does |
+|---|---|---|
+| `level_generate` | ideation, unity-systems | deterministic layouts from a seed: `bsp` rooms + corridors, `cave` cellular automata, `wfc` Wave Function Collapse (overlapping 3×3 model learned from a small dungeon example, wall border constraint, bounded restarts on contradiction), `graybox` 3D rooms on floor levels joined by ramps. Pacing: difficulty along the critical path (intro → rise → peak → cooldown, or `linear`/`flat`/custom points) drives enemies, pickups (side rooms / dead ends) and hazards. Validation: one spawn + goal, BFS reachability (levels and ramps respected) for the goal and every enemy/pickup, path length in `[minPath, maxPath]`; failing seeds are retried with derived seeds (bounded). Code: `studio-core/src/levelgen/` |
+| `unity_level_build` | unity-systems | bridge `level_build`: blockout primitives / ProBuilder cubes (reflection) / 2D Tilemap; `tileMap` → TileBase or prefabs; temporary in-memory NavMesh check of every marker; NavMeshSurface bake when AI Navigation is installed. The Levels tab in the studio does the same on an explicit click (`Assets/_Project/Levels/<Name>.level.json` + `Assets/_Project/Scenes/Levels/<Name>.unity`) |
+| `shader_create` | 3D, 2D/UI | HLSL templates (`studio-templates/shaders/{urp,builtin}/<kind>.shader` + partials): unlit, lit, toon, dissolve, outline, water, custom; extra properties (SRP-Batcher CBUFFER) and an HLSL hook; linted before writing; compiled (`shader_check`) and a material created when the Editor is connected. Shader Graph JSON is never generated |
+| `shader_check` | 3D, 2D/UI | structural lint (blocks, pragma functions, URP vs built-in, SRP Batcher coverage, duplicate properties) + static mobile/desktop budget (texture samples, dynamic branches, transcendental ops, variant estimate, alpha test, depth/opaque reads, float vs half) + Editor compiler messages |
+| `shader_preview` | 3D, 2D/UI | bridge `shader_preview`: sphere/cube/quad/project mesh rendered in a temporary preview scene, returned as an image |
 
 Network policy for the library: HTTPS client only (no listener), host allowlist
 (`polyhaven.com/.org`, `ambientcg.com`, `struffelproductions.com` CDN) re-checked

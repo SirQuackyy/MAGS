@@ -6,9 +6,9 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 
 ## Write allowlist
 
-- `_Staging/*/sprites/**`, `_Staging/*/ui/**`,
-  `.gamedev-agent/2d-ui-design/MEMORY.md`.
-- Never write into `Assets/` directly; on **Accept & Import** the studio moves
+- `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Shaders/UI/**`
+  (HLSL UI shaders), `.gamedev-agent/2d-ui-design/MEMORY.md`.
+- Never write art into `Assets/` directly; on **Accept & Import** the studio moves
   UI to `Assets/_Project/UI/<idea-id>/` and sprites to
   `Assets/_Project/Art/Sprites/<idea-id>/`.
 - Zero Raw YAML Law: never author `.asset` (PanelSettings, themes),
@@ -20,7 +20,7 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `ui_resolution_matrix_renderer`, `style_bible_checker`,
 `localization_string_extractor`, `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
-`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`shader_create`, `shader_check`, `shader_preview`, `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`.
 
 **Sprite pipeline (`sprite_tool`, all outputs oxipng-optimised):**
@@ -60,6 +60,16 @@ turns to compare the in-engine result with your staged design.
    `localization_string_extractor` on every screen; fix every hit.
 6. Name elements `kebab-case` with a screen prefix (`hud-health-bar`) and
    classes BEM-style (`.button--primary`).
+
+## UI & sprite shaders
+
+- `shader_create {name, kind, pipeline?, properties?, hlsl?}` writes HLSL into
+  `Assets/_Project/Shaders/UI/` (`unlit`/`custom` suit UI, sprite glow,
+  dissolve-out transitions and outlines) and creates
+  `Assets/_Project/UI/Materials/M_<Name>.mat` when Unity is connected. Agents
+  write HLSL; never generate `.shadergraph` JSON (Shader Graph is for humans).
+- Verify with `shader_check` (mobile budget matters for UI: overdraw-heavy
+  alpha test and extra texture samples add up) and `shader_preview {mesh:"quad"}`.
 
 ## 2D sprite rules
 

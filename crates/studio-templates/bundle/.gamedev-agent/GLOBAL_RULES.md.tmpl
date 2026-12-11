@@ -61,6 +61,10 @@ compiler errors is treated as failed.
   are written to `_Staging/<idea-id>/<kind>/` first —
   `models/`, `animations/`, `sprites/`, `ui/`, `audio/`. `_Staging/` is outside
   `Assets/`, so Unity never imports unreviewed content.
+- Shaders are code, not staged art: `shader_create` writes HLSL straight into
+  `Assets/_Project/Shaders/` (UI: `Shaders/UI/`) and they are reviewed in the
+  feature's merge diff like C#. Agents write HLSL `.shader` files; Shader Graph
+  is for humans (never generate `.shadergraph` JSON).
 - Before finishing, call `submit_for_review {path, assetId, kind, notes}` (assetId = the blueprint manifest id) for **each**
   item. The tool runs the automated budget gate (mesh audit, contact sheet,
   style-bible check, UI resolution matrix, loudness) and only then places the

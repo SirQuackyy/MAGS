@@ -11,6 +11,7 @@ pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (D
 mod capabilities;
 mod diff_view;
 mod forge;
+mod levelgen;
 pub mod palette;
 mod settings;
 mod setup;
@@ -51,6 +52,7 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Levels,
     Lane(Role),
 }
 
@@ -93,6 +95,8 @@ pub struct StudioApp {
     palette_open: bool,
     /// Visual diff review overlay ("Review changes").
     diff_review: Option<diff_view::ReviewUi>,
+    /// Levels tab (generator + preview + build in Unity).
+    levelgen: levelgen::LevelGenUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -301,6 +305,7 @@ impl StudioApp {
             focus: cx.focus_handle(),
             palette_open: false,
             diff_review: None,
+            levelgen: levelgen::LevelGenUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -942,6 +947,7 @@ impl StudioApp {
             .gap_1()
             .child(tab_btn("t-su", if setup_todo > 0 { format!("Setup ({setup_todo} to do)") } else { "Setup ✓".into() }, Tab::Setup, self.tab))
             .child(tab_btn("t-fg", "Asset Forge".into(), Tab::Forge, self.tab))
+            .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -961,6 +967,7 @@ impl StudioApp {
             Tab::Setup => self.setup_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
+            Tab::Levels => self.levels_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };

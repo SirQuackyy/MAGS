@@ -2,7 +2,7 @@
 //! starter kit or bundle file would be silently missing from the binary until a clean build.
 //! Directories passed to `rerun-if-changed` are scanned recursively by cargo.
 fn main() {
-    for dir in ["bundle", "starter", "skills"] {
+    for dir in ["bundle", "starter", "skills", "shaders"] {
         println!("cargo:rerun-if-changed={dir}");
     }
 }

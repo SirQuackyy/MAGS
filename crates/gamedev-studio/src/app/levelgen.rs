@@ -1,0 +1,355 @@
+//! Levels tab: generate a layout (BSP / cave / WFC / 3D graybox) with a seed, preview it as a
+//! coloured grid with its pacing curve, regenerate, and build it in Unity through the bridge
+//! (`level_build`) into `Assets/_Project/Scenes/Levels/<Name>.unity`.
+
+use super::StudioApp;
+use crate::backend::Backend;
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use anyhow::{bail, Result};
+use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use studio_core::events::{Level, StudioEvent};
+use studio_core::levelgen::{self, DifficultyCurve, GenParams, LevelKind, Layout, RoomRole};
+use studio_core::unity::{CallOptions, UnityBridge};
+
+const SIZES: [(&str, usize, usize); 3] = [("Small", 32, 20), ("Medium", 48, 32), ("Large", 72, 44)];
+const MODES: [(&str, &str); 3] = [("blockout", "3D blockout"), ("probuilder", "ProBuilder"), ("tilemap", "2D Tilemap")];
+
+pub struct LevelGenUi {
+    pub kind: LevelKind,
+    pub size: usize,
+    pub seed: u64,
+    pub rooms: Option<usize>,
+    pub curve: DifficultyCurve,
+    pub density: f32,
+    pub mode: &'static str,
+    pub name: Entity<TextInput>,
+    pub layout: Option<Result<Layout, String>>,
+    pub busy: bool,
+}
+
+impl LevelGenUi {
+    pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        Self {
+            kind: LevelKind::Bsp,
+            size: 1,
+            seed: 1,
+            rooms: None,
+            curve: DifficultyCurve::Standard,
+            density: 1.0,
+            mode: "blockout",
+            name: cx.new(|cx| TextInput::new(cx, "Level name (e.g. Crypt_01)", false)),
+            layout: None,
+            busy: false,
+        }
+    }
+
+    pub fn params(&self) -> GenParams {
+        let (_, mut w, mut h) = SIZES[self.size.min(SIZES.len() - 1)];
+        if self.kind == LevelKind::Wfc {
+            w = w.min(levelgen::MAX_WFC_SIZE);
+            h = h.min(levelgen::MAX_WFC_SIZE);
+        }
+        let mut p = GenParams::new(self.kind, w, h, self.seed);
+        p.rooms = self.rooms;
+        p.difficulty_curve = self.curve.clone();
+        p.enemy_density = Some(self.density);
+        p
+    }
+}
+
+/// Fill colour of one preview cell (`level` brightens raised floors).
+pub fn cell_color(c: u8, level: u8) -> Option<u32> {
+    Some(match c {
+        b'#' => 0x5A6270,
+        b'.' | b'_' => {
+            let base = 0x6E737Bu32;
+            let lift = (level as u32 * 0x161616).min(0x707070);
+            base + lift
+        }
+        b'/' => 0xB48A4F,
+        b'S' => 0x3CB371,
+        b'G' => 0x4A90E2,
+        b'E' => 0xD9534F,
+        b'P' => 0xF2C230,
+        b'^' => 0xE8590C,
+        _ => return None,
+    })
+}
+
+/// File/scene stem for the level name (defaults to `<kind>_<seed>`).
+pub fn level_stem(name: &str, layout: &Layout) -> String {
+    let n = name.trim();
+    if n.is_empty() {
+        format!("{}_{}", layout.kind.as_str(), layout.seed)
+    } else {
+        studio_core::shader::file_stem(n)
+    }
+}
+
+impl StudioApp {
+    fn regenerate_level(&mut self, cx: &mut Context<Self>) {
+        let p = self.levelgen.params();
+        self.levelgen.busy = true;
+        let task = cx.background_executor().spawn(async move { levelgen::generate(&p).map_err(|e| format!("{e:#}")) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.levelgen.layout = Some(r);
+                app.levelgen.busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn build_level(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) else {
+            self.backend.log(Level::Warn, "level", "open a project first");
+            return;
+        };
+        let Some(Ok(layout)) = self.levelgen.layout.clone() else { return };
+        let stem = level_stem(&self.levelgen.name.read(cx).text, &layout);
+        let mode = self.levelgen.mode;
+        let b = self.backend.clone();
+        self.backend.log(Level::Info, "level", format!("building {stem} in Unity ({mode})…"));
+        self.backend.spawn("level", async move { build_in_unity(b, root, layout, stem, mode).await });
+    }
+
+    pub(super) fn levels_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.levelgen.layout.is_none() && !self.levelgen.busy {
+            self.regenerate_level(cx);
+        }
+        let ui = &self.levelgen;
+        let toggle = |id: SharedString, label: String, on: bool| button(id, label, if on { ACCENT } else { MUTED });
+        let mut kinds = div().flex().flex_wrap().gap_1();
+        for k in LevelKind::ALL {
+            kinds = kinds.child(toggle(SharedString::from(format!("lg-k-{}", k.as_str())), k.title().into(), ui.kind == k).on_click(cx.listener(move |this, _, _, cx| {
+                this.levelgen.kind = k;
+                this.regenerate_level(cx);
+            })));
+        }
+        let mut sizes = div().flex().flex_wrap().gap_1();
+        for (i, (label, w, h)) in SIZES.iter().enumerate() {
+            sizes = sizes.child(toggle(SharedString::from(format!("lg-s-{i}")), format!("{label} {w}×{h}"), ui.size == i).on_click(cx.listener(move |this, _, _, cx| {
+                this.levelgen.size = i;
+                this.regenerate_level(cx);
+            })));
+        }
+        let mut curves = div().flex().flex_wrap().gap_1();
+        for (label, c) in [("Standard pacing", DifficultyCurve::Standard), ("Linear", DifficultyCurve::Linear), ("Flat", DifficultyCurve::Flat)] {
+            let on = ui.curve == c;
+            curves = curves.child(toggle(SharedString::from(format!("lg-c-{label}")), label.into(), on).on_click(cx.listener(move |this, _, _, cx| {
+                this.levelgen.curve = c.clone();
+                this.regenerate_level(cx);
+            })));
+        }
+        for (label, d) in [("No enemies", 0.0f32), ("Few", 0.5), ("Normal", 1.0), ("Many", 2.0)] {
+            curves = curves.child(toggle(SharedString::from(format!("lg-d-{label}")), label.into(), (ui.density - d).abs() < 0.01).on_click(cx.listener(move |this, _, _, cx| {
+                this.levelgen.density = d;
+                this.regenerate_level(cx);
+            })));
+        }
+        let rooms_label = ui.rooms.map(|r| format!("Rooms/zones: {r}")).unwrap_or_else(|| "Rooms/zones: auto".into());
+        let seed_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(primary("lg-new", "🎲 New seed", OK).on_click(cx.listener(|this, _, _, cx| {
+                let next = studio_core::levelgen::rng::Rng::new(this.levelgen.seed ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7)).next_u64() % 1_000_000;
+                this.levelgen.seed = next;
+                this.regenerate_level(cx);
+            })))
+            .child(button("lg-prev", "◀ seed", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.levelgen.seed = this.levelgen.seed.saturating_sub(1);
+                this.regenerate_level(cx);
+            })))
+            .child(div().text_xs().text_color(rgb(TEXT)).child(format!("seed {}", ui.seed)))
+            .child(button("lg-next", "seed ▶", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.levelgen.seed = this.levelgen.seed.wrapping_add(1);
+                this.regenerate_level(cx);
+            })))
+            .child(button("lg-r-", "−", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.levelgen.rooms = match this.levelgen.rooms {
+                    None => Some(6),
+                    Some(r) if r <= 2 => None,
+                    Some(r) => Some(r - 1),
+                };
+                this.regenerate_level(cx);
+            })))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(rooms_label))
+            .child(button("lg-r+", "+", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.levelgen.rooms = Some(this.levelgen.rooms.map(|r| (r + 1).min(40)).unwrap_or(8));
+                this.regenerate_level(cx);
+            })));
+
+        let mut modes = div().flex().flex_wrap().gap_1();
+        for (id, label) in MODES {
+            modes = modes.child(toggle(SharedString::from(format!("lg-m-{id}")), label.into(), ui.mode == id).on_click(cx.listener(move |this, _, _, cx| {
+                this.levelgen.mode = id;
+                cx.notify();
+            })));
+        }
+
+        let body = match &ui.layout {
+            None => div().text_xs().text_color(rgb(MUTED)).child("Generating…").into_any_element(),
+            Some(Err(e)) => div().text_xs().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
+            Some(Ok(l)) => layout_view(l).into_any_element(),
+        };
+        let stem = match &ui.layout {
+            Some(Ok(l)) => level_stem(&ui.name.read(cx).text, l),
+            _ => "Level".into(),
+        };
+        let can_build = matches!(&ui.layout, Some(Ok(_))) && !ui.busy;
+        let ascii = match &ui.layout {
+            Some(Ok(l)) => Some(format!("{}\n{}", l.summary(), l.ascii())),
+            _ => None,
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Deterministic level layouts: same seed, same level. Pacing follows the critical path (intro → rise → peak → cooldown); the check below proves the goal and every enemy/pickup are reachable. Agents get the same generator as the level_generate tool.",
+            ))
+            .child(section("GENERATOR"))
+            .child(kinds)
+            .child(sizes)
+            .child(curves)
+            .child(seed_row)
+            .child(section("PREVIEW"))
+            .child(body)
+            .child(section("BUILD IN UNITY"))
+            .child(ui.name.clone())
+            .child(modes)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .when(can_build, |d| {
+                        d.child(primary("lg-build", format!("⤴ Build → Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| this.build_level(cx))))
+                    })
+                    .when_some(ascii, |d, text| {
+                        d.child(button("lg-copy", "Copy ASCII", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        })))
+                    }),
+            )
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Writes Assets/_Project/Levels/<Name>.level.json and opens/creates the level scene in the connected Editor (refuses if another open scene has unsaved changes). 3D builds are re-checked on a temporary NavMesh; with AI Navigation installed a NavMesh is baked too.",
+            ))
+    }
+}
+
+fn layout_view(l: &Layout) -> impl IntoElement {
+    let heights = l.height_cells().ok().flatten();
+    let cell = (520.0 / l.width.max(1) as f32).clamp(3.0, 12.0);
+    let mut grid = div().flex().flex_col().bg(rgb(BG)).p_1();
+    for (y, row) in l.grid.iter().enumerate() {
+        let mut r = div().flex();
+        for (x, c) in row.bytes().enumerate() {
+            let level = heights.as_ref().map(|h| h[y * l.width + x]).unwrap_or(0);
+            let d = div().w(px(cell)).h(px(cell)).flex_none();
+            r = r.child(match cell_color(c, level) {
+                Some(col) => d.bg(rgb(col)),
+                None => d,
+            });
+        }
+        grid = grid.child(r);
+    }
+    // pacing along the critical path
+    let mut bars = div().flex().items_end().gap_0p5().h(px(44.));
+    for id in &l.critical_path {
+        if let Some(room) = l.rooms.iter().find(|r| r.id == *id) {
+            let color = match room.role {
+                RoomRole::Start => 0x3CB371,
+                RoomRole::Goal => 0x4A90E2,
+                _ => if room.difficulty >= 0.85 { 0xD9534F } else if room.difficulty >= 0.5 { 0xF2C230 } else { 0x8F9399 },
+            };
+            bars = bars.child(div().w(px(10.)).h(px(4. + 40. * room.difficulty)).bg(rgb(color)));
+        }
+    }
+    let v = &l.validation;
+    let legend = div()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .child(chip("# wall", 0x5A6270))
+        .child(chip(". floor", 0x8F9399))
+        .child(chip("/ ramp", 0xB48A4F))
+        .child(chip("S spawn", 0x3CB371))
+        .child(chip("G goal", 0x4A90E2))
+        .child(chip("E enemy", 0xD9534F))
+        .child(chip("P pickup", 0xF2C230))
+        .child(chip("^ hazard", 0xE8590C));
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_xs().text_color(rgb(TEXT)).child(l.summary()))
+        .child(grid)
+        .child(legend)
+        .child(div().text_xs().text_color(rgb(MUTED)).child("Pacing along the critical path (spawn → goal):"))
+        .child(bars)
+        .child(div().text_xs().text_color(rgb(if v.ok { OK } else { ERR })).child(if v.ok {
+            format!("✓ reachable: goal in {} steps, {} markers checked (attempt {})", v.path_length.unwrap_or(0), l.markers.len(), v.attempts)
+        } else {
+            format!("✗ {}", v.issues.join("; "))
+        }))
+}
+
+/// Write the layout into the project and build it through the bridge (explicit click only).
+pub async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: String, mode: &'static str) -> Result<()> {
+    let bridge = UnityBridge::new(&root, b.config().unity.editor_path.clone());
+    if !bridge.is_online() {
+        bail!("Unity is not connected — open the project in the Editor, then build again");
+    }
+    let json_rel = format!("Assets/_Project/Levels/{stem}.level.json");
+    write_layout(&root, &json_rel, &layout)?;
+    let scene = format!("Assets/_Project/Scenes/Levels/{stem}.unity");
+    let opts = CallOptions { timeout: Duration::from_secs(600), role: "studio".into(), allow_batch: false };
+    let args = serde_json::json!({ "layout": layout, "mode": mode, "name": "Level", "scenePath": scene });
+    let r = bridge.call("level_build", args, &opts).await?.into_result()?;
+    let unreachable = r.pointer("/navmesh/unreachable").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let nav = match r.pointer("/navmesh/ok").and_then(|v| v.as_bool()) {
+        Some(true) => "NavMesh: every marker reachable".to_string(),
+        Some(false) => format!("NavMesh: {unreachable} marker(s) unreachable — see the log"),
+        None => r.pointer("/navmesh/reason").and_then(|v| v.as_str()).unwrap_or("NavMesh not checked").to_string(),
+    };
+    b.log(Level::Info, "level", format!("built {scene}: {} objects · {nav} · {}", r["objects"], r["warnings"]));
+    let _ = b.tx.try_send(StudioEvent::Toast { title: "Level built".into(), body: format!("{scene} — {nav}") });
+    Ok(())
+}
+
+fn write_layout(root: &Path, rel: &str, layout: &Layout) -> Result<()> {
+    let path = root.join(rel);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(layout)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_and_names() {
+        assert_eq!(cell_color(b' ', 0), None);
+        assert!(cell_color(b'.', 2).unwrap() > cell_color(b'.', 0).unwrap(), "raised floors are brighter");
+        let l = levelgen::generate(&GenParams::new(LevelKind::Cave, 24, 16, 4)).unwrap();
+        assert_eq!(level_stem("", &l), "cave_4");
+        assert_eq!(level_stem("crypt level 2", &l), "CryptLevel2");
+        let tmp = std::env::temp_dir().join(format!("gds-levelgen-{}", std::process::id()));
+        write_layout(&tmp, "Assets/_Project/Levels/X.level.json", &l).unwrap();
+        let back: Layout = serde_json::from_str(&std::fs::read_to_string(tmp.join("Assets/_Project/Levels/X.level.json")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(back, l);
+    }
+}

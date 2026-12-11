@@ -3,6 +3,28 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- `level_build` command: builds a studio levelgen layout (ASCII grid, optional
+  per-cell floor levels and ramps, markers) as 3D blockout primitives,
+  ProBuilder cubes (reflection; falls back to primitives) or a 2D Tilemap
+  (`Floor`/`Walls`/`Hazards`, default tiles under
+  `Assets/_Project/Art/Tiles/Blockout/`). `tileMap` maps tile kinds to TileBase
+  assets or prefabs. 3D builds are checked on a temporary in-memory NavMesh
+  (`NavMesh.CalculatePath` from the spawn to every marker); with AI Navigation
+  installed a `NavMeshSurface` is baked and its data saved next to the scene.
+  Optional `scenePath` opens/creates the scene, frames the camera and adds it
+  to Build Settings. Undoable.
+- `shader_check` command: reimports a `.shader` and returns the Editor's
+  compiler errors/warnings, passes and keywords.
+- `shader_preview` command: renders a shader or material on a sphere, cube,
+  quad or project mesh in a temporary preview scene (hidden camera and lights,
+  open scenes untouched) to a PNG.
+
+### Changed
+- `Bridge.Version` fallback constant now matches package.json.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

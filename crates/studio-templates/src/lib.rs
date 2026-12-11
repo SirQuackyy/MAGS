@@ -26,6 +26,8 @@ use anyhow::{bail, Context, Result};
 use include_dir::{include_dir, Dir, DirEntry};
 use serde::{Deserialize, Serialize};
 
+pub mod shaders;
+
 static BUNDLE: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/bundle");
 
 /// The 8 agent role directories under `.gamedev-agent/`.
@@ -777,10 +779,10 @@ mod tests {
         let expect: &[(&str, &[&str])] = &[
             ("orchestrator", &["game_context_snapshot", "gdd_and_symbol_indexer", "Ideation", "Code-Only", "Asset-Only", "Full-Feature", "Feature Blueprint"]),
             ("ideation-generalist", &["Scope & Asset Cost Estimate", "Promote Pitch to Feature", "rejected"]),
-            ("unity-systems", &["unity_scene_graph", "unity_prefab_wire", "unity_live_eval", "localization_string_extractor", "Assembly Definition", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode", "unity_create_asset", "unity_create_material", "unity_import_settings", "unity_create_animator", "unity_package_add", "unity_setup_project", "Compile loop"]),
-            ("3d-modeling", &["mesh_budget_and_rig_auditor", "style_bible_checker", "blender_queue_lock", "Sculta", "Tripo", "< 3k tris", "< 20k tris"]),
+            ("unity-systems", &["unity_scene_graph", "unity_prefab_wire", "unity_live_eval", "localization_string_extractor", "Assembly Definition", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode", "unity_create_asset", "unity_create_material", "unity_import_settings", "unity_create_animator", "unity_package_add", "unity_setup_project", "Compile loop", "level_generate", "unity_level_build"]),
+            ("3d-modeling", &["mesh_budget_and_rig_auditor", "style_bible_checker", "blender_queue_lock", "Sculta", "Tripo", "< 3k tris", "< 20k tris", "shader_create", "shader_preview", "Shader Graph is for humans"]),
             ("animation-rigging", &["animation_contact_sheet_renderer", "Humanoid", "30 FPS", "60 FPS"]),
-            ("2d-ui-design", &["ui_resolution_matrix_renderer", "16:9", "21:9", "16:10", "oxipng", "unity_screenshot"]),
+            ("2d-ui-design", &["ui_resolution_matrix_renderer", "16:9", "21:9", "16:10", "oxipng", "unity_screenshot", "shader_create", "shader_check"]),
             ("audio-sound", &["audio_batch_master", "−14 LUFS", "−18 LUFS", "SoundBank", "unity_create_asset"]),
             ("qa-telemetry", &["unity_input_replay", "unity_profiler_gate", "16.6 ms", "5-second", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode"]),
         ];
