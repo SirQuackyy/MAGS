@@ -35,6 +35,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{watch, Notify, Semaphore};
 
+/// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
+pub mod ship;
+
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
 
@@ -832,6 +835,7 @@ impl Studio {
             Ok(MainMerge::Merged { commit }) => {
                 self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
                 self.toast("Merged into your project", &format!("{title} — Unity re-imports on focus. Undo merge reverts it."));
+                self.github_progress(idea, crate::github_sync::Stage::Merged { commit: commit.clone() });
                 (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
             }
             Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
@@ -1289,6 +1293,7 @@ impl Studio {
                 self.db.upsert_tasks(&idea, &nodes)?;
                 self.worktrees.ensure_integration_branch(&idea)?;
                 self.set_gate(&idea, GateState::Approved)?;
+                self.github_progress(&idea, crate::github_sync::Stage::Approved { title: bp.title.clone() });
                 self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
                 tokio::spawn(self.clone().execute(idea));
             }
@@ -1888,6 +1893,7 @@ impl Studio {
         let pr = forge::PrRequest { title: bp.title.clone(), body, head: integ.branch.clone(), base: forge::default_branch(&self.paths.root) };
         let root = integ.path.clone();
         let url = tokio::task::spawn_blocking(move || forge::open_pr(&root, forge_kind, &pr)).await??;
+        self.github_progress(&idea, crate::github_sync::Stage::PrOpened { url: url.clone() });
         self.emit(StudioEvent::PullRequest { idea, url: url.clone() });
         Ok(url)
     }

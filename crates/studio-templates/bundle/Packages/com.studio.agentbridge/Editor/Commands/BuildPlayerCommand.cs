@@ -10,21 +10,52 @@ namespace Studio.AgentBridge
 {
     internal static class BuildPlayerCommand
     {
-        [CliCommand("build_player", Exclusive = true, Description = "Build a standalone player: target windows64 (.exe) or macos (.app); Development by default.")]
+        internal const string KeystorePassEnv = "STUDIO_ANDROID_KEYSTORE_PASS";
+        internal const string KeyaliasPassEnv = "STUDIO_ANDROID_KEYALIAS_PASS";
+
+        static readonly string[] Targets = { "windows64", "macos", "linux64", "android", "ios", "webgl" };
+
+        [CliCommand("build_player", Exclusive = true, Description = "Build a player: target windows64 (.exe), macos (.app), linux64 (.x86_64), android (.apk/.aab), ios (Xcode project folder, Mac only) or webgl (folder); Development by default.")]
         public static object Run(JObject args)
         {
             string output = CliArgs.RequireStr(args, "outputPath");
             string target = CliArgs.Str(args, "target") ?? (Application.platform == RuntimePlatform.OSXEditor ? "macos" : "windows64");
-            if (target != "windows64" && target != "macos")
-                throw new CliException("target must be windows64 or macos");
-            string ext = target == "macos" ? ".app" : ".exe";
+            if (Array.IndexOf(Targets, target) < 0)
+                throw new CliException("target must be one of " + string.Join(", ", Targets));
+            if (target == "ios" && Application.platform != RuntimePlatform.OSXEditor)
+                throw new CliException("iOS builds need the Unity Editor on a Mac (the result is an Xcode project)");
+
+            BuildTarget bt = ToBuildTarget(target);
+            BuildTargetGroup group = BuildPipeline.GetBuildTargetGroup(bt);
+            if (!BuildPipeline.IsBuildTargetSupported(group, bt))
+                throw new CliException("the " + target + " Build Support module is not installed for this Editor - install it from the studio (Build target > Install module) or Unity Hub");
+
+            JObject android = args["android"] as JObject ?? new JObject();
+            bool appBundle = CliArgs.Bool(android, "appBundle", false);
             string full = Path.IsPathRooted(output) ? Path.GetFullPath(output) : ProjectPaths.Full(ProjectPaths.NormalizeRelative(output));
-            if (!full.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+            string ext = Extension(target, appBundle);
+            if (ext != null && !full.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
                 full = Path.Combine(full, SanitizeFileName(PlayerSettings.productName) + ext);
             foreach (string forbidden in new[] { "Assets", "Library", "ProjectSettings", "Packages", "_Staging" })
             {
-                if (ProjectPaths.IsUnder(full, Path.Combine(ProjectPaths.Root, forbidden)))
+                if (ProjectPaths.IsUnder(full, Path.Combine(ProjectPaths.Root, forbidden)) || PathEquals(full, Path.Combine(ProjectPaths.Root, forbidden)))
                     throw new CliException("outputPath must not be inside " + forbidden + "/ (Unity would import or overwrite it)");
+            }
+            if (PathEquals(full, ProjectPaths.Root))
+                throw new CliException("outputPath must not be the project folder itself");
+
+            string keystore = CliArgs.Str(android, "keystore");
+            string keyAlias = CliArgs.Str(android, "keyAlias");
+            if (target == "android" && !string.IsNullOrEmpty(keystore))
+            {
+                if (string.IsNullOrEmpty(keyAlias))
+                    throw new CliException("android.keyAlias is required with android.keystore");
+                string ks = Path.IsPathRooted(keystore) ? keystore : Path.Combine(ProjectPaths.Root, keystore);
+                if (!File.Exists(ks)) throw new CliException("keystore not found: " + ks);
+                // Passwords are only ever passed as environment variables of a batch-mode Editor.
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(KeystorePassEnv)) || string.IsNullOrEmpty(Environment.GetEnvironmentVariable(KeyaliasPassEnv)))
+                    throw new CliException("signed Android builds need " + KeystorePassEnv + " and " + KeyaliasPassEnv + " (the studio passes them from its secret store to a batch-mode build; close the Editor and build from the studio)");
+                keystore = ks;
             }
 
             string[] scenes = CliArgs.StrArray(args, "scenes");
@@ -47,7 +78,42 @@ namespace Studio.AgentBridge
                 ["scenes"] = scenesJson,
                 ["development"] = CliArgs.Bool(args, "development", true),
                 ["target"] = target,
+                ["appBundle"] = appBundle,
+                ["keystore"] = keystore ?? "",
+                ["keyAlias"] = keyAlias ?? "",
             });
+        }
+
+        internal static BuildTarget ToBuildTarget(string target)
+        {
+            switch (target)
+            {
+                case "macos": return BuildTarget.StandaloneOSX;
+                case "linux64": return BuildTarget.StandaloneLinux64;
+                case "android": return BuildTarget.Android;
+                case "ios": return BuildTarget.iOS;
+                case "webgl": return BuildTarget.WebGL;
+                default: return BuildTarget.StandaloneWindows64;
+            }
+        }
+
+        /// <summary>File extension of the build output, or null for folder outputs (iOS Xcode project, WebGL site).</summary>
+        internal static string Extension(string target, bool appBundle)
+        {
+            switch (target)
+            {
+                case "macos": return ".app";
+                case "linux64": return ".x86_64";
+                case "android": return appBundle ? ".aab" : ".apk";
+                case "ios":
+                case "webgl": return null;
+                default: return ".exe";
+            }
+        }
+
+        static bool PathEquals(string a, string b)
+        {
+            return string.Equals(Path.GetFullPath(a).TrimEnd('/', '\\'), Path.GetFullPath(b).TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase);
         }
 
         static string SanitizeFileName(string name)
@@ -77,7 +143,9 @@ namespace Studio.AgentBridge
                 return;
             }
 
-            string dir = Path.GetDirectoryName(output);
+            string target = (string)job.State["target"] ?? "windows64";
+            bool folderOutput = BuildPlayerCommand.Extension(target, false) == null;
+            string dir = folderOutput ? output : Path.GetDirectoryName(output);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var scenes = ((JArray)job.State["scenes"]).Select(t => (string)t).ToArray();
             bool development = JUtil.Bool(job.State["development"], true);
@@ -85,15 +153,29 @@ namespace Studio.AgentBridge
             job.Phase = "building";
             job.Save();
 
+            BuildTarget bt = BuildPlayerCommand.ToBuildTarget(target);
             var options = new BuildPlayerOptions
             {
                 scenes = scenes,
                 locationPathName = output,
-                target = (string)job.State["target"] == "macos" ? BuildTarget.StandaloneOSX : BuildTarget.StandaloneWindows64,
-                targetGroup = BuildTargetGroup.Standalone,
+                target = bt,
+                targetGroup = BuildPipeline.GetBuildTargetGroup(bt),
                 options = development ? BuildOptions.Development : BuildOptions.None,
             };
-            BuildReport report = BuildPipeline.BuildPlayer(options);
+
+            // Per-build platform settings, restored afterwards so the project's files are unchanged.
+            var restore = new PlatformSettingsScope(target, development, JUtil.Bool(job.State["appBundle"], false),
+                (string)job.State["keystore"], (string)job.State["keyAlias"]);
+            BuildReport report;
+            try
+            {
+                restore.Apply();
+                report = BuildPipeline.BuildPlayer(options);
+            }
+            finally
+            {
+                restore.Restore();
+            }
             BuildSummary summary = report.summary;
 
             var errors = new JArray();
@@ -112,7 +194,9 @@ namespace Studio.AgentBridge
                 ["totalSizeBytes"] = (long)summary.totalSize,
                 ["durationS"] = Math.Round(summary.totalTime.TotalSeconds, 1),
                 ["outputPath"] = output.Replace('\\', '/'),
+                ["target"] = target,
                 ["development"] = development,
+                ["webglCompression"] = target == "webgl" ? restore.WebGLCompressionUsed : null,
                 ["totalErrors"] = summary.totalErrors,
                 ["totalWarnings"] = summary.totalWarnings,
                 ["errors"] = errors,
@@ -122,6 +206,100 @@ namespace Studio.AgentBridge
         public void Abort(CliJobContext job, string reason)
         {
             // BuildPipeline.BuildPlayer is synchronous; nothing to undo.
+        }
+    }
+
+    /// <summary>
+    /// Settings a build needs for one target, applied before <c>BuildPlayer</c> and restored after:
+    /// WebGL compression (Disabled for development builds, Gzip with decompression fallback
+    /// otherwise, so any plain static server - including the studio's loopback preview and itch.io -
+    /// can host the build), Android App Bundle and an optional custom keystore whose passwords come
+    /// from environment variables of a batch-mode Editor (never from the mailbox).
+    /// </summary>
+    internal sealed class PlatformSettingsScope
+    {
+        readonly string _target;
+        readonly bool _development;
+        readonly bool _appBundle;
+        readonly string _keystore;
+        readonly string _keyAlias;
+
+        WebGLCompressionFormat _webglCompression;
+        bool _webglFallback;
+        bool _buildAppBundle;
+        bool _useCustomKeystore;
+        string _keystoreName;
+        string _keyaliasName;
+        bool _applied;
+
+        public string WebGLCompressionUsed { get; private set; }
+
+        public PlatformSettingsScope(string target, bool development, bool appBundle, string keystore, string keyAlias)
+        {
+            _target = target;
+            _development = development;
+            _appBundle = appBundle;
+            _keystore = keystore ?? "";
+            _keyAlias = keyAlias ?? "";
+        }
+
+        public void Apply()
+        {
+            if (_target == "webgl")
+            {
+                _webglCompression = PlayerSettings.WebGL.compressionFormat;
+                _webglFallback = PlayerSettings.WebGL.decompressionFallback;
+                if (_development)
+                {
+                    PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
+                    WebGLCompressionUsed = "Disabled";
+                }
+                else
+                {
+                    PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
+                    PlayerSettings.WebGL.decompressionFallback = true;
+                    WebGLCompressionUsed = "Gzip (decompression fallback)";
+                }
+            }
+            else if (_target == "android")
+            {
+                _buildAppBundle = EditorUserBuildSettings.buildAppBundle;
+                _useCustomKeystore = PlayerSettings.Android.useCustomKeystore;
+                _keystoreName = PlayerSettings.Android.keystoreName;
+                _keyaliasName = PlayerSettings.Android.keyaliasName;
+                EditorUserBuildSettings.buildAppBundle = _appBundle;
+                if (_keystore.Length > 0)
+                {
+                    PlayerSettings.Android.useCustomKeystore = true;
+                    PlayerSettings.Android.keystoreName = _keystore;
+                    PlayerSettings.Android.keyaliasName = _keyAlias;
+                    PlayerSettings.Android.keystorePass = Environment.GetEnvironmentVariable(BuildPlayerCommand.KeystorePassEnv);
+                    PlayerSettings.Android.keyaliasPass = Environment.GetEnvironmentVariable(BuildPlayerCommand.KeyaliasPassEnv);
+                }
+            }
+            _applied = true;
+        }
+
+        public void Restore()
+        {
+            if (!_applied) return;
+            if (_target == "webgl")
+            {
+                PlayerSettings.WebGL.compressionFormat = _webglCompression;
+                PlayerSettings.WebGL.decompressionFallback = _webglFallback;
+            }
+            else if (_target == "android")
+            {
+                EditorUserBuildSettings.buildAppBundle = _buildAppBundle;
+                if (_keystore.Length > 0)
+                {
+                    PlayerSettings.Android.useCustomKeystore = _useCustomKeystore;
+                    PlayerSettings.Android.keystoreName = _keystoreName;
+                    PlayerSettings.Android.keyaliasName = _keyaliasName;
+                    PlayerSettings.Android.keystorePass = "";
+                    PlayerSettings.Android.keyaliasPass = "";
+                }
+            }
         }
     }
 }

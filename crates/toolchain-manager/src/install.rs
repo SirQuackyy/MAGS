@@ -508,7 +508,7 @@ fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn validate_download(step: &InstallStep) -> Result<()> {
+pub(crate) fn validate_download(step: &InstallStep) -> Result<()> {
     if let InstallStep::DownloadVerified { url, sha256, file_name, .. } = step {
         if !url.starts_with("https://") {
             bail!("refusing non-https download URL {url}");

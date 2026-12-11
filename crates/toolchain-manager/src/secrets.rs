@@ -23,7 +23,16 @@ pub const SERVICE: &str = "gamedev-studio";
 pub const KNOWN_SECRETS: &[(&str, &str)] = &[
     ("TRIPO_API_KEY", "Tripo 3D generation (Tripo MCP)"),
     ("ELEVENLABS_API_KEY", "ElevenLabs audio generation (Audio MCP)"),
+    ("BUTLER_API_KEY", "itch.io publishing (butler) — studio only, never given to agents"),
+    ("STEAM_USERNAME", "Steam build account for steamcmd — studio only (password asked at publish time)"),
+    ("ANDROID_KEYSTORE_PASS", "Android keystore password for signed builds — studio only"),
+    ("ANDROID_KEYALIAS_PASS", "Android key alias password for signed builds — studio only"),
 ];
+
+/// Secrets the studio itself uses for explicit user actions (publishing, signed builds).
+/// They are stored like the others but **never** injected into agent (`codex app-server`)
+/// environments, so no agent can publish or sign on its own.
+pub const STUDIO_ONLY_SECRETS: &[&str] = &["BUTLER_API_KEY", "STEAM_USERNAME", "ANDROID_KEYSTORE_PASS", "ANDROID_KEYALIAS_PASS"];
 
 /// A secret value whose `Debug`/`Display` never reveal it.
 #[derive(Clone, PartialEq, Eq)]
@@ -242,10 +251,14 @@ impl SecretsVault {
 }
 
 /// Environment for `codex app-server`: every requested secret that is set.
-/// Missing or invalid names are skipped (logged by name only).
+/// Missing or invalid names are skipped (logged by name only); [`STUDIO_ONLY_SECRETS`] are
+/// always skipped.
 pub fn secret_env(vault: &SecretsVault, names: &[&str]) -> SecretEnv {
     let mut out = Vec::new();
     for name in names {
+        if STUDIO_ONLY_SECRETS.contains(name) {
+            continue;
+        }
         match vault.get(name) {
             Ok(Some(v)) => out.push(((*name).to_string(), v.0)),
             Ok(None) => tracing::debug!(secret = *name, "secret not set; not injected"),
@@ -275,9 +288,15 @@ mod tests {
         let pairs: Vec<(String, String)> = env.into_iter().collect();
         assert_eq!(pairs, vec![("TRIPO_API_KEY".into(), "tsk_live_123".into())]);
 
+        v.set("BUTLER_API_KEY", "itch_secret").unwrap();
+        let env = secret_env(&v, &["TRIPO_API_KEY", "BUTLER_API_KEY"]);
+        assert_eq!(env.names().collect::<Vec<_>>(), vec!["TRIPO_API_KEY"], "studio-only secrets never reach agents");
+        assert_eq!(v.get("BUTLER_API_KEY").unwrap().unwrap().expose(), "itch_secret");
+        v.delete("BUTLER_API_KEY").unwrap();
+
         let known = v.list_known();
         let names: Vec<_> = known.iter().map(|k| k.name.as_str()).collect();
-        assert_eq!(names, vec!["TRIPO_API_KEY", "ELEVENLABS_API_KEY", "MY_TOOL_KEY"]);
+        assert_eq!(names, vec!["TRIPO_API_KEY", "ELEVENLABS_API_KEY", "BUTLER_API_KEY", "STEAM_USERNAME", "ANDROID_KEYSTORE_PASS", "ANDROID_KEYALIAS_PASS", "MY_TOOL_KEY"]);
         assert!(known[0].is_set && !known[1].is_set);
 
         assert!(v.delete("TRIPO_API_KEY").unwrap());

@@ -157,7 +157,7 @@ impl Backend {
         let set = pc.settings(id);
         let (_, ver, bundled) = self.editor_info();
         let manifest = std::fs::read_to_string(root.join("Packages/manifest.json")).unwrap_or_default();
-        let single = ProjectCapabilities { capabilities: [(id.to_owned(), set.clone())].into() };
+        let single = ProjectCapabilities { capabilities: [(id.to_owned(), set.clone())].into(), ..Default::default() };
         let mut items = vec![];
         for p in caps::package_requirements(&single, ver.as_deref(), &bundled) {
             let done = caps::missing_packages(&manifest, std::slice::from_ref(&p)).map(|m| m.is_empty()).unwrap_or(false);

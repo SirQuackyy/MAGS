@@ -28,6 +28,7 @@ mod config;
 mod detect;
 mod install;
 mod platform;
+mod publish_tools;
 mod secrets;
 mod setup;
 pub mod update;
@@ -67,8 +68,9 @@ pub use setup::{
     unity_hub_releases, Link, Location, RecommendedPackage, SetupAction, SetupStep,
     BLENDER_MCP_MODULE, BLENDER_MCP_PORT,
 };
+pub use publish_tools::{butler_channel, butler_path, butler_recipe, steamcmd_path, steamcmd_recipe, BUTLER_VERSION};
 pub use secrets::{
-    secret_env, SecretEnv, SecretInfo, SecretString, SecretsVault, KNOWN_SECRETS,
+    secret_env, SecretEnv, SecretInfo, SecretString, SecretsVault, KNOWN_SECRETS, STUDIO_ONLY_SECRETS,
     SERVICE as SECRETS_SERVICE,
 };
 

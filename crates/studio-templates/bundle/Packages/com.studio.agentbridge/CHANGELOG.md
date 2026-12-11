@@ -3,6 +3,23 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-11
+
+### Added
+- `build_player` targets `linux64` (.x86_64), `android` (.apk, or .aab with
+  `android.appBundle`), `ios` (Xcode project folder; Mac Editor only) and
+  `webgl` (folder with index.html), next to `windows64` and `macos`.
+- Fails fast with a clear message when the target's Build Support module is
+  not installed (`BuildPipeline.IsBuildTargetSupported`).
+- WebGL builds use `Disabled` compression (development) or `Gzip` with
+  decompression fallback (release) so any plain static server can host them;
+  the project's own settings are restored after the build.
+- Optional Android keystore signing (`android.keystore` + `android.keyAlias`);
+  the passwords are read only from `STUDIO_ANDROID_KEYSTORE_PASS` /
+  `STUDIO_ANDROID_KEYALIAS_PASS` in a batch-mode Editor's environment and the
+  previous keystore settings are restored afterwards.
+- Result carries `target` and `webglCompression`.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
