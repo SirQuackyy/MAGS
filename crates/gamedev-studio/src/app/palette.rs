@@ -101,6 +101,7 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Backlog), "Go to Backlog / Autopilot", ""),
         e(Cmd::Tab(Tab::Blueprint), "Go to Blueprint", ""),
         e(Cmd::Tab(Tab::Review), "Go to Review queue", ""),
+        e(Cmd::Tab(Tab::Chat), "Go to Chat — ask about the project or request an edit (shared with Unity)", ""),
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
         e(Cmd::Tab(Tab::Levels), "Go to Level generator (BSP / caves / WFC / 3D graybox)", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
