@@ -91,11 +91,13 @@ CREATE TABLE IF NOT EXISTS thread_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, turn_id TEXT, item_id TEXT,
     ts_ms INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
     status TEXT, duration_ms INTEGER, tokens INTEGER, truncated INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS thread_events_thread ON thread_events(thread_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS thread_events_item ON thread_events(thread_id, item_id) WHERE item_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS turn_commits (
     turn_id TEXT PRIMARY KEY, thread_id TEXT, worktree TEXT NOT NULL, commit_oid TEXT NOT NULL,
     ref_name TEXT NOT NULL, ts_ms INTEGER NOT NULL
+);
 "#;
 
 #[derive(Clone)]
