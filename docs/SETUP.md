@@ -208,3 +208,6 @@ The Setup tab shows all of these with ✓/· and opens any of them in Explorer o
   (`blender_batch`) for Unity-ready FBX and LODs. Asset Forge has one-click
   templates for *Retro / UI SFX*, *PBR material / skybox* and *Level greybox*.
 * **Ctrl+K** opens the command palette with every action.
+* **Ship** tab: build for Windows/macOS/Linux/Android/iOS/WebGL (with Unity module status and
+  "Install module"), preview WebGL builds on 127.0.0.1, publish to itch.io / Steam with a dry run
+  first, and sync GitHub issues — see [SHIPPING.md](SHIPPING.md).

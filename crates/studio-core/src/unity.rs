@@ -199,6 +199,12 @@ impl UnityBridge {
     }
 
     pub async fn call_batch(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        self.call_batch_env(command, args, opts, &[], &[]).await
+    }
+
+    /// [`Self::call_batch`] with environment variables for that Unity process only (e.g. signing
+    /// passwords — never written to the request file) and extra command-line args (`-buildTarget`).
+    pub async fn call_batch_env(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str]) -> Result<BridgeResponse> {
         let exe = self
             .unity_exe
             .clone()
@@ -214,12 +220,14 @@ impl UnityBridge {
         let mut cmd = studio_proc::tokio_command(&exe);
         cmd.args(["-batchmode", "-nographics", "-projectPath"])
             .arg(&self.project)
+            .args(extra_args)
             .args(["-executeMethod", "Studio.AgentBridge.BatchEntry.Run", "-agentbridgeRequest"])
             .arg(&req_path)
             .arg("-agentbridgeResponse")
             .arg(&resp_path)
             .arg("-logFile")
-            .arg(&log_path);
+            .arg(&log_path)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         // Batch startup includes asset import; give it generous headroom.
         let budget = opts.timeout + Duration::from_secs(600);
         let status = tokio::time::timeout(budget, cmd.status())
@@ -262,18 +270,39 @@ impl UnityBridge {
     }
 
     /// One-click playable build. Development builds go through the bridge
-    /// (`build_player`, `BuildOptions.Development`); release builds without an
-    /// open Editor use Unity's own `-buildWindows64Player`.
-    /// Build a standalone player. `target`: `"windows64"` or `"macos"` (see
-    /// `unity_meta::host_build_target`).
+    /// (`build_player`, `BuildOptions.Development`); release desktop builds without an
+    /// open Editor use Unity's own `-buildWindows64Player` / `-buildOSXUniversalPlayer` /
+    /// `-buildLinux64Player`. `target`: a [`crate::build_targets::BuildTarget`] id.
     pub async fn build_player(&self, target: &str, output_exe: &Path, development: bool, timeout: Duration) -> Result<Value> {
-        if self.is_online() || development {
-            let opts = CallOptions { timeout, role: "studio".into(), allow_batch: true };
-            return self
-                .call("build_player", json!({ "outputPath": output_exe, "development": development, "target": target }), &opts)
-                .await?
-                .into_result();
+        self.build_player_with(target, output_exe, development, json!({}), &[], timeout).await
+    }
+
+    /// [`Self::build_player`] with target options merged into the request (`{"android":
+    /// {"appBundle", "keystore", "keyAlias"}}`) and `env` for signing passwords. Signed builds
+    /// (non-empty `env`) always run in a batch-mode Editor so the passwords reach only that
+    /// process — never the mailbox files under `Library/AgentBridge`.
+    pub async fn build_player_with(&self, target: &str, output_exe: &Path, development: bool, extra: Value, env: &[(String, String)], timeout: Duration) -> Result<Value> {
+        let mut args = json!({ "outputPath": output_exe, "development": development, "target": target });
+        if let (Some(a), Value::Object(e)) = (args.as_object_mut(), extra) {
+            a.extend(e);
         }
+        let opts = CallOptions { timeout, role: "studio".into(), allow_batch: true };
+        if !env.is_empty() {
+            if self.is_online() || self.is_busy() {
+                bail!("close the Unity Editor first: signed builds run headless so the keystore passwords are passed only to that Unity process (never through Library/AgentBridge)");
+            }
+            let flag = crate::build_targets::BuildTarget::parse(target).map(|t| t.unity_build_target()).unwrap_or("Win64");
+            return self.call_batch_env("build_player", args, &opts, env, &["-buildTarget", flag]).await?.into_result();
+        }
+        let desktop_flag = match target {
+            "windows64" => Some("-buildWindows64Player"),
+            "macos" => Some("-buildOSXUniversalPlayer"),
+            "linux64" => Some("-buildLinux64Player"),
+            _ => None,
+        };
+        let Some(flag) = desktop_flag.filter(|_| !self.is_online() && !development) else {
+            return self.call("build_player", args, &opts).await?.into_result();
+        };
         let exe = self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity.exe not configured")?;
         let log = self.project.join(".gamedev-studio").join("build.log");
         std::fs::create_dir_all(log.parent().unwrap())?;
@@ -282,7 +311,7 @@ impl UnityBridge {
             studio_proc::tokio_command(&exe)
                 .args(["-batchmode", "-quit", "-projectPath"])
                 .arg(&self.project)
-                .arg(if target == "macos" { "-buildOSXUniversalPlayer" } else { "-buildWindows64Player" })
+                .arg(flag)
                 .arg(output_exe)
                 .arg("-logFile")
                 .arg(&log)

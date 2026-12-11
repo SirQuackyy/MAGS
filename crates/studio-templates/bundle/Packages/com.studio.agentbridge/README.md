@@ -55,7 +55,7 @@ General > Interaction Mode = No Throttling** for millisecond round trips.
 | `run_tests` | async | Unity Test Framework EditMode / PlayMode run |
 | `input_replay` | async | enter play mode, replay a JSON input recording, sample a probe's motion |
 | `profiler_capture` | async | enter play mode, record frame time / draw calls / SetPass / GC alloc / triangles |
-| `build_player` | async | Windows 64-bit player build (Development by default) |
+| `build_player` | async | player build for `windows64`, `macos`, `linux64`, `android` (.apk/.aab, optional keystore), `ios` (Xcode project, Mac only) or `webgl` (static-server friendly compression); Development by default |
 | `compile` | async | refresh + recompile; structured compiler errors/warnings |
 | `console` | sync | recent console entries (ring of 2000, survives reloads) |
 | `screenshot` | sync/async | Game view (play mode), a camera, or the Scene view to PNG |

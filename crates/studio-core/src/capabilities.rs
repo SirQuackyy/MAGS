@@ -36,6 +36,10 @@ pub const RULES_END: &str = "<!-- studio:capabilities:end -->";
 pub struct ProjectCapabilities {
     #[serde(default)]
     pub capabilities: BTreeMap<String, CapabilitySettings>,
+    /// Every other top-level table (`[publish]`, `[github]`, `[build]` — see
+    /// [`crate::project_settings`]) is kept verbatim so saving capabilities never drops it.
+    #[serde(flatten)]
+    pub other: toml::Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
