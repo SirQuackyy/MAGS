@@ -53,16 +53,11 @@ pub fn build_img3d_prompt(name: &str, desc: &str, o: &Img3dOptions) -> (String, 
     (body, vec!["art".to_string()])
 }
 
+#[derive(Default)]
 pub struct Img3dUi {
     pub opts: Img3dOptions,
     jobs: Vec<Job>,
     last: Option<Instant>,
-}
-
-impl Default for Img3dUi {
-    fn default() -> Self {
-        Self { opts: Img3dOptions::default(), jobs: vec![], last: None }
-    }
 }
 
 fn stage_icon(s: &StageState) -> (&'static str, u32) {

@@ -245,7 +245,7 @@ pub fn save(db: &Db, job: &Job) -> Result<()> {
 /// All jobs, newest first.
 pub fn load_all(db: &Db) -> Result<Vec<Job>> {
     let mut v: Vec<Job> = db.meta_prefixed(META_PREFIX)?.into_iter().filter_map(|(_, j)| serde_json::from_str(&j).ok()).collect();
-    v.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+    v.sort_by_key(|j| std::cmp::Reverse(j.created_ms));
     Ok(v)
 }
 

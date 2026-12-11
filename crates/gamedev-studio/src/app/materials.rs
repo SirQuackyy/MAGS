@@ -378,6 +378,7 @@ impl StudioApp {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn knob_row(&self, k: Knob, label: &'static str, lo: f32, hi: f32, step: f32, tip: &'static str, cx: &mut Context<Self>) -> Div {
         let v = knob_get(&self.materials.params, self.materials.tiling, k);
         let frac = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };

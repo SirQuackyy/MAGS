@@ -589,6 +589,7 @@ fn tiling(a: &Value) -> Result<[f32; 2]> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spec_for(ctx: &Ctx, name: &str, preset: Option<&str>, prompt: Option<&str>, p: &PbrParams, built: &pbr::BuiltSet, tiling: [f32; 2], origin: &str) -> MaterialSpec {
     MaterialSpec {
         version: 1,
@@ -661,7 +662,7 @@ fn material_result(ctx: &Ctx, name: &str, built: &pbr::BuiltSet, spec_path: &Pat
         "spec": ctx.rel(spec_path),
         "preview": ctx.rel(&built.preview),
         "next": [
-            format!("Look at the lit-sphere preview; adjust params (normalStrength, roughness…) and run again if needed."),
+            "Look at the lit-sphere preview; adjust params (normalStrength, roughness…) and run again if needed.".to_string(),
             format!("submit_for_review {{path: \"{base_rel}\", assetId}} — the other maps and the spec travel with it. After it is imported, material_library {{action:\"create\"}} makes the Unity material."),
         ],
         "__image": built.preview,
