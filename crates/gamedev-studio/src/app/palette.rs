@@ -101,6 +101,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Review), "Go to Review queue", ""),
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
         e(Cmd::Tab(Tab::Levels), "Go to Level generator (BSP / caves / WFC / 3D graybox)", ""),
+        e(Cmd::Tab(Tab::Materials), "Go to Materials — PBR material generator + material library", ""),
+        e(Cmd::Tab(Tab::Forge), "Go to Asset Forge — Image → 3D model (Tripo) and its job list", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),

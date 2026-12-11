@@ -24,7 +24,9 @@ mod doctor;
 mod forge;
 mod graph_view;
 mod heatmaps;
+mod img3d;
 mod l10n;
+mod materials;
 mod models;
 mod levelgen;
 pub mod palette;
@@ -98,6 +100,7 @@ pub enum Tab {
     Balance,
     Crashes,
     Levels,
+    Materials,
     DesignDoc,
     Knowledge,
     Jam,
@@ -185,6 +188,10 @@ pub struct StudioApp {
     crashes: crashes::CrashesUi,
     /// Levels tab (generator + preview + build in Unity).
     levelgen: levelgen::LevelGenUi,
+    /// Asset Forge → Image → 3D options + job list.
+    img3d: img3d::Img3dUi,
+    /// Materials tab (PBR generator + library).
+    materials: materials::MaterialsUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -444,6 +451,8 @@ impl StudioApp {
             store_kit: store_kit::StoreKitUi::new(cx),
             crashes: Default::default(),
             levelgen: levelgen::LevelGenUi::new(cx),
+            img3d: Default::default(),
+            materials: materials::MaterialsUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1092,6 +1101,7 @@ impl StudioApp {
             .child(tab_btn("t-su", if setup_todo > 0 { format!("Setup ({setup_todo} to do)") } else { "Setup ✓".into() }, Tab::Setup, self.tab))
             .child(tab_btn("t-fg", "Asset Forge".into(), Tab::Forge, self.tab))
             .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
+            .child(tab_btn("t-mat", "Materials".into(), Tab::Materials, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -1135,6 +1145,7 @@ impl StudioApp {
             Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Levels => self.levels_tab(cx).into_any_element(),
+            Tab::Materials => self.materials_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
