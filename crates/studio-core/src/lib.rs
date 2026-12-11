@@ -11,6 +11,8 @@
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
+//! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
+//! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
 
 pub mod autopilot;
 pub mod blueprint;
@@ -35,6 +37,7 @@ pub mod health;
 pub mod index;
 pub mod instructions;
 pub mod l10n;
+pub mod models;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
@@ -45,6 +48,7 @@ pub mod review;
 pub mod review_diff;
 pub mod roles;
 pub mod router;
+pub mod timeline;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;

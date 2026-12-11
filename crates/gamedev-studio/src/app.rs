@@ -14,10 +14,12 @@ mod diff_view;
 mod doctor;
 mod forge;
 mod l10n;
+mod models;
 pub mod palette;
 mod perf;
 mod playtest;
 mod settings;
+mod timeline;
 mod setup;
 mod usage;
 mod updates;
@@ -113,6 +115,10 @@ pub struct StudioApp {
     palette_open: bool,
     /// Visual diff review overlay ("Review changes").
     diff_review: Option<diff_view::ReviewUi>,
+    /// Settings → Models and A/B runs.
+    models_ui: models::ModelsUi,
+    /// Agent run timeline on the feature card.
+    timeline_ui: timeline::TimelineUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -166,6 +172,8 @@ impl StudioApp {
         let ship = ship::ShipUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
+        let models_ui = models::ModelsUi::new(cx);
+        let timeline_ui = timeline::TimelineUi::new(cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
             InputEvent::Submit(text) if !text.is_empty() => this.submit_prompt(text.clone(), cx),
@@ -335,6 +343,8 @@ impl StudioApp {
             focus: cx.focus_handle(),
             palette_open: false,
             diff_review: None,
+            models_ui,
+            timeline_ui,
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1030,6 +1040,7 @@ impl StudioApp {
         let Some(idea) = self.model.selected_idea.clone() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Send a prompt. Ideation goes straight to the Ideation agent; anything else gets a Feature Blueprint Card here for Tier-1 approval.");
         };
+        let timeline = (!self.model.ideas.get(&idea).is_some_and(|v| v.quick)).then(|| self.timeline_section(&idea, cx));
         let v = self.model.ideas.get(&idea);
         let gate = v.and_then(|v| v.gate);
         let merge = v.and_then(|v| v.merge.clone());
@@ -1042,7 +1053,12 @@ impl StudioApp {
         let merged_commit = v.and_then(|v| v.merged_commit.clone());
         let uncommitted = self.uncommitted;
         let Some(bp) = v.and_then(|v| v.blueprint.clone()) else {
-            return div().text_xs().text_color(rgb(MUTED)).child(format!("{idea}: {:?} — drafting blueprint and running the adversarial critique…", gate.unwrap_or(GateState::Drafting)));
+            return div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{idea}: {:?} — drafting blueprint and running the adversarial critique…", gate.unwrap_or(GateState::Drafting))))
+                .children(timeline);
         };
         let awaiting = gate == Some(GateState::AwaitingApproval);
         let estimate = if awaiting { self.budget_estimate_line(&idea) } else { None };
@@ -1162,9 +1178,12 @@ impl StudioApp {
                     }
                 })))
             })
+            .children(timeline)
     }
 
     fn quick_card(&mut self, idea: String, cx: &mut Context<Self>) -> gpui::Div {
+        let ab = self.ab_panel(&idea, cx);
+        let timeline = self.timeline_section(&idea, cx);
         let v = self.model.ideas.get(&idea);
         let bp = v.and_then(|v| v.blueprint.clone());
         let node = v.and_then(|v| v.nodes.first().cloned());
@@ -1240,6 +1259,8 @@ impl StudioApp {
                 )
             })
             .when_some(main_merge, |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
+            .child(ab)
+            .child(timeline)
     }
 
     fn review_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

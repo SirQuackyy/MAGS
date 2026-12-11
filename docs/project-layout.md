@@ -129,4 +129,21 @@ scrubs them from error text; downloaded media is decoded as data, never run.
   marker, and removes its own unmodified per-project copies made by older versions.
 * `GLOBAL_RULES.md` — the block between `<!-- studio:capabilities:start … -->` and `<!-- studio:capabilities:end -->`
   is regenerated from `project.toml`; agents always get the live block (even in worktrees on an older commit).
+* `[models]` (optional, same file) — per-project model + reasoning effort per agent route, committed with the project
+  and winning over this machine's Settings → Models: `default = { model = "…", effort = "…" }`, then route keys
+  `orchestrator`, `ideation-generalist`, `unity-systems`, `3d-modeling`, `animation-rigging`, `2d-ui-design`,
+  `audio-sound`, `qa-telemetry`, `quick-edit` (falls back to `unity-systems`) and `ideation-chat` (falls back to
+  `ideation-generalist`); a value is a model name or `{ model, effort }`. Other tables in the file are preserved.
 * `_Staging/<idea>/vfx/` — Effekseer work (2D/UI/VFX role); kind `vfx` assets import to `Assets/_Project/Art/VFX/`.
+
+## Agent run timeline (`.gamedev-studio/studio.db`)
+
+* `thread_events` — append-only rows per Codex thread: prompts, agent messages, reasoning summaries, commands
+  (with output), file changes (with patches), MCP tool calls (arguments + result), approval requests, errors, and
+  turn start/finish markers carrying the turn's token usage and aggregated diff. Bodies over 12 KiB keep their head
+  and tail; after 4 MiB per thread only titles are stored, after 5,000 rows only turn markers and errors.
+* `turn_commits` + `refs/studio-turns/<turn-id>` — a snapshot commit of the agent's worktree after every turn
+  (tracked + untracked, HEAD and index untouched) for "Open turn diff" and "Fork from here".
+* "Fork from here" creates a Quick-Edit-style idea whose integration branch starts at that snapshot, and forks the
+  Codex conversation through that turn (`thread/fork`, falling back to a fresh thread seeded with a transcript
+  summary). Forks and A/B runs are never auto-merged.

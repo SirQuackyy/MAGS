@@ -51,7 +51,7 @@ pub struct Studio {
     pub gate: RateLimitGate,
     pub worktrees: WorktreeManager,
     server: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
-    sessions: tokio::sync::Mutex<HashMap<SessionKey, SharedSession>>,
+    pub(crate) sessions: tokio::sync::Mutex<HashMap<SessionKey, SharedSession>>,
     ideation: tokio::sync::Mutex<Option<AgentSession>>,
     cancel_tx: watch::Sender<bool>,
     parallel: Arc<Semaphore>,
@@ -494,8 +494,10 @@ impl Studio {
         let tx = self.events.clone();
         let gate = self.gate.clone();
         let db = self.db.clone();
+        let mut timeline = crate::timeline::Recorder::new(self.db.clone());
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                timeline.on_event(&ev);
                 // account-wide notifications carry no threadId → only the global stream sees them
                 if let ServerEvent::Notification { method, params } = &ev {
                     if method == crate::codex::protocol::method::ACCOUNT_RATE_LIMITS_UPDATED {
@@ -627,8 +629,9 @@ impl Studio {
         }
     }
 
-    fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
+    pub(crate) fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
         let cfg = self.cfg.read();
+        let choice = crate::models::choice_for(&cfg, &self.paths.root, &self.db, role, idea);
         AgentSpec {
             role,
             idea: idea.map(str::to_owned),
@@ -636,8 +639,8 @@ impl Studio {
             cwd: cwd.to_path_buf(),
             sandbox,
             approval: AskForApproval::OnRequest,
-            model: cfg.model_for(role),
-            effort: cfg.codex.effort.clone(),
+            model: choice.model,
+            effort: choice.effort,
             developer_instructions: crate::capabilities::with_live_rules(
                 &instructions::developer_instructions(cwd, role, idea, extra),
                 &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
@@ -742,16 +745,26 @@ impl Studio {
     }
 
     fn start_quick_edit(self: &Arc<Self>, prompt: &str, source: Option<String>) -> Result<String> {
+        self.start_quick_edit_opts(prompt, source, None)
+    }
+
+    /// `model`: pin this Quick Edit to a model/effort (an A/B arm; never auto-merged).
+    pub(crate) fn start_quick_edit_opts(self: &Arc<Self>, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>) -> Result<String> {
         if prompt.trim().is_empty() {
             bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
         }
-        self.start_quick_task(blueprint::quick_edit_blueprint(prompt), prompt, source)
+        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, model)
     }
 
     /// Start a one-task blueprint on the Quick Edit fast path (no Tier-1 gate; the result is a
     /// diff you Apply or Discard). Used by Quick Edit and by side jobs such as playtest
     /// regression tests (a QA & Telemetry task). Must run inside the tokio runtime.
     pub fn start_quick_task(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>) -> Result<String> {
+        self.start_quick_task_opts(bp, prompt, source, None)
+    }
+
+    /// [`Self::start_quick_task`] with an optional pinned model/effort (an A/B arm).
+    fn start_quick_task_opts(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>) -> Result<String> {
         if !crate::bootstrap::bundle_committed(&self.paths.root) {
             bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
         }
@@ -762,6 +775,9 @@ impl Studio {
         let who = bp.tasks.first().map(|t| t.role.display_name()).unwrap_or("Unity Systems");
         let idea = self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?;
         self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
+        if let Some(m) = model {
+            crate::models::prepare_arm(&self.db, &idea, m)?;
+        }
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
         self.db.set_blueprint(&idea, &bp)?;
         let nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
@@ -1301,7 +1317,7 @@ impl Studio {
         bail!("orchestrator could not produce a valid blueprint: {last_err}")
     }
 
-    fn set_gate(&self, idea: &str, g: GateState) -> Result<()> {
+    pub(crate) fn set_gate(&self, idea: &str, g: GateState) -> Result<()> {
         self.db.set_gate(idea, g)?;
         self.emit(StudioEvent::Gate { idea: idea.into(), state: g });
         Ok(())
@@ -1561,12 +1577,20 @@ impl Studio {
         let db = self.db.clone();
         let cp_id = cp.as_ref().map(|c| c.id);
         let first_turn = Arc::new(Mutex::new(true));
+        let snap_wt = role.needs_worktree().then(|| wt.clone());
+        let snap_thread = s.thread_id.clone();
         let sink: Sink = Arc::new(move |e: AgentEvent| {
             if let (AgentEvent::TurnStarted { turn_id }, Some(id)) = (&e, cp_id) {
                 let mut f = first_turn.lock();
                 if *f {
                     let _ = db.set_checkpoint_turn(id, turn_id);
                     *f = false;
+                }
+            }
+            // timeline: pin the worktree as it is after every turn ("fork from here")
+            if let (AgentEvent::TurnCompleted { turn_id, .. }, Some(w)) = (&e, &snap_wt) {
+                if let Err(err) = crate::timeline::snapshot_turn(&db, w, Some(&snap_thread), turn_id) {
+                    tracing::warn!("turn snapshot {turn_id}: {err:#}");
                 }
             }
             base_sink(e)
@@ -1884,7 +1908,7 @@ impl Studio {
                     let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
-                    if autopilot::should_auto_merge(&tasks, &ap, clean) {
+                    if autopilot::should_auto_merge(&tasks, &ap, clean) && !crate::models::auto_merge_blocked(&self.db, idea) {
                         self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (QA passed, tree clean)"));
                         let _ = self.merge_to_main(idea);
                     }

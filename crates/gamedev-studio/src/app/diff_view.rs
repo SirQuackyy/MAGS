@@ -61,6 +61,9 @@ pub struct ReviewUi {
     busy: bool,
     /// Files can be reverted until the feature is merged into your project.
     can_revert: bool,
+    /// Read-only review of an arbitrary `(base, head)` commit pair (an agent turn from the
+    /// timeline) instead of an idea's integration branch: no merge / revert buttons.
+    range: Option<(String, String)>,
 }
 
 fn to_render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
@@ -426,6 +429,33 @@ impl StudioApp {
             confirm_revert: None,
             busy: false,
             can_revert,
+            range: None,
+        });
+        self.reload_diff_review(cx);
+        cx.notify();
+    }
+
+    /// Review `base..head` read-only (e.g. what one agent turn changed). `key` identifies the
+    /// review for late worker results; it is not an idea id.
+    pub(super) fn open_range_review(&mut self, key: String, title: String, base: String, head: String, cx: &mut Context<Self>) {
+        self.diff_review = Some(ReviewUi {
+            idea: key,
+            title,
+            quick: false,
+            generation: 0,
+            diff: Load::Loading,
+            sel: 0,
+            group: None,
+            split: true,
+            folded: HashSet::new(),
+            expanded: HashSet::new(),
+            raw_yaml: HashSet::new(),
+            full: HashMap::new(),
+            assets: HashMap::new(),
+            confirm_revert: None,
+            busy: false,
+            can_revert: false,
+            range: Some((base, head)),
         });
         self.reload_diff_review(cx);
         cx.notify();
@@ -463,9 +493,17 @@ impl StudioApp {
         rv.folded.clear();
         rv.expanded.clear();
         let idea = rv.idea.clone();
+        let range = rv.range.clone();
         self.review_task(
             cx,
-            move || s.review_diff(&idea).map(Arc::new).map_err(|e| format!("{e:#}")),
+            move || {
+                match range {
+                    Some((base, head)) => rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)),
+                    None => s.review_diff(&idea),
+                }
+                .map(Arc::new)
+                .map_err(|e| format!("{e:#}"))
+            },
             |rv, r| {
                 rv.diff = match r {
                     Ok(d) => {
@@ -871,7 +909,8 @@ impl StudioApp {
                 this.reload_diff_review(cx);
                 cx.notify();
             })))
-            .when(!merged && !discarded && matches!(rv.diff, Load::Ready(_)), |d| {
+            .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
+            .when(rv.range.is_none() && !merged && !discarded && matches!(rv.diff, Load::Ready(_)), |d| {
                 d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(idea) = this.diff_review.as_ref().map(|r| r.idea.clone()) {
                         this.merge_feature(idea.clone());

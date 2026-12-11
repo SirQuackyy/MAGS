@@ -134,6 +134,23 @@ impl AgentSpec {
             developer_instructions: Some(self.developer_instructions.clone()),
         }
     }
+
+    /// `thread/fork` params: the source thread's history through `last_turn_id`, re-bound to this
+    /// spec (its worktree as cwd, its own `gamedev-studio-mcp` binding, model and instructions).
+    pub fn fork_params(&self, source_thread: &str, last_turn_id: &str) -> ThreadForkParams {
+        let t = self.thread_params();
+        ThreadForkParams {
+            thread_id: source_thread.to_owned(),
+            last_turn_id: Some(last_turn_id.to_owned()),
+            cwd: t.cwd,
+            model: t.model,
+            approval_policy: t.approval_policy,
+            sandbox: t.sandbox,
+            config: t.config,
+            developer_instructions: t.developer_instructions,
+            exclude_turns: true,
+        }
+    }
 }
 
 /// Events surfaced to the engine/UI while a turn runs.
@@ -242,6 +259,13 @@ impl AgentSession {
     pub async fn resume(server: Arc<CodexAppServer>, spec: AgentSpec, thread_id: &str) -> Result<Self> {
         server.thread_resume(thread_id).await?;
         Ok(Self::attach(server, thread_id.to_owned(), spec))
+    }
+
+    /// Fork `source_thread` through `last_turn_id` into a new thread bound to `spec`
+    /// ("Fork from here" in the agent timeline).
+    pub async fn fork(server: Arc<CodexAppServer>, spec: AgentSpec, source_thread: &str, last_turn_id: &str) -> Result<Self> {
+        let resp = server.thread_fork(&spec.fork_params(source_thread, last_turn_id)).await?;
+        Ok(Self::attach(server, resp.thread.id, spec))
     }
 
     fn attach(server: Arc<CodexAppServer>, thread_id: String, spec: AgentSpec) -> Self {

@@ -380,9 +380,29 @@ impl CodexAppServer {
         self.request_value(method::WINDOWS_SANDBOX_SETUP_START, serde_json::json!({ "mode": mode, "cwd": cwd })).await
     }
 
+    /// `model/list`, following `nextCursor` (bounded) so every page of the catalog is returned.
     pub async fn models(&self) -> Result<Vec<ModelInfo>> {
-        let v = self.request_value(method::MODEL_LIST, serde_json::json!({})).await?;
-        Ok(serde_json::from_value(v.get("data").cloned().unwrap_or_else(|| serde_json::json!([]))).unwrap_or_default())
+        let mut out: Vec<ModelInfo> = vec![];
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let params = match &cursor {
+                Some(c) => serde_json::json!({ "cursor": c }),
+                None => serde_json::json!({}),
+            };
+            let v = self.request_value(method::MODEL_LIST, params).await?;
+            let page: Vec<ModelInfo> = serde_json::from_value(v.get("data").cloned().unwrap_or_else(|| serde_json::json!([]))).unwrap_or_default();
+            out.extend(page);
+            match v.get("nextCursor").and_then(Value::as_str) {
+                Some(c) if !c.is_empty() && cursor.as_deref() != Some(c) => cursor = Some(c.to_owned()),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// `thread/fork`: a new thread with the history of `p.thread_id` through `p.last_turn_id`.
+    pub async fn thread_fork(&self, p: &ThreadForkParams) -> Result<ThreadForkResponse> {
+        self.request(method::THREAD_FORK, p).await
     }
 
     /// Extra skill roots for this app-server (e.g. the main project's `.agents/skills`, so agents
