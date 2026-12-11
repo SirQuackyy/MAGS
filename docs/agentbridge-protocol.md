@@ -17,6 +17,7 @@ mailbox lives under `Library/`, which Unity never imports and git ignores.
 ├── studio-status.json     # Studio → Unity status snapshot (written by the app)
 ├── recording.json         # Unity-private: armed/active `input_record` playtest (0.5.0)
 ├── ai-session.json        # Unity-private: running AI `play_session` (caps, start scene) (0.6.0)
+├── tweak-session.json     # Unity-private: fields tweaked in Play Mode + pending keep/discard changes (0.7.0)
 └── shots/<id>.png         # screenshots (`screenshot` command, bug reports)
 ```
 
@@ -119,6 +120,11 @@ so projects can add their own commands.
 | `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` | export: `{available, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
 | `play_session` *(0.6.0)* | async (start/stop), sync (status), allowed while playing | `{action:"start", name?, scene?, goal?, maxSteps?=120 (≤1000), maxMinutes?=15 (≤60), screenshotEverySec?=5}` \| `{action:"stop", reason?}` \| `{action:"status"}` — AI playtest session: `start` (Edit Mode only; refuses while a recording or exclusive job runs) records the session with the `input_record` recorder and enters Play Mode; `stop` saves the recording, exits Play Mode and restores the play-mode start scene. See "AI playtest sessions" below | start: `{session:{name, phase, recording, steps, maxSteps, remainingS, deadlineUtcMs}, scene, recorder}` · stop: `{stopped, session, recording:<input_record stop result>}` · status: `{available, active, session, last, isPlaying, recorder}` |
 | `play_step` *(0.6.0)* | async, allowed while playing | `{actions?:[{device:"keyboard"\|"mouse"\|"gamepad", control, value?=1 (number, bool or [x,y]), holdFrames?=frames}] (≤32), frames?=30 (1–600), screenshot?=true, state?:[query…] (≤32), playerPath?}` — Play Mode only; counts against the session's step/time caps | `{framesAdvanced, gameTimeS, stepGameTimeS, realTimeS, fps, timeScale, scene, inputsWritten, player:{path, position, active}\|null, state:{query: value\|{error}}, errors:[{level, message, stack}], session, recording, recordingTimeS, screenshot?:{path, width, height, view}, screenshotError?}` |
+| `tweak_list` *(0.7.0)* | sync, allowed while playing | `{filter?, includeAssets?=true, includePrefabs?=false (Edit Mode only), folders?=["Assets"], maxTargets?=300, maxPrefabs?=300}` — `[Tweakable]` fields (see "Live tweaks" below) | `{playing, targets:[{target:{kind:"scene"\|"prefab"\|"asset", path, object, component, index, occurrence}, key, label, type, fields:[{field, label, group, kind:"float"\|"int"\|"bool"\|"enum"\|"color"\|"vector2"\|"vector3"\|"vector4"\|"string", value, min?, max?, step?, enumNames?}]}], truncated, prefabsScanned, skipped:[…], pending, touched}` |
+| `tweak_set` *(0.7.0)* | sync, allowed while playing | `{target (object or key), field, value}` \| `{changes:[{target, field, value}…] (≤200), save?=false}` — only `[Tweakable]` fields; values coerced/clamped/snapped. Play Mode: live, no Undo, recorded for the keep/discard prompt. Edit Mode: Undo + dirty (`save` saves assets and scenes that had no other unsaved edits) | `{playing, applied:[{key, field, value, before}], errors:[{target, field, error}], saved?:{savedScenes, unsavedScenes, savedAssets}, pending, touched}` |
+| `tweak_pending` *(0.7.0)* | sync, allowed while playing | `{}` | `{playing, pending:[{id:"<key>#<field>", target, field, label, kind, value, original, persistable, reason?}], touched, capturedUtcMs}` |
+| `tweak_persist` *(0.7.0)* | sync, Edit Mode only | `{keep?:[id…], discard?:[id…], discardRest?=false, changes?:[{target, field, value}…]}` — keep: write the captured value into the scene/prefab/asset and save; discard: drop (asset/prefab targets revert to `original`); `changes`: persist explicit values | `{kept:[id], discarded:[id], applied:[…], errors:[{id\|target, error}], savedScenes, unsavedScenes, savedAssets, pending}` |
+| `feel_apply` *(0.7.0)* | sync | `{prefabPath \| scenePath, objectPath?="" (prefab root), events?=["hit","jump","land","pickup","death"], intensity?=1 (0–3), presetPath?="Assets/_Project/Settings/Feel/<Object>Feel.asset", writeHooks?=true}` — needs the `feel` starter kit compiled in the project | `{object, presetPath, added:[…], wired:["Health.onDamaged → FeelPlayer.PlayHit"…], unwired:[{event, hint}], hookScript?:{path, class, events, next}, cameraShake?, written:[paths], tweak}` |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 | `ui_colors_dump` *(0.6.0)* | sync, allowed in Play Mode | `{maxElements?=500}` — visible uGUI `Text`, TextMeshPro (`TMP_Text`, by reflection) and UI Toolkit `TextElement`s of the open scene(s); `fg` = text colour × CanvasGroup alpha / opacity; `bg` = nearest earlier sibling or ancestor non-text `Graphic` whose rect contains the text centre (uGUI) or nearest `resolvedStyle.backgroundColor` (UI Toolkit), else `null` with `bgSource:"scene"`; in Edit Mode runtime-built UI and UI Toolkit layouts may be missing | `{screen:[w,h], isPlaying, elements:[{source:"ugui"\|"tmp"\|"uitk", path, text, fg:"#RRGGBB[AA]", bg\|null, bgSource, fontSize, bold, screenRect:[x,y,w,h]\|null}], notes:[…]}` — `screenRect` in screen pixels, top-left origin (UI Toolkit: panel coordinates scaled by screen/panel size) |
 | `capture_frames` *(0.6.0)* | async, exclusive, allowed in Play Mode | `{count?=45 (2–3600), fps?=15 (1–120), outDir? (inside the project; default Library/AgentBridge/captures/frames-<id>), scenePath? (only when not playing), warmupSec?=1 (0 when already playing)}` — enters Play Mode if needed (and exits afterwards); `Time.captureDeltaTime = 1/fps` while capturing, one `ScreenCapture.CaptureScreenshot` per player frame | `{outDir, pattern:"frame_%05d.png", frames, requested, fps, width, height}` |
@@ -359,4 +365,54 @@ these two commands in your open Editor:
   Play Mode any other way ends the session (`last.reason: "play mode ended"`).
   The studio additionally caps the agent turn and always sends
   `play_session stop` when the run ends or is cancelled.
+
+## Live tweaks (`tweak_*`, 0.7.0)
+
+* `Studio.Tweaks.TweakableAttribute` lives in the runtime assembly
+  `Studio.AgentBridge.Runtime` (auto-referenced; custom asmdefs add a reference).
+  Only serialized fields (public or `[SerializeField]`) of MonoBehaviours and
+  ScriptableObjects are listed; others appear in `skipped` with the reason.
+* Target keys are `kind|path|object|component|index|occurrence`: `path` is the
+  scene path (scene name for unsaved scenes, `DontDestroyOnLoad`), the prefab or
+  the asset; `object` is the hierarchy path (from the scene root object, or
+  below the prefab root); `occurrence` picks among objects with the same path.
+* Coercion (identical in the studio): numbers snap to `step` (relative to
+  `min`), clamp to `[min, max]` when `max > min`, ints round; vectors clamp per
+  component; colours accept `[r,g,b(,a)]`, `{r,g,b,a}` or `#RRGGBB(AA)` and stay
+  ≥ 0 (HDR allowed); enums take a name (case-insensitive) or an index.
+* Play Mode: the first `tweak_set` of a field stores its original value in
+  `tweak-session.json`. On `ExitingPlayMode` the bridge reads the live value of
+  every touched field and moves it to `pending` (a newer capture of the same
+  field replaces the older one but keeps the first original). The studio shows
+  them and calls `tweak_persist` with the user's choice — the bridge never
+  writes play-mode values into scenes, prefabs or assets on its own. Scene
+  objects spawned at runtime (`(Clone)`), DontDestroyOnLoad objects and objects
+  in never-saved scenes are `persistable: false`.
+* ScriptableObject and prefab assets keep play-mode edits in memory (Unity does
+  not revert them); discarding restores `original` and saves.
+
+## Game feel (`feel_apply`, 0.7.0)
+
+The `feel` starter kit (`Assets/_Project/Scripts/Starter/Feel/`, namespace
+`Game.Starter.Feel`) is looked up by type name, so the bridge has no compile
+dependency on it. `feel_apply` adds FeelPlayer (+ a FeelPreset asset; the
+`intensity` argument sets its master intensity), SquashStretch / ImpactFlash
+for the events that use them, ParticleBurst (assigning
+`Assets/_Project/Art/Materials/Feel/FeelParticles.mat`, created with the
+render pipeline's particle shader) and, for scene targets, a CameraShake on the
+scene's main camera. Wiring:
+
+| event | UnityEvent names matched (case-insensitive, `m_`/`on` stripped) | fallback |
+|---|---|---|
+| hit | `damage`, `hit`, `hurt` (not `heal`/`hitpoint`) | C# event hook |
+| jump | `jump` | FeelMotionEvents on an `IsGrounded` controller, then C# hook |
+| land | `land`, `grounded` | FeelMotionEvents, then C# hook |
+| pickup | `pickup`, `pickedup`, `collect` | C# hook |
+| death | `death`, `died`, `die`, `killed`, `dead` | C# hook |
+
+Listeners are added with `UnityEventTools.AddVoidPersistentListener` (no
+duplicates). Public C# events with non-generic parameter types get a hook
+MonoBehaviour generated in `Assets/_Project/Scripts/Feel/Generated/` that the
+caller adds after the next compile. `written` lists every file created or
+modified so the studio's post-turn sweep keeps them.
 

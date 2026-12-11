@@ -38,6 +38,7 @@ mod store_kit;
 mod runners;
 mod jam;
 mod upgrades;
+mod tweak;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -89,6 +90,7 @@ pub enum Tab {
     Knowledge,
     Jam,
     Upgrades,
+    Tweak,
     Lane(Role),
 }
 
@@ -139,6 +141,7 @@ pub struct StudioApp {
     runners_ui: runners::RunnersUi,
     jam_ui: jam::JamUi,
     upgrades_ui: upgrades::UpgradesUi,
+    tweak_ui: tweak::TweakUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -215,6 +218,7 @@ impl StudioApp {
         let runners_ui = runners::RunnersUi::new(cx);
         let jam_ui = jam::JamUi::new(cx);
         let upgrades_ui = upgrades::UpgradesUi::new(cx);
+        let tweak_ui = tweak::TweakUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -392,6 +396,7 @@ impl StudioApp {
             runners_ui,
             jam_ui,
             upgrades_ui,
+            tweak_ui,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1064,6 +1069,7 @@ impl StudioApp {
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
             .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
+            .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
@@ -1097,6 +1103,7 @@ impl StudioApp {
             Tab::Knowledge => self.knowledge_tab(cx).into_any_element(),
             Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
+            Tab::Tweak => self.tweak_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

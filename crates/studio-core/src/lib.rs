@@ -20,6 +20,7 @@
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
+//! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -72,6 +73,7 @@ pub mod team_review;
 pub mod shader;
 pub mod router;
 pub mod timeline;
+pub mod tweak;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;

@@ -24,7 +24,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_create_animator`, `unity_package_add`, `unity_setup_project`,
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
-`level_generate`, `unity_level_build`,
+`level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `game_context_snapshot`, `memory_append`,
@@ -68,7 +68,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 ## Fast starts (use before writing new code)
 
 - **Starter kits**: `unity_starter_kit_install {kit}` installs tested C#
-  (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`) into
+  (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`, `feel`) into
   `Assets/_Project/Scripts/Starter/`; then `unity_compile` and
   `unity_starter_scene {kit}` for a playable scene (level greybox, player,
   camera rig, Systems object). Extend these classes rather than duplicating
@@ -133,6 +133,25 @@ details; follow it when it is attached).
 - **Before finishing**: `netcode_check` (0 errors), `unity_compile`, and a host
   + client smoke test (Multiplayer Play Mode on Unity 6, or the studio's
   "Launch instances" on a build).
+
+## Tunable numbers and game feel
+
+- Mark every gameplay number a designer would tune (speeds, jump heights,
+  cooldowns, damage, timings, colours) `[Tweakable(min, max, step, "Group")]`
+  (`using Studio.Tweaks;`, serialized fields only). The developer tunes them
+  live in the studio's Tweak panel; asmdefs need a reference to
+  `Studio.AgentBridge.Runtime`.
+- `tweak_list` shows the fields with values and target keys; `tweak_set
+  {target, field, value}` changes them (clamped to the range). In Play Mode
+  changes are live and the developer decides which to keep when play stops —
+  never write play-mode values into scenes yourself.
+- Game feel ("juice"): install the `feel` kit, then `feel_apply {target:
+  "Assets/…/Player.prefab" | "Assets/…/Level.unity:Player", events: [hit, jump,
+  land, pickup, death], intensity}`. It adds camera shake, hit-stop, squash &
+  stretch, flash and particle bursts and wires matching UnityEvents; call
+  `FeelPlayer.PlayHit()` etc. from code where events are C#-only (or add the
+  generated hook component after compiling). Feel is polish — never change
+  gameplay rules or balance in a polish pass.
 
 ## Coding standards
 

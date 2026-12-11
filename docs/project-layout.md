@@ -50,7 +50,7 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
 | `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply |
 | `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
 | `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview |
@@ -61,7 +61,7 @@ Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
 
 Scene/prefab/ScriptableObject-asset mutations happen **only** through
-`unity_prefab_wire` / `unity_live_eval` (which run inside the Editor).
+`unity_prefab_wire` / `unity_live_eval` / `tweak_set` / `feel_apply` (which run inside the Editor).
 
 ## Tier-2 review flow
 
@@ -214,3 +214,12 @@ snapshot step `vN → vN+1` has an `ISaveMigration`, and every snapshot has its
   more. "Ask" answers a "why is X like this?" question in a read-only turn, citing the retrieved ids.
 * Studio-written docs are committed on their own right away (`commit_docs = true`, only those paths), so
   "Merge into my project" never sees a dirty tree.
+
+## Tweak presets (`Design/tweaks/`)
+
+The Tweak tab saves named snapshots of `[Tweakable]` values as
+`Design/tweaks/<name>.json` (`{version, name, savedMs, values:[{target, field,
+label, value}]}`) — committed with the project so the team can share and A/B
+them. Applying a preset re-clamps every value against today's ranges and
+reports values whose object/field no longer exists.
+

@@ -62,6 +62,10 @@ General > Interaction Mode = No Throttling** for millisecond round trips.
 | `console` | sync | recent console entries (ring of 2000, survives reloads) |
 | `screenshot` | sync/async | Game view (play mode), a camera, or the Scene view to PNG |
 | `play_mode` | sync/async | enter / exit / pause / resume / step / status |
+| `tweak_list` | sync | every `[Tweakable]` field (runtime attribute in `Studio.AgentBridge.Runtime`) with value, range and target key — live objects in Play Mode |
+| `tweak_set` | sync | set tweakable fields (clamped/snapped); live in Play Mode, Undo in Edit Mode |
+| `tweak_pending` / `tweak_persist` | sync | play-mode changes captured when play stops; keep (write + save) or discard them by id — never persisted silently |
+| `feel_apply` | sync | add the feel starter kit (shake, hit-stop, squash, flash, particles) to a prefab/scene object and wire its events |
 | `create_asset` | sync | ScriptableObject `.asset` with fields |
 | `create_material` | sync | URP / HDRP / Standard material with colors, PBR values, textures |
 | `import_settings` | sync | importer presets for sprites, textures, models, animations, audio |

@@ -176,6 +176,9 @@ impl Role {
                 "crash_list",
                 "level_generate",
                 "unity_level_build",
+                "tweak_list",
+                "tweak_set",
+                "feel_apply",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",

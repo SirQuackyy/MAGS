@@ -93,7 +93,7 @@ jobs:
           # Multiplayer Tools (Network Simulator) is not bundled with the Editor: read its sources
           # from the registry (SHA-1 checked; NGO / Transport come from the Editor itself).
           python3 tools/unity-check/fetch_package.py com.unity.multiplayer.tools 2.2.13 build/pkgs
-          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor"
+          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor crates/studio-templates/bundle/Packages/com.studio.agentbridge/Runtime"
           [ -d crates/studio-templates/starter ] && dirs="$dirs crates/studio-templates/starter"
           # Unity Recorder sources fetched by the optional recorder compile (types used under STUDIO_HAS_RECORDER)
           extra_src=""
