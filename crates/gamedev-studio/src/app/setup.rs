@@ -281,6 +281,7 @@ impl StudioApp {
                             }))),
                     )
             })
+            .child(self.doctor_panel(cx))
             .child(section("CODEX ACCOUNT"))
             .child(div().flex().items_center().gap_2().child(dot(account_line.0)).child(div().text_xs().text_color(rgb(TEXT)).child(account_line.1)).when(
                 !matches!(codex.account, Some(AccountState::ChatGpt { .. })),

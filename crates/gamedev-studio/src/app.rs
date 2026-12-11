@@ -9,10 +9,13 @@ mod backlog;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod doctor;
 mod forge;
 pub mod palette;
+mod perf;
 mod settings;
 mod setup;
+mod usage;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -50,6 +53,8 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Usage,
+    Performance,
     Lane(Role),
 }
 
@@ -86,6 +91,9 @@ pub struct StudioApp {
     bundle_committed: bool,
     settings: settings::SettingsForm,
     caps_ui: capabilities::CapsUi,
+    doctor: doctor::DoctorUi,
+    usage_ui: usage::UsageUi,
+    perf_ui: perf::PerfUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -294,6 +302,9 @@ impl StudioApp {
             bundle_committed: true,
             settings,
             caps_ui: Default::default(),
+            doctor: Default::default(),
+            usage_ui: Default::default(),
+            perf_ui: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -947,6 +958,8 @@ impl StudioApp {
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
+            .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -958,6 +971,8 @@ impl StudioApp {
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
+            Tab::Usage => self.usage_tab(cx).into_any_element(),
+            Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
