@@ -17,12 +17,16 @@
 //! | [`tile`] | texture edge-seam check + mirror/blend tileable fix (`image_generate`, `texture_tileable`) |
 //! | [`audiogen`] | `audio_generate` / `voice_list` (ElevenLabs SFX, music, TTS) |
 //! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
+//! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
+//! | [`contact_sheet`] | `cutscene_preview` contact sheets |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
 pub mod audio;
 pub mod audiogen;
+pub mod contact_sheet;
 pub mod genapi;
+pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;
 pub mod library;

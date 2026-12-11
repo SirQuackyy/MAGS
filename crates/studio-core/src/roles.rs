@@ -116,7 +116,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/cutscenes/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Tests/**",
@@ -124,7 +124,7 @@ impl Role {
                 "Packages/manifest.json",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
             Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**"],
@@ -136,7 +136,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "cutscene_script", "playtest_heatmap"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -186,6 +186,9 @@ impl Role {
                 "submit_for_review",
                 "auto_rig",
                 "retarget",
+                "cutscene_script",
+                "cutscene_build",
+                "cutscene_preview",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -229,6 +232,7 @@ impl Role {
                 "unity_live_eval",
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
+                "playtest_heatmap",
             ],
         }
     }

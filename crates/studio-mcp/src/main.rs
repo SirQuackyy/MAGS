@@ -11,6 +11,7 @@ mod gen;
 mod tools;
 mod unity_extra;
 mod unity_ai_play;
+mod unity_cinematics;
 mod unity_playtest;
 
 use anyhow::Result;

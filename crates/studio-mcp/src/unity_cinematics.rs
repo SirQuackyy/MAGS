@@ -1,0 +1,357 @@
+//! Tools added with com.studio.agentbridge 0.7.0: the cutscene agent (`cutscene_script`,
+//! `cutscene_build`, `cutscene_preview`) and playtest heatmaps (`playtest_heatmap`).
+//!
+//! Wiring: `unity_extra::{list, dispatch, names}` chain to this module, so `tools.rs` needs no
+//! changes. Role allowlists live in `studio-core/src/roles.rs` (checked in `tools::call`).
+
+use crate::unity_extra::ExtraTool;
+use crate::Ctx;
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use studio_core::cutscene::{self, CutsceneScript};
+use studio_core::heatmap::{self, HeatFilter, HeatLayer, MapTransform, Plane};
+use studio_core::Role;
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
+}
+
+pub const TOOLS: &[ExtraTool] = &[
+    ExtraTool {
+        name: "cutscene_script",
+        description: "Cutscene shot lists in Design/cutscenes/<name>.toml. list: every script with problems; get: one script + its build plan; validate/save: check (and write) a script given as `toml` text or a `script` object {name, title, scene?, letterbox (0..0.25), fade_in, fade_out, default_blend, shot:[{id, duration, camera: wide|medium|close|over-shoulder|dolly-in|orbit|tracking, subject (hierarchy path), look_at?, position?, offset?, fov?, blend?, fade_in?, fade_out?, orbit_degrees?, description, storyboard?, dialogue:[{line, audio?, at, speaker?, text?}], animations:[{target, clip (Assets/….anim or model#Clip), at, duration?}], signals:[{name, at}], triggers:[{target, trigger, at}]}]}. Times inside a shot are seconds from its start. Generate storyboard frames with image_generate (purpose concept) from each shot's description and set `storyboard` to the image path.",
+        schema: || obj(json!({
+            "action": {"type":"string","enum":["list","get","validate","save"]},
+            "name": {"type":"string","description":"get: script name"},
+            "toml": {"type":"string","description":"validate/save: TOML text"},
+            "script": {"type":"object","description":"validate/save: the script as JSON (same keys as the TOML)"}
+        }), &["action"]),
+    },
+    ExtraTool {
+        name: "cutscene_build",
+        description: "Build a cutscene in the open Unity scene from Design/cutscenes/<name>.toml: a TimelineAsset (Assets/_Project/Cutscenes/<name>/<name>.playable) on a PlayableDirector under Cutscene_<name>, one Cinemachine 3 camera per shot (plain cameras with hard cuts when Cinemachine 3 is not installed) with key-framed moves for dolly/orbit, blends from overlapping shots, Animator/Audio/Signal tracks for animations, voice lines (Line.<id> signals) and triggers, and a letterbox + fade overlay. Rebuilding replaces the previous build. Needs com.unity.timeline. Check the result with cutscene_preview.",
+        schema: || obj(json!({
+            "name": {"type":"string"},
+            "scenePath": {"type":"string","description":"Assets/….unity (default: the script's scene, else the active scene)"},
+            "save": {"type":"boolean","description":"save the scene (default true)"}
+        }), &["name"]),
+    },
+    ExtraTool {
+        name: "cutscene_preview",
+        description: "Scrub a built cutscene in Edit Mode and render frames into a contact sheet PNG (camera framing only — overlay UI such as the letterbox is not in camera renders). count 0 = the middle of every shot. Returns the sheet path and each frame's time/shot/path.",
+        schema: || obj(json!({
+            "name": {"type":"string"},
+            "count": {"type":"integer","description":"frames (0 = one per shot, max 64)"},
+            "width": {"type":"integer"}, "height": {"type":"integer"}
+        }), &["name"]),
+    },
+    ExtraTool {
+        name: "playtest_heatmap",
+        description: "Heatmap of playtest recordings (Tests/Replays/*/log.json: player positions, telemetry events such as death/damage from StudioTelemetry.Event) over a top-down capture of the level. layer: positions (time spent), deaths, or an event name. Filters: scene, sinceDays, build (commit prefix / branch / app version), sessions. Returns the PNG path, hot spots in world coordinates (x,z for 3D; x,y for 2D) with relative intensity, and per-session coverage — use it for level-design feedback (dead zones, death clusters, ignored areas).",
+        schema: || obj(json!({
+            "layer": {"type":"string","description":"positions | deaths | <event name>"},
+            "scene": {"type":"string","description":"Assets/….unity (default: the scene with the most data)"},
+            "sinceDays": {"type":"number"},
+            "build": {"type":"string"},
+            "sessions": {"type":"array","items":{"type":"string"}},
+            "capture": {"type":"string","enum":["auto","always","never"],"description":"render a fresh top-down map in the Editor (auto: only when none is stored)"},
+            "resolution": {"type":"integer"},
+            "sigma": {"type":"number","description":"splat radius in pixels (default 12)"},
+            "opacity": {"type":"number"},
+            "out": {"type":"string","description":"optional project path for the PNG (must be writable for your role)"}
+        }), &[]),
+    },
+];
+
+/// Roles that should get each tool (mirror this in `studio-core/src/roles.rs`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const ROLE_TOOLS: &[(Role, &[&str])] = &[
+    (Role::AnimationRigging, &["cutscene_script", "cutscene_build", "cutscene_preview"]),
+    (Role::IdeationGeneralist, &["cutscene_script", "playtest_heatmap"]),
+    (Role::QaTelemetry, &["playtest_heatmap"]),
+];
+
+pub fn contains(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name)
+}
+
+fn s<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+    a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// Script from `toml` text or a `script` object.
+fn script_arg(a: &Value) -> Result<CutsceneScript> {
+    if let Some(t) = s(a, "toml") {
+        return cutscene::parse(t);
+    }
+    let v = a.get("script").filter(|v| v.is_object()).context("pass `toml` (text) or `script` (object)")?;
+    serde_json::from_value(v.clone()).map_err(|e| anyhow::anyhow!("script: {e}"))
+}
+
+fn plan_summary(p: &cutscene::CutscenePlan) -> Value {
+    json!({
+        "durationS": p.duration,
+        "timeline": p.timeline_path,
+        "root": p.root_name,
+        "shots": p.shots.iter().map(|s| json!({"id": s.id, "start": s.start, "end": s.end, "blendIn": s.blend_in, "camera": s.camera.preset.name(), "fov": s.camera.fov, "subject": s.camera.subject})).collect::<Vec<_>>(),
+        "audioClips": p.audio.len(),
+        "animations": p.animations.len(),
+        "signals": p.signals.iter().map(|g| json!({"t": g.time, "name": g.name, "kind": g.kind})).collect::<Vec<_>>(),
+        "fade": !p.fade_keys.is_empty(),
+        "letterbox": p.letterbox,
+        "warnings": p.warnings,
+    })
+}
+
+fn stem_of(path: &str) -> String {
+    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn load_plan(root: &Path, name: &str) -> Result<cutscene::CutscenePlan> {
+    let e = cutscene::find(root, name)?;
+    let script = e.script.with_context(|| format!("{}: {}", e.path, e.problems.join("; ")))?;
+    cutscene::plan(&script, &stem_of(&e.path))
+}
+
+pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
+    match name {
+        "cutscene_script" => {
+            let action = s(&a, "action").context("action is required")?;
+            match action {
+                "list" => {
+                    let root = ctx.worktree.clone();
+                    let list = tokio::task::spawn_blocking(move || cutscene::list(&root)).await?;
+                    Ok(json!({ "cutscenes": list.iter().map(|e| json!({"name": e.name, "path": e.path, "durationS": e.duration_s, "shots": e.script.as_ref().map(|s| s.shots.len()), "problems": e.problems})).collect::<Vec<_>>(), "dir": cutscene::SCRIPTS_DIR }))
+                }
+                "get" => {
+                    let n = s(&a, "name").context("name is required")?;
+                    let e = cutscene::find(&ctx.worktree, n)?;
+                    let plan = e.script.as_ref().map(|sc| cutscene::plan(sc, &stem_of(&e.path)));
+                    Ok(json!({
+                        "path": e.path, "script": e.script, "problems": e.problems,
+                        "plan": match plan { Some(Ok(p)) => plan_summary(&p), Some(Err(err)) => json!({"error": format!("{err:#}")}), None => Value::Null },
+                    }))
+                }
+                "validate" | "save" => {
+                    let mut sc = script_arg(&a)?;
+                    let problems = cutscene::validate(&sc, if sc.name.is_empty() { "cutscene" } else { &sc.name });
+                    if action == "validate" || !problems.is_empty() {
+                        let plan = if problems.is_empty() { cutscene::plan(&sc, &sc.name).ok().map(|p| plan_summary(&p)) } else { None };
+                        if action == "save" {
+                            bail!("not saved — {} problem(s):\n- {}", problems.len(), problems.join("\n- "));
+                        }
+                        return Ok(json!({ "ok": problems.is_empty(), "problems": problems, "plan": plan }));
+                    }
+                    sc.name = sc.name.trim().to_owned();
+                    ctx.write_path(&cutscene::script_rel(&sc.name))?;
+                    let root = ctx.worktree.clone();
+                    let saved = sc.clone();
+                    let rel = tokio::task::spawn_blocking(move || cutscene::save(&root, &saved)).await??;
+                    let plan = cutscene::plan(&sc, &sc.name)?;
+                    Ok(json!({ "saved": rel, "plan": plan_summary(&plan), "next": "Build it with cutscene_build (animation-rigging), then check framing with cutscene_preview." }))
+                }
+                other => bail!("unknown action `{other}` (list|get|validate|save)"),
+            }
+        }
+        "cutscene_build" => {
+            let n = s(&a, "name").context("name is required")?;
+            let plan = load_plan(&ctx.worktree, n)?;
+            let mut args = json!({ "plan": plan, "save": a.get("save").and_then(Value::as_bool).unwrap_or(true) });
+            if let Some(p) = s(&a, "scenePath") {
+                let (_, rel) = ctx.read_path(p)?;
+                if !rel.starts_with("Assets/") || !rel.ends_with(".unity") {
+                    bail!("scenePath must be an Assets/….unity scene");
+                }
+                args["scenePath"] = json!(rel);
+            } else if let Some(sc) = &plan.scene {
+                args["scenePath"] = json!(sc);
+            }
+            let r = ctx.bridge().call("cutscene_build", args.clone(), &ctx.bridge_opts(240)).await?.into_result()?;
+            if let Some(idea) = ctx.idea.as_deref() {
+                // the timeline, signal assets and the scene the bridge wrote for this role
+                let mut paths = cutscene::written_paths(&plan, args["scenePath"].as_str().or(r["scene"].as_str()));
+                if let Some(created) = r["assets"].as_array() {
+                    paths.extend(created.iter().filter_map(|v| v.as_str().map(String::from)));
+                }
+                studio_core::forge::record_bridge_paths(&ctx.db, idea, ctx.role, &paths)?;
+            }
+            Ok(r)
+        }
+        "cutscene_preview" => {
+            let n = s(&a, "name").context("name is required")?;
+            let plan = load_plan(&ctx.worktree, n)?;
+            let count = a.get("count").and_then(Value::as_u64).unwrap_or(0).min(64) as usize;
+            let times = cutscene::preview_times(&plan, count);
+            let (w, h) = (a.get("width").and_then(Value::as_u64).unwrap_or(480).clamp(64, 1920), a.get("height").and_then(Value::as_u64).unwrap_or(270).clamp(36, 1080));
+            let args = json!({
+                "root": plan.root_name, "scenePath": plan.scene, "width": w, "height": h,
+                "times": times.iter().map(|(t, s)| json!({"t": t, "shot": s})).collect::<Vec<_>>(),
+            });
+            let mut r = ctx.bridge().call("cutscene_preview", args, &ctx.bridge_opts(240)).await?.into_result()?;
+            let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
+            if !frames.is_empty() {
+                let out = ctx.previews_dir("cutscenes").join(format!("{}.png", heatmap::sanitize(&plan.name)));
+                let o = out.clone();
+                let l = tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&frames, 4, 1920, &o)).await??;
+                r["sheet"] = json!(out.to_string_lossy().replace('\\', "/"));
+                r["sheetLayout"] = serde_json::to_value(l)?;
+            }
+            Ok(r)
+        }
+        "playtest_heatmap" => heatmap_tool(ctx, a).await,
+        other => bail!("unknown tool `{other}`"),
+    }
+}
+
+/// Sessions from your project (where playtests are recorded) and this worktree (committed
+/// recordings), deduplicated by name.
+fn all_sessions(project: &Path, worktree: &Path) -> Vec<heatmap::HeatSession> {
+    let mut v = heatmap::sessions(project);
+    if worktree != project {
+        for s in heatmap::sessions(worktree) {
+            if !v.iter().any(|x| x.name == s.name) {
+                v.push(s);
+            }
+        }
+    }
+    v
+}
+
+async fn heatmap_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
+    let layer = HeatLayer::parse(s(&a, "layer").unwrap_or("positions"))?;
+    let (project, worktree) = (ctx.project.clone(), ctx.worktree.clone());
+    let all = tokio::task::spawn_blocking(move || all_sessions(&project, &worktree)).await?;
+    if all.is_empty() {
+        bail!("no playtest recordings with log.json under Tests/Replays/ — record one (unity_input_record / Record playtest) first");
+    }
+    let scene = s(&a, "scene").map(String::from).or_else(|| heatmap::busiest_scene(&all)).context("no recording names its scene; pass scene")?;
+    let filter = HeatFilter {
+        scene: Some(scene.clone()),
+        since_ms: a.get("sinceDays").and_then(Value::as_f64).filter(|d| *d > 0.0).map(|d| studio_core::db::now_ms() - (d * 86_400_000.0) as i64),
+        until_ms: None,
+        build: s(&a, "build").map(String::from),
+        sessions: a.get("sessions").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+    };
+    let collected = heatmap::collect(&all, &filter, &layer);
+    let markers_src = if layer == HeatLayer::Positions { heatmap::collect(&all, &filter, &HeatLayer::Deaths).points } else { vec![] };
+    // level map: stored capture, a fresh one from the Editor, or a frame around the data
+    let capture = s(&a, "capture").unwrap_or("auto");
+    let mut map = if capture == "always" { None } else { heatmap::load_map(&ctx.project, &scene) };
+    let mut capture_note = None;
+    if map.is_none() && capture != "never" {
+        let bridge = ctx.bridge();
+        if bridge.is_online() {
+            let res = a.get("resolution").and_then(Value::as_u64).unwrap_or(1024) as u32;
+            match bridge.call("level_topdown_capture", heatmap::capture_args(&scene, res, None), &ctx.bridge_opts(120)).await.and_then(|r| r.into_result()) {
+                Ok(r) => {
+                    let t = MapTransform::from_capture(&r)?;
+                    let png = PathBuf::from(r["path"].as_str().context("capture has no path")?);
+                    map = Some(heatmap::save_map(&ctx.project, &scene, &png, t)?);
+                }
+                Err(e) => capture_note = Some(format!("level capture failed ({e:#}); drawn on a plain grid")),
+            }
+        } else {
+            capture_note = Some("Unity is not open: drawn on a plain grid framing the data (open the Editor for a level map)".into());
+        }
+    }
+    let plane = map.as_ref().map(|m| m.transform.plane).unwrap_or_else(|| heatmap::guess_plane(&collected.points));
+    let transform = match &map {
+        Some(m) => m.transform,
+        None => MapTransform::fit(&collected.points, plane, a.get("resolution").and_then(Value::as_u64).unwrap_or(1024) as u32, 0.08).context("no data points for this layer and filter")?,
+    };
+    let (pixels, off_map) = heatmap::to_pixels(&collected.points, &transform);
+    let (marker_px, _) = heatmap::to_pixels(&markers_src, &transform);
+    let markers: Vec<(f64, f64)> = marker_px.iter().map(|p| (p.0, p.1)).collect();
+    let out = match s(&a, "out") {
+        Some(p) => {
+            let (abs, rel) = ctx.write_path(p)?;
+            if !rel.to_ascii_lowercase().ends_with(".png") {
+                bail!("out must be a .png path");
+            }
+            abs
+        }
+        None => ctx.previews_dir("heatmaps").join(format!("{}-{}.png", heatmap::map_key(&scene), layer.slug())),
+    };
+    let mut opts = studio_media::heatmap::RenderOptions::default();
+    if let Some(v) = a.get("sigma").and_then(Value::as_f64) {
+        opts.sigma_px = (v as f32).clamp(1.0, 128.0);
+    }
+    if let Some(v) = a.get("opacity").and_then(Value::as_f64) {
+        opts.opacity = (v as f32).clamp(0.05, 1.0);
+    }
+    let img = map.as_ref().map(|m| m.image.clone());
+    let o = out.clone();
+    let report = tokio::task::spawn_blocking(move || studio_media::heatmap::render(img.as_deref(), transform.width, transform.height, &pixels, &markers, opts, &o)).await??;
+    let hotspots: Vec<Value> = report
+        .peaks
+        .iter()
+        .map(|p| {
+            let w = transform.pixel_to_world(p.x as f64 + 0.5, p.y as f64 + 0.5);
+            json!({ "world": [round2(w[0]), round2(w[1])], "axes": if transform.plane == Plane::Xz { "xz" } else { "xy" }, "intensity": round2(p.value as f64) })
+        })
+        .collect();
+    Ok(json!({
+        "image": out.to_string_lossy().replace('\\', "/"),
+        "scene": scene,
+        "layer": layer.label(),
+        "sessions": collected.sessions,
+        "sessionsWithoutData": collected.empty_sessions,
+        "points": collected.points.len(),
+        "offMap": off_map,
+        "total": round2(collected.total),
+        "totalUnit": if layer == HeatLayer::Positions { "seconds" } else { "events" },
+        "hotspots": hotspots,
+        "deathMarkers": report.markers,
+        "map": map.as_ref().map(|m| json!({"captured": true, "capturedMs": m.captured_ms, "unitsPerPixel": transform.units_per_pixel()})).unwrap_or(json!({"captured": false, "unitsPerPixel": transform.units_per_pixel()})),
+        "note": capture_note,
+        "eventNames": heatmap::event_names(&all, &filter),
+    }))
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_are_registered_for_their_roles() {
+        for t in TOOLS {
+            assert_eq!((t.schema)()["type"], "object");
+            assert!(crate::unity_extra::names().any(|n| n == t.name), "{} chained into unity_extra", t.name);
+        }
+        for (role, tools) in ROLE_TOOLS {
+            for t in *tools {
+                assert!(contains(t), "{t}");
+                assert!(role.may_call(t), "{role} should be allowed {t}");
+                assert!(crate::unity_extra::list(*role).iter().any(|v| v["name"] == *t), "{t} listed for {role}");
+            }
+        }
+        assert!(!Role::UnitySystems.may_call("cutscene_build"));
+        assert!(!Role::AudioSound.may_call("playtest_heatmap"));
+        // agents may write their scripts
+        let g = studio_core::guard::WriteGuard::new(Role::AnimationRigging, Some("i1"));
+        assert!(g.check_rel("Design/cutscenes/intro.toml").is_allowed());
+        assert!(studio_core::guard::WriteGuard::new(Role::IdeationGeneralist, None).check_rel("Design/cutscenes/intro.toml").is_allowed());
+    }
+
+    #[test]
+    fn script_args_accept_toml_or_json() {
+        let t = json!({"toml": "name = \"a\"\n[[shot]]\nid = \"s1\"\nduration = 2\ncamera = \"wide\"\nsubject = \"Hero\"\n"});
+        let sc = script_arg(&t).unwrap();
+        assert_eq!(sc.shots[0].camera, cutscene::CameraPreset::Wide);
+        let j = json!({"script": {"name": "a", "shot": [{"id": "s1", "duration": 2.0, "camera": "dolly-in", "subject": "Hero"}]}});
+        let sj = script_arg(&j).unwrap();
+        assert_eq!(sj.shots[0].camera, cutscene::CameraPreset::DollyIn);
+        assert!(script_arg(&json!({})).is_err());
+        assert!(script_arg(&json!({"script": {"name": "a", "shots": []}})).is_err(), "unknown keys are rejected");
+        let p = cutscene::plan(&sj, "a").unwrap();
+        let v = plan_summary(&p);
+        assert_eq!(v["shots"][0]["camera"], "dolly-in");
+        assert_eq!(v["durationS"], 2.0);
+    }
+}
