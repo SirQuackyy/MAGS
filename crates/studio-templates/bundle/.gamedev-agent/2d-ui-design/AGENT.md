@@ -25,7 +25,9 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `image_generate`, `texture_tileable`, `accessibility_audit`, `shader_create`,
 `shader_check`, `shader_preview`, `dialogue_check`, `dialogue_lines`,
 `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+`gdd_and_symbol_indexer`, `memory_append`, `report_progress`, `tutorial_mechanics`
+(Input System actions + the code that reads them, in teaching order — use the
+exact action names as `{ActionName}` placeholders in tutorial/onboarding text).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**

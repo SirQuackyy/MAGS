@@ -37,6 +37,12 @@ All notable changes to this package are documented here. The format follows
   onDied/onDeath) as persistent listeners; jump/land on `IsGrounded`
   controllers get FeelMotionEvents; C# events get a generated hook script under
   `Assets/_Project/Scripts/Feel/Generated/`. Returns every file it wrote.
+- `input_record` keeps the tutorial starter kit's step events: Debug.Log lines
+  starting with `[StudioTutorial] ` are stored (JSON payload + recording time `t`)
+  in `log.json` → `tutorial` instead of being dropped, survive a recompile during
+  play, and are counted in `status` / the stop summary (`tutorialEvents`). The
+  studio's Tutorial tab turns them into a per-step funnel. AI playtest sessions
+  (`play_session`) record them too.
 
 ## [0.6.0] - 2026-12-11
 

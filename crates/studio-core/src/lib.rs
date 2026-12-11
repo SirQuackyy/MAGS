@@ -77,6 +77,7 @@ pub mod shader;
 pub mod router;
 pub mod timeline;
 pub mod tweak;
+pub mod tutorial;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;

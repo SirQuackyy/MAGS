@@ -16,6 +16,7 @@ mod knowledge;
 mod narrative_tools;
 mod tools;
 mod accessibility;
+mod tutorial_tools;
 mod unity_extra;
 mod unity_ai_play;
 mod unity_playtest;

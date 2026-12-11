@@ -671,6 +671,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "tutorial",
+        title: "Tutorial runner",
+        description: "UI Toolkit tutorial prompts with {Action} placeholders resolved to the player's binding (keyboard or gamepad), \
+                      TutorialStep/TutorialSequence ScriptableObjects (action ×N / marker / signal / timer steps, hints, practice markers), \
+                      first-time-user-experience bootstrap, completion via the save system, and step telemetry for the studio's tutorial funnel. \
+                      The Tutorial tab generates the steps.",
+        dir: "Tutorial",
+        assembly: "Game.Starter.Tutorial",
+        requires: &["core"],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

@@ -31,6 +31,7 @@ mod narrative;
 mod progression;
 mod settings;
 mod timeline;
+mod tutorial;
 mod setup;
 mod usage;
 mod updates;
@@ -96,6 +97,7 @@ pub enum Tab {
     Tweak,
     Narrative,
     Progression,
+    Tutorial,
     Lane(Role),
 }
 
@@ -139,6 +141,7 @@ pub struct StudioApp {
     playtest_ui: playtest::PlaytestUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
+    tutorial_ui: tutorial::TutorialUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
@@ -396,6 +399,7 @@ impl StudioApp {
             playtest_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
+            tutorial_ui: Default::default(),
             budget_ui,
             team,
             design_doc_ui: Default::default(),
@@ -1081,6 +1085,7 @@ impl StudioApp {
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
+            .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
@@ -1117,6 +1122,7 @@ impl StudioApp {
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
             Tab::Narrative => self.narrative_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
+            Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

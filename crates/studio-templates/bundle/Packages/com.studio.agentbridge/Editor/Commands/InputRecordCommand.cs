@@ -59,12 +59,16 @@ namespace Studio.AgentBridge
         const int MaxEvents = 200000;
         const int MaxErrors = 500;
         const int MaxShots = 400;
+        const int MaxTutorialEvents = 5000;
         const string ReplaysRoot = "Tests/Replays";
+        /// <summary>Debug.Log prefix of the tutorial starter kit's step events (kept in log.json → tutorial).</summary>
+        const string TutorialPrefix = "[StudioTutorial] ";
 
         static JObject s_state;
         static JArray s_events = new JArray();
         static JArray s_errors = new JArray();
         static JArray s_shots = new JArray();
+        static JArray s_tutorial = new JArray();
         static readonly Dictionary<string, JToken> s_last = new Dictionary<string, JToken>();
         static int s_frames;
         static int s_warnings;
@@ -175,6 +179,7 @@ namespace Studio.AgentBridge
                 ["events"] = s_events.Count,
                 ["errors"] = s_errors.Count,
                 ["shots"] = s_shots.Count,
+                ["tutorialEvents"] = s_tutorial.Count,
                 ["isPlaying"] = EditorApplication.isPlaying,
                 ["last"] = s_state != null && s_state["last"] != null ? s_state["last"] : JValue.CreateNull(),
             };
@@ -251,6 +256,7 @@ namespace Studio.AgentBridge
                 ["events"] = s_events,
                 ["errors"] = s_errors,
                 ["shots"] = s_shots,
+                ["tutorial"] = s_tutorial,
                 ["frames"] = s_frames,
                 ["warnings"] = s_warnings,
                 ["nextShot"] = s_nextShot,
@@ -324,6 +330,7 @@ namespace Studio.AgentBridge
                 ["warnings"] = s_warnings,
                 ["errors"] = s_errors,
                 ["shots"] = s_shots,
+                ["tutorial"] = s_tutorial,
                 ["replay"] = "replay.json",
                 ["stopReason"] = reason,
             };
@@ -341,6 +348,7 @@ namespace Studio.AgentBridge
                 ["events"] = s_events.Count,
                 ["errors"] = s_errors.Count,
                 ["shots"] = s_shots.Count,
+                ["tutorialEvents"] = s_tutorial.Count,
                 ["stopReason"] = reason,
                 ["endedUtcMs"] = ended,
             };
@@ -519,6 +527,11 @@ namespace Studio.AgentBridge
         static void OnLog(string condition, string stackTrace, LogType type)
         {
             if (condition != null && condition.StartsWith("[Studio] input_record", StringComparison.Ordinal)) return;
+            if (type == LogType.Log && condition != null && condition.StartsWith(TutorialPrefix, StringComparison.Ordinal))
+            {
+                if (s_tutorial.Count < MaxTutorialEvents) s_tutorial.Add(TutorialEvent(condition.Substring(TutorialPrefix.Length)));
+                return;
+            }
             if (type == LogType.Warning)
             {
                 s_warnings++;
@@ -534,6 +547,25 @@ namespace Studio.AgentBridge
             });
         }
 
+        /// <summary>A tutorial step event (JSON payload of a <c>[StudioTutorial]</c> line) stamped with the recording time.</summary>
+        static JObject TutorialEvent(string payload)
+        {
+            float t = s_hooked ? Now() : 0f;
+            try
+            {
+                if (JToken.Parse(payload) is JObject o)
+                {
+                    o["t"] = Math.Round(t, 3);
+                    return o;
+                }
+            }
+            catch (JsonException)
+            {
+                // not JSON: keep the raw line
+            }
+            return new JObject { ["t"] = Math.Round(t, 3), ["message"] = TutorialPrefix + Clip(payload, 1000) };
+        }
+
         // ------------------------------------------------------------------ storage
 
         static void ResetBuffers()
@@ -541,6 +573,7 @@ namespace Studio.AgentBridge
             s_events = new JArray();
             s_errors = new JArray();
             s_shots = new JArray();
+            s_tutorial = new JArray();
             s_last.Clear();
             s_frames = 0;
             s_warnings = 0;
@@ -559,6 +592,7 @@ namespace Studio.AgentBridge
                 s_events = p["events"] as JArray ?? new JArray();
                 s_errors = p["errors"] as JArray ?? new JArray();
                 s_shots = p["shots"] as JArray ?? new JArray();
+                s_tutorial = p["tutorial"] as JArray ?? new JArray();
                 s_frames = JUtil.Int(p["frames"], 0);
                 s_warnings = JUtil.Int(p["warnings"], 0);
                 s_nextShot = (float)JUtil.Double(p["nextShot"], 0);
