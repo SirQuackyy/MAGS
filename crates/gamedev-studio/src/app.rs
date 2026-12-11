@@ -26,6 +26,7 @@ mod usage;
 mod updates;
 mod ship;
 mod team;
+mod upgrades;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -68,6 +69,7 @@ pub enum Tab {
     Ship,
     Playtests,
     Localization,
+    Upgrades,
     Lane(Role),
 }
 
@@ -113,6 +115,7 @@ pub struct StudioApp {
     l10n_ui: l10n::L10nUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
+    upgrades_ui: upgrades::UpgradesUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -175,6 +178,7 @@ impl StudioApp {
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
         let team = team::TeamUi::new(cx);
+        let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -346,6 +350,7 @@ impl StudioApp {
             l10n_ui: Default::default(),
             budget_ui,
             team,
+            upgrades_ui,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1006,6 +1011,7 @@ impl StudioApp {
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
@@ -1024,6 +1030,7 @@ impl StudioApp {
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
