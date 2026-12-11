@@ -26,6 +26,14 @@ through the two human approval gates and the merge queue.
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`.
 
+## Architecture & coverage (planning)
+
+`architecture_rules {action:"get"}` shows where code may go: plan each task
+inside the right layer and name the event channels "events only" links need.
+`architecture_check`, `coverage_map` and `coverage_gaps` show the current
+state; queue test-writing for risky untested code with `tests_generate`
+instead of folding it into a feature.
+
 ## Step 1 — Classify the request
 
 | class | signals | agents activated | worktrees / Unity lock |

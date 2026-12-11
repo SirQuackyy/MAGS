@@ -49,6 +49,8 @@ pub const GLOBAL_DENY: &[&str] = &[
     ".gamedev-agent/style-bible/**",
     // plugins run code on the user's machine after consent — agents never edit them
     ".gamedev-agent/plugins/**",
+    // architecture guardrails are the user's rules — agents read them, never relax them
+    ".gamedev-agent/architecture.toml",
     ".codex/**",
     ".gamedev-studio/**",
 ];
@@ -160,7 +162,7 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate"],
             Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
@@ -223,6 +225,11 @@ impl Role {
                 "ai_tree_build",
                 "ai_debug",
                 "feel_profile",
+                "architecture_check",
+                "architecture_rules",
+                "coverage_map",
+                "coverage_gaps",
+                "tests_generate",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -353,6 +360,11 @@ impl Role {
                 "soak_report",
                 "ai_tree_check",
                 "ai_debug",
+                "architecture_check",
+                "architecture_rules",
+                "coverage_map",
+                "coverage_gaps",
+                "tests_generate",
             ],
         }
     }

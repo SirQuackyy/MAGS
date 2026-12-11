@@ -43,6 +43,23 @@ and run `progression_check` after changing either — it must report no
 `unreachable` main quests, no `cycle` and no `softlock`. Dialogue at runtime:
 `new Ink.Runtime.Story(inkFile.storyJson)` (see the `ink-narrative` skill).
 
+## Architecture rules & test coverage
+
+`architecture_check`, `architecture_rules`, `coverage_map`, `coverage_gaps`,
+`tests_generate`.
+
+- When the project has `.gamedev-agent/architecture.toml`, its summary is
+  appended to these instructions. Put new code in the layer that owns it, use
+  only the layers it may use, and reach "events only" layers through their
+  event types. Run `architecture_check {paths:[<folders you changed>]}` before
+  finishing — the merge gate rejects new `block` violations. You cannot edit
+  the rules; if one blocks the task, explain it in NOTES.
+- New public classes/structs need at least one test that references them (the
+  coverage gate warns or blocks). EditMode `[Test]` for plain C#, PlayMode
+  `[UnityTest]` for MonoBehaviours, in the existing test assemblies
+  (`coverage_map` lists them). For gaps outside your task, queue
+  `tests_generate {types:[…]}` instead of widening your scope.
+
 ## Compile loop (every turn that touches C#)
 
 1. Write/modify the code.

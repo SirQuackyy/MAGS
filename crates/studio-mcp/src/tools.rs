@@ -79,6 +79,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::env_tools::list(role));
     v.extend(crate::qa_regress::list(role));
     v.extend(crate::ai_feel_tools::list(role));
+    v.extend(crate::guardrail_tools::list(role));
     v
 }
 
@@ -531,6 +532,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::env_tools::handles(other) => crate::env_tools::dispatch(ctx, other, a).await,
         other if crate::qa_regress::handles(other) => crate::qa_regress::dispatch(ctx, other, a).await,
         other if crate::ai_feel_tools::handles(other) => crate::ai_feel_tools::dispatch(ctx, other, a).await,
+        other if crate::guardrail_tools::handles(other) => crate::guardrail_tools::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -635,7 +637,8 @@ mod tests {
                         || crate::env_tools::names().any(|n| n == *t)
                         || crate::qa_regress::names().any(|n| n == *t)
                         || crate::music_tools::names().any(|n| n == *t)
-                        || crate::ai_feel_tools::names().any(|n| n == *t),
+                        || crate::ai_feel_tools::names().any(|n| n == *t)
+                        || crate::guardrail_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

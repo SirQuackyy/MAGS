@@ -14,6 +14,8 @@ mod balance;
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
 mod code_health;
+mod architecture;
+mod coverage;
 mod crashes;
 mod design_doc;
 mod devices;
@@ -136,6 +138,8 @@ pub enum Tab {
     Devlog,
     GameCi,
     Licenses,
+    Architecture,
+    Coverage,
     Lane(Role),
 }
 
@@ -178,6 +182,10 @@ pub struct StudioApp {
     code_health: code_health::HealthUi,
     game_ci: game_ci::GameCiUi,
     licenses: licenses::LicensesUi,
+    /// Architecture tab: guardrail rules (`.gamedev-agent/architecture.toml`).
+    arch: architecture::ArchUi,
+    /// Coverage tab: test coverage map.
+    cov: coverage::CoverageUi,
     size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
@@ -291,6 +299,7 @@ impl StudioApp {
         let balance = balance::BalanceUi::new(cx);
         let runners_ui = runners::RunnersUi::new(cx);
         let jam_ui = jam::JamUi::new(cx);
+        let arch = architecture::ArchUi::new(cx);
         let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let tweak_ui = tweak::TweakUi::new(cx);
         let music_ui = music::MusicUi::new(cx);
@@ -472,6 +481,8 @@ impl StudioApp {
             code_health: Default::default(),
             game_ci,
             licenses,
+            arch,
+            cov: Default::default(),
             size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
@@ -1202,6 +1213,8 @@ impl StudioApp {
             .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
             .child(tab_btn("t-gci", "Game CI".into(), Tab::GameCi, self.tab))
             .child(tab_btn("t-lic", "Licenses".into(), Tab::Licenses, self.tab))
+            .child(tab_btn("t-arch", "Architecture".into(), Tab::Architecture, self.tab))
+            .child(tab_btn("t-cov", "Coverage".into(), Tab::Coverage, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
@@ -1229,6 +1242,8 @@ impl StudioApp {
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::GameCi => self.game_ci_tab(cx).into_any_element(),
             Tab::Licenses => self.licenses_tab(cx).into_any_element(),
+            Tab::Architecture => self.architecture_tab(cx).into_any_element(),
+            Tab::Coverage => self.coverage_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
             Tab::Golden => self.golden_tab(cx).into_any_element(),

@@ -48,6 +48,7 @@ pub mod codex;
 pub mod config;
 pub mod crashes;
 pub mod context;
+pub mod coverage;
 pub mod cutscene;
 pub mod dag;
 pub mod db;

@@ -44,6 +44,8 @@ mod health_gate;
 /// Game CI panel: GameCI workflow generation, secret names, run status (via the user's `gh`).
 pub mod game_ci;
 mod licenses;
+/// Architecture + coverage merge gates, "Generate missing tests", measured coverage runs.
+mod guardrail_gates;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
 /// Living design doc + project knowledge base (Design doc / Knowledge tabs).
@@ -672,16 +674,21 @@ impl Studio {
             approval: AskForApproval::OnRequest,
             model: choice.model,
             effort: choice.effort,
-            developer_instructions: crate::knowledge::augment(
-                crate::capabilities::with_live_rules(
-                    &instructions::developer_instructions(cwd, role, idea, extra),
-                    &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+            // architecture rules come from the user's project root, never from the worktree
+            developer_instructions: crate::code_health::guardrails::augment_instructions(
+                crate::knowledge::augment(
+                    crate::capabilities::with_live_rules(
+                        &instructions::developer_instructions(cwd, role, idea, extra),
+                        &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+                    ),
+                    &self.paths.root,
+                    &self.db,
+                    role,
+                    idea,
+                    task,
                 ),
                 &self.paths.root,
-                &self.db,
                 role,
-                idea,
-                task,
             ),
             mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
@@ -709,6 +716,9 @@ impl Studio {
         }
         if let Some(bundle) = crate::deps_update::backlog_marker(&prompt) {
             return self.start_dependency_bundle(bundle).map(Some);
+        }
+        if let Some(types) = crate::coverage::tasks::backlog_marker(&prompt) {
+            return self.start_tests_task(types, &crate::coverage::tasks::backlog_note(&prompt)).map(Some);
         }
         let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
         let c = router::classify_opts(&prompt, &labels, quick_auto);
@@ -2016,6 +2026,7 @@ impl Studio {
                 self.code_health_gate(idea, &base, &mut r);
                 self.license_gate(idea, &base);
                 self.golden_gate(idea, &base, &mut r).await;
+                self.guardrail_gates(idea, &base, &mut r);
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",

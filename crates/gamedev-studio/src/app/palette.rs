@@ -108,6 +108,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Terrain), "Go to Terrain — heightmaps, erosion, biomes, scatter, build in Unity", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
+        e(Cmd::Tab(Tab::Architecture), "Go to Architecture — layer rules, guardrail violations", ""),
+        e(Cmd::Tab(Tab::Coverage), "Go to Coverage — test coverage map, generate missing tests", ""),
         e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
         e(Cmd::AiPlaytest, "Playtest with AI — the QA agent plays the open Editor and reports bugs", ""),
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),

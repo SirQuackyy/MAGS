@@ -33,19 +33,24 @@ pub struct ArchResult {
     pub findings: Vec<Finding>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug, Clone)]
 #[serde(default, rename_all = "camelCase")]
-struct AsmdefJson {
-    name: String,
-    references: Vec<String>,
-    include_platforms: Vec<String>,
+pub(crate) struct AsmdefJson {
+    pub(crate) name: String,
+    pub(crate) references: Vec<String>,
+    pub(crate) include_platforms: Vec<String>,
+    /// `UNITY_INCLUDE_TESTS` marks a test assembly (used by `coverage`).
+    pub(crate) define_constraints: Vec<String>,
+    /// Legacy test marker: `["TestAssemblies"]`.
+    pub(crate) optional_unity_references: Vec<String>,
+    pub(crate) precompiled_references: Vec<String>,
 }
 
 /// `(folder, parsed asmdef, asmdef path)`.
-type AsmdefEntry = (String, AsmdefJson, String);
+pub(crate) type AsmdefEntry = (String, AsmdefJson, String);
 
 /// Parse every `.asmdef` under Assets/ and embedded Packages/; also GUID → asmdef name.
-fn read_asmdefs(root: &Path) -> (Vec<AsmdefEntry>, HashMap<String, String>) {
+pub(crate) fn read_asmdefs(root: &Path) -> (Vec<AsmdefEntry>, HashMap<String, String>) {
     let mut defs = vec![];
     let mut guid_to_name = HashMap::new();
     for top in ["Assets", "Packages"] {

@@ -51,7 +51,7 @@ Every role may also write its own `.gamedev-agent/<role>/MEMORY.md`.
 Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 `**/*.mat`, `**/*.anim`, `**/*.controller`, `**/*.overrideController`,
 `**/*.asset`, `**/*.meta`, `ProjectSettings/**`, `Library/**`, `.git/**`,
-`.gamedev-agent/GLOBAL_RULES.md`, `.gamedev-agent/*/AGENT.md`.
+`.gamedev-agent/GLOBAL_RULES.md`, `.gamedev-agent/*/AGENT.md`, `.gamedev-agent/architecture.toml`.
 
 | role dir | writes | primary MCP tools |
 |---|---|---|
@@ -106,6 +106,31 @@ and logs the findings the branch introduced. `[code_health]` in
 `.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block-high"` | `"off"`,
 `disabled_rules = [...]`, `god_class_lines = 600`, `god_class_methods = 40`,
 `keep_paths = ["Assets/Art/Source/"]` (never reported as unused).
+
+## Architecture guardrails & test coverage
+
+| tool | roles | what it does |
+|---|---|---|
+| `architecture_check` | unity-systems, qa-telemetry, orchestrator | checks the worktree against `.gamedev-agent/architecture.toml` (read from the user's project root): layer dependencies (may use / events only), asmdef references, forbidden and release-only APIs per layer, singletons, UnityEditor in runtime code, namespace ↔ folder, asmdef name prefix, file/class size; each violation is `block` or `warn` with a fix hint |
+| `architecture_rules` | unity-systems, qa-telemetry, orchestrator | `get` (layers + rule actions + the instruction summary), `suggest` (rules inferred from the code — a proposal, never saved), `presets` |
+| `coverage_map` | unity-systems, qa-telemetry, orchestrator | static reference coverage per type / folder / assembly (a test class references the type, names the method), tests found (EditMode/PlayMode), plus measured line coverage when the Code Coverage package has a run |
+| `coverage_gaps` | unity-systems, qa-telemetry, orchestrator | untested public API ranked by risk (complexity × git churn × how untested) |
+| `tests_generate` | unity-systems, qa-telemetry, orchestrator | queues a `tests-generate:` backlog item; the studio runs it as a QA quick task with the project's test conventions |
+
+`.gamedev-agent/architecture.toml` (Architecture tab; presets *Clean layers*, *Event-driven*,
+*Small team*, or "Suggest from current code"): `mode = "enforce" | "warn" | "off"`, `[[layer]]`
+tables (`paths` folder prefixes or globs, `asmdefs`, `namespaces`, `may_use`, `events_only`,
+`forbidden_apis`, `release_forbidden_apis`, `allow_singletons`, `runtime`), `[events]
+type_patterns`, `[naming]`, `[limits]`, `[rules] <rule> = "off" | "warn" | "block"`. It is in
+every role's deny list (agents cannot relax their rules) and its summary is appended to the
+Unity Systems, QA and orchestrator instructions. The merge queue checks the changed `.cs` /
+`.asmdef` files and fails on violations the branch *introduced* by `block` rules.
+
+`[coverage]` in `.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block"` | `"off"`
+— new public classes/structs need at least one referencing test; `churn_days = 90`;
+`include_editor = false`. Measured runs (Coverage tab) use Unity batch mode with
+`-enableCodeCoverage -debugCodeOptimization` and write OpenCover XML to
+`.gamedev-studio/coverage/run-<ms>/` (the Editor must be closed for the project).
 
 ## Multiplayer & crash tools
 

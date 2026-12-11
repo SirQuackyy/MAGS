@@ -35,6 +35,8 @@ zip.workspace = true
 # zip's deflate needs a flate2 backend; pure Rust (same as toolchain-manager).
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 base64.workspace = true
+# OpenCover XML from Unity's Code Coverage package (coverage map; pure Rust, already in the lock).
+roxmltree = "0.21"
 
 # Local model servers (Ollama / LM Studio / OpenAI-compatible): client-only model listing and the
 # tool-calling check (`local_models`). Same TLS setup as studio-media: native-tls on Windows and
