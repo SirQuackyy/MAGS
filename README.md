@@ -1,160 +1,358 @@
-# GameDev Agent Studio (`gamedev-studio`)
+<div align="center">
 
-A native desktop app for Windows, macOS and Linux (Rust + [gpui](https://gpui.rs): DirectX 11 on Windows, Metal on macOS, Vulkan on Linux) that
-runs a **multi-agent Unity game-dev studio** on your existing **Codex
-subscription** (`codex login`). It drives `codex app-server` over stdio JSON-RPC,
-spins up only the agents a task needs, and puts two human approval gates in
-front of everything they produce.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.svg">
+  <img alt="GameDev Agent Studio — a team of AI agents that builds your Unity game with you, and you approve every step." src="docs/images/banner-dark.svg" width="100%">
+</picture>
 
-```
-prompt / GitHub·GitLab issue
-        │  router::classify  (Ideation | Code-Only | Asset-Only | Full-Feature)
-        ├─ Ideation ─────────► ideation-generalist only (no worktrees, no engine)
-        └─ others ──► orchestrator drafts Feature Blueprint (structured output)
-                       └─► unity-systems + qa-telemetry adversarial critique
-                            └─► TIER-1 GATE: Approve / Edit Constraints / Reject
-                                 └─► DAG scheduler: role agents in parallel, each in a lazy
-                                     git worktree (worktrees/<role>-<idea>), PackageCache junction
-                                      ├─ assets → _Staging/<idea>/ → automated gate → TIER-2 GATE
-                                      │           (Accept & Import / Reject / Send Back w/ note)
-                                      ├─ wiring tasks wait for accepted assets
-                                      └─ QA (UTF, input replay, 5 s profiler gate) → merge queue → PR
-```
+<p>
+  <a href="https://github.com/SirQuackyy/MAGS/actions/workflows/windows.yml"><img alt="Windows CI" src="https://github.com/SirQuackyy/MAGS/actions/workflows/windows.yml/badge.svg"></a>
+  <a href="https://github.com/SirQuackyy/MAGS/actions/workflows/macos.yml"><img alt="macOS CI" src="https://github.com/SirQuackyy/MAGS/actions/workflows/macos.yml/badge.svg"></a>
+  <a href="https://github.com/SirQuackyy/MAGS/actions/workflows/linux.yml"><img alt="Linux CI" src="https://github.com/SirQuackyy/MAGS/actions/workflows/linux.yml/badge.svg"></a>
+  <a href="https://github.com/SirQuackyy/MAGS/actions/workflows/unity-csharp.yml"><img alt="Unity C# compile" src="https://github.com/SirQuackyy/MAGS/actions/workflows/unity-csharp.yml/badge.svg"></a>
+</p>
+<p>
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-5b3df5">
+  <img alt="Unity" src="https://img.shields.io/badge/Unity-2022.3%20%7C%206000.3%20%7C%206000.7-222c37">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.100.1-b7410e">
+  <img alt="Status" src="https://img.shields.io/badge/status-early%20preview-ff8c42">
+</p>
 
-## Workspace
+**[Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Safety](#safety) · [Docs](#docs) · [Roadmap](#roadmap)**
 
-| crate | what it is |
-|---|---|
-| `crates/gamedev-studio` | the gpui app: 3 panes (projects / health / agent lanes · DAG + virtualized JSON-RPC stream · inspector: blueprint gate, review queue with native previews, pitches, checkpoints, toolchain wizard, transcripts), tray icon, toasts |
-| `crates/studio-core` | harness: Codex app-server client + wire types, agent turn loop, router, blueprint/critique, DAG, SQLite WAL store, worktrees + junctions, git+SQLite checkpoints, guard, watchdog, rate-limit gate, compaction/handoff, Unity bridge client, symbol index, context snapshot, merge queue / PRs, engine |
-| `crates/studio-mcp` | `gamedev-studio-mcp.exe`, the stdio MCP server agents call (38 role-scoped tools incl. `unity_compile`, `unity_screenshot` (returns an image), `unity_blockout`, `unity_starter_scene`, `unity_import_unitypackage`, `unity_sprite_slice`, `asset_library_search/fetch` (free CC0 + your packs), `sfx_generate`, `sprite_tool`, `blender_batch`, `submit_for_review`) |
-| `crates/studio-mesh` | glTF/FBX loading (`gltf`, `ufbx`), budget & rig audit, animation sampling/skinning, headless wgpu renderer with CPU fallback, contact sheets |
-| `crates/studio-media` | audio analysis/mastering (EBU R128 via `ebur128`, trim, loop crossfade, wav/ogg), rodio playback (Windows), sprite inspection + oxipng, UI Toolkit UXML/USS layout matrix (taffy), localization extraction (tree-sitter C#), style-bible heuristics |
-| `crates/studio-templates` | embedded "Initialize Game Project" bundle: `.gamedev-agent/` (GLOBAL_RULES, STYLE_BIBLE, 8 × AGENT.md/MEMORY.md), `.codex/config.toml`, `.gitattributes` (UnityYAMLMerge), `.gitignore`, GDD starter, the Unity package **`com.studio.agentbridge`** (0.3.0, 25 commands + the in-Editor *Agent Studio* window) and the **starter kits** (Core, Third-/First-person, Platformer 2D, Top-down) |
-| `crates/toolchain-manager` | Setup checklist backend: detection, confirm-before-run installers (winget/pip/Unity CLI), Unity project creation, Blender add-on enable/launch, Windows Credential Manager secrets, resolved `.codex/config.toml`, locations + diagnostics |
-| `crates/studio-proc` | the only place child processes are created — always `CREATE_NO_WINDOW` (0x08000000) |
+</div>
 
-Contracts: [`docs/project-layout.md`](docs/project-layout.md) (folders, roles,
-write allowlists, staging) and
-[`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
-mailbox protocol, input-replay format). Story-heavy games:
-[`docs/narrative.md`](docs/narrative.md) (ink dialogue lints, line ids, voice lines,
-subtitles; the quest & progression soft-lock checker).
+---
 
-## Install & set up (Windows 10/11 x64 · macOS 12+ · Linux x86_64)
+**GameDev Agent Studio** is a native desktop app for Windows, macOS and Linux that turns your
+Codex subscription into a small game studio. Describe a feature — *"add a double jump with
+dust puffs and a sound"* — and a team of specialist AI agents plans it, writes the C#,
+makes the art and audio, tests it in your Unity Editor and hands it back for review. Nothing
+lands in your project until you say so.
 
-**→ Full step-by-step guide, what you must provide, and every file location: [`docs/SETUP.md`](docs/SETUP.md).**
+> [!NOTE]
+> **Early preview.** CI builds and tests the app on Windows, macOS and Linux and compiles the
+> Unity C# against Unity 2022.3, 6000.3 and 6000.7 on every push. Real-world testing with live
+> projects is in progress — expect rough edges, and please [open an issue](https://github.com/SirQuackyy/MAGS/issues) when you hit one.
+
+## ✨ Why GameDev Agent Studio
+
+<table>
+  <tr>
+    <td width="25%" valign="top" align="center">
+      <img src="docs/images/icons/gates.svg" width="56" alt=""><br>
+      <b>You stay in charge</b><br>
+      <sub>Two approval gates: you sign off the plan before any code is written, and every model, sprite and sound before it is imported.</sub>
+    </td>
+    <td width="25%" valign="top" align="center">
+      <img src="docs/images/icons/team.svg" width="56" alt=""><br>
+      <b>A whole team, on demand</b><br>
+      <sub>Eight specialist agents — systems, 3D, animation, 2D/UI, audio, QA and more. Only the ones a task needs are started.</sub>
+    </td>
+    <td width="25%" valign="top" align="center">
+      <img src="docs/images/icons/engine.svg" width="56" alt=""><br>
+      <b>Unity-native</b><br>
+      <sub>Agents drive your open Editor through a bridge package: compile, play, screenshot, run tests, wire prefabs — no raw YAML edits.</sub>
+    </td>
+    <td width="25%" valign="top" align="center">
+      <img src="docs/images/icons/private.svg" width="56" alt=""><br>
+      <b>Private by default</b><br>
+      <sub>No network listeners, secrets in your OS keychain, local git only, and an option to run cheap tasks on local models.</sub>
+    </td>
+  </tr>
+</table>
+
+<a id="how-it-works"></a>
+
+## 🧭 How it works
+
+<p align="center">
+  <img src="docs/images/how-it-works.svg" width="100%" alt="Your idea goes to the Orchestrator, which drafts a Feature Blueprint. You approve it at the Tier-1 gate. Role agents then work in parallel, each in its own git worktree, using MCP tools, the Unity bridge and Blender. You review the produced assets at the Tier-2 gate, merge gates check compile, tests, code health, golden images and licenses, and the feature is merged into your project.">
+</p>
+
+1. **Plan.** A router decides what kind of request it is. The Orchestrator drafts a *Feature
+   Blueprint* — tasks, roles, assets, tests — and the systems and QA agents critique it.
+2. **Approve.** You approve the blueprint, tighten its constraints, or reject it with feedback.
+3. **Build.** Agents run in parallel in isolated git worktrees, each limited to its own files
+   and tools. Assets go to a staging area and through automated checks.
+4. **Review.** You accept, reject or send back each asset with a note.
+5. **Merge.** Compile, tests, code health, golden images, licenses and save migrations are
+   checked, then the feature is merged into your project — locally, with one-click undo.
+
+For small tweaks, **Quick Edit** skips the blueprint: one agent, a compile-checked diff, *Apply* or *Discard*.
+
+## 🤝 Meet the team
+
+<p align="center">
+  <img src="docs/images/team.svg" width="100%" alt="The eight agent roles: Orchestrator, Ideation, Unity Systems, 3D Modeling, Animation, 2D and UI, Audio, QA">
+</p>
+
+| role | owns | example tools |
+|---|---|---|
+| **Orchestrator** | the plan: blueprints, task graph, routing | `game_context_snapshot`, `gdd_and_symbol_indexer` |
+| **Ideation** | pitches, the design doc, balance, quests, level sketches | `balance_simulate`, `level_generate`, `progression_check` |
+| **Unity Systems** | C# gameplay code, scenes, prefabs, packages | `unity_compile`, `unity_prefab_wire`, `unity_run_tests`, `tweak_set` |
+| **3D Modeling** | models, materials, shaders, lighting, terrain | `blender_batch`, `model_from_image`, `material_generate`, `terrain_build` |
+| **Animation** | rigs, clips, animators, cameras, cutscenes, lip-sync | `auto_rig`, `retarget`, `animator_build`, `cutscene_build` |
+| **2D & UI** | sprites, icons, UI screens, VFX | `sprite_tool`, `image_generate`, `ui_screen_generate`, `vfx_build` |
+| **Audio** | sound effects, music, voice, mastering, dubbing | `sfx_generate`, `audio_generate`, `music_build`, `voice_dub` |
+| **QA & Telemetry** | tests, playtests, performance, accessibility | `unity_input_replay`, `unity_play_step`, `golden_capture`, `accessibility_audit` |
+
+Every role has its own instructions (`.gamedev-agent/<role>/AGENT.md`), memory, write allowlist
+and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
+
+<a id="features"></a>
+
+## 🎮 Features
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/design.svg" width="24" alt="" align="top"> Design &amp; narrative</h3>
+      <ul>
+        <li>Pitches, a living design doc and a searchable decision log</li>
+        <li>ink dialogue with lints, line ids, voices and subtitles</li>
+        <li>Quest graph with soft-lock detection</li>
+        <li>Balance sheets with a Monte Carlo economy simulator</li>
+        <li>UI flow designer, tutorial generator, game jam mode</li>
+      </ul>
+      <a href="docs/FEATURES.md#design">More →</a>
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/code.svg" width="24" alt="" align="top"> Code &amp; systems</h3>
+      <ul>
+        <li>Quick Edit, voice prompts and a chat inside the Unity Editor</li>
+        <li>Starter kits: controllers, saves, menus, inventory, multiplayer</li>
+        <li>Live tweak panel, game-feel toolkit and a jump-arc tuner</li>
+        <li>Designers for cameras, abilities, items, enemy AI, difficulty</li>
+        <li>Plugins, per-role model routing, local models</li>
+      </ul>
+      <a href="docs/FEATURES.md#code">More →</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/art.svg" width="24" alt="" align="top"> Art, VFX &amp; animation</h3>
+      <ul>
+        <li>Free CC0 libraries first, generation when you want it</li>
+        <li>Concept art and textures, image → 3D with Blender clean-up</li>
+        <li>PBR materials, shaders, particle VFX presets</li>
+        <li>Auto-rig, retarget, animator controllers, cutscenes</li>
+        <li>Lip-sync from voice lines</li>
+      </ul>
+      <a href="docs/FEATURES.md#art">More →</a>
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/audio.svg" width="24" alt="" align="top"> Audio &amp; music</h3>
+      <ul>
+        <li>Adaptive music: stem layers, states, beat-synced transitions</li>
+        <li>A full Music tab with live mixing and Play Mode control</li>
+        <li>Procedural and AI sound effects, music and voice</li>
+        <li>Loudness mastering and loop checks on everything</li>
+        <li>Localized voice dubbing</li>
+      </ul>
+      <a href="docs/FEATURES.md#audio">More →</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/levels.svg" width="24" alt="" align="top"> Levels &amp; environment</h3>
+      <ul>
+        <li>Level generator with pacing and reachability checks</li>
+        <li>Sketch a level, or import a photo of a paper drawing</li>
+        <li>Terrain builder with erosion, biomes and scatter</li>
+        <li>Lighting moods, probes and bakes</li>
+        <li>Playtest heatmaps over a top-down map</li>
+      </ul>
+      <a href="docs/FEATURES.md#levels">More →</a>
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/qa.svg" width="24" alt="" align="top"> QA &amp; performance</h3>
+      <ul>
+        <li>Record playtests and turn them into regression tests</li>
+        <li>An AI playtester that plays your game and files bugs</li>
+        <li>Golden-image tests, soak tests, crash import</li>
+        <li>Accessibility audit, code health, architecture rules</li>
+        <li>Performance history and an auto-fixer that measures</li>
+      </ul>
+      <a href="docs/FEATURES.md#qa">More →</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/ship.svg" width="24" alt="" align="top"> Ship &amp; publish</h3>
+      <ul>
+        <li>Desktop, Android, iOS and WebGL builds with a local preview</li>
+        <li>itch.io and Steam publishing with a dry run first</li>
+        <li>Steam achievements, cloud saves and Workshop</li>
+        <li>Store-page kit, devlog drafts, localization</li>
+        <li>CI for your game, license audit and credits screen</li>
+      </ul>
+      <a href="docs/FEATURES.md#ship">More →</a>
+    </td>
+    <td width="50%" valign="top">
+      <h3><img src="docs/images/icons/workflow.svg" width="24" alt="" align="top"> Team &amp; workflow</h3>
+      <ul>
+        <li>Backlog and autopilot that respects your gates</li>
+        <li>Smart three-way merge for scenes and prefabs</li>
+        <li>Agent run timeline with "fork from here"</li>
+        <li>Token budgets, usage dashboard, remote runners</li>
+        <li>Team review through GitHub pull requests</li>
+      </ul>
+      <a href="docs/FEATURES.md#workflow">More →</a>
+    </td>
+  </tr>
+</table>
+
+<p align="center"><b>→ The full catalog lives in <a href="docs/FEATURES.md">docs/FEATURES.md</a>.</b></p>
+
+## 🎬 A day in the studio
+
+*An example of how one request flows through the studio.*
+
+> **You:** "Add a double jump with dust puffs and a sound."
+
+1. **Router → Orchestrator.** It's a full feature. The Orchestrator reads your project
+   (`game_context_snapshot`), finds your `PlayerController`, and drafts a blueprint: a
+   double-jump task for **Unity Systems**, a dust-puff effect for **2D & UI**, a jump sound for
+   **Audio**, and Play Mode tests for **QA**.
+2. **🛑 Tier-1 gate.** You read the blueprint and add a constraint — "keep coyote time working" — then approve.
+3. **Agents get to work** in their own worktrees:
+   - Unity Systems adds the second jump, compiles in your Editor and fixes its own errors.
+   - 2D & UI picks the *dust puff* VFX preset, tunes it to your style bible and builds the prefab.
+   - Audio generates a short "whoosh" with the free procedural generator and masters it.
+4. **🛑 Tier-2 gate.** The effect and the sound appear in the Review queue with previews. You
+   send the sound back with "a bit softer" and accept the effect.
+5. **QA** writes a Play Mode test, replays an input recording that double-jumps over a gap,
+   and checks the frame budget.
+6. **Merge gates** run — compile, tests, code health — and you click **Merge into my project**.
+   You tweak the jump height live in the Tweak tab, then keep the value.
+
+## 📸 Screenshots
+
+<!--
+Maintainers: drop real captures here and they will show up below once referenced:
+  docs/images/screenshots/studio-overview.png   (main window with agent lanes)
+  docs/images/screenshots/blueprint-gate.png    (Tier-1 gate with a blueprint)
+  docs/images/screenshots/review-queue.png      (Tier-2 asset review with previews)
+  docs/images/screenshots/music-tab.png         (adaptive music editor)
+  docs/images/screenshots/unity-window.png      (Agent Studio window inside Unity)
+  docs/images/screenshots/demo.gif              (30-second end-to-end demo)
+-->
+
+Screenshots and a demo GIF are coming with the first public release.
+
+<a id="quick-start"></a>
+
+## 🚀 Quick start
+
+**Download** the latest build from [Releases](https://github.com/SirQuackyy/MAGS/releases)
+(`gamedev-studio-windows-x64.zip`, `gamedev-studio-macos-arm64.zip`, `gamedev-studio-linux-x64.tar.gz`),
+or **build from source**:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\install.ps1   # Windows: prereqs + build + install + shortcuts + launch
+# Windows 10/11 — installs prerequisites, builds, adds shortcuts, launches
+powershell -ExecutionPolicy Bypass -File tools\install.ps1
 ```
 
 ```sh
-bash tools/install.sh                                         # macOS: Xcode CLT/Homebrew checks + build + ~/Applications app + launch
-bash tools/install-linux.sh                                   # Linux: dev-library checks + build (Wayland + X11) + ~/.local/share app + menu entry
+bash tools/install.sh          # macOS 12+ (Apple Silicon)
+bash tools/install-linux.sh    # Linux x86_64 (Wayland or X11)
 ```
 
-(or download `gamedev-studio-windows-x64.zip` / `gamedev-studio-macos-arm64.zip` /
-`gamedev-studio-linux-x64.tar.gz` from Releases — built, checksummed and (when the secrets
-are set) signed + notarized by `.github/workflows/release.yml`, see
-[`docs/RELEASING.md`](docs/RELEASING.md)). **Settings → Updates** checks for new releases
-(daily at startup or *Check now*) and installs them in place after a SHA-256 check. The app opens on
-the **Setup** tab: one click installs everything missing; ChatGPT sign-in,
-Windows sandbox setup, Unity Editor install, Blender MCP enable/launch, API keys
-and **New Game Project / Initialize** all happen in-app.
+**You'll need**
 
-## Going fast
+- A ChatGPT plan that includes Codex, and the Codex CLI (the app can install it and sign you in)
+- Unity Hub and a Unity Editor — 2022.3 LTS or Unity 6
+- Git + Git LFS
+- Optional: Blender (models, rigs, LODs), ElevenLabs / OpenAI / Tripo API keys for generation,
+  Ollama or LM Studio for local models
 
-| | what it does |
+**First run.** The app opens on the **Setup** tab: *Install everything missing* (every command is
+shown before it runs), sign in to ChatGPT, then create a game with **New Game Project** or point
+it at an existing Unity project and click **Initialize**. Run the **Doctor** any time to check that
+everything is connected.
+
+The full guide — with every file location — is in [docs/SETUP.md](docs/SETUP.md).
+
+<a id="safety"></a>
+
+## 🔒 Safety & privacy
+
+- **No network listeners.** The Unity bridge is a file mailbox inside your project's `Library/`
+  folder, MCP runs over stdio, and Blender and local models are reached as loopback clients.
+  The only exception is the WebGL preview, which listens on 127.0.0.1 while it is open.
+- **Your keys stay in your OS keychain** (Windows Credential Manager / macOS Keychain) and are
+  never written into project files or logs.
+- **Human-only actions:** publishing, GitHub writes, secret values, installs, trusting SSH hosts
+  and destructive undo always need your click. Agents can only prepare or dry-run them.
+- **Scoped agents:** every role has its own write and tool allowlists, and outputs are
+  checked again before anything merges.
+- **Budgets:** token caps per feature, per day and per autopilot run pause agents with a banner.
+- **Consent per machine** before any third-party tool or skill is installed, with pinned
+  versions and checksums.
+- **Local git only:** merges never push. Pull requests open only when you click *Open PR*.
+
+<a id="docs"></a>
+
+## 📚 Documentation
+
+| | |
 |---|---|
-| **Quick Edit** (`quick:` prefix, ⚡ button, Ctrl+Shift+Enter) | one Unity Systems agent, no blueprint gate, compile-checked; shows the diff → *Apply to my project* / *Discard* / *Undo* |
-| **Backlog + Autopilot** | queue requests (or *Plan backlog from GDD*), the autopilot works through them — optional auto-approve (no blocker/major findings, within scope limits), auto-accept of assets that passed with zero warnings, auto-merge when QA passed; waits out rate limits; writes `Docs/Reports/<date>.md` |
-| **Merge into my project / Undo merge / Save point** | local git only (never pushes); undo is a revert commit; Save point commits your own work so agents see it |
-| **Agent Studio window in Unity** (Window ▸ Studio ▸ Agent Studio) | send prompts / quick edits without leaving Unity, *Fix console errors*, *Explain selection*, right-click *Ask agent* / *Make variant*, **Ctrl+Alt+B bug report** (screenshot + console + note), live studio status |
-| **Playtests → regression tests** (Playtests tab, or *Record playtest* in the Unity Agent Studio window) | records your input, console errors and a screenshot every few seconds into `Tests/Replays/<name>/`; *Make regression test* has QA lock it in (`expect.json` + tests); *Replay all* (on demand or after every merge) files a backlog bug with the error and nearest screenshot for each failure |
-| **Localization autopilot** (Localization tab) | target locales in `project.toml`; *Translate missing strings* exports the Unity string tables, translates with `Docs/GLOSSARY.md`, flags placeholder mismatches and UXML overflow (longest translation per key), queues per-locale *Accept / Reject*; `en-XA` pseudo-locale; CSV export/import for human translators |
-| **Live tweak panel** (Tweak tab) | sliders for every `[Tweakable(min, max, step, "Group")]` field (`using Studio.Tweaks;`) in the open Editor — live in Play Mode (250 ms refresh), Undo in Edit Mode; when Play Mode ends you pick which changes to *Keep* (written into the scene/prefab/asset) — nothing is saved silently; presets in `Design/tweaks/` with an A/B toggle; agents tune too (`tweak_list` / `tweak_set`) |
-| **Game feel** (`feel` starter kit, Tweak tab → Feel) | trauma camera shake, hit-stop, squash & stretch, impact flash, particle bursts, tweens — `feel_apply` adds and wires them to an object's hit/jump/land/pickup/death events; *Polish pass* has Unity Systems add feel to a named feature (diff to review); every value is `[Tweakable]` |
-| **Adaptive music** (Music tab, `adaptive-music` starter kit) | cues of stem layers that fade in with intensity, states (explore/combat/boss) with beat/bar/phrase-synced transitions, crossfades, stingers and one-shot segments; generate stems with ElevenLabs (fitted to the exact bar length) or import files; tempo/length/loop analysis with one-click fixes; live preview mix with an intensity slider, mute/solo; state graph; *Build into Unity* (MusicSet + MusicCue assets) and live Play Mode control; agents use `music_project`/`music_analyze`/`music_fix`/`music_build`/`music_hooks` — see [docs/adaptive-music.md](docs/adaptive-music.md) |
-| **Tutorial generator** (Tutorial tab) | scans Input System actions (assets + code) and the gameplay code that reads them, the Ideation agent drafts one step per mechanic (`{ActionName}` prompts shown as the player's real key/button; action ×N / marker / signal / timer triggers) into `Design/tutorial/plan.json`; *Build* installs the tutorial starter kit (UI Toolkit runner, first-play bootstrap, save-system completion) + generated step assets; *Test with AI* plays it as a brand-new player → per-step funnel (`tutorial.md`), slow/stuck steps land in the backlog; human playtest recordings feed the same funnel |
-| **Lighting assistant** (Lighting tab) | 8 mood presets (Sunny Day, Golden Hour, Overcast, Night, Horror, Neon City, Cozy Interior, Underwater) + your own in `Design/lighting/`; sliders for sun, ambient, fog, exposure, contrast, saturation, temperature, bloom, vignette; *Apply* sets the sun, ambient, fog and a URP post-processing volume, then shows before/after renders, a "what changed" heat-map, an exposure verdict and a light audit; *Place probes* and *Bake* (realtime / mixed / baked × draft / medium / high) with live progress |
-| **Terrain builder** (Terrain tab) | rolling hills / mountains / island / canyon starting points; noise, erosion, water level and terraces with a live hill-shaded biome preview; ground layers painted by height / slope / moisture with one-click CC0 textures (Poly Haven, ambientCG, local packs — credited); trees, rocks and grass scattered with spacing rules that keep roads clear; instance-count warnings; *Build in Unity* makes a real Terrain with layers, trees, props and grass |
-| **UI flow designer** (UI flow tab) | every screen and how players get between them in `Design/ui/flow.toml`: graph view, per-screen inspector, wireframes you drag on a 32×18 grid (or *Sketch → wireframe* from an image via the 2D/UI agent), checks for unreachable screens, dead ends, missing back and d-pad reachability; *Build* generates UI Toolkit UXML + USS in your style, a controller per screen and the `ui-flow` router (back/Esc/B, transitions, spatial focus), checked at 1080p/4K/21:9/16:10; agents: `ui_flow`, `ui_screen_generate` ([docs/ui-flow.md](docs/ui-flow.md)) |
-| **Sketch level** (Sketch level tab) | paint a level (wall, floor, door, water, pit, ramp + floor levels, spawn/goal/enemy/pickup/hazard) or import a photo of a paper drawing (colour → tile mapping); live reachability + pacing checks; *Build* as blockout / ProBuilder / Tilemap, *Ask agent to clean up*, *Decorate* (Unity Systems) or *Model a kit* (3D Modeling); agents: `level_sketch` |
-| **Gameplay cameras** (Cameras tab, [docs/cameras-and-abilities.md](docs/cameras-and-abilities.md)) | camera sets in `Design/cameras/*.toml`: one rig per state (third-person/aim, first-person, top-down, isometric, side-scroller with dead zone, look-ahead and bounds, lock-on group framing, cinematic hand-off) + blends; presets; Build in Unity creates Cinemachine 3/2 cameras (or the cameras kit's own rig) with `StudioCameraDirector.SetState`; frame previews; live tuning in Play Mode with Keep; agents: `camera_rig`, `camera_rig_build`, `camera_rig_live`, `camera_rig_preview` |
-| **Abilities & weapons** (Abilities tab) | `Design/abilities/*.toml`: costs, cooldowns, cast timings, targeting, effects (damage, heal, status, knockback, spawn, modifiers), statuses, enemy archetypes; plain-language summaries, sustained DPS, time-to-kill table per level, balance findings; Build writes ScriptableObjects for the `abilities` kit (AbilityRunner, statuses, resources, resistances); agents: `ability_design`, `ability_balance`, `ability_build` |
-| **Starter kits** (Setup tab or New Game Project) | deterministic, tested-pattern C# you own: event channels, save system, audio manager, scene loader, pooling, state machine, health, pause/settings menu, and Third-person / First-person / Platformer 2D / Top-down controllers + a one-click playable scene |
-| **Greybox levels** | `unity_blockout` turns an ASCII grid into a 3D/2D blockout with colliders; Asset Forge → *Level greybox* |
-| **Free assets first** | `asset_library_search/fetch`: Poly Haven + ambientCG (CC0 models, PBR textures, HDRIs) and your own packs / Asset Store cache; license sidecar + `Docs/CREDITS.md` written automatically; textures/HDRIs get the right import preset on accept |
-| **No-API-key audio & 2D** | `sfx_generate` (16 retro/UI presets, mastered), `sprite_tool` (atlas packing, slicing, pixelate, palette quantize/swap, outline, trim) |
-| **Blender without the GUI** | `blender_batch`: Unity-ready FBX export, `_LOD0.._LODn` decimation (Unity builds the LOD Group), auto-UV, apply transforms, thumbnails |
-| **Capabilities & Skills** (Settings, per project) | Recast navigation, Effekseer VFX, meshoptimizer/gltfpack, pixelfx, Jolt, Aseprite (built from source), ImageMagick, UniTask, VContainer, Graphy, Addressables — one consent click per machine installs pinned tools and Codex skills once (shared by all projects — other projects just switch them on; Unity packages are the only per-project part); agents get the matching skills attached on turn 1 and a routing rule in GLOBAL_RULES.md |
-| **Models per agent + A/B** (Settings → Models) | model and reasoning effort per role, Quick Edit and ideation chat (from Codex `model/list`, cached; free-text names allowed), per machine or committed per project in `project.toml [models]`; *Run A/B* on a Quick Edit runs the same request with two models in two worktrees, compares diff / tokens / time side by side, *Keep A* or *Keep B* merges the winner and discards the other |
-| **Agent run timeline** (feature / Quick Edit card) | every thread's turns and items — prompts, messages, reasoning, commands, file changes with patches, tool calls with args and results, approvals, tokens, errors — with a scrub bar and filters; *Open turn diff* shows one turn in the visual diff review; *Fork from here* continues from that turn's files and conversation in a new worktree |
-| **Voice Quick Edit** (hold Ctrl+Shift+Space / Cmd+Shift+Space, or 🎙 next to the prompt) | push-to-talk → transcript in the prompt box for review (optional *send on release*); local whisper.cpp by default (pinned, audio never leaves the machine) or opt-in OpenAI transcription with your `OPENAI_API_KEY` |
-| **Game CI** ([docs/game-ci-and-licenses.md](docs/game-ci-and-licenses.md)) | generates GitHub Actions workflows for your game (GameCI: EditMode + PlayMode tests, build matrix, Library cache, LFS, optional tag releases + itch.io), every action pinned by SHA, least-privilege permissions, fork PRs never get secrets; checks which secrets exist and shows the latest runs via your `gh`; you set secret values at gh's own prompt |
-| **Licenses** ([docs/game-ci-and-licenses.md](docs/game-ci-and-licenses.md)) | third-party license inventory (packages, NuGet, asset-library downloads, generated assets, fonts, asset packs) with GPL / non-commercial / unknown-license issues, declarations, generated `Docs/LICENSES.md` + `Docs/CREDITS.md` + an in-game credits screen (starter kit `credits`); warn-only merge gate; MCP `license_audit` |
-| **Plugins** (Settings → Plugins, [docs/plugins.md](docs/plugins.md)) | `plugin.toml` folders in the project or shared on this machine: custom roles the orchestrator can assign, command-backed MCP tools, merge gates, Codex skills; commands run only after you allow them per machine (re-asked when the plugin changes); example: `examples/plugins/lint-gate` |
-| **Smart scene merge** ([docs/scene-merge-and-devlog.md](docs/scene-merge-and-devlog.md)) | structural three-way merge of `.unity` / `.prefab` / `.asset` / `.mat` / `.controller` YAML (objects by fileID, properties by key, children/components/prefab overrides per item) in the merge queue and "Merge into my project"; overlapping changes open **Resolve scene conflicts** ("Player › Transform › Local Position: yours (0, 1, 3) vs theirs (2, 1, 0)") — keep yours / theirs / type a value, preview, Apply |
-| **Devlog** tab | drafts a devlog from the week's merged features, decisions, fixes, perf/build-size changes and playtests with your best GIFs/screenshots (tone, audience, length); edit, then copy as Markdown, Steam event BBCode or HTML (itch.io) — never posted automatically |
-| **Local models** (Settings → Local models, [docs/local-models.md](docs/local-models.md)) | route cheap work (ideation chat, docs, translations, QA fixes) to Ollama / LM Studio / any OpenAI-compatible Responses server on this machine via a per-thread Codex provider; test connection, per-model tool-calling check, per-route Local/Cloud; loopback-only by default; local tokens shown separately and excluded from budget caps; Doctor check |
-| **In-Editor chat** (Unity: Window → Studio → Agent Studio → Chat; studio: Chat tab) | Ask (read-only answer on the conversation's own thread) or Edit (a Quick Edit you Review / Apply / Discard) with optional selection details (components + key fields), Console errors and copied text; replies stream live; both UIs share the same conversations through `Library/AgentBridge/chat/` (files only) |
-| **Enemy AI** (tab, [docs/enemy-ai.md](docs/enemy-ai.md)) | behaviour trees for the `ai-behaviour` starter kit in `Design/ai/*.toml`: templates, graph view + node editor, validation (unknown leaves, blackboard keys, unreachable children, never-finishing branches), Build in Unity → BehaviourTreeAsset, and a live debugger that colours nodes by their result while the game plays |
-| **Feel tuner** (tab, [docs/feel-tuner.md](docs/feel-tuner.md)) | jump height / time to apex / time to fall / accel times / coyote / buffer / jump cut / terminal velocity / dash → gravity, jump velocity and accelerations, a jump-arc preview with preset comparison, and "Apply to Unity" → `CharacterFeel` for the platformer and third-person controllers (tunable live in the Tweak tab) |
-| **Items** tab ([docs/items.md](docs/items.md)) | `Design/items/*.toml` items, recipes, loot tables, vendors → checks for unobtainable recipe inputs, item-duplicating crafting loops, vendor arbitrage and never-obtainable items; seeded loot simulation (same rules as the game's `LootRoller`) with live weight edits; **Build in Unity** makes the inventory kit's ItemDefinition / Recipe / LootTable / ItemDatabase assets; **Draw missing icons** hands the 2D/UI agent an `image_generate` job. Agents: `items_design`, `loot_simulate`, `items_build`, `items_icons` |
-| **System kits** (Setup → Starter kits → Install / Add to scene) | settings menu (graphics, audio, controls, gameplay, accessibility), save slots with thumbnails, pause menu, main menu, photo mode, inventory + crafting screen — UI Toolkit, gamepad navigable, `UI` string-table labels, one theme (`StarterTheme.uss`, `--studio-*` variables). Agents: `system_kits_list`, `unity_starter_kit_install`, `unity_system_kit_hookup` |
-| **Command palette** (Ctrl+K) | every action; F5 run game, Ctrl+B build, Ctrl+Shift+U open in Unity, Ctrl+Shift+S save point, Ctrl+Shift+A autopilot |
+| [Setup](docs/SETUP.md) | install, first run, where everything lives |
+| [Features](docs/FEATURES.md) | the full feature catalog |
+| [Project layout](docs/project-layout.md) | folders, roles, write allowlists, tools |
+| [Unity bridge protocol](docs/agentbridge-protocol.md) | the Editor mailbox and its commands |
+| [Shipping](docs/SHIPPING.md) | builds, WebGL preview, publishing, GitHub sync, team review |
+| [Releasing](docs/RELEASING.md) | cutting signed releases of the studio itself |
+| [Plugins](docs/plugins.md) | custom roles, tools and gates |
+| [Budgets](docs/budgets.md) · [Local models](docs/local-models.md) · [Remote runners](docs/runners.md) | cost and compute |
+| [Narrative](docs/narrative.md) · [UI flow](docs/ui-flow.md) · [Items](docs/items.md) · [Jam mode](docs/jam.md) | design tools |
+| [Adaptive music](docs/adaptive-music.md) · [Lip-sync & dubbing](docs/lipsync-and-dubbing.md) | audio |
+| [Cutscenes & heatmaps](docs/cutscenes.md) · [Cameras & abilities](docs/cameras-and-abilities.md) · [Enemy AI](docs/enemy-ai.md) · [Feel tuner](docs/feel-tuner.md) | gameplay |
+| [Golden & soak tests](docs/golden-and-soak.md) · [Accessibility & store kit](docs/accessibility-and-store-kit.md) · [Devices & Steam](docs/devices-and-steam.md) | QA and platforms |
+| [Game CI & licenses](docs/game-ci-and-licenses.md) · [Upgrades](docs/UPGRADES.md) · [Scene merge & devlog](docs/scene-merge-and-devlog.md) | maintenance |
 
-## Guardrails (what the harness enforces)
+<a id="roadmap"></a>
 
-* **Write allowlists per role** + global deny of `.unity/.prefab/.mat/.anim/.controller/.asset/.meta`
-  and harness files — enforced on approval requests, post-hoc on every
-  `fileChange` item (auto-revert + steer message), and again by the merge-queue diff gate.
-* **Tool allowlists per role**: the MCP server only lists/accepts the role's tools.
-* **Paths**: every agent-supplied path is resolved inside the worktree (no `..`, no
-  symlink/junction escapes).
-* **Stall watchdog**: 3-minute lease, identical compiler error twice ⇒ `turn/steer`
-  diagnostic nudge + toast; interrupt after a second idle lease.
-* **Rate limits**: `usageLimitExceeded` pauses all loops account-wide until the
-  window's `resetsAt` (from `account/rateLimits/updated`) and resumes the same
-  thread with a continue prompt; UI shows a countdown.
-* **Context**: `thread/compact/start` at 75 % of the window, fresh-worker handoff
-  (handoff note + refreshed MEMORY.md) at 90 % or after 2 compactions.
-* **Checkpoints**: snapshot commit at `refs/checkpoints/<idea>.<task>/<step>` +
-  SQLite row before/after every task; *Rewind* restores files and calls `thread/revert`.
-* **No network listeners anywhere.** MCP is stdio; the Unity bridge is a file
-  mailbox under `Library/AgentBridge/`; Blender is reached as a client on
-  loopback only (config rejects non-loopback hosts). Pushing branches / opening
-  PRs happens only when you click **Open PR** (or opt into `auto_open_pr`).
-* **Secrets** live in Windows Credential Manager and are injected only into the
-  `codex app-server` environment; `.codex/config.toml` uses `env_vars` passthrough,
-  never literal values.
+## 🗺️ Roadmap
 
-## Verification status
+- **Now:** hands-on testing with real Unity projects, live Codex sessions, Blender and the paid
+  APIs, and fixing what that turns up.
+- **Next:** screenshots and a demo, a navigation overhaul for the growing number of tabs, a
+  guided first-run tour, a release manager with a go/no-go checklist, and more world-building kits.
+- **Later:** signed and notarized releases by default, and more engines and platforms based on feedback.
 
-| | status |
-|---|---|
-| Rust workspace, Linux host | `cargo test --workspace`: **202 passed**, 0 failed (4 ignored: live network / timing); clippy clean apart from style lints |
-| Windows target | `tools/win-check/check.sh` → `cargo check --target x86_64-pc-windows-msvc` passes for every crate incl. gpui's Windows backend, tray icon, WinRT toasts, junctions, native-tls (C deps stubbed; **not linked or run on Windows yet**) |
-| Codex app-server protocol | every request the client sends, every method it subscribes to and every reply it gives to server requests is validated against the **official JSON Schema** from `openai/codex` `rust-v0.177.0` (vendored in `crates/studio-core/tests/fixtures/`), incl. negative cases; flows tested against a scripted fake server. **Not yet run against a live `codex app-server`.** |
-| MCP server | end-to-end stdio tests drive the real binary (role-scoped listing, gate, mastering, SFX generation, asset library, traversal denial); live Poly Haven / ambientCG download tests pass (`--ignored`) |
-| Unity C# (bridge 0.3.0 + starter kits, 57 files) | tree-sitter syntax test (C# 9 / Unity 2022.3 level) in `cargo test`; static API check against Unity **6000.7** XML API docs + package sources: 0 problems (it caught and fixed a Unity 6 rename, `BakedEmissive` → `BakedEmission`). **Real compile** runs in CI (`.github/workflows/unity-csharp.yml`, Unity 2022.3 / 6000.3 / 6000.7 via `tools/unity-check/compile.py`) — **not run yet** |
-| CI | `windows.yml` (tests + release zip on windows-latest) and `unity-csharp.yml` — **not run yet** (repo not pushed) |
-| Blender recipes | `py_compile`-checked, plumbing tested with a fake Blender; **not run in real Blender** |
-| GPU preview path | wgpu path compiles; only the CPU fallback was exercised (no GPU on the build host) |
+Ideas and bug reports are welcome in [Issues](https://github.com/SirQuackyy/MAGS/issues).
 
-## Known deviations / honest limits
+## 🛠️ Contributing
 
-* `codex-app-server-protocol` is **mirrored**, not linked: the official crate pulls
-  the whole Codex runtime (patched `tokio-tungstenite`, `sqlx`/`libsqlite3-sys`
-  that collides with `rusqlite`). The crates.io package of that name is a third-party fork.
-* `unity_live_eval` uses `unity command eval` only if you configure
-  `unity.eval_cli`; otherwise the bridge's in-Editor Roslyn eval.
-* `style_bible_checker` is a deterministic perceptual heuristic (palette ΔE,
-  HSV histograms, edge density) — **not CLIP**.
-* **Sculta** could not be found on crates.io, so it has no default installer; point Setup at your binary.
-  Unity Hub 4+ dropped its `-- --headless` CLI; the official **Unity CLI** (`winget Unity.CLI`,
-  `unity install`, `unity mcp`) is used instead when present, with Hub as fallback.
-  Tripo is off by default (its PyPI package installs a module named `server`).
-* Text input is minimal (no IME composition).
-* UI layout checks approximate UI Toolkit's Yoga layout with taffy.
+```sh
+cargo test --workspace            # the full Rust test suite
+tools/win-check/check.sh --tests  # type-check every crate for Windows from Linux/macOS
+```
+
+The Unity C# is checked by `tools/unity-check/` (a static API check, plus a real compile against
+three Unity versions in [`unity-csharp.yml`](.github/workflows/unity-csharp.yml)). The toolchain is
+pinned in `rust-toolchain.toml`. Please keep new features usable both from the UI and by the
+agents, and add tests for the logic behind them.
+
+## 🙏 Acknowledgements
+
+Built on [gpui](https://gpui.rs) from the Zed team and on OpenAI's
+[Codex](https://github.com/openai/codex) app-server. Free assets come from
+[Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) (CC0). The studio
+integrates with [Blender](https://www.blender.org), inkle's [ink](https://www.inklestudios.com/ink/),
+Unity's Netcode for GameObjects, [GameCI](https://game.ci), [Steamworks.NET](https://steamworks.github.io),
+[meshoptimizer](https://github.com/zeux/meshoptimizer), [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+and [Aseprite](https://www.aseprite.org), among others — see `Docs/CREDITS.md` in generated projects.
+
+Unity is a trademark of Unity Technologies. Blender is a trademark of the Blender Foundation.
+Codex and ChatGPT are trademarks of OpenAI. Steam is a trademark of Valve. This project is not
+affiliated with or endorsed by any of them.
+
+## 📄 License
+
+No license has been chosen yet, so all rights are reserved by the author for now. A license will
+be added before the first public release.
