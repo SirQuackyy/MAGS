@@ -5,6 +5,7 @@
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
 mod ai_playtest;
+mod accessibility;
 mod backlog;
 mod budget;
 
@@ -28,6 +29,7 @@ mod updates;
 mod ship;
 mod team;
 mod voice;
+mod store_kit;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -70,6 +72,8 @@ pub enum Tab {
     Ship,
     Playtests,
     Localization,
+    Accessibility,
+    StoreKit,
     Lane(Role),
 }
 
@@ -125,6 +129,8 @@ pub struct StudioApp {
     models_ui: models::ModelsUi,
     /// Agent run timeline on the feature card.
     timeline_ui: timeline::TimelineUi,
+    a11y: accessibility::A11yUi,
+    store_kit: store_kit::StoreKitUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -357,6 +363,8 @@ impl StudioApp {
             diff_review: None,
             models_ui,
             timeline_ui,
+            a11y: Default::default(),
+            store_kit: store_kit::StoreKitUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1017,6 +1025,8 @@ impl StudioApp {
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
+            .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
+            .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -1033,6 +1043,8 @@ impl StudioApp {
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
+            Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

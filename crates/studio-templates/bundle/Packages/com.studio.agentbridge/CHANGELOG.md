@@ -20,6 +20,19 @@ All notable changes to this package are documented here. The format follows
   state (`"Path"` → active/position, `"Path:Component.member"` → value), new
   console errors, the `Player`-tagged object's position, FPS and the session's
   remaining steps/time.
+- `ui_colors_dump` command: every visible uGUI `Text`, TextMeshPro and UI Toolkit
+  `TextElement` of the open scene(s) with text/background colours (background =
+  nearest non-text Graphic behind it, or the nearest USS background), CanvasGroup /
+  opacity applied, font size, bold, and its screen rectangle (top-left origin) so the
+  studio can sample a screenshot for measured WCAG contrast. uGUI and TextMeshPro are
+  read by reflection (no package dependency).
+- `capture_frames` command: fixed-rate PNG sequence of the Game view in Play Mode
+  (`Time.captureDeltaTime` pins game time to 1/fps per frame; enters Play Mode when
+  needed) for photosensitive-flash analysis and GIF sources.
+- `trailer_capture` command: records gameplay to MP4 with Unity Recorder
+  (`com.unity.recorder` ≥ 4.0, new `STUDIO_HAS_RECORDER` define) or, without it, to a
+  PNG sequence the studio encodes with ffmpeg; optionally driven by an input replay
+  (`Tests/Replays/<name>`), reusing the `input_replay` job unchanged.
 
 ## [0.5.0] - 2026-12-11
 

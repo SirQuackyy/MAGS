@@ -20,7 +20,7 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `ui_resolution_matrix_renderer`, `style_bible_checker`,
 `localization_string_extractor`, `unity_localization_tables` (export / import string tables), `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
-`image_generate`, `texture_tileable`, `game_context_snapshot`,
+`image_generate`, `texture_tileable`, `accessibility_audit`, `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
@@ -95,6 +95,9 @@ turns to compare the in-engine result with your staged design.
    off-screen or inside the safe-zone margin.
 2. `style_bible_checker` on rendered screens and sprites.
 3. `localization_string_extractor` — zero hardcoded strings.
+3a. `accessibility_audit` — text ≥ 4.5:1 contrast (3:1 for ≥ 24 px / bold
+   ≥ 18.66 px), body text ≥ 18 px at 1080p, and nothing that is told apart by
+   colour alone (check the colour-vision preview it returns).
 4. `submit_for_review {path, assetId, kind:"ui"|"sprite", notes}` per screen / atlas.
 
 ## Final-turn output

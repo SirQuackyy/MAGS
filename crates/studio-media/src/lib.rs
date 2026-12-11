@@ -18,9 +18,13 @@
 //! | [`tile`] | texture edge-seam check + mirror/blend tileable fix (`image_generate`, `texture_tileable`) |
 //! | [`audiogen`] | `audio_generate` / `voice_list` (ElevenLabs SFX, music, TTS) |
 //! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
+//! | [`a11y`], [`a11y_audit`] | `accessibility_audit` (CVD simulation, WCAG contrast, flashes, input/subtitle checks) |
+//! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
+pub mod a11y;
+pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
 pub mod genapi;
@@ -33,8 +37,10 @@ pub mod player;
 pub mod sfx;
 pub mod sprite;
 pub mod sprite_ops;
+pub mod store_kit;
 pub mod style;
 pub mod tile;
+pub mod trailer;
 pub mod uxml;
 pub mod voice;
 

@@ -17,7 +17,7 @@ and produce the structured PR verification report.
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
 `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
-`localization_string_extractor`, `unity_localization_tables`, `game_context_snapshot`,
+`localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 ## Verification protocol (run in this order)
@@ -43,6 +43,11 @@ and produce the structured PR verification report.
    1080p/4K, 21:9, 16:10) — zero overlaps.
 5. **Localization:** `localization_string_extractor` across changed C# and
    UXML — zero hardcoded player-facing strings; extracted keys synced.
+5a. **Accessibility:** `accessibility_audit` (in Play Mode when the feature has
+   UI or effects; add `flashTest` for new VFX, camera shakes or screen flashes).
+   Errors fail the run (contrast < 3:1, text < 12 px, > 3 flashes/s); list
+   warnings (missing gamepad binding, no subtitle, colour-only cues) in the
+   report. It writes `Docs/ACCESSIBILITY.md`.
 6. **Console check during play:** enter play mode with `unity_play_mode`,
    exercise the feature (or run its replay), exit, then read `unity_console`.
    Any error or exception logged during play fails the run; list them in the

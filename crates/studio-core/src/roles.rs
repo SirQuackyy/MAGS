@@ -129,7 +129,7 @@ impl Role {
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
             Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
-            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**"],
+            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
 
@@ -163,6 +163,7 @@ impl Role {
                 "localization_string_extractor",
                 "unity_localization_tables",
                 "asset_library_search",
+                "input_rebind_ui_create",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -204,6 +205,7 @@ impl Role {
                 "submit_for_review",
                 "image_generate",
                 "texture_tileable",
+                "accessibility_audit",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -231,6 +233,7 @@ impl Role {
                 "unity_live_eval",
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
+                "accessibility_audit",
             ],
         }
     }

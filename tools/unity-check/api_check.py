@@ -129,6 +129,7 @@ def main() -> int:
     ap.add_argument("--allow", default="", help="comma-separated Type.Member pairs to ignore")
     ap.add_argument("--dotnet-ref", type=Path, help="dir with .NET reference XML docs (e.g. <sdk>/packs/Microsoft.NETCore.App.Ref/<v>/ref/net8.0)")
     ap.add_argument("--extra-xml", action="append", default=[], type=Path, help="extra XML doc files (Newtonsoft.Json.xml, nunit.framework.xml)")
+    ap.add_argument("--package-src", action="append", default=[], type=Path, help="extra package source roots to scan for types (e.g. a fetched com.unity.recorder)")
     args = ap.parse_args()
     unity = args.unity.resolve()
     types, members, namespaces = load_unity(unity)
@@ -141,6 +142,9 @@ def main() -> int:
     for p in PACKAGES:
         if (builtin / p).is_dir():
             scan_package_sources(builtin / p, types, members, namespaces)
+    for extra in args.package_src:
+        if extra.is_dir():
+            scan_package_sources(extra, types, members, namespaces)
 
     files: list[Path] = []
     for p in args.paths:
