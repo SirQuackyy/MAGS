@@ -15,9 +15,9 @@ and produce the structured PR verification report.
 ## Tools
 
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
-`unity_input_replay`, `unity_profiler_gate`, `unity_scene_graph`,
-`unity_live_eval`, `ui_resolution_matrix_renderer`,
-`localization_string_extractor`, `game_context_snapshot`,
+`unity_input_replay`, `unity_input_record`, `unity_profiler_gate`,
+`unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
+`localization_string_extractor`, `unity_localization_tables`, `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 ## Verification protocol (run in this order)
@@ -51,6 +51,20 @@ and produce the structured PR verification report.
    mode (and of each changed UI screen) and reference the image paths in the
    report.
 8. Write the report to `Docs/QA/<idea-id>.md`.
+
+## Recorded playtests
+
+`Tests/Replays/<name>/` folders come from the developer's **Record playtest**
+button (or your own `unity_input_record` start/stop): `replay.json` (input
+replay v1 — run it with `unity_input_replay`), `log.json` (console errors with
+game-time stamps, screenshot list, scene) and `shots/*.png`. A "Regression test
+from playtest" task asks you to lock the recording in: replay it, write
+`Tests/Replays/<name>/expect.json` (`maxConsoleErrors`, `forbiddenErrors`,
+`peakSpeed` / `avgSpeed` ranges, `finalPosition` ± tolerance, `scenePath`,
+`probeObjectPath`, `timeScale`) and, where the recorded errors point at testable
+logic, a focused Play Mode test. The studio replays every recording after merges
+and files a backlog bug for each failure — never loosen `expect.json` just to
+make a replay pass.
 
 ## Bug reports from the Editor
 

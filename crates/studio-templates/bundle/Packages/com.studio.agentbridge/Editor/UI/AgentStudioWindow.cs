@@ -110,6 +110,28 @@ namespace Studio.AgentBridge
                 }
                 if (GUILayout.Button(new GUIContent("Bug report", "Screenshot + console + note (Ctrl+Alt+B)"))) StudioMenus.BugReport();
             }
+            DrawRecorder();
+        }
+
+        void DrawRecorder()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (PlaytestRecorder.IsActive)
+                {
+                    string state = PlaytestRecorder.IsRecording
+                        ? $"● REC {PlaytestRecorder.ActiveName}  {PlaytestRecorder.Elapsed:0}s · {PlaytestRecorder.ErrorCount} error(s)"
+                        : $"○ {PlaytestRecorder.ActiveName} armed — press Play";
+                    EditorGUILayout.LabelField(state, EditorStyles.boldLabel);
+                    if (GUILayout.Button(new GUIContent("■ Stop recording", "Save replay.json, log.json and screenshots to Tests/Replays/<name>/"), GUILayout.Width(130)))
+                        PlaytestRecorder.StopFromUi();
+                }
+                else if (GUILayout.Button(new GUIContent("● Record playtest",
+                             "Enter Play Mode and record your input, console errors and a screenshot every 5 s into Tests/Replays/<name>/ — replayable as a regression test")))
+                {
+                    PlaytestRecorder.StartFromUi();
+                }
+            }
         }
 
         void SendPrompt(string kind)

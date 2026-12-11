@@ -46,5 +46,8 @@ crashlytics-build.properties
 /worktrees/
 /_Staging/
 /.gamedev-studio/
+# playtest screenshots and in-progress recordings stay local (replay.json/log.json are committed)
+/Tests/Replays/*/shots/
+/Tests/Replays/*/.partial.json
 .env
 .env.*

@@ -782,7 +782,7 @@ mod tests {
             ("animation-rigging", &["animation_contact_sheet_renderer", "Humanoid", "30 FPS", "60 FPS"]),
             ("2d-ui-design", &["ui_resolution_matrix_renderer", "16:9", "21:9", "16:10", "oxipng", "unity_screenshot"]),
             ("audio-sound", &["audio_batch_master", "−14 LUFS", "−18 LUFS", "SoundBank", "unity_create_asset"]),
-            ("qa-telemetry", &["unity_input_replay", "unity_profiler_gate", "16.6 ms", "5-second", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode"]),
+            ("qa-telemetry", &["unity_input_replay", "unity_input_record", "unity_localization_tables", "expect.json", "unity_profiler_gate", "16.6 ms", "5-second", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode"]),
         ];
         for (role, needles) in expect {
             let text = agent_md(role).unwrap();

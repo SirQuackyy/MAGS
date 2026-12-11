@@ -18,7 +18,7 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 ## Tools
 
 `ui_resolution_matrix_renderer`, `style_bible_checker`,
-`localization_string_extractor`, `submit_for_review`, `unity_screenshot`,
+`localization_string_extractor`, `unity_localization_tables` (export / import string tables), `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`.

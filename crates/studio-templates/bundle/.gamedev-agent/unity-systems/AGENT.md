@@ -22,7 +22,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_create_animator`, `unity_package_add`, `unity_setup_project`,
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`,
-`gdd_and_symbol_indexer`, `localization_string_extractor`,
+`gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `game_context_snapshot`, `memory_append`, `report_progress`.
 
 ## Compile loop (every turn that touches C#)
