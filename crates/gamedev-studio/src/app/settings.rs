@@ -103,6 +103,7 @@ impl StudioApp {
         let plugins = self.plugins_section(cx);
         let voice = self.voice_settings_section(cx);
         let runners = self.runners_section(cx);
+        let local_models = self.local_models_section(cx);
         let effort_opts = ["default", "low", "medium", "high"];
         let mut efforts = vec![];
         for e in effort_opts {
@@ -136,6 +137,7 @@ impl StudioApp {
             .child(section("REASONING EFFORT"))
             .child(div().flex().gap_1().children(efforts))
             .child(model_routes)
+            .child(local_models)
             .child(section("UNITY"))
             .child(self.settings.unity_path.clone())
             .child(self.settings.build_dir.clone())
@@ -191,6 +193,7 @@ impl StudioApp {
                     c.asset_library.max_download_mb = n;
                 }
                 c.updates.repo = read(&this.settings.update_repo, cx);
+                this.local_models_commit(&mut c, cx);
                 match c.validate() {
                     Ok(()) => {
                         this.backend.save_config(c.clone());

@@ -214,6 +214,59 @@ current (atomic, ≤ 20 events) and the window refreshes it every second:
 The window treats the studio as connected while `updatedAt` is < 15 s old; requests
 sent while the app is closed wait in `requests/` until it starts.
 
+## Editor chat (Agent Studio › Chat, 0.8.0)
+
+A conversation mailbox under `Library/AgentBridge/chat/` (files only, like everything
+else here). The Unity window and the studio app's **Chat** tab both write the inbox and
+both render `history.json`, so they show the same conversation.
+
+```json
+// chat/inbox/<id>.json — a message (written as .tmp, then renamed)
+{
+  "id": "9b2e…", "conversation": "c-1", "kind": "message",
+  "mode": "ask",                          // ask (read-only answer) | edit (Quick Edit) | auto (by wording)
+  "text": "why does the player fall through the floor?",
+  "selection": {                          // optional; Unity caps: 10 objects × 12 components × 20 fields, 20 assets
+    "objects": [{"hierarchyPath": "Level/Player", "active": true, "tag": "Player", "layer": "Default",
+                 "prefab": "Assets/_Project/Prefabs/Player.prefab",
+                 "components": [{"type": "Rigidbody", "enabled": null, "fields": [{"name": "Mass", "value": "1.0"}]}]}],
+    "assets": [{"path": "Assets/_Project/Scripts/Player.cs", "type": "MonoScript", "guid": "…"}],
+    "truncated": false
+  },
+  "scene": "Assets/_Project/Scenes/Main.unity", "playMode": false,
+  "console": [{"level": "error", "message": "…", "stack": "…"}],   // optional: errors of the last 15 min
+  "copied": "NullReferenceException: …",  // optional: clipboard text the developer chose to include
+  "from": "unity", "createdAt": 1765400000000, "unityVersion": "6000.7.0f1"
+}
+// chat/inbox/<id>.json — an action
+{"id": "…", "conversation": "c-1", "kind": "action",
+ "action": {"type": "apply", "idea": "idea-0042-jump", "message": "9b2e…-r"}}   // apply | review | discard | new-conversation
+```
+
+The studio claims inbox files like `requests/` (`.taken`, `.bad` for unreadable / > 256 KiB
+/ > 24 h) and caps every field again (text 8 000 chars, copied text 4 000, 10 console
+entries, 20 objects × 16 components × 24 fields, values 160 chars, the selection block in
+the prompt 12 000 chars). The reply to message `<id>` has id `<id>-r`; while it is written,
+`chat/stream/<id>-r.json` holds the text so far:
+
+```json
+{"id": "9b2e…-r", "conversation": "c-1", "seq": 7, "state": "streaming",
+ "text": "Its Rigidbody uses Discrete collision…", "idea": null, "diff": null, "error": null, "updatedMs": 1765400000300}
+```
+
+`state`: `thinking` → `streaming` → `done` (Ask), or `working` → `ready` (Edit: `idea` set,
+`diff` = `{files, insertions, deletions}`) → `applied` / `discarded`; `error` on failure.
+The file is rewritten atomically at most every 200 ms; the window polls it every 0.3 s while
+a reply is pending. `chat/history.json` (`{version: 1, conversations: [{id, title, createdMs,
+updatedMs, threadId, messages: [{id, role: user|assistant|system, mode, text, ts, state,
+idea, replyTo, selectionSummary, diff, from}]}]}`, ≤ 30 conversations × 200 messages) is
+written only by the studio.
+
+Ask answers run as a read-only Ideation turn on the conversation's own Codex thread
+(resumed for follow-ups). Edit runs the normal Quick Edit; **Apply** (confirmed in the UI
+first) is the same merge as the Quick Edit card's, **Review in studio** opens its diff in
+the app.
+
 ## Async jobs and domain reloads
 
 Async commands persist a job record to `jobs/<id>.json` before doing anything

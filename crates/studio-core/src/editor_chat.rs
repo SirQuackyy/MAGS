@@ -657,7 +657,7 @@ impl ChatHistory {
 
     /// Keep the newest conversations and messages; long texts are cut.
     pub fn cap(&mut self) {
-        self.conversations.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+        self.conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_ms));
         self.conversations.truncate(MAX_CONVERSATIONS);
         for c in &mut self.conversations {
             if c.messages.len() > MAX_MESSAGES {

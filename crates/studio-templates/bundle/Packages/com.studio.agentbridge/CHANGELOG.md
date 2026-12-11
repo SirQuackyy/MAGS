@@ -3,6 +3,18 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+- **Chat** tab in Window > Studio > Agent Studio: talk to the studio without leaving Unity.
+  *Ask* gets a read-only answer, *Edit* runs a Quick Edit in its own worktree (Review in
+  studio / Apply… with a confirmation / Discard), *Auto* picks by the wording. Optional
+  context: the current selection (scene objects with their components and key serialized
+  fields, selected assets — capped), recent Console errors, and copied text (e.g. a Console
+  entry copied with Ctrl+C). Replies stream in live; the same conversations show in the
+  studio app's Chat tab. Files only (`Library/AgentBridge/chat/inbox`, `stream`,
+  `history.json`) — no sockets.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

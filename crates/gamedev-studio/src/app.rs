@@ -20,6 +20,8 @@ mod devices;
 mod cutscenes;
 mod diff_view;
 mod knowledge;
+mod local_models;
+mod editor_chat;
 mod doctor;
 mod forge;
 mod graph_view;
@@ -100,6 +102,7 @@ pub enum Tab {
     Levels,
     DesignDoc,
     Knowledge,
+    Chat,
     Jam,
     Upgrades,
     Tweak,
@@ -160,6 +163,10 @@ pub struct StudioApp {
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
     knowledge_ui: knowledge::KnowledgeUi,
+    /// Settings → Local models.
+    local_ui: local_models::LocalModelsUi,
+    /// Chat tab (shared with Unity's Agent Studio window).
+    chat_ui: editor_chat::EditorChatUi,
     runners_ui: runners::RunnersUi,
     jam_ui: jam::JamUi,
     upgrades_ui: upgrades::UpgradesUi,
@@ -426,6 +433,8 @@ impl StudioApp {
             team,
             design_doc_ui: Default::default(),
             knowledge_ui: Default::default(),
+            local_ui: Default::default(),
+            chat_ui: Default::default(),
             runners_ui,
             jam_ui,
             upgrades_ui,
@@ -1107,6 +1116,7 @@ impl StudioApp {
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
+            .child(tab_btn("t-chat", "Chat".into(), Tab::Chat, self.tab))
             .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
@@ -1148,6 +1158,7 @@ impl StudioApp {
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),
             Tab::DesignDoc => self.design_doc_tab(cx).into_any_element(),
             Tab::Knowledge => self.knowledge_tab(cx).into_any_element(),
+            Tab::Chat => self.editor_chat_tab(cx).into_any_element(),
             Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),

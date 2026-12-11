@@ -94,6 +94,8 @@ impl Backend {
         checks.push(doctor::pending("capabilities", "Tools for enabled capabilities", s(20), blocking(move || this.capabilities_check(project.as_deref()), |e| Outcome::warn(e, "Run Doctor again."))));
         let this = self.clone();
         checks.push(doctor::pending("secrets", "API keys", s(15), blocking(move || this.secrets_check(), |e| Outcome::warn(e, "Run Doctor again."))));
+        let routes = studio_core::local_models::local_route_count(&cfg);
+        checks.push(doctor::pending("local-models", "Local model server", s(15), studio_core::local_models::doctor_check(cfg.local_models.clone(), routes)));
         checks
     }
 
