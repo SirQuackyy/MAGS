@@ -57,7 +57,12 @@ namespace Game.Starter.Accessibility
             {
                 if (panelSettings == null)
                 {
-                    foreach (UIDocument other in FindObjectsByType<UIDocument>(FindObjectsSortMode.None))
+#if UNITY_6000_7_OR_NEWER
+                    UIDocument[] others = FindObjectsByType<UIDocument>();
+#else
+                    UIDocument[] others = FindObjectsByType<UIDocument>(FindObjectsSortMode.None);
+#endif
+                    foreach (UIDocument other in others)
                     {
                         if (other != _document && other.panelSettings != null)
                         {
