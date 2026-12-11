@@ -1,0 +1,315 @@
+//! Feel tuner tab: design character movement in designer terms (jump height, time to apex /
+//! fall, acceleration times, coyote time, jump buffer, variable jump cut, terminal velocity, dash)
+//! and see the derived physics and the jump arc — full jump, shortest hop, timing ticks every
+//! 0.1 s, plus a preset overlay to compare against. Save to `Design/feel/<name>.toml`, or
+//! "Apply to Unity" to create/update the core kit's `CharacterFeel` asset
+//! (`feel_profile_apply`) that PlatformerController2D / ThirdPersonController read — then tune
+//! it live in Play Mode from the Tweak tab (all its fields are [Tweakable]).
+
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
+use studio_core::feel_tuner::{self, Arc, FeelDesign, FIELDS};
+
+const CELLS: usize = 24;
+const ARC_W: f32 = 560.0;
+const ARC_H: f32 = 230.0;
+
+pub struct FeelTunerUi {
+    design: FeelDesign,
+    compare: Option<String>,
+    saved: Vec<String>,
+    loaded: bool,
+    name: Entity<TextInput>,
+    status: Option<(String, u32)>,
+    applying: bool,
+}
+
+impl FeelTunerUi {
+    pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        Self {
+            design: FeelDesign::default(),
+            compare: None,
+            saved: vec![],
+            loaded: false,
+            name: cx.new(|cx| TextInput::new(cx, "Profile name (e.g. Hero)", false)),
+            status: None,
+            applying: false,
+        }
+    }
+}
+
+fn sid(parts: &[&dyn std::fmt::Display]) -> SharedString {
+    SharedString::from(parts.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-"))
+}
+
+fn fmt(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+impl StudioApp {
+    fn feel_reload(&mut self) {
+        if let Some(s) = self.backend.studio() {
+            self.feel_ui.saved = feel_tuner::list(&s.paths.root);
+        }
+    }
+
+    fn feel_set_design(&mut self, d: FeelDesign, cx: &mut Context<Self>) {
+        let name = d.name.clone();
+        self.feel_ui.name.update(cx, |t, _| t.text = name);
+        self.feel_ui.design = d;
+    }
+
+    fn feel_current(&self, cx: &Context<Self>) -> FeelDesign {
+        let mut d = self.feel_ui.design.clone();
+        let n = self.feel_ui.name.read(cx).text.trim().to_owned();
+        if !n.is_empty() {
+            d.name = n;
+        }
+        d
+    }
+
+    fn feel_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let d = self.feel_current(cx);
+        self.feel_ui.applying = true;
+        self.feel_ui.status = Some(("applying in Unity…".into(), MUTED));
+        let handle = self.backend.rt.spawn(async move { s.feel_profile_apply(&d, None).await });
+        cx.spawn(async move |this, cx| {
+            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let _ = this.update(cx, |app, cx| {
+                app.feel_ui.applying = false;
+                app.feel_ui.status = Some(match r {
+                    Ok(v) => (format!("{} {} — assign it to the controller's Feel field", if v["created"].as_bool() == Some(true) { "created" } else { "updated" }, v["path"].as_str().unwrap_or_default()), OK),
+                    Err(e) => (format!("apply failed: {e:#}"), ERR),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn feel_tuner_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.feel_ui.loaded {
+            self.feel_ui.loaded = true;
+            self.feel_reload();
+            let name = self.feel_ui.design.name.clone();
+            self.feel_ui.name.update(cx, |t, _| t.text = name);
+        }
+        let d = self.feel_ui.design.clone();
+        let derived = feel_tuner::derive(&d);
+        let has_project = self.backend.studio().is_some();
+        let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
+            "Design how the character moves in plain terms; the studio works out gravity, jump velocity and acceleration. Apply to Unity writes a CharacterFeel asset (core starter kit) that PlatformerController2D and ThirdPersonController use — then fine-tune it live from the Tweak tab while playing. Formulas: docs/feel-tuner.md.",
+        ));
+
+        // ------------------------------------------------------------ presets + saved
+        let mut presets = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Start from:"));
+        for (i, p) in feel_tuner::presets().into_iter().enumerate() {
+            let label = p.name.clone();
+            presets = presets.child(button(sid(&[&"ft-pre", &i]), label, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                this.feel_set_design(p.clone(), cx);
+                this.feel_ui.status = None;
+                cx.notify();
+            })));
+        }
+        for (i, n) in self.feel_ui.saved.clone().into_iter().enumerate() {
+            presets = presets.child(button(sid(&[&"ft-saved", &i]), format!("📄 {n}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(s) = this.backend.studio() {
+                    match feel_tuner::load(&s.paths.root, &n) {
+                        Ok(d) => this.feel_set_design(d, cx),
+                        Err(e) => this.feel_ui.status = Some((format!("{e:#}"), ERR)),
+                    }
+                }
+                cx.notify();
+            })));
+        }
+        root = root.child(presets);
+        let mut cmp = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Compare arc with:"));
+        for (i, p) in feel_tuner::presets().into_iter().enumerate() {
+            let on = self.feel_ui.compare.as_deref() == Some(p.name.as_str());
+            let n = p.name.clone();
+            cmp = cmp.child(button(sid(&[&"ft-cmp", &i]), p.name.clone(), if on { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                this.feel_ui.compare = if this.feel_ui.compare.as_deref() == Some(n.as_str()) { None } else { Some(n.clone()) };
+                cx.notify();
+            })));
+        }
+        root = root.child(cmp);
+
+        // ------------------------------------------------------------ name + actions
+        let applying = self.feel_ui.applying;
+        root = root.child(
+            div()
+                .flex()
+                .gap_1()
+                .items_center()
+                .child(div().w(px(240.)).child(self.feel_ui.name.clone()))
+                .child(button("ft-save", "Save design", OK).on_click(cx.listener(|this, _, _, cx| {
+                    let d = this.feel_current(cx);
+                    if let Some(s) = this.backend.studio() {
+                        this.feel_ui.status = Some(match feel_tuner::save(&s.paths.root, &d) {
+                            Ok(rel) => (format!("saved {rel}"), OK),
+                            Err(e) => (format!("{e:#}"), ERR),
+                        });
+                        this.feel_ui.design.name = d.name;
+                        this.feel_reload();
+                    }
+                    cx.notify();
+                })))
+                .child(primary("ft-apply", if applying { "Applying…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    if !this.feel_ui.applying {
+                        this.feel_apply(cx);
+                    }
+                    cx.notify();
+                })))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(feel_tuner::asset_path(&self.feel_current(cx).name))),
+        );
+        if let Some((m, c)) = &self.feel_ui.status {
+            root = root.child(div().text_xs().text_color(rgb(*c)).child(m.clone()));
+        }
+        if !has_project {
+            root = root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project to save or apply (the preview works without one)."));
+        }
+
+        // ------------------------------------------------------------ inputs | preview
+        let mut inputs = div().flex().flex_col().gap_0p5().w(px(470.));
+        let mut group = "";
+        for f in FIELDS {
+            if f.group != group {
+                group = f.group;
+                inputs = inputs.child(section(f.group.to_uppercase()));
+            }
+            inputs = inputs.child(self.feel_row(f.key, cx));
+        }
+        let arc = feel_tuner::sample_arc(&d, 0.01);
+        let compare = self.feel_ui.compare.as_deref().and_then(feel_tuner::preset).map(|p| feel_tuner::sample_arc(&p, 0.01));
+        let mut right = div().flex().flex_col().gap_1().child(section("JUMP ARC (full speed)")).child(arc_view(&arc, compare.as_ref()));
+        right = right.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().text_xs().text_color(rgb(ACCENT)).child("━ full jump"))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("━ shortest hop (released at once)"))
+                .when(compare.is_some(), |d| d.child(div().text_xs().text_color(rgb(WARN)).child(format!("━ {}", self.feel_ui.compare.clone().unwrap_or_default()))))
+                .child(div().text_xs().text_color(rgb(TEXT)).child("• every 0.1 s")),
+        );
+        // derived
+        let rows: Vec<(&str, String)> = vec![
+            ("Rising gravity", format!("{} m/s²  (2D gravity scale {})", fmt(derived.gravity_up), fmt(derived.gravity_scale_2d_up))),
+            ("Falling gravity", format!("{} m/s²  (2D gravity scale {}, ×{} of rising)", fmt(derived.gravity_down), fmt(derived.gravity_scale_2d_down), fmt(derived.fall_multiplier))),
+            ("Jump velocity", format!("{} m/s", fmt(derived.jump_velocity))),
+            ("Air time", format!("{} s{}", fmt(derived.air_time), if derived.terminal_clamps { "  (terminal velocity clamps the fall)" } else { "" })),
+            ("Jump distance", format!("{} m at full speed", fmt(derived.jump_distance))),
+            ("Shortest hop", format!("{} m", fmt(derived.min_jump_height))),
+            ("Ground accel / decel", format!("{} / {} m/s²", fmt(derived.ground_acceleration), fmt(derived.ground_deceleration))),
+            ("Air acceleration", format!("{} m/s²", fmt(derived.air_acceleration))),
+            ("Coyote / buffer", format!("{} s / {} s", fmt(derived.coyote_seconds), fmt(derived.jump_buffer_seconds))),
+            ("Dash", if derived.dash_speed > 0.0 { format!("{} m/s for {} s (Sprint press in the 2D controller)", fmt(derived.dash_speed), fmt(d.dash_duration)) } else { "off (dash distance 0)".into() }),
+        ];
+        let mut table = div().flex().flex_col().gap_0p5().child(section("DERIVED PHYSICS"));
+        for (k, v) in rows {
+            table = table.child(div().flex().gap_2().child(div().w(px(150.)).text_xs().text_color(rgb(MUTED)).child(k)).child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(v)));
+        }
+        right = right.child(table);
+        let issues = feel_tuner::review(&d);
+        right = right.child(section("NOTES"));
+        if issues.is_empty() {
+            right = right.child(chip("no warnings — feels like a typical action platformer", OK));
+        }
+        for i in issues {
+            right = right.child(div().text_xs().text_color(rgb(WARN)).child(format!("• {}", i.message)));
+        }
+        root.child(div().flex().gap_3().items_start().child(inputs).child(right.flex_1()))
+    }
+
+    fn feel_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let spec = FIELDS.iter().find(|f| f.key == key).expect("known field");
+        let v = self.feel_ui.design.get(key).unwrap_or(spec.min);
+        let frac = ((v - spec.min) / (spec.max - spec.min)).clamp(0.0, 1.0);
+        let set = |x: f64| {
+            cx.listener(move |this: &mut StudioApp, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<StudioApp>| {
+                let _ = this.feel_ui.design.set(key, x);
+                cx.notify();
+            })
+        };
+        let mut bar = div().flex().flex_1().h(px(14.)).gap(px(1.));
+        for i in 0..CELLS {
+            let at = (i as f64 + 0.5) / CELLS as f64;
+            let target = spec.min + (spec.max - spec.min) * at;
+            bar = bar.child(div().id(sid(&[&"ft-c", &key, &i])).flex_1().h_full().rounded_xs().bg(rgb(if at <= frac + 1e-9 { ACCENT } else { BORDER })).cursor_pointer().on_click(set(target)));
+        }
+        div()
+            .flex()
+            .gap_1()
+            .items_center()
+            .child(div().w(px(170.)).text_xs().text_color(rgb(TEXT)).truncate().child(spec.label))
+            .child(div().w(px(64.)).text_xs().text_color(rgb(ACCENT)).child(format!("{} {}", fmt(v), spec.unit)))
+            .child(button(sid(&[&"ft-dec", &key]), "−", MUTED).on_click(set(v - spec.step)))
+            .child(bar)
+            .child(button(sid(&[&"ft-inc", &key]), "+", MUTED).on_click(set(v + spec.step)))
+    }
+}
+
+/// Trajectory drawing: ground line, the full arc, the shortest hop, an optional comparison arc,
+/// the apex marker and 0.1 s timing ticks.
+fn arc_view(arc: &Arc, compare: Option<&Arc>) -> impl IntoElement {
+    let max_x = [Some(arc), compare].iter().flatten().map(|a| a.landing.x).fold(1.0f64, f64::max) * 1.05;
+    let max_y = [Some(arc), compare].iter().flatten().map(|a| a.apex.y).fold(0.5f64, f64::max) * 1.15;
+    let pad = 24.0f32;
+    // x fills the width, y the height (axes scale independently; the labels give the metres)
+    let sx = (ARC_W - 2.0 * pad) as f64 / max_x;
+    let sy = (ARC_H - 2.0 * pad) as f64 / max_y;
+    let to_px = move |x: f64, y: f64| (pad + (x * sx) as f32, ARC_H - pad - (y * sy) as f32);
+    let full: Vec<(f32, f32)> = arc.points.iter().map(|p| to_px(p.x, p.y)).collect();
+    let hop: Vec<(f32, f32)> = arc.short_hop.iter().map(|p| to_px(p.x, p.y)).collect();
+    let cmp: Vec<(f32, f32)> = compare.map(|c| c.points.iter().map(|p| to_px(p.x, p.y)).collect()).unwrap_or_default();
+    let ticks: Vec<(f32, f32)> = arc.ticks.iter().map(|p| to_px(p.x, p.y)).collect();
+    let apex = to_px(arc.apex.x, arc.apex.y);
+    let ground = (to_px(0.0, 0.0), to_px(max_x, 0.0));
+    let apex_label = format!("apex {} m @ {} s", fmt(arc.apex.y), fmt(arc.apex.t));
+    let land_label = format!("lands {} m @ {} s", fmt(arc.landing.x), fmt(arc.landing.t));
+    let land = to_px(arc.landing.x, 0.0);
+    div()
+        .relative()
+        .w(px(ARC_W))
+        .h(px(ARC_H))
+        .bg(rgb(BG))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b: Bounds<Pixels>, _, window, _| {
+                    let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                    let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
+                        if pts.len() < 2 {
+                            return;
+                        }
+                        let mut pb = PathBuilder::stroke(px(width));
+                        pb.move_to(at(pts[0]));
+                        for p in &pts[1..] {
+                            pb.line_to(at(*p));
+                        }
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, rgb(color));
+                        }
+                    };
+                    line(&[ground.0, ground.1], 1.0, BORDER);
+                    line(&cmp, 1.5, WARN);
+                    line(&hop, 1.2, MUTED);
+                    line(&full, 2.0, ACCENT);
+                    for t in &ticks {
+                        line(&[(t.0 - 2.0, t.1), (t.0 + 2.0, t.1)], 2.0, TEXT);
+                        line(&[(t.0, t.1 - 2.0), (t.0, t.1 + 2.0)], 2.0, TEXT);
+                    }
+                    line(&[(apex.0, apex.1), (apex.0, ground.0 .1)], 1.0, PANEL2);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(div().absolute().left(px((apex.0 - 60.0).max(4.0))).top(px((apex.1 - 18.0).max(2.0))).text_xs().text_color(rgb(ACCENT)).child(apex_label))
+        .child(div().absolute().left(px((land.0 - 150.0).max(4.0))).top(px(land.1 + 4.0)).text_xs().text_color(rgb(MUTED)).child(land_label))
+}

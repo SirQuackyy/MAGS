@@ -728,6 +728,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "ai-behaviour",
+        title: "Enemy AI (behaviour trees)",
+        description: "Allocation-free behaviour-tree runtime (selector, sequence, parallel, utility, inverter, succeeder, repeater, \
+                      cooldown) with a typed blackboard, EnemyBrain (sight cone + line of sight, hearing, noises, NavMeshAgent or \
+                      simple steering, 2D or 3D) and built-in Patrol/Chase/Attack/Flee/Search/Wait/LookAt actions. Trees are \
+                      designed in the studio's Enemy AI tab (Design/ai/*.toml), built into BehaviourTreeAssets and debugged live.",
+        dir: "AI",
+        assembly: "Game.Starter.AI",
+        requires: &["core"],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

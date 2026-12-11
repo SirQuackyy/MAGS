@@ -20,6 +20,7 @@ mod qa_regress;
 mod music_tools;
 mod health;
 mod license_tools;
+mod ai_feel_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;

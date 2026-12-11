@@ -10,7 +10,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
-  `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports),
+  `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports), `Design/ai/**` (enemy
+  behaviour trees), `Design/feel/**` (feel profiles),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -33,7 +34,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
 `memory_append`, `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
-`lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`, `terrain_build`, `prop_scatter`, `report_progress`.
+`lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`, `terrain_build`, `prop_scatter`, `ai_tree_check`, `ai_tree_build`, `ai_debug`, `feel_profile`, `report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -342,3 +343,27 @@ turns an existing controller into a spec before you change it.
 `rig_setup {name}` applies the spec's `[rig]` (presets `feet_ik`, `hands_ik`,
 `look_at`; `damped` chains for tails/hair) with Animation Rigging —
 `com.unity.animation.rigging` must be in the manifest.
+
+## Enemy AI (behaviour trees)
+
+- Install the `ai-behaviour` starter kit, then write the tree in
+  `Design/ai/<enemy>.toml` (flat `[[node]]` tables — see docs/enemy-ai.md; start
+  from an existing file or ask for `ai_tree_check {catalog:true}`). Never script
+  enemy decisions in Update() when a tree fits.
+- Run `ai_tree_check` until it reports no errors or warnings; use `simulate`
+  to dry-run tricky flows (e.g. "loses sight mid-chase → searches → patrols").
+  Fallback branches that never finish (Patrol) go **last**.
+- `ai_tree_build` writes `Assets/_Project/AI/<Name>.asset`; put an EnemyBrain on
+  the enemy prefab (`unity_prefab_wire`), assign the asset and waypoints.
+- Verify in Play Mode: `ai_debug list` → `ai_debug watch {agent}` while
+  `unity_play_step` moves the player into view; check the running path and
+  blackboard (`can_see`, `target`, `last_seen`) change as intended.
+
+## Movement feel
+
+- For player movement use `feel_profile` (presets Snappy / Floaty / Heavy /
+  Precise or designer values: jump height, time to apex/fall, accel times,
+  coyote/buffer, jump cut, terminal velocity, dash) → `feel_profile apply`
+  creates the CharacterFeel asset; assign it to PlatformerController2D /
+  ThirdPersonController's Feel field instead of hand-tuning gravity numbers.
+- Explain changes in designer terms ("apex 0.30 s → 0.26 s: snappier").

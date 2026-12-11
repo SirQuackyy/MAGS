@@ -132,6 +132,10 @@ impl Role {
                 "Design/animation/**",
                 "Design/lighting/**",
                 "Design/terrain/**",
+                "Design/ai/**",
+                "Design/feel/**",
+                "Assets/_Project/AI/**",
+                "Assets/_Project/Settings/Feel/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**"],
@@ -215,6 +219,10 @@ impl Role {
                 "prop_scatter",
                 "music_hooks",
                 "music_project",
+                "ai_tree_check",
+                "ai_tree_build",
+                "ai_debug",
+                "feel_profile",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -343,6 +351,8 @@ impl Role {
                 "golden_compare",
                 "golden_accept",
                 "soak_report",
+                "ai_tree_check",
+                "ai_debug",
             ],
         }
     }

@@ -6,6 +6,9 @@ namespace Game.Starter.Platformer2D
     /// Responsive 2D platformer movement on a dynamic Rigidbody2D: acceleration/deceleration,
     /// coyote time, jump buffering, variable jump height (release to cut), faster falls, optional
     /// air jumps. Ground detection uses contact normals, so no ground layer setup is needed.
+    /// Assign a <see cref="CharacterFeel"/> to drive everything from designer values (jump height,
+    /// time to apex/fall, acceleration times, coyote/buffer, dash on Sprint) — tune it live in
+    /// GameDev Agent Studio's Tweak panel or design it in the Feel tuner.
     /// </summary>
     [RequireComponent(typeof(Rigidbody2D))]
     public sealed class PlatformerController2D : MonoBehaviour
@@ -25,6 +28,9 @@ namespace Game.Starter.Platformer2D
         [SerializeField, Min(0f)] float maxFallSpeed = 20f;
         [SerializeField, Min(0)] int airJumps = 0;
 
+        [Header("Feel profile (overrides the values above)")]
+        [SerializeField] CharacterFeel feel = null;
+
         [Header("Visual")]
         [SerializeField] bool flipSpriteWithDirection = true;
 
@@ -38,8 +44,15 @@ namespace Game.Starter.Platformer2D
         bool _grounded;
         int _airJumpsLeft;
         float _moveInput;
+        bool _sprintWas;
+        bool _dashRequested;
+        float _dashUntil = -10f;
+        float _dashDir = 1f;
+        float _facing = 1f;
 
         public bool IsGrounded => _grounded;
+        public bool IsDashing => Time.time < _dashUntil;
+        public CharacterFeel Feel { get => feel; set => feel = value; }
         public Vector2 Velocity => GetVelocity();
 
         void Awake()
@@ -61,6 +74,10 @@ namespace Game.Starter.Platformer2D
             _moveInput = StarterInput.Move.x;
             if (StarterInput.JumpPressed) _lastJumpPressed = Time.time;
             if (StarterInput.JumpReleased) _cutJump = true;
+            bool sprint = StarterInput.SprintHeld;
+            if (sprint && !_sprintWas && feel != null && feel.HasDash) _dashRequested = true;
+            _sprintWas = sprint;
+            if (Mathf.Abs(_moveInput) > 0.1f) _facing = Mathf.Sign(_moveInput);
             if (flipSpriteWithDirection && _sprite != null && Mathf.Abs(_moveInput) > 0.1f) _sprite.flipX = _moveInput < 0f;
         }
 
@@ -75,22 +92,54 @@ namespace Game.Starter.Platformer2D
                 _airJumpsLeft = airJumps;
             }
 
-            float target = _moveInput * maxSpeed;
-            float rate = _grounded ? (Mathf.Abs(target) > 0.01f ? groundAcceleration : groundDeceleration) : airAcceleration;
+            // designer values from the feel profile, else this component's own fields
+            float world = Mathf.Max(0.01f, Mathf.Abs(Physics2D.gravity.y));
+            bool f = feel != null;
+            float speed = f ? feel.maxSpeed : maxSpeed;
+            float accel = f ? feel.GroundAcceleration : groundAcceleration;
+            float decel = f ? feel.GroundDeceleration : groundDeceleration;
+            float airAccel = f ? feel.AirAcceleration : airAcceleration;
+            float coyote = f ? feel.CoyoteTime : coyoteTime;
+            float buffer = f ? feel.JumpBuffer : jumpBuffer;
+            float cut = f ? feel.JumpCut : jumpCutMultiplier;
+            float terminal = f ? feel.terminalVelocity : maxFallSpeed;
+            float riseScale = f ? feel.GravityUp / world : _baseGravity;
+            float fallScale = f ? feel.GravityDown / world : _baseGravity * fallGravityMultiplier;
+            float jumpVelocity = f ? feel.JumpVelocity : Mathf.Sqrt(2f * world * _baseGravity * jumpHeight);
+
+            if (_dashRequested)
+            {
+                _dashRequested = false;
+                if (f && feel.HasDash)
+                {
+                    _dashUntil = Time.time + Mathf.Max(0.03f, feel.dashDuration);
+                    _dashDir = _facing;
+                }
+            }
+            if (IsDashing && f)
+            {
+                v.x = _dashDir * feel.DashSpeed;
+                v.y = 0f;
+                _rb.gravityScale = 0f;
+                SetVelocity(v);
+                return;
+            }
+
+            float target = _moveInput * speed;
+            float rate = _grounded ? (Mathf.Abs(target) > 0.01f ? accel : decel) : airAccel;
             v.x = Mathf.MoveTowards(v.x, target, rate * dt);
 
-            float g = Mathf.Abs(Physics2D.gravity.y) * _baseGravity;
-            bool buffered = Time.time - _lastJumpPressed <= jumpBuffer;
-            if (buffered && Time.time - _lastGrounded <= coyoteTime)
+            bool buffered = Time.time - _lastJumpPressed <= buffer;
+            if (buffered && Time.time - _lastGrounded <= coyote)
             {
-                v.y = Mathf.Sqrt(2f * g * jumpHeight);
+                v.y = jumpVelocity;
                 _lastJumpPressed = -10f;
                 _lastGrounded = -10f;
                 _cutJump = false;
             }
             else if (buffered && !_grounded && _airJumpsLeft > 0)
             {
-                v.y = Mathf.Sqrt(2f * g * jumpHeight);
+                v.y = jumpVelocity;
                 _airJumpsLeft--;
                 _lastJumpPressed = -10f;
                 _cutJump = false;
@@ -98,11 +147,11 @@ namespace Game.Starter.Platformer2D
 
             if (_cutJump)
             {
-                if (v.y > 0f) v.y *= jumpCutMultiplier;
+                if (v.y > 0f) v.y *= cut;
                 _cutJump = false;
             }
-            _rb.gravityScale = v.y < 0f ? _baseGravity * fallGravityMultiplier : _baseGravity;
-            if (v.y < -maxFallSpeed) v.y = -maxFallSpeed;
+            _rb.gravityScale = v.y < 0f ? fallScale : riseScale;
+            if (v.y < -terminal) v.y = -terminal;
             SetVelocity(v);
         }
 

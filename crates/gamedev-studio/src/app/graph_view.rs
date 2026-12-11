@@ -1,6 +1,8 @@
-//! Node/edge graph view shared by the Narrative (ink knots) and Progression (quests, areas,
-//! items) tabs: studio-core's deterministic layered layout, nodes as gpui divs coloured by
-//! their worst finding, edges as bezier strokes on a canvas (weak edges dimmer).
+//! Node/edge graph view shared by the Narrative (ink knots), Progression (quests, areas,
+//! items) and Enemy AI (behaviour trees) tabs: studio-core's deterministic layered layout, nodes
+//! as gpui divs coloured by their worst finding — or by their live status when the kind ends in
+//! ` · running` / ` · success` / ` · failure` (the behaviour-tree debugger) — edges as bezier
+//! strokes on a canvas (weak edges dimmer).
 
 use super::StudioApp;
 use crate::widgets::theme::*;
@@ -26,8 +28,24 @@ fn severity_color(s: Option<Severity>) -> u32 {
     }
 }
 
+/// Live debugger status encoded in the node kind (`action · running`).
+fn live_color(kind: &str) -> Option<u32> {
+    let (_, status) = kind.rsplit_once(" · ")?;
+    match status {
+        "running" => Some(WARN),
+        "success" => Some(OK),
+        "failure" => Some(ERR),
+        _ => None,
+    }
+}
+
 fn kind_color(kind: &str) -> u32 {
+    let kind = kind.split(" · ").next().unwrap_or(kind);
     match kind {
+        "selector" | "sequence" | "parallel" | "utility" => ACCENT,
+        "inverter" | "succeeder" | "repeater" | "cooldown" => 0xcba6f7,
+        "condition" => WARN,
+        "action" => OK,
         "root" | "area" => OK,
         "knot" | "quest" => ACCENT,
         "stitch" | "item" => MUTED,
@@ -124,7 +142,8 @@ pub fn graph_view(
                         .rounded_md()
                         .bg(rgb(if is_sel { PANEL } else { PANEL2 }))
                         .border_1()
-                        .border_color(rgb(if is_sel { ACCENT } else { severity_color(n.severity) }))
+                        .border_color(rgb(if is_sel { ACCENT } else { live_color(&n.kind).unwrap_or_else(|| severity_color(n.severity)) }))
+                        .when(live_color(&n.kind).is_some() && !is_sel, |d| d.border_2())
                         .cursor_pointer()
                         .child(div().text_xs().text_color(rgb(kind_color(&n.kind))).child(n.kind.clone()))
                         .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(n.label.clone()))

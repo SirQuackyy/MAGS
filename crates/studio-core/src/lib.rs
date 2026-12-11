@@ -31,6 +31,7 @@
 
 pub mod ai_playtest;
 pub mod animator;
+pub mod ai_tree;
 pub mod autopilot;
 pub mod balance;
 pub mod data_table;
@@ -55,6 +56,7 @@ pub mod devices;
 pub mod doctor;
 pub mod engine;
 pub mod events;
+pub mod feel_tuner;
 pub mod forge;
 pub mod game_ci;
 pub mod gdd;

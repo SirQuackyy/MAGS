@@ -1,0 +1,16 @@
+{
+    "name": "Game.Starter.AI",
+    "rootNamespace": "Game.Starter.AI",
+    "references": [
+        "Game.Starter.Core"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

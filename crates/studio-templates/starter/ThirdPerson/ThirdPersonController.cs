@@ -6,6 +6,8 @@ namespace Game.Starter.ThirdPerson
     /// Camera-relative third-person movement on a CharacterController: walk/sprint with
     /// acceleration, turn toward the move direction, jump with coyote time and input buffering.
     /// Pivot at the feet (CharacterController.center = (0, height/2, 0)).
+    /// Assign a <see cref="CharacterFeel"/> to drive speed, acceleration, jump arc (separate rise and
+    /// fall gravity, variable jump height), coyote time and buffering from designer values.
     /// </summary>
     [RequireComponent(typeof(CharacterController))]
     public sealed class ThirdPersonController : MonoBehaviour
@@ -23,6 +25,9 @@ namespace Game.Starter.ThirdPerson
         [SerializeField, Min(0f)] float coyoteTime = 0.12f;
         [SerializeField, Min(0f)] float jumpBuffer = 0.12f;
 
+        [Header("Feel profile (overrides walk speed, acceleration, air control and jump)")]
+        [SerializeField] CharacterFeel feel = null;
+
         [Tooltip("Movement is relative to this camera; defaults to Camera.main.")]
         [SerializeField] Transform cameraTransform = null;
 
@@ -36,6 +41,7 @@ namespace Game.Starter.ThirdPerson
         public Vector3 Velocity => _planar + Vector3.up * _vertical;
         /// <summary>Horizontal speed in m/s (drive animator blend trees with this).</summary>
         public float Speed => _planar.magnitude;
+        public CharacterFeel Feel { get => feel; set => feel = value; }
 
         void Awake()
         {
@@ -52,9 +58,14 @@ namespace Game.Starter.ThirdPerson
             Vector3 right = Vector3.Cross(Vector3.up, forward);
 
             Vector2 input = StarterInput.Move;
-            float speed = StarterInput.SprintHeld ? sprintSpeed : walkSpeed;
+            bool f = feel != null;
+            // with a feel profile: maxSpeed is the walk speed, sprint keeps this component's ratio
+            float walk = f ? feel.maxSpeed : walkSpeed;
+            float sprint = f ? feel.maxSpeed * (walkSpeed > 0.01f ? sprintSpeed / walkSpeed : 1.5f) : sprintSpeed;
+            float speed = StarterInput.SprintHeld ? sprint : walk;
             Vector3 desired = (forward * input.y + right * input.x) * speed;
-            float accel = acceleration * (_cc.isGrounded ? 1f : airControl);
+            float groundRate = f ? (desired.sqrMagnitude > 0.01f ? feel.GroundAcceleration : feel.GroundDeceleration) : acceleration;
+            float accel = _cc.isGrounded ? groundRate : (f ? feel.AirAcceleration : acceleration * airControl);
             _planar = Vector3.MoveTowards(_planar, desired, accel * dt);
 
             if (desired.sqrMagnitude > 0.01f)
@@ -69,13 +80,24 @@ namespace Game.Starter.ThirdPerson
                 if (_vertical < 0f) _vertical = -2f; // keep snapped to slopes/steps
             }
             if (StarterInput.JumpPressed) _lastJumpPressed = Time.time;
-            if (Time.time - _lastJumpPressed <= jumpBuffer && Time.time - _lastGrounded <= coyoteTime)
+            float buffer = f ? feel.JumpBuffer : jumpBuffer;
+            float coyote = f ? feel.CoyoteTime : coyoteTime;
+            if (Time.time - _lastJumpPressed <= buffer && Time.time - _lastGrounded <= coyote)
             {
-                _vertical = Mathf.Sqrt(-2f * gravity * jumpHeight);
+                _vertical = f ? feel.JumpVelocity : Mathf.Sqrt(-2f * gravity * jumpHeight);
                 _lastJumpPressed = -10f;
                 _lastGrounded = -10f;
             }
-            _vertical += gravity * dt;
+            if (f)
+            {
+                if (StarterInput.JumpReleased && _vertical > 0f) _vertical *= feel.JumpCut;
+                _vertical -= (_vertical > 0f ? feel.GravityUp : feel.GravityDown) * dt;
+                if (_vertical < -feel.terminalVelocity) _vertical = -feel.terminalVelocity;
+            }
+            else
+            {
+                _vertical += gravity * dt;
+            }
 
             CollisionFlags flags = _cc.Move((_planar + Vector3.up * _vertical) * dt);
             if ((flags & CollisionFlags.Above) != 0 && _vertical > 0f) _vertical = 0f;
