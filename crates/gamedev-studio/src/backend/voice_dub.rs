@@ -37,8 +37,11 @@ pub struct TrackRun {
     pub failed: Vec<(String, String)>,
 }
 
+/// `(line id, locale, clip path, text)` of one voice clip.
+pub type ClipRef = (String, String, String, Option<String>);
+
 /// Every voice clip (source + accepted / staged dubs) with its line text, for the lip-sync plan.
-pub fn lipsync_clips(root: &Path) -> (Vec<(String, String, String, Option<String>)>, Vec<studio_core::narrative::lines::DialogueLine>) {
+pub fn lipsync_clips(root: &Path) -> (Vec<ClipRef>, Vec<studio_core::narrative::lines::DialogueLine>) {
     let r = studio_core::narrative::analyze(root);
     let mut clips = lipsync::source_clips(root, &r.lines);
     for ((id, loc), d) in dubbing::index_dubs(root) {

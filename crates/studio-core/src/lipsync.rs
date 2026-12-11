@@ -134,7 +134,11 @@ pub fn detect(names: &[String]) -> VisemeMapping {
         put(&mut m, "wq", &[(&["mouthpucker"], 1.0), (&["mouthfunnel"], 0.4)]);
     } else if vrm0 || vroid || vrm1 {
         m.scheme = "vrm".into();
-        let (a, i, u, e, o): (&[&str], &[&str], &[&str], &[&str], &[&str]) = (&["a", "fcl_mth_a", "aa"], &["i", "fcl_mth_i", "ih"], &["u", "fcl_mth_u", "ou"], &["e", "fcl_mth_e", "ee"], &["o", "fcl_mth_o", "oh"]);
+        let a: &[&str] = &["a", "fcl_mth_a", "aa"];
+        let i: &[&str] = &["i", "fcl_mth_i", "ih"];
+        let u: &[&str] = &["u", "fcl_mth_u", "ou"];
+        let e: &[&str] = &["e", "fcl_mth_e", "ee"];
+        let o: &[&str] = &["o", "fcl_mth_o", "oh"];
         put(&mut m, "aa", &[(a, 1.0)]);
         put(&mut m, "e", &[(e, 1.0)]);
         put(&mut m, "i", &[(i, 1.0)]);
