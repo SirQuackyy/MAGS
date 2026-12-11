@@ -92,6 +92,19 @@ All notable changes to this package are documented here. The format follows
   with a `playModeExited` event. State survives domain reloads
   (`Library/AgentBridge/soak-session.json`).
 - `soak_sample` command: one sample now.
+- `music_build` command: creates/updates the adaptive-music assets — one
+  `MusicCue` per cue (stem clips, BPM, metre, bars, layer intensity ranges and
+  fade curves) and the `MusicSet` (states, transition rules, stingers,
+  parameters) — from the studio's resolved `Design/music/<name>.toml`, through
+  the `adaptive-music` starter kit's `ApplyDefinition` (types looked up by name,
+  no compile dependency). Each built asset stores a fingerprint of its
+  serialized values: assets edited in Unity since the last build are reported
+  (`needsForce`) and only overwritten with `force`; assets with
+  `managedByStudio` off are always skipped. Missing clips are listed.
+- `music_live` command (allowed while playing): `status`, `set_state`,
+  `set_intensity` (optional smoothing), `set_parameter` and `stinger` on
+  `MusicDirector.Instance`; status reports state, pending state and seconds to
+  the switch, intensity/target, bar/beat, BPM and per-layer volumes.
 
 ## [0.7.0] - 2026-12-11
 

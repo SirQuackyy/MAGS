@@ -61,6 +61,7 @@ mod upgrades;
 mod tweak;
 mod devlog;
 mod scene_merge;
+mod music;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -122,6 +123,7 @@ pub enum Tab {
     Jam,
     Upgrades,
     Tweak,
+    Music,
     Narrative,
     Progression,
     Tutorial,
@@ -196,6 +198,7 @@ pub struct StudioApp {
     jam_ui: jam::JamUi,
     upgrades_ui: upgrades::UpgradesUi,
     tweak_ui: tweak::TweakUi,
+    music_ui: music::MusicUi,
     narrative_ui: narrative::NarrativeUi,
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
@@ -282,6 +285,7 @@ impl StudioApp {
         let jam_ui = jam::JamUi::new(cx);
         let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let tweak_ui = tweak::TweakUi::new(cx);
+        let music_ui = music::MusicUi::new(cx);
         let devices = devices::DevicesUi::new(cx);
         let steam = steam::SteamUi::new(cx);
         let game_ci = game_ci::GameCiUi::new(cx);
@@ -482,6 +486,7 @@ impl StudioApp {
             jam_ui,
             upgrades_ui,
             tweak_ui,
+            music_ui,
             narrative_ui: Default::default(),
             progression_ui: Default::default(),
             devices,
@@ -1172,6 +1177,7 @@ impl StudioApp {
             .child(tab_btn("t-chat", "Chat".into(), Tab::Chat, self.tab))
             .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
+            .child(tab_btn("t-mu", "Music".into(), Tab::Music, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
@@ -1226,6 +1232,7 @@ impl StudioApp {
             Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
+            Tab::Music => self.music_tab(cx).into_any_element(),
             Tab::Narrative => self.narrative_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
@@ -1877,6 +1884,10 @@ impl Render for StudioApp {
             .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
+                    cx.notify();
+                    return;
+                }
+                if this.tab == Tab::Music && this.music_drop(paths.paths(), cx) {
                     cx.notify();
                     return;
                 }

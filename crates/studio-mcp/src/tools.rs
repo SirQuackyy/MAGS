@@ -72,6 +72,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::design_tools::list(role));
     v.extend(crate::knowledge::list(role));
     v.extend(crate::narrative_tools::list(role));
+    v.extend(crate::music_tools::list(role));
     v.extend(crate::health::list(role));
     v.extend(crate::license_tools::list(role));
     v.extend(crate::anim_vfx_tools::list(role));
@@ -522,6 +523,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::design_tools::handles(other) => crate::design_tools::run(ctx, other, a).await,
         other if crate::knowledge::handles(other) => crate::knowledge::dispatch(ctx, other, a).await,
         other if crate::narrative_tools::handles(other) => crate::narrative_tools::dispatch(ctx, other, a).await,
+        other if crate::music_tools::handles(other) => crate::music_tools::dispatch(ctx, other, a).await,
         other if crate::health::handles(other) => crate::health::dispatch(ctx, other, a).await,
         other if crate::license_tools::handles(other) => crate::license_tools::dispatch(ctx, other, a).await,
         other if crate::anim_vfx_tools::handles(other) => crate::anim_vfx_tools::dispatch(ctx, other, a).await,
@@ -629,7 +631,8 @@ mod tests {
                         || crate::license_tools::names().any(|n| n == *t)
                         || crate::anim_vfx_tools::names().any(|n| n == *t)
                         || crate::env_tools::names().any(|n| n == *t)
-                        || crate::qa_regress::names().any(|n| n == *t),
+                        || crate::qa_regress::names().any(|n| n == *t)
+                        || crate::music_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

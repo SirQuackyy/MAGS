@@ -18,6 +18,7 @@
 //! | [`tile`] | texture edge-seam check + mirror/blend tileable fix (`image_generate`, `texture_tileable`) |
 //! | [`audiogen`] | `audio_generate` / `voice_list` (ElevenLabs SFX, music, TTS) |
 //! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
+//! | [`music`] | adaptive music: tempo/beat-grid detection, stem alignment + bar-exact fitting, stem mastering, preview mix buffers |
 //! | [`a11y`], [`a11y_audit`] | `accessibility_audit` (CVD simulation, WCAG contrast, flashes, input/subtitle checks) |
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
@@ -42,6 +43,7 @@ pub mod imagegen;
 pub mod library;
 pub mod localization;
 pub mod loop_seam;
+pub mod music;
 pub mod player;
 pub mod sfx;
 pub mod sprite;

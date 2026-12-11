@@ -90,6 +90,201 @@ mod imp {
     }
 }
 
+/// Multi-stem preview for the Music tab: every stem plays sample-aligned through one mixing
+/// source; per-stem gains change live (ramped, no clicks) while the loop plays.
+#[cfg(any(windows, target_os = "macos"))]
+mod mix_imp {
+    use crate::music::{mix_frame, MixBuffers};
+    use anyhow::{anyhow, Context, Result};
+    use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, Sample, SampleRate, Source};
+    use std::num::NonZero;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct MixSource {
+        buf: Arc<MixBuffers>,
+        targets: Arc<Vec<AtomicU32>>,
+        tgt: Vec<f32>,
+        gains: Vec<f32>,
+        frame: usize,
+        right: Option<f32>,
+        looped: bool,
+        pos: Arc<AtomicU64>,
+        stop: Arc<AtomicBool>,
+        channels: ChannelCount,
+        rate: SampleRate,
+    }
+
+    impl Iterator for MixSource {
+        type Item = Sample;
+        fn next(&mut self) -> Option<Sample> {
+            if let Some(r) = self.right.take() {
+                return Some(r as Sample);
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if self.frame >= self.buf.frames {
+                if !self.looped {
+                    return None;
+                }
+                self.frame = 0;
+            }
+            for (t, a) in self.tgt.iter_mut().zip(self.targets.iter()) {
+                *t = f32::from_bits(a.load(Ordering::Relaxed));
+            }
+            let (l, r) = mix_frame(&self.buf, self.frame, &mut self.gains, &self.tgt);
+            self.frame += 1;
+            self.pos.store(self.frame as u64, Ordering::Relaxed);
+            self.right = Some(r);
+            Some(l as Sample)
+        }
+    }
+
+    impl Source for MixSource {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> ChannelCount {
+            self.channels
+        }
+        fn sample_rate(&self) -> SampleRate {
+            self.rate
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    pub struct MixPlayer {
+        sink: MixerDeviceSink,
+        player: Option<Player>,
+        targets: Arc<Vec<AtomicU32>>,
+        pos: Arc<AtomicU64>,
+        stop: Arc<AtomicBool>,
+        rate: u32,
+        frames: usize,
+    }
+
+    impl MixPlayer {
+        pub fn new() -> Result<Self> {
+            let sink = DeviceSinkBuilder::open_default_sink().map_err(|e| anyhow!("open default audio device: {e}"))?;
+            Ok(Self { sink, player: None, targets: Arc::new(vec![]), pos: Arc::new(AtomicU64::new(0)), stop: Arc::new(AtomicBool::new(false)), rate: 1, frames: 0 })
+        }
+
+        pub fn play(&mut self, mix: MixBuffers, gains: &[f32], looped: bool) -> Result<()> {
+            self.stop();
+            let n = mix.stems.len();
+            let targets: Arc<Vec<AtomicU32>> = Arc::new((0..n).map(|i| AtomicU32::new(gains.get(i).copied().unwrap_or(0.0).to_bits())).collect());
+            let stop = Arc::new(AtomicBool::new(false));
+            let pos = Arc::new(AtomicU64::new(0));
+            self.rate = mix.sample_rate;
+            self.frames = mix.frames;
+            let src = MixSource {
+                rate: NonZero::new(mix.sample_rate).context("sample rate 0")?,
+                channels: NonZero::new(2).unwrap(),
+                buf: Arc::new(mix),
+                targets: targets.clone(),
+                tgt: vec![0.0; n],
+                gains: (0..n).map(|i| gains.get(i).copied().unwrap_or(0.0)).collect(),
+                frame: 0,
+                right: None,
+                looped,
+                pos: pos.clone(),
+                stop: stop.clone(),
+            };
+            let player = Player::connect_new(self.sink.mixer());
+            player.append(src);
+            self.player = Some(player);
+            self.targets = targets;
+            self.stop = stop;
+            self.pos = pos;
+            Ok(())
+        }
+
+        pub fn set_gains(&self, gains: &[f32]) {
+            for (a, g) in self.targets.iter().zip(gains) {
+                a.store(g.max(0.0).to_bits(), Ordering::Relaxed);
+            }
+        }
+
+        pub fn stop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(p) = self.player.take() {
+                p.stop();
+            }
+        }
+
+        pub fn is_playing(&self) -> bool {
+            self.player.as_ref().is_some_and(|p| !p.empty())
+        }
+
+        pub fn position_s(&self) -> f64 {
+            let f = self.pos.load(Ordering::Relaxed) as f64;
+            if self.frames == 0 {
+                0.0
+            } else {
+                (f % self.frames as f64) / self.rate.max(1) as f64
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod mix_imp {
+    use crate::music::MixBuffers;
+    use anyhow::{bail, Result};
+
+    pub struct MixPlayer {
+        _private: (),
+    }
+
+    impl MixPlayer {
+        pub fn new() -> Result<Self> {
+            bail!("audio playback is only available on Windows and macOS builds")
+        }
+        pub fn play(&mut self, _mix: MixBuffers, _gains: &[f32], _looped: bool) -> Result<()> {
+            bail!("audio playback is only available on Windows and macOS builds")
+        }
+        pub fn set_gains(&self, _gains: &[f32]) {}
+        pub fn stop(&mut self) {}
+        pub fn is_playing(&self) -> bool {
+            false
+        }
+        pub fn position_s(&self) -> f64 {
+            0.0
+        }
+    }
+}
+
+/// Plays a cue's stems together (sample-aligned) with live per-stem gains.
+pub struct MixPlayer(mix_imp::MixPlayer);
+
+impl MixPlayer {
+    pub fn new() -> Result<Self> {
+        mix_imp::MixPlayer::new().map(Self)
+    }
+    /// Start the mix (replaces what plays); `gains` per stem, 0..1+.
+    pub fn play(&mut self, mix: crate::music::MixBuffers, gains: &[f32], looped: bool) -> Result<()> {
+        self.0.play(mix, gains, looped)
+    }
+    /// New target gains (ramped over ~45 ms).
+    pub fn set_gains(&self, gains: &[f32]) {
+        self.0.set_gains(gains)
+    }
+    pub fn stop(&mut self) {
+        self.0.stop()
+    }
+    pub fn is_playing(&self) -> bool {
+        self.0.is_playing()
+    }
+    /// Position inside the loop, seconds.
+    pub fn position_s(&self) -> f64 {
+        self.0.position_s()
+    }
+}
+
 /// Single-voice preview player (one clip at a time; `play` replaces the current clip).
 pub struct AudioPlayer(imp::AudioPlayer);
 
@@ -119,6 +314,8 @@ mod tests {
     #[test]
     fn unsupported_platforms_report_unavailable() {
         let e = super::AudioPlayer::new().err().unwrap().to_string();
+        assert!(e.contains("only available on"), "{e}");
+        let e = super::MixPlayer::new().err().unwrap().to_string();
         assert!(e.contains("only available on"), "{e}");
     }
 }

@@ -21,6 +21,7 @@
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
 //! * [`lighting`] / [`terrain`] — lighting & post-processing mood presets, probe/bake plans, light audits; terrain heightmaps, erosion, biome painting and scatter.
 //! * [`golden`] / [`soak`] — golden-image screenshot regression (merge gate) and hours-long soak tests.
+//! * [`music`] — adaptive music: cues/stem layers/states/transitions/stingers (`Design/music/*.toml`), beat timing, intensity mixing, Unity build + live control.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
@@ -76,6 +77,7 @@ pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
 pub mod narrative;
+pub mod music;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;

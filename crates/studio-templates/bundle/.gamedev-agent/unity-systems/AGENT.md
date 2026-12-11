@@ -28,6 +28,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
 `level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
+`music_hooks`, `music_project`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
@@ -187,6 +188,23 @@ details; follow it when it is attached).
   `FeelPlayer.PlayHit()` etc. from code where events are C#-only (or add the
   generated hook component after compiling). Feel is polish — never change
   gameplay rules or balance in a polish pass.
+
+## Adaptive music (`music_hooks`, `music_project`)
+
+- Music is driven, never hand-mixed: install the `adaptive-music` starter kit,
+  put one `MusicDirector` (Game.Starter.Music) in the first scene with the
+  project's `MusicSet` asset (built by the studio / the audio agent's
+  `music_build` under `Assets/_Project/Audio/Music/<name>/`).
+- `music_hooks` lists the real state, stinger and parameter names with a C#
+  snippet. Call `MusicDirector.Instance.SetState("combat")` on game events,
+  `SetIntensity(threat01)` from a continuous value (enemies near, health low,
+  timer), `TriggerStinger("alert")` for accents, `SetParameter(id, v)` for
+  custom parameters; subscribe to `OnBeat` / `OnBar` to sync gameplay (spawn
+  waves on the downbeat, pulse UI). Areas can use a `MusicZone` trigger
+  instead of code.
+- Don't edit the generated MusicSet/MusicCue assets — the music project
+  (`Design/music/*.toml`, read it with `music_project {action:"get"}`) is the
+  source of truth; ask the audio agent / developer for new states.
 
 ## Coding standards
 

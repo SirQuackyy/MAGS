@@ -17,6 +17,7 @@ mod netcode_crash;
 mod knowledge;
 mod narrative_tools;
 mod qa_regress;
+mod music_tools;
 mod health;
 mod license_tools;
 mod tools;

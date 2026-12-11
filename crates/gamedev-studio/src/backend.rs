@@ -10,6 +10,7 @@ pub mod l10n;
 pub mod voice;
 pub mod deps;
 pub mod narrative;
+pub mod music;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;
