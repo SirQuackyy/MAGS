@@ -14,11 +14,14 @@ mod capabilities;
 mod diff_view;
 mod doctor;
 mod forge;
+mod graph_view;
 mod l10n;
 mod models;
+mod narrative;
 pub mod palette;
 mod perf;
 mod playtest;
+mod progression;
 mod settings;
 mod timeline;
 mod setup;
@@ -68,6 +71,8 @@ pub enum Tab {
     Ship,
     Playtests,
     Localization,
+    Narrative,
+    Progression,
     Lane(Role),
 }
 
@@ -113,6 +118,8 @@ pub struct StudioApp {
     l10n_ui: l10n::L10nUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
+    narrative_ui: narrative::NarrativeUi,
+    progression_ui: progression::ProgressionUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -346,6 +353,8 @@ impl StudioApp {
             l10n_ui: Default::default(),
             budget_ui,
             team,
+            narrative_ui: Default::default(),
+            progression_ui: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1005,6 +1014,8 @@ impl StudioApp {
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
+            .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
+            .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
@@ -1024,6 +1035,8 @@ impl StudioApp {
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Narrative => self.narrative_tab(cx).into_any_element(),
+            Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
