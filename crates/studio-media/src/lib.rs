@@ -11,15 +11,20 @@
 //! | [`style`] | `style_bible_checker` (heuristic pre-filter, not CLIP) |
 //! | [`sfx`] | `sfx_generate` (sfxr-style procedural SFX, no API key) |
 //! | [`sprite_ops`] | `sprite_tool` (atlas packing, grid slicing, pixelate, palette ops, outline/trim/pad) |
+//! | [`voice`] | Voice Quick Edit: push-to-talk capture, 16 kHz WAV, whisper.cpp / OpenAI transcription |
 //! | [`library`] | `asset_library_search` / `asset_library_fetch` (Poly Haven, ambientCG, local packs) |
 //! | [`genapi`] | HTTPS client for the paid generation APIs (exact-host allowlist, env keys, redaction) |
 //! | [`imagegen`] | `image_generate` (OpenAI Images API, style-bible prompts) |
 //! | [`tile`] | texture edge-seam check + mirror/blend tileable fix (`image_generate`, `texture_tileable`) |
 //! | [`audiogen`] | `audio_generate` / `voice_list` (ElevenLabs SFX, music, TTS) |
 //! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
+//! | [`a11y`], [`a11y_audit`] | `accessibility_audit` (CVD simulation, WCAG contrast, flashes, input/subtitle checks) |
+//! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
+pub mod a11y;
+pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
 pub mod genapi;
@@ -32,9 +37,12 @@ pub mod player;
 pub mod sfx;
 pub mod sprite;
 pub mod sprite_ops;
+pub mod store_kit;
 pub mod style;
 pub mod tile;
+pub mod trailer;
 pub mod uxml;
+pub mod voice;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).
 pub(crate) fn rel_path(root: &std::path::Path, p: &std::path::Path) -> String {

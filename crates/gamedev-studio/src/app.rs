@@ -4,23 +4,35 @@
 //! Right: verification inspector (Tier-1 blueprint gate, Tier-2 review queue,
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
+mod ai_playtest;
+mod accessibility;
 mod backlog;
+mod budget;
+mod balance;
 
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod crashes;
 mod diff_view;
 mod doctor;
 mod forge;
 mod l10n;
+mod models;
+mod levelgen;
 pub mod palette;
 mod perf;
 mod playtest;
+mod plugins;
 mod settings;
+mod timeline;
 mod setup;
 mod usage;
 mod updates;
 mod ship;
+mod team;
+mod voice;
+mod store_kit;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -63,6 +75,11 @@ pub enum Tab {
     Ship,
     Playtests,
     Localization,
+    Accessibility,
+    StoreKit,
+    Balance,
+    Crashes,
+    Levels,
     Lane(Role),
 }
 
@@ -104,13 +121,27 @@ pub struct StudioApp {
     perf_ui: perf::PerfUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
+    ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
+    budget_ui: budget::BudgetUi,
+    team: team::TeamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
     palette_open: bool,
     /// Visual diff review overlay ("Review changes").
     diff_review: Option<diff_view::ReviewUi>,
+    /// Settings → Models and A/B runs.
+    models_ui: models::ModelsUi,
+    /// Agent run timeline on the feature card.
+    timeline_ui: timeline::TimelineUi,
+    a11y: accessibility::A11yUi,
+    store_kit: store_kit::StoreKitUi,
+    /// Balance tab: simulation models + ScriptableObject data sheets.
+    balance: balance::BalanceUi,
+    crashes: crashes::CrashesUi,
+    /// Levels tab (generator + preview + build in Unity).
+    levelgen: levelgen::LevelGenUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -120,6 +151,9 @@ pub struct StudioApp {
     backlog_priority: i64,
     /// Uncommitted changes in the main project (agents work from HEAD).
     uncommitted: usize,
+    /// Voice Quick Edit (push-to-talk) state.
+    voice: voice::VoiceUi,
+    plugins_ui: plugins::PluginsUi,
     _tasks: Vec<Task<()>>,
 }
 
@@ -162,7 +196,12 @@ impl StudioApp {
         let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
+        let team = team::TeamUi::new(cx);
+        let balance = balance::BalanceUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
+        let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
+        let models_ui = models::ModelsUi::new(cx);
+        let timeline_ui = timeline::TimelineUi::new(cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
             InputEvent::Submit(text) if !text.is_empty() => this.submit_prompt(text.clone(), cx),
@@ -314,6 +353,7 @@ impl StudioApp {
             issues: vec![],
             attachments: vec![],
             forge,
+            balance,
             new_project_path,
             pipeline: "URP",
             use_lfs: true,
@@ -326,11 +366,20 @@ impl StudioApp {
             perf_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
+            ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
+            budget_ui,
+            team,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
             diff_review: None,
+            models_ui,
+            timeline_ui,
+            a11y: Default::default(),
+            store_kit: store_kit::StoreKitUi::new(cx),
+            crashes: Default::default(),
+            levelgen: levelgen::LevelGenUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -338,6 +387,8 @@ impl StudioApp {
             backlog_input,
             backlog_priority: 3,
             uncommitted: 0,
+            voice: Default::default(),
+            plugins_ui: Default::default(),
             _tasks: vec![pump, tick],
         };
         app.refresh_backlog();
@@ -349,6 +400,7 @@ impl StudioApp {
     }
 
     fn refresh_lists(&mut self) {
+        self.refresh_crashes();
         let Some(s) = self.backend.studio() else { return };
         self.review = s.db.review_items(None).unwrap_or_default().into_iter().filter(|i| !matches!(i.status, ReviewStatus::Superseded)).rev().collect();
         self.pitches = s.db.pitches().unwrap_or_default();
@@ -792,6 +844,7 @@ impl StudioApp {
 
     fn center(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.recompute_filter();
+        let mic = self.mic_button(cx);
         let dag = self.dag_view(cx);
         let count = self.filtered.len();
         if self.follow && count > 0 {
@@ -821,6 +874,7 @@ impl StudioApp {
                     .gap_2()
                     .items_start()
                     .child(div().flex_1().child(self.prompt.clone()))
+                    .child(mic)
                     .child(primary("send", "Send", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                         let t = this.prompt.read(cx).text.trim().to_owned();
                         if !t.is_empty() {
@@ -973,6 +1027,7 @@ impl StudioApp {
             .gap_1()
             .child(tab_btn("t-su", if setup_todo > 0 { format!("Setup ({setup_todo} to do)") } else { "Setup ✓".into() }, Tab::Setup, self.tab))
             .child(tab_btn("t-fg", "Asset Forge".into(), Tab::Forge, self.tab))
+            .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -987,6 +1042,10 @@ impl StudioApp {
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
+            .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
+            .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
+            .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
+            .child(tab_btn("t-cr", "Crashes".into(), Tab::Crashes, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -997,12 +1056,17 @@ impl StudioApp {
             Tab::Ship => self.ship_tab(cx).into_any_element(),
             Tab::Setup => self.setup_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
+            Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
+            Tab::Levels => self.levels_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
-            Tab::Usage => self.usage_tab(cx).into_any_element(),
+            Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
+            Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
+            Tab::Crashes => self.crashes_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1026,6 +1090,7 @@ impl StudioApp {
         let Some(idea) = self.model.selected_idea.clone() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Send a prompt. Ideation goes straight to the Ideation agent; anything else gets a Feature Blueprint Card here for Tier-1 approval.");
         };
+        let timeline = (!self.model.ideas.get(&idea).is_some_and(|v| v.quick)).then(|| self.timeline_section(&idea, cx));
         let v = self.model.ideas.get(&idea);
         let gate = v.and_then(|v| v.gate);
         let merge = v.and_then(|v| v.merge.clone());
@@ -1036,11 +1101,18 @@ impl StudioApp {
         let diff = v.and_then(|v| v.diff.clone());
         let main_merge = v.and_then(|v| v.main_merge.clone());
         let merged_commit = v.and_then(|v| v.merged_commit.clone());
+        let plugin_gates = self.backend.studio().map(|s| s.plugin_gate_results(&idea)).unwrap_or_default();
         let uncommitted = self.uncommitted;
         let Some(bp) = v.and_then(|v| v.blueprint.clone()) else {
-            return div().text_xs().text_color(rgb(MUTED)).child(format!("{idea}: {:?} — drafting blueprint and running the adversarial critique…", gate.unwrap_or(GateState::Drafting)));
+            return div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{idea}: {:?} — drafting blueprint and running the adversarial critique…", gate.unwrap_or(GateState::Drafting))))
+                .children(timeline);
         };
         let awaiting = gate == Some(GateState::AwaitingApproval);
+        let estimate = if awaiting { self.budget_estimate_line(&idea) } else { None };
         let sev = |s: &str| match s { "blocker" => ERR, "major" => WARN, _ => MUTED };
         div()
             .flex()
@@ -1093,6 +1165,7 @@ impl StudioApp {
             })
             .when(awaiting, |d| {
                 d.child(section("TIER-1 GATE"))
+                    .children(estimate)
                     .child(
                         div()
                             .flex()
@@ -1115,7 +1188,7 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
             })
             .when_some(merge, |d, (msg, ok)| {
-                d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).when(ok, |d| {
+                d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).child(plugins::gate_results(&plugin_gates, !ok, cx)).when(ok, |d| {
                     d.when_some(diff.clone(), |d, diff| d.child(diff_view(&diff)))
                         .child(
                             div()
@@ -1123,6 +1196,7 @@ impl StudioApp {
                                 .flex_wrap()
                                 .gap_2()
                                 .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
+                                .when(merged_commit.is_some(), |d| d.child(ai_playtest::feature_button(cx)))
                                 .when(merged_commit.is_none(), |d| {
                                     d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {
@@ -1149,6 +1223,7 @@ impl StudioApp {
                 })
             })
             .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url)))
+            .child(self.team_panel(&idea, cx))
             .when(gate == Some(GateState::Approved), |d| {
                 d.child(button("open-feature", "Open this feature in Unity (integration worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
                     if let (Some(s), Some(idea)) = (this.backend.studio(), this.model.selected_idea.clone()) {
@@ -1156,9 +1231,12 @@ impl StudioApp {
                     }
                 })))
             })
+            .children(timeline)
     }
 
     fn quick_card(&mut self, idea: String, cx: &mut Context<Self>) -> gpui::Div {
+        let ab = self.ab_panel(&idea, cx);
+        let timeline = self.timeline_section(&idea, cx);
         let v = self.model.ideas.get(&idea);
         let bp = v.and_then(|v| v.blueprint.clone());
         let node = v.and_then(|v| v.nodes.first().cloned());
@@ -1234,6 +1312,8 @@ impl StudioApp {
                 )
             })
             .when_some(main_merge, |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
+            .child(ab)
+            .child(timeline)
     }
 
     fn review_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1614,6 +1694,8 @@ impl Render for StudioApp {
         let right = self.right(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
+        let budget_banner = self.budget_banner(cx);
+        let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1623,7 +1705,14 @@ impl Render for StudioApp {
             .on_action(cx.listener(|this, _: &palette::OpenInUnity, _, cx| this.run_cmd(palette::Cmd::OpenUnity, cx)))
             .on_action(cx.listener(|this, _: &palette::SavePoint, _, cx| this.run_cmd(palette::Cmd::SavePoint, cx)))
             .on_action(cx.listener(|this, _: &palette::ToggleAutopilot, _, cx| this.run_cmd(palette::Cmd::Autopilot, cx)))
+            // push-to-talk works whichever input has focus
+            .capture_key_down(cx.listener(Self::voice_key_down))
+            .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
+                    cx.notify();
+                    return;
+                }
                 for p in paths.paths() {
                     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp") {
@@ -1646,9 +1735,11 @@ impl Render for StudioApp {
             .text_color(rgb(TEXT))
             .font_family(UI)
             .child(top)
+            .children(budget_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)
+            .children(sheet)
             .children(palette)
     }
 }

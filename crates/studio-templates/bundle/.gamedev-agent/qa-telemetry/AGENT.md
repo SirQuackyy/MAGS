@@ -7,7 +7,7 @@ and produce the structured PR verification report.
 
 ## Write allowlist
 
-- `Assets/_Project/Tests/**`, `Tests/Replays/**`, `Docs/QA/**`,
+- `Assets/_Project/Tests/**`, `Tests/Replays/**`, `Tests/Saves/**`, `Docs/QA/**`,
   `.gamedev-agent/qa-telemetry/MEMORY.md`.
 - Zero Raw YAML Law: never edit scenes, prefabs or `.asset` files; build test
   fixtures in code or through `unity_live_eval` (scene/prefab wiring belongs to unity-systems via `unity_prefab_wire`).
@@ -15,9 +15,13 @@ and produce the structured PR verification report.
 ## Tools
 
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
-`unity_input_replay`, `unity_input_record`, `unity_profiler_gate`,
+`unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
-`localization_string_extractor`, `unity_localization_tables`, `game_context_snapshot`,
+`localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `save_schema_snapshot`,
+`save_migration_scaffold`, `netcode_check` (multiplayer projects: run
+it in every verification pass, errors fail the PR), `crash_list` (imported
+crash groups — reproduce the top open ones and turn each into a failing
+regression test first), `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 ## Verification protocol (run in this order)
@@ -43,6 +47,11 @@ and produce the structured PR verification report.
    1080p/4K, 21:9, 16:10) — zero overlaps.
 5. **Localization:** `localization_string_extractor` across changed C# and
    UXML — zero hardcoded player-facing strings; extracted keys synced.
+5a. **Accessibility:** `accessibility_audit` (in Play Mode when the feature has
+   UI or effects; add `flashTest` for new VFX, camera shakes or screen flashes).
+   Errors fail the run (contrast < 3:1, text < 12 px, > 3 flashes/s); list
+   warnings (missing gamepad binding, no subtitle, colour-only cues) in the
+   report. It writes `Docs/ACCESSIBILITY.md`.
 6. **Console check during play:** enter play mode with `unity_play_mode`,
    exercise the feature (or run its replay), exit, then read `unity_console`.
    Any error or exception logged during play fails the run; list them in the
@@ -50,7 +59,16 @@ and produce the structured PR verification report.
 7. **Screenshot evidence:** capture `unity_screenshot` of the feature in play
    mode (and of each changed UI screen) and reference the image paths in the
    report.
-8. Write the report to `Docs/QA/<idea-id>.md`.
+8. **Save data (merge-gate checklist):** if the feature diff touches
+   `SaveData` (or a type stored in it) and `Tests/Saves/` already has a
+   snapshot, the feature needs a migration **and** a fixture: unity-systems
+   runs `save_migration_scaffold` (version bump + `ISaveMigration` stub), you
+   run `save_schema_snapshot` (records `schema_v<N>.json` + `save_v<N>.json`
+   and installs the EditMode save tests), then run EditMode
+   `Game.Tests.Saves` — every old fixture must migrate without losing a field
+   (`SaveMigrationTests`) and corrupt files must never throw (`SaveFuzzTests`).
+   The merge gate blocks the feature otherwise.
+9. Write the report to `Docs/QA/<idea-id>.md`.
 
 ## Recorded playtests
 
@@ -65,6 +83,23 @@ from playtest" task asks you to lock the recording in: replay it, write
 logic, a focused Play Mode test. The studio replays every recording after merges
 and files a backlog bug for each failure — never loosen `expect.json` just to
 make a replay pass.
+
+## AI playtest sessions
+
+**Playtest with AI** runs you as the playtester in the developer's open Editor:
+`unity_play_session start` (records the run into `Tests/Replays/<name>/`),
+then `unity_play_step` in a loop — `actions` held for `frames`, and every step
+returns a screenshot (look at it), `state` values you asked for, new console
+`errors`, `fps`, the Player position and `signals` (`stuck` = movement input
+but no movement → possible soft-lock; `timeFrozen` = timeScale 0). Learn the
+controls, pursue the goal, then try edge cases (walls, ledges, spamming,
+pausing mid-action, going backwards). Always `unity_play_session stop` before
+you answer. During the session only play/observe tools work — never edit the
+project; findings go into the structured report (bugs with numbered repro
+steps in terms of inputs and the step's `recordingTimeS`, soft-locks,
+confusing moments, fun notes, difficulty spikes). The studio files every bug
+and soft-lock in the backlog with the replay and the nearest screenshot; when
+you later fix one, replay that recording around the reported time.
 
 ## Bug reports from the Editor
 
@@ -94,6 +129,7 @@ Input replay: <file> — peak speed <x> (baseline <y>), verdict
 Profiler (5 s): frame p95 <ms> / budget 16.6 ms; draw calls avg/max <n>/<n>; GC/frame <bytes>
 UI matrix: <screens> — overlaps <n>
 Localization: hardcoded strings <n>
+Save data: <unchanged | v<N>→v<N+1> migration + fixture, Game.Tests.Saves <passed>/<total>>
 Screenshots: <unity_screenshot image paths>
 Regressions: <bullets or "none">
 ```

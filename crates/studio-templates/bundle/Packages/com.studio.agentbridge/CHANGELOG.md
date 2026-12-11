@@ -3,6 +3,69 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- `play_session` command (`start` / `stop` / `status`) for the AI playtester:
+  `start` enters Play Mode (optionally in `scene`) and records the whole session
+  with the `input_record` recorder, so every AI session is a replayable
+  `Tests/Replays/<name>/` recording; `stop` saves it, exits Play Mode and
+  restores the play-mode start scene. Sessions carry a step cap (`maxSteps`,
+  ≤ 1000) and a wall-clock cap (`maxMinutes`, ≤ 60); past the deadline a
+  watchdog saves the recording and exits Play Mode even if nobody calls `stop`.
+  State lives in `Library/AgentBridge/ai-session.json`.
+- `play_step` command: holds Input System controls (Keyboard / Mouse / Gamepad,
+  per-action `holdFrames`) for `frames` player frames using the same state-event
+  injection as `input_replay`, then returns a Game-view screenshot, requested
+  state (`"Path"` → active/position, `"Path:Component.member"` → value), new
+  console errors, the `Player`-tagged object's position, FPS and the session's
+  remaining steps/time.
+- `ui_colors_dump` command: every visible uGUI `Text`, TextMeshPro and UI Toolkit
+  `TextElement` of the open scene(s) with text/background colours (background =
+  nearest non-text Graphic behind it, or the nearest USS background), CanvasGroup /
+  opacity applied, font size, bold, and its screen rectangle (top-left origin) so the
+  studio can sample a screenshot for measured WCAG contrast. uGUI and TextMeshPro are
+  read by reflection (no package dependency).
+- `capture_frames` command: fixed-rate PNG sequence of the Game view in Play Mode
+  (`Time.captureDeltaTime` pins game time to 1/fps per frame; enters Play Mode when
+  needed) for photosensitive-flash analysis and GIF sources.
+- `trailer_capture` command: records gameplay to MP4 with Unity Recorder
+  (`com.unity.recorder` ≥ 4.0, new `STUDIO_HAS_RECORDER` define) or, without it, to a
+  PNG sequence the studio encodes with ffmpeg; optionally driven by an input replay
+  (`Tests/Replays/<name>`), reusing the `input_replay` job unchanged.
+- `data_table` command (balance sheets): `types` lists project ScriptableObject
+  types with asset counts; `export` writes every asset of one type (or the only
+  type in a folder) as CSV — `guid,path` key columns, then one column per
+  serialized int/float/double/bool/string/char/enum/LayerMask/Vector2-4/
+  Vector2Int/Vector3Int/Color property path (nested `[Serializable]` structs
+  flattened as `a.b`; arrays and object references listed as skipped);
+  `import` applies an edited CSV through SerializedObject in one Undo group,
+  type- and range-checked per cell (`dryRun` validates without writing).
+- `save_schema` command: the serialized field tree and version of the save
+  type (default `SaveData`) by reflection, following JsonUtility's rules, in the
+  studio's `Tests/Saves/schema_v<N>.json` layout.
+- `multiplayer_scene` command: builds the Netcode for GameObjects starter
+  content from the `multiplayer` starter kit (NetworkManager prefab with Unity
+  Transport on 127.0.0.1:7777, NetworkPlayer prefab, NetworkPrefabsList,
+  Host/Client/Server panel, scene in Build Settings). The kit is found by
+  assembly name at run time, so the bridge has no compile-time dependency on
+  NGO. `starter_scene {kit:"multiplayer"}` forwards to it.
+- `level_build` command: builds a studio levelgen layout (ASCII grid, optional
+  per-cell floor levels and ramps, markers) as 3D blockout primitives,
+  ProBuilder cubes (reflection; falls back to primitives) or a 2D Tilemap
+  (`Floor`/`Walls`/`Hazards`, default tiles under
+  `Assets/_Project/Art/Tiles/Blockout/`). `tileMap` maps tile kinds to TileBase
+  assets or prefabs. 3D builds are checked on a temporary in-memory NavMesh
+  (`NavMesh.CalculatePath` from the spawn to every marker); with AI Navigation
+  installed a `NavMeshSurface` is baked and its data saved next to the scene.
+  Optional `scenePath` opens/creates the scene, frames the camera and adds it
+  to Build Settings. Undoable.
+- `shader_check` command: reimports a `.shader` and returns the Editor's
+  compiler errors/warnings, passes and keywords.
+- `shader_preview` command: renders a shader or material on a sphere, cube,
+  quad or project mesh in a temporary preview scene (hidden camera and lights,
+  open scenes untouched) to a PNG.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

@@ -465,6 +465,7 @@ pub fn regression_blueprint(p: &Playtest, shots: &[PathBuf]) -> FeatureBlueprint
             detail,
             deps: vec![],
             consumes_assets: vec![],
+            persona: None,
         }],
         risks: vec![],
         scope: ScopeEstimate { scripts: 1, models: 0, animations: 0, ui_screens: 0, sfx: 0 },

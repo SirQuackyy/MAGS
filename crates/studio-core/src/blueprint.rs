@@ -123,6 +123,9 @@ pub struct BlueprintTask {
     pub detail: String,
     pub deps: Vec<String>,
     pub consumes_assets: Vec<String>,
+    /// Plugin role (`<plugin>/<role>`) that runs this task on top of `role` — see `plugins`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -300,6 +303,7 @@ pub fn quick_edit_blueprint(prompt: &str) -> FeatureBlueprint {
             detail,
             deps: vec![],
             consumes_assets: vec![],
+            persona: None,
         }],
         risks: vec![],
         scope: ScopeEstimate { scripts: 1, models: 0, animations: 0, ui_screens: 0, sfx: 0 },

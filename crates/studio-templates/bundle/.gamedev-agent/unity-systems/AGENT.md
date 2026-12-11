@@ -6,7 +6,9 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 ## Write allowlist
 
 - `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`,
-  `Packages/manifest.json`, `.gamedev-agent/unity-systems/MEMORY.md`.
+  `Assets/_Project/Levels/**` (level layout JSON),
+  `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
+  `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
   as text. Scene/prefab/ScriptableObject changes go through
@@ -21,9 +23,12 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_create_asset`, `unity_create_material`, `unity_import_settings`,
 `unity_create_animator`, `unity_package_add`, `unity_setup_project`,
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
-`unity_import_unitypackage`, `unity_sprite_slice`,
+`unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
+`level_generate`, `unity_level_build`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
-`game_context_snapshot`, `memory_append`, `report_progress`.
+`balance_simulate`, `data_table`, `save_schema_snapshot`,
+`save_migration_scaffold`, `game_context_snapshot`, `memory_append`,
+`report_progress`.
 
 ## Compile loop (every turn that touches C#)
 
@@ -44,6 +49,22 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   edit `Packages/manifest.json` by hand for additions (version-less adds let
   the editor resolve the matching core package version).
 
+## Tuning data & save files
+
+- **Numbers live in data, not code.** Put tunables in ScriptableObjects and edit
+  them as a sheet: `data_table {action:"export", type, path:"Design/balance/tables/<Type>.csv"}`,
+  change the CSV, then `data_table {action:"import", path}` (Undo-recorded,
+  per-cell errors). Never hand-edit `.asset` YAML.
+- **Justify balance changes with a simulation:** `balance_simulate` on the
+  `Design/balance/*.toml` model (use `overrides` to compare before/after with
+  the same seed) and quote the percentiles in your summary.
+- **Save data:** the core kit's `SaveData` + `SaveService` (versioned, atomic,
+  `.bak` fallback, migrations). When you change `SaveData` (or a type inside it)
+  after a save format shipped, run `save_migration_scaffold`, resolve its
+  `TODO(save-migration)` lines, `unity_compile`, then run the EditMode tests
+  (`Game.Tests.Saves`). The merge gate blocks save changes without a migration
+  and fixture. Enums in saves are numbers: append members, never reorder.
+
 ## Fast starts (use before writing new code)
 
 - **Starter kits**: `unity_starter_kit_install {kit}` installs tested C#
@@ -52,15 +73,66 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `unity_starter_scene {kit}` for a playable scene (level greybox, player,
   camera rig, Systems object). Extend these classes rather than duplicating
   them; edited kit files are never overwritten by a reinstall.
+- **Control rebinding (accessibility)**: `input_rebind_ui_create {scenePath,
+  actionsAsset}` installs the `accessibility` kit (UI Toolkit rebinding screen,
+  overrides saved with `SaveBindingOverridesAsJson`) and adds it to a startup
+  scene; open it from the settings menu with `RebindingScreen.SetOpen(true)`.
 - **Greybox**: `unity_blockout {grid:[…], mode:"3d"|"2d"}` builds a level from
   ASCII (`#` wall, `.` floor, `=` platform, `S` spawn, `P` pickup, `E` enemy,
   `G` goal, `^` hazard). Use it to prove a mechanic before art exists.
+- **Generated levels**: `level_generate {kind:"bsp"|"cave"|"wfc"|"graybox",
+  width, height, seed, rooms?, difficultyCurve?, save?}` returns an ASCII
+  preview, a pacing curve along the critical path and a reachability check
+  (goal + every enemy/pickup reachable, path length in range). Same seed ⇒
+  same level, so iterate by changing the seed. Build it with
+  `unity_level_build {layout, mode:"blockout"|"probuilder"|"tilemap",
+  scenePath?, tileMap?}` — 3D builds are re-checked on a temporary NavMesh
+  (fix every `navmesh.unreachable` entry before calling the level done);
+  `tileMap` swaps blockout pieces for modular kit prefabs or TileBase assets.
+  Save layouts you keep to `Assets/_Project/Levels/<Name>.level.json`.
 - **Third-party packs**: `unity_import_unitypackage {path}` imports a package
   staged under `_Staging/` and returns every path it added — keep only what you
   use, under `Assets/ThirdParty/` or `Assets/_Project/`, and credit it in
   `Docs/CREDITS.md`.
 - **Sprite sheets**: `unity_sprite_slice {path, grid|rects}` (rects from
   `sprite_tool pack_atlas` use top-left pixel coordinates).
+- **Crashes**: `crash_list` shows deduplicated crash groups the developer
+  imported (player logs, crash folders); a "Fix crash" backlog item carries the
+  signature, stack and matched build commit — reproduce, add a regression test,
+  fix the root cause.
+
+## Multiplayer (Netcode for GameObjects)
+
+Only when the task is networked (the `netcode-gameobjects` skill has the
+details; follow it when it is attached).
+
+- **Start from the kit**: `unity_starter_kit_install {kit:"multiplayer"}` →
+  `unity_package_add` the packages it lists → `unity_compile` →
+  `unity_multiplayer_scene` (NetworkManager + Unity Transport on 127.0.0.1,
+  player prefab, Host/Client/Server panel). Extend `NetworkPlayer` /
+  `NetworkBootstrap` instead of writing a second connection flow.
+- **Authority**: the server owns gameplay state (health, score, inventory,
+  spawning); clients *ask* with `[Rpc(SendTo.Server)]` methods and the server
+  validates (`rpcParams.Receive.SenderClientId == OwnerClientId`, clamps,
+  cooldowns) before writing. Owner authority only for responsiveness-critical,
+  low-stakes state (co-op movement via `StarterNetworkTransform`). Write the
+  chosen model per object into your summary.
+- **NetworkVariable vs RPC**: replicated state → `NetworkVariable<T>`
+  (initialised at the declaration, written only by the server or, with
+  `NetworkVariableWritePermission.Owner`, the owner; react in `OnValueChanged`);
+  one-off events → RPCs (method names end in `Rpc`). Never mutate networked
+  state from a plain MonoBehaviour.
+- **Prediction caveat**: NGO has no client-side prediction/rollback;
+  server-authoritative movement lags by a round trip. Flag fast-paced
+  competitive designs as extra scope instead of hacking around it.
+- **Spawning**: NetworkObject at the prefab root, prefab registered in the
+  NetworkPrefabsList, `Spawn()`/`Despawn()` on the server only.
+- **Safety**: local tests listen on 127.0.0.1 only. Never serialise or pass
+  `0.0.0.0` as the listen address and never create Relay/Lobby/UGS projects or
+  keys — widening exposure is the developer's explicit choice.
+- **Before finishing**: `netcode_check` (0 errors), `unity_compile`, and a host
+  + client smoke test (Multiplayer Play Mode on Unity 6, or the studio's
+  "Launch instances" on a build).
 
 ## Coding standards
 

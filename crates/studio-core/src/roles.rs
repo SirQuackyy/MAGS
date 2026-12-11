@@ -47,6 +47,8 @@ pub const GLOBAL_DENY: &[&str] = &[
     ".gamedev-agent/GLOBAL_RULES.md",
     ".gamedev-agent/*/AGENT.md",
     ".gamedev-agent/style-bible/**",
+    // plugins run code on the user's machine after consent — agents never edit them
+    ".gamedev-agent/plugins/**",
     ".codex/**",
     ".gamedev-studio/**",
 ];
@@ -116,18 +118,21 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
+                "Assets/_Project/Levels/**",
                 "Assets/_Project/Tests/**",
                 "Assets/_Project/Localization/**",
                 "Packages/manifest.json",
+                "Design/balance/**",
+                "Tests/Saves/**",
             ],
-            Role::Modeling3d => &["_Staging/{idea}/models/**"],
+            Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
-            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
+            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**", "Assets/_Project/Shaders/UI/**"],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
-            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**"],
+            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
 
@@ -136,7 +141,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -161,6 +166,16 @@ impl Role {
                 "localization_string_extractor",
                 "unity_localization_tables",
                 "asset_library_search",
+                "input_rebind_ui_create",
+                "balance_simulate",
+                "data_table",
+                "save_schema_snapshot",
+                "save_migration_scaffold",
+                "netcode_check",
+                "unity_multiplayer_scene",
+                "crash_list",
+                "level_generate",
+                "unity_level_build",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -172,6 +187,9 @@ impl Role {
                 "submit_for_review",
                 "image_generate",
                 "texture_tileable",
+                "shader_create",
+                "shader_check",
+                "shader_preview",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -202,6 +220,10 @@ impl Role {
                 "submit_for_review",
                 "image_generate",
                 "texture_tileable",
+                "accessibility_audit",
+                "shader_create",
+                "shader_check",
+                "shader_preview",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -216,6 +238,8 @@ impl Role {
             Role::QaTelemetry => &[
                 "unity_input_replay",
                 "unity_input_record",
+                "unity_play_session",
+                "unity_play_step",
                 "unity_localization_tables",
                 "unity_profiler_gate",
                 "unity_run_tests",
@@ -227,6 +251,11 @@ impl Role {
                 "unity_live_eval",
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
+                "accessibility_audit",
+                "save_schema_snapshot",
+                "save_migration_scaffold",
+                "netcode_check",
+                "crash_list",
             ],
         }
     }
@@ -294,5 +323,8 @@ mod tests {
         assert!(Role::UiDesign2d.may_call("sprite_tool") && Role::Modeling3d.may_call("blender_batch"));
         assert!(Role::Orchestrator.may_call("asset_library_search") && !Role::Orchestrator.may_call("asset_library_fetch"));
         assert!(!Role::QaTelemetry.may_call("asset_library_fetch"));
+        assert!(Role::UnitySystems.may_call("unity_level_build") && Role::IdeationGeneralist.may_call("level_generate"));
+        assert!(!Role::IdeationGeneralist.may_call("unity_level_build"));
+        assert!(Role::Modeling3d.may_call("shader_create") && Role::UiDesign2d.may_call("shader_preview") && !Role::UnitySystems.may_call("shader_create"));
     }
 }

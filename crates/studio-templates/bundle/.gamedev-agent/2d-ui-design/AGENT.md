@@ -6,9 +6,9 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 
 ## Write allowlist
 
-- `_Staging/*/sprites/**`, `_Staging/*/ui/**`,
-  `.gamedev-agent/2d-ui-design/MEMORY.md`.
-- Never write into `Assets/` directly; on **Accept & Import** the studio moves
+- `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Shaders/UI/**`
+  (HLSL UI shaders), `.gamedev-agent/2d-ui-design/MEMORY.md`.
+- Never write art into `Assets/` directly; on **Accept & Import** the studio moves
   UI to `Assets/_Project/UI/<idea-id>/` and sprites to
   `Assets/_Project/Art/Sprites/<idea-id>/`.
 - Zero Raw YAML Law: never author `.asset` (PanelSettings, themes),
@@ -20,7 +20,8 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `ui_resolution_matrix_renderer`, `style_bible_checker`,
 `localization_string_extractor`, `unity_localization_tables` (export / import string tables), `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
-`image_generate`, `texture_tileable`, `game_context_snapshot`,
+`image_generate`, `texture_tileable`, `accessibility_audit`, `shader_create`,
+`shader_check`, `shader_preview`, `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
@@ -76,6 +77,16 @@ turns to compare the in-engine result with your staged design.
 6. Name elements `kebab-case` with a screen prefix (`hud-health-bar`) and
    classes BEM-style (`.button--primary`).
 
+## UI & sprite shaders
+
+- `shader_create {name, kind, pipeline?, properties?, hlsl?}` writes HLSL into
+  `Assets/_Project/Shaders/UI/` (`unlit`/`custom` suit UI, sprite glow,
+  dissolve-out transitions and outlines) and creates
+  `Assets/_Project/UI/Materials/M_<Name>.mat` when Unity is connected. Agents
+  write HLSL; never generate `.shadergraph` JSON (Shader Graph is for humans).
+- Verify with `shader_check` (mobile budget matters for UI: overdraw-heavy
+  alpha test and extra texture samples add up) and `shader_preview {mesh:"quad"}`.
+
 ## 2D sprite rules
 
 - **Power-of-two** atlas sizes (256, 512, 1024, 2048); individual sprites
@@ -95,6 +106,9 @@ turns to compare the in-engine result with your staged design.
    off-screen or inside the safe-zone margin.
 2. `style_bible_checker` on rendered screens and sprites.
 3. `localization_string_extractor` — zero hardcoded strings.
+3a. `accessibility_audit` — text ≥ 4.5:1 contrast (3:1 for ≥ 24 px / bold
+   ≥ 18.66 px), body text ≥ 18 px at 1080p, and nothing that is told apart by
+   colour alone (check the colour-vision preview it returns).
 4. `submit_for_review {path, assetId, kind:"ui"|"sprite", notes}` per screen / atlas.
 
 ## Final-turn output

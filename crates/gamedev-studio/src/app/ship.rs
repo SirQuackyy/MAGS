@@ -596,7 +596,8 @@ impl StudioApp {
                         }))
                         .into_any_element(),
                 })
-            }));
+            }))
+            .child(self.team_settings_box(cx));
 
         div()
             .flex()

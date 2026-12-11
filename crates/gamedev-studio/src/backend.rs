@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod usage;
 pub mod update;
 pub mod l10n;
+pub mod voice;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;
@@ -59,7 +60,8 @@ impl Backend {
             config: Mutex::new(config),
             toolchain_cfg: Mutex::new(toolchain_cfg),
             vault: toolchain_manager::SecretsVault::new(vec![]),
-            codex: Mutex::new(CodexStatus::default()),
+            // last model/list answer, so Settings → Models works before Codex is reachable
+            codex: Mutex::new(CodexStatus { models: studio_core::models::load_catalog().into_iter().filter(|m| !m.hidden).collect(), ..Default::default() }),
             admin: Default::default(),
         }))
     }
@@ -207,10 +209,15 @@ impl Backend {
                 let account = s.account_state().await?;
                 let sandbox = if cfg!(windows) { s.windows_sandbox_readiness().await.ok() } else { None };
                 let models = s.models().await.unwrap_or_default();
+                if let Err(e) = studio_core::models::save_catalog(&models) {
+                    this.log(Level::Debug, "models", format!("model list cache: {e:#}"));
+                }
                 let mut st = this.codex.lock().unwrap();
                 st.account = Some(account);
                 st.sandbox = sandbox;
-                st.models = models.into_iter().filter(|m| !m.hidden).collect();
+                if !models.is_empty() {
+                    st.models = models.into_iter().filter(|m| !m.hidden).collect();
+                }
                 st.error = None;
                 Ok(())
             }
@@ -450,6 +457,17 @@ impl Backend {
                 if rep.skipped_modified.is_empty() { String::new() } else { format!(", {} kept (you edited them)", rep.skipped_modified.len()) }
             ),
         );
+        if rep.kits.iter().any(|k| k == "multiplayer") {
+            // The kit compiles only with Netcode for GameObjects: turn on the capability (skill +
+            // Editor-matched packages) so the packages get added before the scene step.
+            let mut pc = studio_core::capabilities::ProjectCapabilities::load(root)?;
+            if !pc.is_enabled("netcode") {
+                pc.set_enabled("netcode", true);
+                pc.save(root)?;
+                self.log(Level::Info, "starter", "enabled the Multiplayer (netcode) capability for this project");
+            }
+            self.capability_packages(root, &pc).await?;
+        }
         let Some(scene) = scene else { return Ok(()) };
         let bridge = UnityBridge::new(root, self.config().unity.editor_path.clone());
         if !bridge.is_online() {

@@ -57,6 +57,9 @@ pub enum Cmd {
     CopyDiagnostics,
     SyncCapabilities,
     RunDoctor,
+    AiPlaytest,
+    /// Local multiplayer test: host + N clients of the last build (127.0.0.1).
+    Multiplayer(usize),
     Tab(Tab),
     Forge(forge::ForgeKind),
 }
@@ -97,16 +100,22 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Blueprint), "Go to Blueprint", ""),
         e(Cmd::Tab(Tab::Review), "Go to Review queue", ""),
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
+        e(Cmd::Tab(Tab::Levels), "Go to Level generator (BSP / caves / WFC / 3D graybox)", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
+        e(Cmd::AiPlaytest, "Playtest with AI — the QA agent plays the open Editor and reports bugs", ""),
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
+        e(Cmd::Tab(Tab::Balance), "Go to Balance (simulations & data tables)", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
         e(Cmd::RunDoctor, "Run Doctor — self-test (Codex, MCP, Unity, Blender, git, GPU, disk)", ""),
         e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
         e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
+        e(Cmd::Tab(Tab::Crashes), "Go to Crashes — import player logs / crash reports, file bugs", ""),
+        e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
+        e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
     ];
     for (k, label) in forge::KINDS.iter().copied() {
         v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: String::new() });
@@ -261,6 +270,8 @@ impl StudioApp {
                 self.tab = Tab::Setup;
                 self.run_doctor();
             }
+            Cmd::AiPlaytest => self.start_ai_playtest(String::new(), cx),
+            Cmd::Multiplayer(n) => self.launch_multiplayer(n, cx),
             Cmd::Tab(t) => {
                 self.tab = t;
                 self.refresh_lists();

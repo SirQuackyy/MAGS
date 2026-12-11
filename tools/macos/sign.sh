@@ -40,7 +40,7 @@ echo "Signing identity: $IDENTITY"
 sign() { codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" "$@"; }
 # inside-out: helper binary, main binary, then the bundle (seals Info.plist + resources)
 sign "$APP/Contents/MacOS/gamedev-studio-mcp"
-sign "$APP/Contents/MacOS/gamedev-studio"
-sign "$APP"
+sign --entitlements "$(dirname "$0")/entitlements.plist" "$APP/Contents/MacOS/gamedev-studio"
+sign --entitlements "$(dirname "$0")/entitlements.plist" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign -dv --verbose=2 "$APP" 2>&1 | grep -E '^(Authority|TeamIdentifier|Timestamp|Runtime)' || true

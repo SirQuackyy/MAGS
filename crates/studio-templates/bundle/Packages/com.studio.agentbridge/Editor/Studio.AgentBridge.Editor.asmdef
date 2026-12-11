@@ -9,7 +9,9 @@
         "Unity.Localization.Editor",
         "Unity.RenderPipelines.Core.Runtime",
         "Unity.RenderPipelines.Universal.Runtime",
-        "Unity.2D.Sprite.Editor"
+        "Unity.2D.Sprite.Editor",
+        "Unity.Recorder",
+        "Unity.Recorder.Editor"
     ],
     "includePlatforms": [
         "Editor"
@@ -48,6 +50,11 @@
             "name": "com.unity.2d.sprite",
             "expression": "1.0.0",
             "define": "STUDIO_HAS_2D_SPRITE"
+        },
+        {
+            "name": "com.unity.recorder",
+            "expression": "4.0.0",
+            "define": "STUDIO_HAS_RECORDER"
         }
     ],
     "noEngineReferences": false

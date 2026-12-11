@@ -779,6 +779,12 @@ fn resolve_vars(value: &str, custom: &Props) -> String {
     v
 }
 
+/// Final computed properties of every element (same cascade as the layout pass, inherited
+/// `color` / `font-size` / `-unity-font-style` included). Used by the accessibility audit.
+pub fn computed_styles(doc: &Document) -> Vec<HashMap<String, String>> {
+    cascade(doc)
+}
+
 /// Compute final property maps for every element.
 fn cascade(doc: &Document) -> Vec<Props> {
     let n = doc.elements.len();

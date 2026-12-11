@@ -26,6 +26,8 @@ pub const STUDIO_MCP_SERVER: &str = "gamedev-studio";
 pub struct McpBinding {
     pub exe: PathBuf,
     pub project_root: PathBuf,
+    /// Plugin role (`<plugin>/<role>`) the thread runs as — scopes the plugin tools it sees.
+    pub persona: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +101,10 @@ impl AgentSpec {
                 args.push("--idea".into());
                 args.push(i.clone());
             }
+            if let Some(p) = &m.persona {
+                args.push("--persona".into());
+                args.push(p.clone());
+            }
             config.insert(key("args"), json!(args));
             config.insert(
                 key("env"),
@@ -107,6 +113,7 @@ impl AgentSpec {
                     "STUDIO_IDEA_ID": self.idea.clone().unwrap_or_default(),
                     "STUDIO_WORKTREE": self.cwd,
                     "STUDIO_PROJECT_ROOT": m.project_root,
+                    "STUDIO_PERSONA": m.persona.clone().unwrap_or_default(),
                 }),
             );
             let vars = studio_mcp_env_vars(self.role);
@@ -132,6 +139,23 @@ impl AgentSpec {
             service_name: Some("gamedev-agent-studio".into()),
             base_instructions: None,
             developer_instructions: Some(self.developer_instructions.clone()),
+        }
+    }
+
+    /// `thread/fork` params: the source thread's history through `last_turn_id`, re-bound to this
+    /// spec (its worktree as cwd, its own `gamedev-studio-mcp` binding, model and instructions).
+    pub fn fork_params(&self, source_thread: &str, last_turn_id: &str) -> ThreadForkParams {
+        let t = self.thread_params();
+        ThreadForkParams {
+            thread_id: source_thread.to_owned(),
+            last_turn_id: Some(last_turn_id.to_owned()),
+            cwd: t.cwd,
+            model: t.model,
+            approval_policy: t.approval_policy,
+            sandbox: t.sandbox,
+            config: t.config,
+            developer_instructions: t.developer_instructions,
+            exclude_turns: true,
         }
     }
 }
@@ -244,6 +268,13 @@ impl AgentSession {
         Ok(Self::attach(server, thread_id.to_owned(), spec))
     }
 
+    /// Fork `source_thread` through `last_turn_id` into a new thread bound to `spec`
+    /// ("Fork from here" in the agent timeline).
+    pub async fn fork(server: Arc<CodexAppServer>, spec: AgentSpec, source_thread: &str, last_turn_id: &str) -> Result<Self> {
+        let resp = server.thread_fork(&spec.fork_params(source_thread, last_turn_id)).await?;
+        Ok(Self::attach(server, resp.thread.id, spec))
+    }
+
     fn attach(server: Arc<CodexAppServer>, thread_id: String, spec: AgentSpec) -> Self {
         let rx = server.subscribe_thread(&thread_id);
         let guard = WriteGuard::new(spec.role, spec.idea.as_deref());
@@ -293,6 +324,9 @@ impl AgentSession {
         let mut pending_paths: HashMap<String, Vec<String>> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         let mut cancel = ctl.cancel.clone();
+        // Only interrupts requested while this turn runs apply to it (not ones sent while it
+        // waited at the gate or before it started).
+        cancel.borrow_and_update();
 
         loop {
             tokio::select! {
@@ -612,7 +646,7 @@ mod tests {
             model: None,
             effort: None,
             developer_instructions: "rules".into(),
-            mcp: Some(McpBinding { exe: PathBuf::from("gamedev-studio-mcp"), project_root: cwd.to_path_buf() }),
+            mcp: Some(McpBinding { exe: PathBuf::from("gamedev-studio-mcp"), project_root: cwd.to_path_buf(), persona: None }),
             extra_mcp: vec![("unity".into(), json!({"command": "unity", "args": ["mcp"]}))],
         }
     }
@@ -739,5 +773,37 @@ mod tests {
         assert_eq!(o.status, TurnStatus::Completed);
         assert_eq!(turns, vec!["u1", "u2"]);
         assert!(log.lock().iter().any(|l| l.contains("RateLimited")));
+    }
+
+    #[tokio::test]
+    async fn budget_cancel_interrupts_only_the_turn_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, mut fake) = pair();
+        let log = Arc::new(Mutex::new(vec![]));
+        let (mut ctl, _cancel) = ctl(log.clone());
+        let budget = Arc::new(crate::budget::BudgetRuntime::default());
+        ctl.cancel = budget.cancel_rx("idea-0001-x");
+        // requested before this turn exists: must not interrupt it
+        budget.interrupt_idea("idea-0001-x");
+        let d = dir.path().to_path_buf();
+        let agent = tokio::spawn(async move {
+            let mut s = AgentSession::start(client, spec(&d)).await.unwrap();
+            s.run_turn("work", None, &ctl).await.unwrap()
+        });
+        let ts = fake.recv().await;
+        fake.reply(&ts, json!({"thread":{"id":"th"},"model":"m"})).await;
+        let t1 = fake.recv().await;
+        assert_eq!(t1["method"], "turn/start");
+        fake.reply(&t1, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+        assert!(tokio::time::timeout(Duration::from_millis(150), fake.recv()).await.is_err(), "stale interrupt ignored");
+        // the budget pauses this idea while the turn runs
+        budget.interrupt_idea("idea-0001-x");
+        let int = fake.recv().await;
+        assert_eq!(int["method"], "turn/interrupt");
+        assert_eq!(int["params"], json!({"threadId": "th", "turnId": "u1"}));
+        fake.reply(&int, json!({})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u1","items":[],"status":"interrupted"}}})).await;
+        let out = agent.await.unwrap();
+        assert_eq!(out.status, TurnStatus::Interrupted);
     }
 }

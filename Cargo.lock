@@ -6261,6 +6261,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "flate2",
  "futures",
  "git2",
  "globset",
@@ -6285,6 +6286,7 @@ dependencies = [
  "tree-sitter-c-sharp",
  "uuid",
  "walkdir 3.1.0",
+ "zip",
 ]
 
 [[package]]

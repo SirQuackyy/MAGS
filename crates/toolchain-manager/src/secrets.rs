@@ -23,7 +23,7 @@ pub const SERVICE: &str = "gamedev-studio";
 pub const KNOWN_SECRETS: &[(&str, &str)] = &[
     ("TRIPO_API_KEY", "Tripo 3D generation (Tripo MCP)"),
     ("ELEVENLABS_API_KEY", "ElevenLabs audio generation (Audio MCP)"),
-    ("OPENAI_API_KEY", "OpenAI Images API for concept art / textures / sprites (image_generate) — an API key, not the ChatGPT sign-in"),
+    ("OPENAI_API_KEY", "OpenAI API key (not the ChatGPT sign-in): image_generate concept art / textures / sprites, and Voice Quick Edit's optional cloud transcription"),
     ("BUTLER_API_KEY", "itch.io publishing (butler) — studio only, never given to agents"),
     ("STEAM_USERNAME", "Steam build account for steamcmd — studio only (password asked at publish time)"),
     ("ANDROID_KEYSTORE_PASS", "Android keystore password for signed builds — studio only"),

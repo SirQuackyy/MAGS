@@ -11,15 +11,29 @@
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
+//! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
+//! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
+//! * [`plugins`] — plugin SDK: custom roles, command-backed MCP tools, merge gates, skills.
+//! * [`voice`] — Voice Quick Edit settings and the pinned speech-to-text downloads.
+//! * [`netcode`] / [`netcode_check`] — multiplayer packages per Editor, local multi-instance
+//!   launch plan, static Netcode for GameObjects checks.
+//! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
+//! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
 
+pub mod ai_playtest;
 pub mod autopilot;
+pub mod balance;
+pub mod data_table;
+pub mod save_schema;
 pub mod blueprint;
 pub mod build_targets;
+pub mod budget;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
 pub mod codex;
 pub mod config;
+pub mod crashes;
 pub mod context;
 pub mod dag;
 pub mod db;
@@ -34,20 +48,29 @@ pub mod health;
 pub mod index;
 pub mod instructions;
 pub mod l10n;
+pub mod models;
+pub mod netcode;
+pub mod netcode_check;
+pub mod levelgen;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
 pub mod publish;
 pub mod playtest;
+pub mod plugins;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod team_review;
+pub mod shader;
 pub mod router;
+pub mod timeline;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
 pub mod usage;
+pub mod voice;
 pub mod watchdog;
 pub mod webgl_preview;
 pub mod worktree;

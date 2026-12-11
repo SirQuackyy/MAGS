@@ -26,6 +26,8 @@ use anyhow::{bail, Context, Result};
 use include_dir::{include_dir, Dir, DirEntry};
 use serde::{Deserialize, Serialize};
 
+pub mod shaders;
+
 static BUNDLE: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/bundle");
 
 /// The 8 agent role directories under `.gamedev-agent/`.
@@ -478,6 +480,25 @@ fn merge_lines(root: &Path, target: &Path, bundled: &[u8]) -> Result<bool> {
 
 static STARTER: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/starter");
 
+/// Test templates written into a project on demand (not starter-kit runtime code).
+static TESTKITS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/testkits");
+
+/// EditMode save-system tests (`SaveMigrationTests.cs`, `SaveFuzzTests.cs`, asmdef with a
+/// `{{SAVE_ASSEMBLY}}` placeholder) installed by the studio's save_migration_scaffold /
+/// save_schema_snapshot tools into `Assets/_Project/Tests/EditMode/Saves/`.
+pub fn save_test_templates() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = TESTKITS
+        .get_dir("Saves")
+        .map(|d| {
+            d.files()
+                .filter_map(|f| Some((f.path().file_name()?.to_string_lossy().into_owned(), String::from_utf8_lossy(f.contents()).into_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
 // ---------------------------------------------------------------- agent skills
 
 /// Bundled Codex agent skills (`skills/<name>/SKILL.md` + optional `references/`), installed
@@ -569,7 +590,8 @@ const STARTER_KITS: &[StarterKit] = &[
     StarterKit {
         id: "core",
         title: "Core systems",
-        description: "Input (Input System or legacy), ScriptableObject event channels, versioned JSON save slots, \
+        description: "Input (Input System or legacy), ScriptableObject event channels, versioned SaveData slots with a migration chain \
+                      and corrupt-file recovery (SaveService), \
                       pooled AudioManager with music crossfade and saved volumes, fading SceneLoader, ObjectPool/PrefabPool, \
                       StateMachine, Health/DamageOnContact, Cooldown, CameraFollow2D and a UI Toolkit pause/settings menu.",
         dir: "Core",
@@ -616,6 +638,27 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &["top-down-2d", "top-down-3d"],
     },
+    StarterKit {
+        id: "accessibility",
+        title: "Accessibility: control rebinding",
+        description: "UI Toolkit runtime screen that remaps every binding of an InputActionAsset (interactive rebinding, Esc cancels, \
+                      per-binding and global reset) and saves overrides as JSON in PlayerPrefs. Needs the Input System.",
+        dir: "Accessibility",
+        assembly: "Game.Starter.Accessibility",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "multiplayer",
+        title: "Multiplayer (Netcode for GameObjects)",
+        description: "NetworkManager + Unity Transport on 127.0.0.1, a player prefab with owner/server authority switch, sample \
+                      NetworkVariables and validated RPCs, a Host/Client/Server panel, network-condition presets and \
+                      -mpHost/-mpClient command-line start for multi-instance tests. Compiles once com.unity.netcode.gameobjects is installed.",
+        dir: "Multiplayer",
+        assembly: "Game.Starter.Multiplayer",
+        requires: &["core"],
+        scenes: &["multiplayer"],
+    },
 ];
 
 /// Every bundled starter kit.
@@ -623,7 +666,7 @@ pub fn starter_kits() -> &'static [StarterKit] {
     STARTER_KITS
 }
 
-/// Look a kit up by id (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`).
+/// Look a kit up by id (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`, `multiplayer`).
 /// Scene ids (`top-down-3d`, …) resolve to the kit that provides them.
 pub fn starter_kit(id: &str) -> Option<&'static StarterKit> {
     let id = id.trim().to_ascii_lowercase();
@@ -777,10 +820,10 @@ mod tests {
         let expect: &[(&str, &[&str])] = &[
             ("orchestrator", &["game_context_snapshot", "gdd_and_symbol_indexer", "Ideation", "Code-Only", "Asset-Only", "Full-Feature", "Feature Blueprint"]),
             ("ideation-generalist", &["Scope & Asset Cost Estimate", "Promote Pitch to Feature", "rejected"]),
-            ("unity-systems", &["unity_scene_graph", "unity_prefab_wire", "unity_live_eval", "localization_string_extractor", "Assembly Definition", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode", "unity_create_asset", "unity_create_material", "unity_import_settings", "unity_create_animator", "unity_package_add", "unity_setup_project", "Compile loop"]),
-            ("3d-modeling", &["mesh_budget_and_rig_auditor", "style_bible_checker", "blender_queue_lock", "Sculta", "Tripo", "< 3k tris", "< 20k tris"]),
+            ("unity-systems", &["unity_scene_graph", "unity_prefab_wire", "unity_live_eval", "localization_string_extractor", "Assembly Definition", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode", "unity_create_asset", "unity_create_material", "unity_import_settings", "unity_create_animator", "unity_package_add", "unity_setup_project", "Compile loop", "level_generate", "unity_level_build"]),
+            ("3d-modeling", &["mesh_budget_and_rig_auditor", "style_bible_checker", "blender_queue_lock", "Sculta", "Tripo", "< 3k tris", "< 20k tris", "shader_create", "shader_preview", "Shader Graph is for humans"]),
             ("animation-rigging", &["animation_contact_sheet_renderer", "Humanoid", "30 FPS", "60 FPS"]),
-            ("2d-ui-design", &["ui_resolution_matrix_renderer", "16:9", "21:9", "16:10", "oxipng", "unity_screenshot"]),
+            ("2d-ui-design", &["ui_resolution_matrix_renderer", "16:9", "21:9", "16:10", "oxipng", "unity_screenshot", "shader_create", "shader_check"]),
             ("audio-sound", &["audio_batch_master", "−14 LUFS", "−18 LUFS", "SoundBank", "unity_create_asset"]),
             ("qa-telemetry", &["unity_input_replay", "unity_input_record", "unity_localization_tables", "expect.json", "unity_profiler_gate", "16.6 ms", "5-second", "unity_compile", "unity_console", "unity_screenshot", "unity_play_mode"]),
         ];
@@ -1011,6 +1054,7 @@ mod tests {
         let mut files = vec![];
         walk(&base.join("bundle"), &mut files);
         walk(&base.join("starter"), &mut files);
+        walk(&base.join("testkits"), &mut files);
         assert!(files.len() >= 50, "expected bridge + starter sources, found {}", files.len());
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into()).unwrap();

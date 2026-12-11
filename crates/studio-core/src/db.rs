@@ -82,6 +82,22 @@ CREATE TABLE IF NOT EXISTS builds (
     output TEXT, size_bytes INTEGER, duration_s REAL NOT NULL, ok INTEGER NOT NULL, alert TEXT
 );
 CREATE INDEX IF NOT EXISTS builds_target ON builds(target, id);
+CREATE TABLE IF NOT EXISTS token_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, thread_id TEXT NOT NULL, idea_id TEXT, task_id TEXT,
+    role TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS token_ledger_ts ON token_ledger(ts_ms);
+CREATE TABLE IF NOT EXISTS thread_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, turn_id TEXT, item_id TEXT,
+    ts_ms INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+    status TEXT, duration_ms INTEGER, tokens INTEGER, truncated INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS thread_events_thread ON thread_events(thread_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS thread_events_item ON thread_events(thread_id, item_id) WHERE item_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS turn_commits (
+    turn_id TEXT PRIMARY KEY, thread_id TEXT, worktree TEXT NOT NULL, commit_oid TEXT NOT NULL,
+    ref_name TEXT NOT NULL, ts_ms INTEGER NOT NULL
+);
 "#;
 
 #[derive(Clone)]

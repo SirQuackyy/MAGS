@@ -4,12 +4,18 @@
 //! against that role's allowlists. No network listener is ever opened.
 
 mod assets;
+mod balance_tools;
 mod blender;
 mod blender_batch;
+mod design_tools;
 mod gate;
 mod gen;
+mod plugin_tools;
+mod netcode_crash;
 mod tools;
+mod accessibility;
 mod unity_extra;
+mod unity_ai_play;
 mod unity_playtest;
 
 use anyhow::Result;
@@ -37,6 +43,9 @@ pub struct Args {
     pub role: String,
     #[arg(long, env = "STUDIO_IDEA_ID")]
     pub idea: Option<String>,
+    /// Plugin role (`<plugin>/<role>`) this thread runs as.
+    #[arg(long, env = "STUDIO_PERSONA")]
+    pub persona: Option<String>,
 }
 
 pub struct Ctx {
@@ -47,6 +56,9 @@ pub struct Ctx {
     pub db: studio_core::db::Db,
     pub cfg: studio_core::config::StudioConfig,
     pub blender: blender::BlenderProxy,
+    /// Enabled + consented plugins (loaded once per server start).
+    pub plugins: Vec<studio_core::plugins::Plugin>,
+    pub persona: Option<String>,
 }
 
 impl Ctx {
@@ -64,7 +76,9 @@ impl Ctx {
             .and_then(|p| studio_core::config::StudioConfig::load(&p).ok())
             .unwrap_or_default();
         let blender = blender::BlenderProxy::new(cfg.blender.mcp_command.clone());
-        Ok(Self { project, worktree, role, idea: args.idea.clone().filter(|s| !s.is_empty()), db, cfg, blender })
+        let plugins = plugin_tools::load(&project, &cfg);
+        let persona = args.persona.clone().filter(|s| !s.is_empty());
+        Ok(Self { project, worktree, role, idea: args.idea.clone().filter(|s| !s.is_empty()), db, cfg, blender, plugins, persona })
     }
 }
 
@@ -99,7 +113,11 @@ pub async fn handle(ctx: Arc<Ctx>, msg: Value) -> Option<String> {
             )
         }
         "ping" => response(&id, json!({})),
-        "tools/list" => response(&id, json!({ "tools": tools::list(ctx.role) })),
+        "tools/list" => {
+            let mut tools = plugin_tools::filter_builtin(&ctx, tools::list(ctx.role));
+            tools.extend(plugin_tools::list(&ctx));
+            response(&id, json!({ "tools": tools }))
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));

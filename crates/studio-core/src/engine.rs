@@ -37,6 +37,9 @@ use tokio::sync::{watch, Notify, Semaphore};
 
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
+mod budget_enforce;
+pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
+pub mod team;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -49,7 +52,7 @@ pub struct Studio {
     pub gate: RateLimitGate,
     pub worktrees: WorktreeManager,
     server: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
-    sessions: tokio::sync::Mutex<HashMap<SessionKey, SharedSession>>,
+    pub(crate) sessions: tokio::sync::Mutex<HashMap<SessionKey, SharedSession>>,
     ideation: tokio::sync::Mutex<Option<AgentSession>>,
     cancel_tx: watch::Sender<bool>,
     parallel: Arc<Semaphore>,
@@ -66,6 +69,8 @@ pub struct Studio {
     autopilot: Mutex<AutopilotState>,
     /// Feed for `Library/AgentBridge/studio-status.json` (the Unity "Agent Studio" window).
     unity_feed: Mutex<UnityFeed>,
+    /// Token budget guardrails (see `budget_enforce`).
+    pub budget: Arc<crate::budget::BudgetRuntime>,
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +152,7 @@ impl Studio {
             background: Default::default(),
             autopilot: Default::default(),
             unity_feed: Default::default(),
+            budget: Default::default(),
         });
         studio.start_pollers();
         Ok(studio)
@@ -305,6 +311,8 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        bg.push(tokio::spawn(self.clone().budget_enforcer()));
+        bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -464,7 +472,8 @@ impl Studio {
         // The project's enabled skills (shared store, one copy per machine) and its own
         // .agents/skills are visible to agents in every worktree; then check what Codex sees.
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
-        let roots = crate::capabilities::skill_roots(&self.paths.root, &self.skill_store(), &caps);
+        let mut roots = crate::capabilities::skill_roots(&self.paths.root, &self.skill_store(), &caps);
+        roots.extend(crate::plugins::skill_roots(&self.active_plugins().plugins));
         if !roots.is_empty() {
             if let Err(e) = s.skills_extra_roots_set(&roots).await {
                 self.log(Level::Warn, "skills", format!("skills/extraRoots/set failed ({e:#}); skills are still attached explicitly per turn"));
@@ -488,8 +497,10 @@ impl Studio {
         let tx = self.events.clone();
         let gate = self.gate.clone();
         let db = self.db.clone();
+        let mut timeline = crate::timeline::Recorder::new(self.db.clone());
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                timeline.on_event(&ev);
                 // account-wide notifications carry no threadId → only the global stream sees them
                 if let ServerEvent::Notification { method, params } = &ev {
                     if method == crate::codex::protocol::method::ACCOUNT_RATE_LIMITS_UPDATED {
@@ -529,6 +540,7 @@ impl Studio {
         let tx = self.events.clone();
         let db = self.db.clone();
         let toast_on = self.cfg.read().harness.notifications;
+        let budget = self.budget.clone();
         Arc::new(move |e: AgentEvent| {
             let lane = |state: LaneState, detail: String, tokens: Option<i64>, pct: Option<f32>| StudioEvent::Lane {
                 role,
@@ -555,7 +567,8 @@ impl Studio {
                     _ => None,
                 },
                 AgentEvent::Usage { thread_id, usage } => {
-                    let _ = crate::usage::record(&db, &thread_id, idea.as_deref(), task.as_deref(), role, &usage);
+                    let _ = crate::budget::record_spend(&db, &thread_id, idea.as_deref(), task.as_deref(), role, &usage);
+                    budget.usage_changed.notify_one();
                     let _ = db.telemetry(idea.as_deref(), task.as_deref(), Some(role), "tokens", Some(usage.last.total_tokens as f64), None);
                     let pct = crate::resilience::context_fraction(&usage).map(|f| f * 100.0);
                     Some(lane(LaneState::Thinking, String::new(), Some(usage.total.total_tokens), pct))
@@ -619,8 +632,9 @@ impl Studio {
         }
     }
 
-    fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
+    pub(crate) fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
         let cfg = self.cfg.read();
+        let choice = crate::models::choice_for(&cfg, &self.paths.root, &self.db, role, idea);
         AgentSpec {
             role,
             idea: idea.map(str::to_owned),
@@ -628,13 +642,13 @@ impl Studio {
             cwd: cwd.to_path_buf(),
             sandbox,
             approval: AskForApproval::OnRequest,
-            model: cfg.model_for(role),
-            effort: cfg.codex.effort.clone(),
+            model: choice.model,
+            effort: choice.effort,
             developer_instructions: crate::capabilities::with_live_rules(
                 &instructions::developer_instructions(cwd, role, idea, extra),
                 &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
             ),
-            mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone() }),
+            mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
         }
     }
@@ -734,16 +748,26 @@ impl Studio {
     }
 
     fn start_quick_edit(self: &Arc<Self>, prompt: &str, source: Option<String>) -> Result<String> {
+        self.start_quick_edit_opts(prompt, source, None)
+    }
+
+    /// `model`: pin this Quick Edit to a model/effort (an A/B arm; never auto-merged).
+    pub(crate) fn start_quick_edit_opts(self: &Arc<Self>, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>) -> Result<String> {
         if prompt.trim().is_empty() {
             bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
         }
-        self.start_quick_task(blueprint::quick_edit_blueprint(prompt), prompt, source)
+        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, model)
     }
 
     /// Start a one-task blueprint on the Quick Edit fast path (no Tier-1 gate; the result is a
     /// diff you Apply or Discard). Used by Quick Edit and by side jobs such as playtest
     /// regression tests (a QA & Telemetry task). Must run inside the tokio runtime.
     pub fn start_quick_task(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>) -> Result<String> {
+        self.start_quick_task_opts(bp, prompt, source, None)
+    }
+
+    /// [`Self::start_quick_task`] with an optional pinned model/effort (an A/B arm).
+    fn start_quick_task_opts(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>) -> Result<String> {
         if !crate::bootstrap::bundle_committed(&self.paths.root) {
             bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
         }
@@ -754,6 +778,9 @@ impl Studio {
         let who = bp.tasks.first().map(|t| t.role.display_name()).unwrap_or("Unity Systems");
         let idea = self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?;
         self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
+        if let Some(m) = model {
+            crate::models::prepare_arm(&self.db, &idea, m)?;
+        }
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
         self.db.set_blueprint(&idea, &bp)?;
         let nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
@@ -831,6 +858,7 @@ impl Studio {
 
     /// Merge a finished feature into your project's current branch (local only).
     pub fn merge_to_main(&self, idea: &str) -> Result<String> {
+        self.team_merge_check(idea)?;
         let row = self.db.idea(idea)?.context("idea not found")?;
         if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
             bail!("{idea} has not passed the merge queue yet — wait for all tasks (and QA) to finish");
@@ -970,6 +998,40 @@ impl Studio {
         Ok(out)
     }
 
+    /// One structured turn with a fresh read-only `role` session in the project root that also
+    /// stops when `cancel` flips to true (besides the studio-wide Stop) — the AI playtester's
+    /// Stop button and hard time cap. `extra` is appended to the developer instructions.
+    pub(crate) async fn structured_turn_cancellable(&self, role: Role, label: &str, prompt: &str, schema: Value, extra: Option<&str>, mut cancel: watch::Receiver<bool>) -> Result<Value> {
+        let spec = self.spec(role, None, Some(label), &self.paths.root, SandboxMode::ReadOnly, extra);
+        let mut session = self.new_session(spec).await?;
+        let mut ctl = self.ctl(self.sink(role, None, Some(label.into())));
+        let (tx, rx) = watch::channel(false);
+        let mut global = std::mem::replace(&mut ctl.cancel, rx);
+        let forward = tokio::spawn(async move {
+            let (mut g_open, mut c_open) = (true, true);
+            loop {
+                tokio::select! {
+                    r = global.changed(), if g_open => match r {
+                        Ok(()) if *global.borrow() => break,
+                        Ok(()) => {}
+                        Err(_) => g_open = false,
+                    },
+                    r = cancel.changed(), if c_open => match r {
+                        Ok(()) if *cancel.borrow() => break,
+                        Ok(()) => {}
+                        Err(_) => c_open = false,
+                    },
+                    else => return, // both senders gone: nothing can cancel any more
+                }
+            }
+            let _ = tx.send(true);
+        });
+        let out = session.drive(prompt, Some(schema), &ctl).await;
+        forward.abort();
+        let o = out?;
+        blueprint::extract_json(&o.final_message).with_context(|| format!("the {} agent did not return JSON ({:?})", role.display_name(), o.status))
+    }
+
     /// Write `Docs/Reports/<YYYY-MM-DD-HHMM>.md` for the window since `since_ms`.
     pub fn write_report(&self, since_ms: Option<i64>) -> Result<PathBuf> {
         let now = crate::db::now_ms();
@@ -1028,6 +1090,7 @@ impl Studio {
     /// auto-accept per policy, launch the next item, write the report when done.
     async fn autopilot_tick(self: Arc<Self>) -> Result<()> {
         let p = self.cfg.read().autopilot.clone();
+        let p = self.team_autopilot_policy(p);
         let now = crate::db::now_ms();
         let paused = matches!(self.gate.status(), crate::resilience::GateStatus::Paused { .. });
         {
@@ -1122,8 +1185,11 @@ impl Studio {
         let active = items.iter().filter(|i| i.status == BacklogStatus::Running).count();
         let queued = items.iter().filter(|i| i.status == BacklogStatus::Queued).count();
         let stopped = self.autopilot.lock().stopped.clone();
+        let budget_block = self.budget.autopilot_block();
         if let Some(why) = &stopped {
             self.autopilot_detail(true, &format!("stopped after a failure: {why}"));
+        } else if let Some(why) = &budget_block {
+            self.autopilot_detail(true, &format!("paused — {why}"));
         } else if paused {
             self.autopilot_detail(true, "waiting for the rate limit to reset");
         } else if active < p.max_parallel_features.max(1) {
@@ -1132,7 +1198,7 @@ impl Studio {
                 return Ok(());
             }
         }
-        if stopped.is_none() && !paused {
+        if stopped.is_none() && !paused && budget_block.is_none() {
             if active > 0 {
                 let detail = if needs_human.is_empty() { format!("{active} running · {queued} queued") } else { format!("{active} running · {queued} queued · waiting on you: {}", needs_human.join(" | ")) };
                 self.autopilot_detail(true, &detail);
@@ -1263,15 +1329,18 @@ impl Studio {
         self.db.set_blueprint(idea, &bp)?;
         self.set_gate(idea, GateState::AwaitingApproval)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.into(), blueprint: Box::new(bp.clone()) });
+        self.team_blueprint_ready(idea, &bp);
         self.toast("Feature Blueprint ready", &format!("{} — approve, edit constraints, or reject", bp.title));
         Ok(())
     }
 
     async fn draft(&self, orch: &mut AgentSession, prompt: &str, ctl: &TurnControl) -> Result<FeatureBlueprint> {
-        let mut text = prompt.to_owned();
+        // plugin roles the orchestrator may assign tasks to (no-op without plugins)
+        let personas = self.plugin_personas();
+        let mut text = format!("{prompt}{}", crate::plugins::planner_hint(&personas));
         let mut last_err = String::new();
         for _ in 0..3 {
-            let out = orch.drive(&text, Some(blueprint::blueprint_schema()), ctl).await?;
+            let out = orch.drive(&text, Some(crate::plugins::blueprint_schema_with(&personas)), ctl).await?;
             if out.status != TurnStatus::Completed {
                 bail!("orchestrator turn {:?}: {}", out.status, out.error.map(|e| e.message).unwrap_or_default());
             }
@@ -1280,7 +1349,10 @@ impl Studio {
                 .and_then(|v| serde_json::from_value::<FeatureBlueprint>(v).map_err(Into::into))
                 .and_then(|bp| bp.to_dag().map(|_| bp).map_err(Into::into));
             match parsed {
-                Ok(bp) => return Ok(bp),
+                Ok(mut bp) => {
+                    crate::plugins::normalize_blueprint(&personas, &mut bp);
+                    return Ok(bp);
+                }
                 Err(e) => {
                     last_err = format!("{e:#}");
                     text = format!("Your blueprint was invalid: {last_err}. Reply again with the corrected JSON only.");
@@ -1290,7 +1362,7 @@ impl Studio {
         bail!("orchestrator could not produce a valid blueprint: {last_err}")
     }
 
-    fn set_gate(&self, idea: &str, g: GateState) -> Result<()> {
+    pub(crate) fn set_gate(&self, idea: &str, g: GateState) -> Result<()> {
         self.db.set_gate(idea, g)?;
         self.emit(StudioEvent::Gate { idea: idea.into(), state: g });
         Ok(())
@@ -1299,6 +1371,7 @@ impl Studio {
     /// Tier-1 controls: Approve Idea / Edit Constraints / Reject.
     pub async fn decide_gate(self: Arc<Self>, idea: String, decision: GateDecision) -> Result<()> {
         let row = self.db.idea(&idea)?.context("idea not found")?;
+        let team_decision = decision.clone();
         match decision {
             GateDecision::Approve => {
                 if !crate::bootstrap::bundle_committed(&self.paths.root) {
@@ -1316,7 +1389,7 @@ impl Studio {
                 self.set_gate(&idea, GateState::Approved)?;
                 self.github_progress(&idea, crate::github_sync::Stage::Approved { title: bp.title.clone() });
                 self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
-                tokio::spawn(self.clone().execute(idea));
+                tokio::spawn(self.clone().execute(idea.clone()));
             }
             GateDecision::EditConstraints { constraints } => {
                 let mut all = row.constraints.clone();
@@ -1324,13 +1397,14 @@ impl Studio {
                 self.db.set_constraints(&idea, &all)?;
                 self.set_gate(&idea, GateState::Revising)?;
                 let c = router::classify(&row.prompt, &[]);
-                self.plan(&idea, &c).await?;
+                self.clone().plan(&idea, &c).await?;
             }
             GateDecision::Reject { reason } => {
                 self.set_gate(&idea, GateState::Rejected)?;
                 self.log(Level::Info, "gate", format!("{idea} rejected: {reason}"));
             }
         }
+        self.team_on_gate_decision(&idea, &team_decision);
         Ok(())
     }
 
@@ -1386,9 +1460,10 @@ impl Studio {
             }
             let (satisfied, _) = self.satisfied_assets(&idea).unwrap_or_default();
             let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
-            let ready: Vec<String> = dag.ready(&satisfied).into_iter().filter(|t| !running.contains(t)).collect();
+            let budget_blocked = self.budget.blocks_idea(&idea);
+            let ready: Vec<String> = if budget_blocked { vec![] } else { dag.ready(&satisfied).into_iter().filter(|t| !running.contains(t)).collect() };
             let awaiting = dag.nodes().any(|n| n.status == TaskStatus::AwaitingReview);
-            if ready.is_empty() && running.is_empty() && !awaiting && !warned_deadlock {
+            if ready.is_empty() && running.is_empty() && !awaiting && !budget_blocked && !warned_deadlock {
                 warned_deadlock = true;
                 self.log(Level::Warn, "scheduler", format!("{idea}: no runnable tasks — waiting on assets that were never submitted or a failed dependency"));
             }
@@ -1450,12 +1525,17 @@ impl Studio {
         }
     }
 
-    async fn session_for(&self, idea: &str, role: Role, cwd: &Path) -> Result<SharedSession> {
-        let key = (idea.to_owned(), role);
+    async fn session_for(&self, idea: &str, role: Role, cwd: &Path, persona: Option<&crate::plugins::Persona>) -> Result<SharedSession> {
+        // a plugin persona gets its own thread (instructions, tools) on top of the base role
+        let key = (persona.map(|p| format!("{idea}\u{1f}{}", p.id)).unwrap_or_else(|| idea.to_owned()), role);
         if let Some(s) = self.sessions.lock().await.get(&key) {
             return Ok(s.clone());
         }
-        let spec = self.spec(role, Some(idea), None, cwd, SandboxMode::WorkspaceWrite, None);
+        let sandbox = if persona.is_some_and(|p| !p.writes) { SandboxMode::ReadOnly } else { SandboxMode::WorkspaceWrite };
+        let mut spec = self.spec(role, Some(idea), None, cwd, sandbox, persona.map(|p| p.instructions.as_str()));
+        if let (Some(p), Some(m)) = (persona, spec.mcp.as_mut()) {
+            m.persona = Some(p.id.clone());
+        }
         let s = Arc::new(tokio::sync::Mutex::new(self.new_session(spec).await?));
         self.sessions.lock().await.insert(key, s.clone());
         Ok(s)
@@ -1532,7 +1612,13 @@ impl Studio {
             }
         }
 
-        let session = self.session_for(idea, role, &wt).await?;
+        let persona = bp
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.persona.clone())
+            .and_then(|id| crate::plugins::find_persona(&self.plugin_personas(), &id).cloned());
+        let session = self.session_for(idea, role, &wt, persona.as_ref()).await?;
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
         // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
@@ -1549,6 +1635,8 @@ impl Studio {
         let db = self.db.clone();
         let cp_id = cp.as_ref().map(|c| c.id);
         let first_turn = Arc::new(Mutex::new(true));
+        let snap_wt = role.needs_worktree().then(|| wt.clone());
+        let snap_thread = s.thread_id.clone();
         let sink: Sink = Arc::new(move |e: AgentEvent| {
             if let (AgentEvent::TurnStarted { turn_id }, Some(id)) = (&e, cp_id) {
                 let mut f = first_turn.lock();
@@ -1557,13 +1645,24 @@ impl Studio {
                     *f = false;
                 }
             }
+            // timeline: pin the worktree as it is after every turn ("fork from here")
+            if let (AgentEvent::TurnCompleted { turn_id, .. }, Some(w)) = (&e, &snap_wt) {
+                if let Err(err) = crate::timeline::snapshot_turn(&db, w, Some(&snap_thread), turn_id) {
+                    tracing::warn!("turn snapshot {turn_id}: {err:#}");
+                }
+            }
             base_sink(e)
         });
-        let ctl = self.ctl(sink);
+        let ctl = self.ctl_for(sink, idea);
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
-        let skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
+        let mut skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
+        for sk in crate::plugins::skills_for(&self.active_plugins().plugins, role, persona.as_ref().map(|p| p.id.as_str())) {
+            if !skills.iter().any(|(n, _)| *n == sk.0) {
+                skills.push(sk);
+            }
+        }
         if !skills.is_empty() {
             self.log(Level::Info, "skills", format!("{role}/{task_id}: {}", skills.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
         }
@@ -1607,6 +1706,9 @@ impl Studio {
                 tokens: None,
                 context_pct: None,
             });
+        } else if self.budget.blocks_idea(idea) {
+            // interrupted by a token budget pause: park it (no retry consumed), resumed later
+            self.budget_pause_task(idea, task_id);
         } else {
             let why = if blocked {
                 "agent reported STATUS: BLOCKED".to_owned()
@@ -1735,9 +1837,9 @@ impl Studio {
     }
 
     async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
-        let session = self.session_for(idea, role, wt).await?;
+        let session = self.session_for(idea, role, wt, None).await?;
         let mut s = session.lock().await;
-        let ctl = self.ctl(self.sink(role, Some(idea.into()), None));
+        let ctl = self.ctl_for(self.sink(role, Some(idea.into()), None), idea);
         s.drive(text, None, &ctl).await?;
         Ok(())
     }
@@ -1840,6 +1942,13 @@ impl Studio {
                 accepted_dirs.entry(r).or_default().extend(extra);
             }
         }
+        // plugin gates (commands that must pass in each role worktree) run before anything merges
+        if let Err(msg) = self.run_plugin_gates(idea, &order).await {
+            self.log(Level::Warn, "plugins", format!("{idea}: {msg}"));
+            self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok: false });
+            self.toast("Merge queue needs attention", &msg);
+            return;
+        }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(r) => {
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
@@ -1869,7 +1978,7 @@ impl Studio {
                     let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
-                    if autopilot::should_auto_merge(&tasks, &ap, clean) {
+                    if autopilot::should_auto_merge(&tasks, &ap, clean) && !crate::models::auto_merge_blocked(&self.db, idea) {
                         self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (QA passed, tree clean)"));
                         let _ = self.merge_to_main(idea);
                     }
@@ -1915,6 +2024,7 @@ impl Studio {
         let root = integ.path.clone();
         let url = tokio::task::spawn_blocking(move || forge::open_pr(&root, forge_kind, &pr)).await??;
         self.github_progress(&idea, crate::github_sync::Stage::PrOpened { url: url.clone() });
+        self.team_pr_opened(&idea, &url);
         self.emit(StudioEvent::PullRequest { idea, url: url.clone() });
         Ok(url)
     }
@@ -1938,6 +2048,10 @@ impl Studio {
         let _ = crate::perf::record_build(&self.db, idea.as_deref(), target, result.is_ok().then_some(out.as_path()), started.elapsed().as_secs_f64(), result.is_ok());
         match result {
             Ok(v) => {
+                // commit/version/target next to the player, so crash reports can be matched to this build
+                if let Err(e) = crate::crashes::write_build_info(Some(&self.db), &project, &out, target) {
+                    self.log(Level::Warn, "build", format!("could not write {}: {e:#}", crate::crashes::BUILD_INFO_FILE));
+                }
                 self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
                 Ok(out)
             }
@@ -2028,7 +2142,8 @@ impl Studio {
         self.emit(StudioEvent::RateLimit { paused_until_ms: None, reason: "Paused by user".into() });
     }
 
-    pub fn resume_all(&self) {
+    pub fn resume_all(self: &Arc<Self>) {
+        self.budget_resume_all_once();
         self.gate.resume_now();
         self.emit(StudioEvent::RateLimit { paused_until_ms: Some(0), reason: "resumed".into() });
     }
@@ -2040,8 +2155,10 @@ impl Studio {
 
     /// Interrupt every running turn (tasks are retried / marked by the scheduler).
     pub fn interrupt_all(&self) {
+        // Every send bumps the version; the value stays `true` (resetting it to `false` right away
+        // made turns see `false` when they woke up, so nothing was interrupted).
         self.cancel_tx.send_replace(true);
-        self.cancel_tx.send_replace(false);
+        self.budget.interrupt_all_ideas();
     }
 
     /// After an app restart: requeue tasks that were running and restart schedulers.
