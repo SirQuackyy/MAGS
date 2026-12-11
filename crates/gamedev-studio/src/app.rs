@@ -26,6 +26,8 @@ mod usage;
 mod updates;
 mod ship;
 mod team;
+mod runners;
+mod jam;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -68,6 +70,7 @@ pub enum Tab {
     Ship,
     Playtests,
     Localization,
+    Jam,
     Lane(Role),
 }
 
@@ -113,6 +116,8 @@ pub struct StudioApp {
     l10n_ui: l10n::L10nUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
+    runners_ui: runners::RunnersUi,
+    jam_ui: jam::JamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -175,6 +180,8 @@ impl StudioApp {
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
         let team = team::TeamUi::new(cx);
+        let runners_ui = runners::RunnersUi::new(cx);
+        let jam_ui = jam::JamUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -346,6 +353,8 @@ impl StudioApp {
             l10n_ui: Default::default(),
             budget_ui,
             team,
+            runners_ui,
+            jam_ui,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1005,6 +1014,7 @@ impl StudioApp {
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
+            .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
@@ -1024,6 +1034,7 @@ impl StudioApp {
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1651,6 +1662,7 @@ impl Render for StudioApp {
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         let budget_banner = self.budget_banner(cx);
+        let jam_banner = self.jam_banner(cx);
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1684,6 +1696,7 @@ impl Render for StudioApp {
             .font_family(UI)
             .child(top)
             .children(budget_banner)
+            .children(jam_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)
