@@ -8,6 +8,7 @@ mod blender;
 mod blender_batch;
 mod gate;
 mod tools;
+mod accessibility;
 mod unity_extra;
 
 use anyhow::Result;

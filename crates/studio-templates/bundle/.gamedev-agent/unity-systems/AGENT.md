@@ -21,7 +21,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_create_asset`, `unity_create_material`, `unity_import_settings`,
 `unity_create_animator`, `unity_package_add`, `unity_setup_project`,
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
-`unity_import_unitypackage`, `unity_sprite_slice`,
+`unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`,
 `game_context_snapshot`, `memory_append`, `report_progress`.
 
@@ -52,6 +52,10 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `unity_starter_scene {kit}` for a playable scene (level greybox, player,
   camera rig, Systems object). Extend these classes rather than duplicating
   them; edited kit files are never overwritten by a reinstall.
+- **Control rebinding (accessibility)**: `input_rebind_ui_create {scenePath,
+  actionsAsset}` installs the `accessibility` kit (UI Toolkit rebinding screen,
+  overrides saved with `SaveBindingOverridesAsJson`) and adds it to a startup
+  scene; open it from the settings menu with `RebindingScreen.SetOpen(true)`.
 - **Greybox**: `unity_blockout {grid:[…], mode:"3d"|"2d"}` builds a level from
   ASCII (`#` wall, `.` floor, `=` platform, `S` spawn, `P` pickup, `E` enemy,
   `G` goal, `^` hazard). Use it to prove a mechanic before art exists.

@@ -1,0 +1,302 @@
+//! Accessibility panel: audit the open project (static checks always; uGUI/TextMeshPro
+//! colours, a Game view screenshot and an optional Play Mode flash test when the Unity
+//! Editor has the project open), preview the screenshot under four colour-vision
+//! deficiencies, and write `Docs/ACCESSIBILITY.md` on request.
+
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*};
+use anyhow::{Context as _, Result};
+use gpui::{div, img, prelude::*, px, rgb, Context, PathPromptOptions, SharedString};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use studio_core::unity::{CallOptions, UnityBridge};
+use studio_media::a11y_audit::{AuditReport, Severity};
+
+#[derive(Default)]
+pub struct A11yUi {
+    pub running: bool,
+    pub flash_test: bool,
+    pub show_info: bool,
+    /// Screenshot chosen by the user (otherwise a fresh Game view capture when Unity is open).
+    pub screenshot: Option<PathBuf>,
+    pub outcome: Option<Arc<AuditOutcome>>,
+    pub error: Option<String>,
+    pub written: Option<String>,
+}
+
+pub struct AuditOutcome {
+    pub report: AuditReport,
+    /// (label, image) — original first, then the four simulations.
+    pub cvd: Vec<(&'static str, PathBuf)>,
+    pub notes: Vec<String>,
+    pub live: bool,
+}
+
+/// Run the audit against the main project. Live checks only use an Editor that already has
+/// the project open (never batch mode: these checks need a rendered Game view).
+pub async fn run_audit(project: PathBuf, editor: Option<PathBuf>, screenshot: Option<PathBuf>, flash_test: bool) -> Result<AuditOutcome> {
+    let bridge = UnityBridge::new(&project, editor);
+    let opts = |secs| CallOptions { timeout: Duration::from_secs(secs), role: "studio".into(), allow_batch: false };
+    let live = bridge.is_online();
+    let mut notes = vec![];
+    if !live {
+        notes.push("Unity is not open on this project: uGUI/TextMeshPro, screenshot and flash checks were skipped.".to_string());
+    }
+    let mut ui_dump: Option<Value> = None;
+    let mut shot = screenshot;
+    let mut frames: Option<(PathBuf, f32)> = None;
+    if live {
+        match bridge.call_live("ui_colors_dump", json!({}), &opts(60)).await.and_then(|r| r.into_result()) {
+            Ok(v) => ui_dump = Some(v),
+            Err(e) => notes.push(format!("ui_colors_dump: {e:#} (update the bridge package from Setup if it is older than 0.6.0)")),
+        }
+        let playing = bridge.heartbeat().is_some_and(|h| h.is_playing);
+        if shot.is_none() {
+            let args = if playing { json!({"view": "game"}) } else { json!({"view": "camera", "width": 1920, "height": 1080}) };
+            match bridge.call_live("screenshot", args, &opts(60)).await.and_then(|r| r.into_result()) {
+                Ok(v) => shot = v.get("path").and_then(Value::as_str).map(PathBuf::from),
+                Err(e) => notes.push(format!("screenshot: {e:#}")),
+            }
+            if !playing {
+                notes.push("Edit Mode: the screenshot is the main camera only — press Play first to include runtime UI.".into());
+            }
+        }
+        if flash_test {
+            let fps = 15u32;
+            match bridge.call_live("capture_frames", json!({"count": 45, "fps": fps}), &opts(300)).await.and_then(|r| r.into_result()) {
+                Ok(v) => frames = v.get("outDir").and_then(Value::as_str).map(|d| (PathBuf::from(d), fps as f32)),
+                Err(e) => notes.push(format!("flash test: {e:#}")),
+            }
+        }
+    }
+    let out_dir = project.join(".gamedev-studio").join("previews").join("a11y");
+    tokio::task::spawn_blocking(move || {
+        let img = match &shot {
+            Some(p) => Some(image::open(p).with_context(|| format!("open {}", p.display()))?.to_rgba8()),
+            None => None,
+        };
+        let flash = match &frames {
+            Some((d, fps)) => Some(studio_media::a11y::analyse_flashes(&studio_media::a11y_audit::load_frames(d, 1200)?, *fps)),
+            None => None,
+        };
+        let inputs = studio_media::a11y_audit::LiveInputs { ui_dump: ui_dump.as_ref(), screenshot: img.as_ref(), flash };
+        let report = studio_media::a11y_audit::audit(&project, &Default::default(), &inputs)?;
+        let mut cvd = vec![];
+        if let Some(i) = &img {
+            std::fs::create_dir_all(&out_dir)?;
+            // unique names: gpui caches images by path
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let small = if i.width() > 480 {
+                image::imageops::resize(i, 480, (i.height() as u64 * 480 / i.width() as u64).max(1) as u32, image::imageops::FilterType::Triangle)
+            } else {
+                i.clone()
+            };
+            let p = out_dir.join(format!("{stamp}-original.png"));
+            small.save(&p)?;
+            cvd.push(("Original", p));
+            for c in studio_media::a11y::Cvd::ALL {
+                let p = out_dir.join(format!("{stamp}-{}.png", c.slug()));
+                studio_media::a11y::simulate_image(&small, c).save(&p)?;
+                cvd.push((c.label(), p));
+            }
+        }
+        Ok(AuditOutcome { report, cvd, notes, live })
+    })
+    .await?
+}
+
+/// Write `Docs/ACCESSIBILITY.md` and `Docs/QA/accessibility.json` in the project.
+pub fn write_report(project: &Path, report: &AuditReport) -> Result<PathBuf> {
+    let name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Game".into());
+    let date = super::store_kit::local_date();
+    let md = project.join("Docs").join("ACCESSIBILITY.md");
+    std::fs::create_dir_all(md.parent().unwrap())?;
+    std::fs::write(&md, studio_media::a11y_audit::to_markdown(report, &name, &date))?;
+    let js = project.join("Docs").join("QA").join("accessibility.json");
+    std::fs::create_dir_all(js.parent().unwrap())?;
+    std::fs::write(&js, serde_json::to_string_pretty(report)?)?;
+    Ok(md)
+}
+
+fn sev_color(s: Severity) -> u32 {
+    match s {
+        Severity::Error => ERR,
+        Severity::Warning => WARN,
+        Severity::Info => MUTED,
+    }
+}
+
+impl StudioApp {
+    fn start_a11y_audit(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        if self.a11y.running {
+            return;
+        }
+        self.a11y.running = true;
+        self.a11y.error = None;
+        self.a11y.written = None;
+        let (project, editor) = (s.paths.root.clone(), s.config().unity.editor_path.clone());
+        let (shot, flash) = (self.a11y.screenshot.clone(), self.a11y.flash_test);
+        let h = self.backend.rt.spawn(run_audit(project, editor, shot, flash));
+        cx.spawn(async move |this, cx| {
+            let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
+            let _ = this.update(cx, |app, cx| {
+                app.a11y.running = false;
+                match r {
+                    Ok(o) => app.a11y.outcome = Some(Arc::new(o)),
+                    Err(e) => app.a11y.error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn pick_a11y_screenshot(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select a screenshot (PNG/JPG)".into()) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                if let Some(p) = paths.into_iter().next() {
+                    let _ = this.update(cx, |app, cx| {
+                        app.a11y.screenshot = Some(p);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn accessibility_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(studio) = self.backend.studio() else {
+            return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project to audit it.").into_any_element();
+        };
+        let root = studio.paths.root.clone();
+        let online = UnityBridge::new(&root, None).is_online();
+        let ui = &self.a11y;
+        let mut body = div().flex().flex_col().gap_2();
+        body = body
+            .child(section("ACCESSIBILITY AUDIT"))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "WCAG contrast and text size (UI Toolkit files; uGUI/TextMeshPro and real pixels when Unity is open), keyboard/mouse and gamepad bindings, \
+                 hold-to-press actions, a rebinding screen, subtitles for voice clips, colour-vision collisions and flashing (≤ 3 per second). \
+                 Automated checks catch a subset — also play with a controller only and with sound off.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(primary("a11y-run", if ui.running { "Auditing…" } else { "Run audit" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.start_a11y_audit(cx))))
+                    .child(button("a11y-flash", if ui.flash_test { "☑ Flash test (3 s in Play Mode)" } else { "☐ Flash test (3 s in Play Mode)" }, if online { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+                        this.a11y.flash_test = !this.a11y.flash_test;
+                        cx.notify();
+                    })))
+                    .child(button("a11y-shot", match &ui.screenshot { Some(p) => format!("Screenshot: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), None => "Use a screenshot…".into() }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.pick_a11y_screenshot(cx))))
+                    .when(ui.screenshot.is_some(), |d| {
+                        d.child(button("a11y-shot-clear", "✕", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                            this.a11y.screenshot = None;
+                            cx.notify();
+                        })))
+                    })
+                    .child(chip(if online { "Unity open: live checks on" } else { "Unity closed: static checks only" }, if online { OK } else { MUTED })),
+            );
+        if let Some(e) = &ui.error {
+            body = body.child(div().text_xs().text_color(rgb(ERR)).child(e.clone()));
+        }
+        let Some(o) = ui.outcome.clone() else {
+            return body.into_any_element();
+        };
+        let r = &o.report;
+        body = body.child(
+            div()
+                .flex()
+                .gap_1()
+                .items_center()
+                .child(chip(format!("{} error(s)", r.counts.errors), if r.counts.errors > 0 { ERR } else { OK }))
+                .child(chip(format!("{} warning(s)", r.counts.warnings), if r.counts.warnings > 0 { WARN } else { OK }))
+                .child(chip(format!("{} note(s)", r.counts.info), MUTED))
+                .child(button("a11y-write", "Write Docs/ACCESSIBILITY.md", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(o) = this.a11y.outcome.clone() else { return };
+                    this.a11y.written = Some(match write_report(&root, &o.report) {
+                        Ok(p) => format!("wrote {}", p.display()),
+                        Err(e) => format!("could not write the report: {e:#}"),
+                    });
+                    cx.notify();
+                })))
+                .child(button("a11y-info", if ui.show_info { "Hide notes" } else { "Show notes" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.a11y.show_info = !this.a11y.show_info;
+                    cx.notify();
+                }))),
+        );
+        if let Some(w) = &ui.written {
+            body = body.child(div().text_xs().text_color(rgb(MUTED)).child(w.clone()));
+        }
+        for n in &o.notes {
+            body = body.child(div().text_xs().text_color(rgb(WARN)).child(n.clone()));
+        }
+        // checks that ran / were skipped
+        let mut checks = div().flex().flex_col().gap_0p5();
+        for (k, v) in &r.checks {
+            checks = checks.child(div().text_xs().text_color(rgb(TEXT)).child(format!("✓ {k}: {v}")));
+        }
+        for (k, v) in &r.skipped {
+            checks = checks.child(div().text_xs().text_color(rgb(MUTED)).child(format!("– {k}: {v}")));
+        }
+        body = body.child(section("CHECKS")).child(checks);
+
+        if !o.cvd.is_empty() {
+            body = body.child(section("COLOUR-VISION PREVIEW (Machado 2009, full severity)")).child(div().flex().flex_wrap().gap_1().children(o.cvd.iter().map(|(label, p)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .w(px(258.))
+                    .child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(p.clone()).w(px(254.)).max_h(px(160.))))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(*label))
+            })));
+        }
+        if let Some(fl) = &r.flash {
+            body = body.child(section("FLASHING")).child(div().text_xs().text_color(rgb(if fl.fail { ERR } else { OK })).child(format!(
+                "{} frames at {:.0} fps: peak {:.1} flashes/s {}",
+                fl.frames,
+                fl.fps,
+                fl.max_flashes_per_sec,
+                if fl.fail { "— FAILS the 3-per-second limit" } else { "— within limits" }
+            )));
+        }
+        body = body.child(section(format!("FINDINGS ({})", r.findings.len())));
+        for (i, f) in r.findings.iter().enumerate().filter(|(_, f)| ui.show_info || f.severity != Severity::Info).take(200) {
+            body = body.child(
+                div()
+                    .id(SharedString::from(format!("a11y-f-{i}")))
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(PANEL2))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(chip(f.severity.label(), sev_color(f.severity)))
+                            .child(chip(f.category, ACCENT))
+                            .child(div().flex_1().min_w_0().text_xs().text_color(rgb(TEXT)).child(f.title.clone())),
+                    )
+                    .when_some(f.location.clone(), |d, l| d.child(div().font_family(MONO).text_xs().text_color(rgb(MUTED)).truncate().child(l)))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(f.detail.clone()))
+                    .child(div().text_xs().text_color(rgb(OK)).child(format!("Fix: {}", f.fix))),
+            );
+        }
+        if !o.live {
+            body = body.child(div().text_xs().text_color(rgb(MUTED)).child("Open the project in Unity (and press Play) for uGUI/TextMeshPro, measured contrast and flash checks."));
+        }
+        body.into_any_element()
+    }
+}

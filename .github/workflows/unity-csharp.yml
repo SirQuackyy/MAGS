@@ -60,6 +60,16 @@ jobs:
           python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }} \
             --dotnet "$(command -v dotnet)" --registry --manifest full --out build/full \
             --package crates/studio-templates/bundle/Packages/com.studio.agentbridge $extra
+      # Informational: the STUDIO_HAS_RECORDER branch of trailer_capture against the newest
+      # com.unity.recorder this editor supports (fetched from packages.unity.com). Errors show
+      # up as "(recorder)" annotations but do not fail the job — the Recorder package itself
+      # may not build in this harness.
+      - name: Compile bridge with Unity Recorder (optional integration)
+        continue-on-error: true
+        run: >
+          python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}
+          --dotnet "$(command -v dotnet)" --registry --manifest recorder --out build/recorder
+          --package crates/studio-templates/bundle/Packages/com.studio.agentbridge
       - name: Static API check (documented Unity 6000.7 API; #if-gated code is not evaluated, so newest editor only)
         if: always() && matrix.version == '6000.7.0f1'
         run: |
@@ -67,5 +77,8 @@ jobs:
           mkdir -p build/docs && tar -xzf unity/Editor/Data/Resources/PackageManager/Editor/com.unity.nuget.newtonsoft-json-*.tgz -C build/docs package/Runtime/Newtonsoft.Json.xml || true
           dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor"
           [ -d crates/studio-templates/starter ] && dirs="$dirs crates/studio-templates/starter"
+          # Unity Recorder sources fetched by the optional recorder compile (types used under STUDIO_HAS_RECORDER)
+          extra_src=""
+          for d in build/recorder/pkgs/com.unity.recorder-*/; do if [ -f "$d/package.json" ]; then extra_src="$extra_src --package-src $d"; fi; done
           python3 tools/unity-check/api_check.py --unity unity/Editor/Data --dotnet-ref "$ref" \
-            --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml $dirs
+            --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml $extra_src $dirs

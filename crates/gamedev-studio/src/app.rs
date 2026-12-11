@@ -4,6 +4,7 @@
 //! Right: verification inspector (Tier-1 blueprint gate, Tier-2 review queue,
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
+mod accessibility;
 mod backlog;
 
 /// "Build" button label for this platform's standalone target.
@@ -14,6 +15,7 @@ mod forge;
 pub mod palette;
 mod settings;
 mod setup;
+mod store_kit;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -51,6 +53,8 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Accessibility,
+    StoreKit,
     Lane(Role),
 }
 
@@ -93,6 +97,8 @@ pub struct StudioApp {
     palette_open: bool,
     /// Visual diff review overlay ("Review changes").
     diff_review: Option<diff_view::ReviewUi>,
+    a11y: accessibility::A11yUi,
+    store_kit: store_kit::StoreKitUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -301,6 +307,8 @@ impl StudioApp {
             focus: cx.focus_handle(),
             palette_open: false,
             diff_review: None,
+            a11y: Default::default(),
+            store_kit: store_kit::StoreKitUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -951,6 +959,8 @@ impl StudioApp {
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
+            .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -962,6 +972,8 @@ impl StudioApp {
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
+            Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
+            Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

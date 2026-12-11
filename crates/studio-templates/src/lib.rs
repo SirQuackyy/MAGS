@@ -616,6 +616,16 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &["top-down-2d", "top-down-3d"],
     },
+    StarterKit {
+        id: "accessibility",
+        title: "Accessibility: control rebinding",
+        description: "UI Toolkit runtime screen that remaps every binding of an InputActionAsset (interactive rebinding, Esc cancels, \
+                      per-binding and global reset) and saves overrides as JSON in PlayerPrefs. Needs the Input System.",
+        dir: "Accessibility",
+        assembly: "Game.Starter.Accessibility",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

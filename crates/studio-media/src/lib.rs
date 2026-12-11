@@ -12,9 +12,13 @@
 //! | [`sfx`] | `sfx_generate` (sfxr-style procedural SFX, no API key) |
 //! | [`sprite_ops`] | `sprite_tool` (atlas packing, grid slicing, pixelate, palette ops, outline/trim/pad) |
 //! | [`library`] | `asset_library_search` / `asset_library_fetch` (Poly Haven, ambientCG, local packs) |
+//! | [`a11y`], [`a11y_audit`] | `accessibility_audit` (CVD simulation, WCAG contrast, flashes, input/subtitle checks) |
+//! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
+pub mod a11y;
+pub mod a11y_audit;
 pub mod audio;
 pub mod image_diff;
 pub mod localization;
@@ -23,7 +27,9 @@ pub mod player;
 pub mod sfx;
 pub mod sprite;
 pub mod sprite_ops;
+pub mod store_kit;
 pub mod style;
+pub mod trailer;
 pub mod uxml;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).

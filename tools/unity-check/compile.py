@@ -45,6 +45,9 @@ FULL_MANIFEST = [
     "com.unity.ugui",
 ]
 MINIMAL_MANIFEST = ["com.unity.test-framework", "com.unity.nuget.newtonsoft-json"]
+# Optional integrations compiled in a separate CI step (Unity Recorder → trailer_capture MP4 path).
+RECORDER_MANIFEST = FULL_MANIFEST + ["com.unity.recorder"]
+MANIFESTS = {"full": FULL_MANIFEST, "minimal": MINIMAL_MANIFEST, "recorder": RECORDER_MANIFEST}
 
 NET_REFS = [
     "mscorlib.dll", "System.dll", "System.Core.dll", "System.Runtime.Serialization.dll",
@@ -387,7 +390,7 @@ def main() -> int:
     ap.add_argument("--csc", type=Path, help="csc.dll (default: from the .NET SDK)")
     ap.add_argument("--package", action="append", default=[], type=Path, help="target package root(s)")
     ap.add_argument("--assets", action="append", default=[], type=Path, help="target Assets-style dir(s) with asmdefs")
-    ap.add_argument("--manifest", choices=["full", "minimal"], default="full")
+    ap.add_argument("--manifest", choices=sorted(MANIFESTS), default="full")
     ap.add_argument("--unity-version", default=None)
     ap.add_argument("--langversion", default="9.0")
     ap.add_argument("--out", type=Path, default=Path("build/unity-check"))
@@ -410,7 +413,7 @@ def main() -> int:
     targets = [load_package(p.resolve()) for p in args.package]
     if any(t is None for t in targets):
         print("a --package has no package.json"); return 2
-    manifest = FULL_MANIFEST if args.manifest == "full" else MINIMAL_MANIFEST
+    manifest = MANIFESTS[args.manifest]
     pkgs = idx.closure(manifest, targets)
     versions = {n: p.version for n, p in pkgs.items()}
     versions["Unity"] = uver
