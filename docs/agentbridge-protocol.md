@@ -132,6 +132,11 @@ so projects can add their own commands.
 | `cutscene_build` *(0.7.0)* | sync | `{plan:<studio cutscene plan v1>, scenePath?, save?=true}` — Edit Mode only; see "Cutscenes" below. Needs `com.unity.timeline` ≥ 1.5 (Cinemachine 3 optional) | `{timeline, root, scene, saved, cameraMode:"cinemachine"\|"cameras", durationS, shots, tracks, animationClips, audioClips, signals, triggersWired, keptReactions, overlay, assets:[path…], warnings:[…], next}` |
 | `cutscene_preview` *(0.7.0)* | sync | `{root:"Cutscene_<name>", scenePath?, times:[{t, shot}] (≤64), width?=480, height?=270}` — Edit Mode scrub; restores touched objects | `{root, durationS, width, height, frames:[{t, shot, camera, path}\|{t, shot, error}], note}` |
 | `level_topdown_capture` *(0.7.0)* | sync | `{scene?, resolution?=1024 (128–4096, longer side), plane?="auto"\|"xz"\|"xy", bounds?:{min:[a,b], max:[a,b]}}` — `auto` picks `xy` (2D) when most renderers are sprites/tilemaps | `{path, width, height, scene, renderers, plane, transform:{plane, min:[a,b], max:[a,b], width, height}}` — `min`/`max` are the plane coordinates at the image's bottom-left/top-right (xz: X right, Z up; xy: X right, Y up) |
+| `animator_build` *(0.8.0)* | sync | `{plan:<studio animator plan v1>}` — see "Animator plans" below | `{path, guid, created, layers, states, transitions, blendTrees, parameters, masks:[path…], missingClips:[{clip, usedBy, reason}], warnings:[…]}` |
+| `animator_inspect` *(0.8.0)* | sync | `{path:"Assets/….controller", name?}` | `{plan:<animator plan v1>, notes:[…]}` — the same shape `animator_build` takes (state positions from the controller) |
+| `rig_setup` *(0.8.0)* | sync | `{plan:{target:"<hierarchy path>"\|"Assets/….prefab", rigName?="Rig", weight?=1, constraints:[{type:"two_bone_ik", name, root, mid, tip, weight?, hint?:"forward"\|"backward"} \| {type:"multi_aim", name, constrained, aim_axis, up_axis, weight, min_limit, max_limit, distance} \| {type:"damped", name, bones:[…], damp_position, damp_rotation, weight}]}}` — bones are `@<HumanBodyBones>` (humanoid avatars) or paths under the target. Needs `com.unity.animation.rigging` (used through reflection); replaces an existing child with the same rig name | `{target, animator, rig, created:[paths], notes, saved, next}` |
+| `vfx_build` *(0.8.0)* | sync | `{plan:<studio VFX plan v1>}` — see "VFX plans" below; builds in a preview scene | `{prefab, guid, replaced, systems, materials:[path…], pipeline:"urp"\|"hdrp"\|"builtin", warnings}` |
+| `vfx_preview` *(0.8.0)* | sync | `{prefab:"Assets/….prefab", times:[seconds…] (1–64), size?=384 (64–1024), background?="#14161b"}` — Edit Mode `ParticleSystem.Simulate` per time in a preview scene | `{prefab, frames:[{t, path, particles}], size, bounds:{center, size}, textures:[{system, texture, width, height}]}` |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 | `ui_colors_dump` *(0.6.0)* | sync, allowed in Play Mode | `{maxElements?=500}` — visible uGUI `Text`, TextMeshPro (`TMP_Text`, by reflection) and UI Toolkit `TextElement`s of the open scene(s); `fg` = text colour × CanvasGroup alpha / opacity; `bg` = nearest earlier sibling or ancestor non-text `Graphic` whose rect contains the text centre (uGUI) or nearest `resolvedStyle.backgroundColor` (UI Toolkit), else `null` with `bgSource:"scene"`; in Edit Mode runtime-built UI and UI Toolkit layouts may be missing | `{screen:[w,h], isPlaying, elements:[{source:"ugui"\|"tmp"\|"uitk", path, text, fg:"#RRGGBB[AA]", bg\|null, bgSource, fontSize, bold, screenRect:[x,y,w,h]\|null}], notes:[…]}` — `screenRect` in screen pixels, top-left origin (UI Toolkit: panel coordinates scaled by screen/panel size) |
 | `capture_frames` *(0.6.0)* | async, exclusive, allowed in Play Mode | `{count?=45 (2–3600), fps?=15 (1–120), outDir? (inside the project; default Library/AgentBridge/captures/frames-<id>), scenePath? (only when not playing), warmupSec?=1 (0 when already playing)}` — enters Play Mode if needed (and exits afterwards); `Time.captureDeltaTime = 1/fps` while capturing, one `ScreenCapture.CaptureScreenshot` per player frame | `{outDir, pattern:"frame_%05d.png", frames, requested, fps, width, height}` |
@@ -159,6 +164,53 @@ from the root (`Player/Model/Hand_R`).
 
 All writes go through `SerializedObject`/`SerializedProperty` with
 `ApplyModifiedProperties`, never through YAML text.
+
+## Animator plans (`animator_build`, 0.8.0)
+
+The studio turns `Design/animation/<name>.toml` into a plan (studio-core
+`animator.rs`; condition modes, state positions and rig presets are decided and
+unit-tested there):
+
+```
+{version:1, name, controllerPath, clips:[asset paths],
+ parameters:[{name, type:"float"|"int"|"bool"|"trigger", default}],
+ layers:[{name, weight, blending:"override"|"additive", ikPass, defaultState,
+          mask?:{path, parts:[AvatarMaskBodyPart…] (empty = use the asset as is)},
+          machines:["Combat", "Combat/Combo"],
+          states:[{name, machine, position:[x,y], speed, speedParam, tag,
+                   motion:{kind:"none"} | {kind:"clip", path, clip} |
+                          {kind:"blend", blendType:"Simple1D"|"SimpleDirectional2D"|"FreeformDirectional2D"|"FreeformCartesian2D"|"Direct",
+                           param, paramY, children:[{motion:{path, clip}, threshold, position:[x,y], directParam, timeScale}]}}],
+          transitions:[{from:"<state>"|"Any"|"Entry", to:"<state>"|"Exit",
+                        conditions:[{parameter, mode:"if"|"ifNot"|"greater"|"less"|"equals"|"notEqual", threshold}],
+                        hasExitTime, exitTime, duration, fixedDuration, canTransitionToSelf}]}]}
+```
+
+`clip` names a sub-clip of a model (`Hero.fbx#Run`); empty = the file's only
+clip. A default state inside a sub-machine becomes that machine's default plus
+an Entry transition from the layer root.
+
+## VFX plans (`vfx_build`, 0.8.0)
+
+`Design/vfx/<name>.toml` names a preset and overrides module values; the
+resolved plan (studio-core `vfx.rs`) has every value set (snake_case keys):
+
+```
+{version:1, name, kind, prefab_path,
+ main:{duration, looping, prewarm, lifetime:[min,max], speed:[…], size:[…], rotation:[deg…], color:["#rrggbb","#rrggbb"], gravity, max_particles, simulation_space:"local"|"world", play_on_awake},
+ emission:{rate, rate_over_distance, bursts:[{time, count:[min,max], cycles, interval}]},
+ shape:{kind:"sphere"|"hemisphere"|"cone"|"box"|"circle"|"edge"|"point", radius, angle, arc, box_size:[x,y,z], radius_thickness, rotation:[x,y,z]},
+ color_over_life:[{t, color, alpha}] (≤8), size_over_life:[[t, mult]…], rotation_speed:[deg/s…],
+ velocity:{drag, orbital_y, radial, linear:[x,y,z]}, noise:{strength, frequency, scroll_speed},
+ renderer:{mode:"billboard"|"stretched"|"horizontal"|"vertical", blend:"additive"|"alpha", length_scale, velocity_scale, sorting_order, texture:"soft_circle"|"spark"|"smoke"|"ring"|"flare"|"Assets/….png"},
+ trail:{enabled, lifetime, width, ratio}, collision:{enabled, bounce, dampen, lifetime_loss},
+ sub_emitters:[{on:"birth"|"death"|"collision", inherit_color, plan:<same shape, no sub_emitters>}]}
+```
+
+Procedural textures are written by the studio to
+`Assets/_Project/VFX/Textures/vfx_<name>.png` before the build (imported with
+alpha-is-transparency, clamp, ≤256 px); materials are shared per texture and
+blend mode at `Assets/_Project/VFX/Materials/VFX_<texture>_<add|alpha>.mat`.
 
 ## Studio requests (Unity → Studio, 0.3.0)
 

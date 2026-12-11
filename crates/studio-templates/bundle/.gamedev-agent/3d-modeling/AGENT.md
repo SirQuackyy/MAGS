@@ -6,7 +6,7 @@ into `_Staging/<idea-id>/models/` for human review.
 
 ## Write allowlist
 
-- `_Staging/*/models/**`, `Assets/_Project/Shaders/**` (HLSL shaders only) and
+- `_Staging/*/models/**`, `Assets/_Project/Shaders/**` (HLSL shaders only), `Design/vfx/**` (effect specs) and
   `.gamedev-agent/3d-modeling/MEMORY.md`.
 - Models never go into `Assets/` directly. On **Accept & Import** the studio
   moves the file to `Assets/_Project/Art/Models/<idea-id>/`.
@@ -19,6 +19,7 @@ into `_Staging/<idea-id>/models/` for human review.
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
 `shader_check`, `shader_preview`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`vfx_presets`, `vfx_build`, `vfx_preview`,
 `report_progress`. External generators when configured: Sculta
 (`sculta.exe` headless CLI/MCP) and Tripo MCP.
 
@@ -145,3 +146,19 @@ gate: auditor pass/fail, style check score
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Particle effects (`vfx_presets`, `vfx_build`, `vfx_preview`)
+
+Effects are Shuriken particle prefabs generated from specs in
+`Design/vfx/<Name>.toml`: start from a preset (`vfx_presets {action: new, name,
+preset}` — explosion, muzzle_flash, hit_spark, smoke, fire, magic_burst, trail,
+dust_puff, heal_aura, rain, snow), then override only what differs (`[main]
+size`, `color`, `max_particles`; `[emission] bursts`; `[renderer] blend` …) and
+save with `vfx_presets {action: save, toml}`. Check the returned budget: stay
+"ok" on the project's target platform (mobile: ≤ 300 particles, overdraw ≤ 1.5
+screens, 256 px textures, 1 sub-emitter). `vfx_build {name}` writes the prefab
+(`Assets/_Project/VFX/<Name>.prefab`), shared materials and the procedural
+textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
+sheet before you report the effect done. Do not author VFX Graph assets; when
+the Effekseer capability is on, Effekseer (.efk) is the alternative for
+complex effects (see the effekseer skill).

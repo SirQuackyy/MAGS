@@ -1,0 +1,742 @@
+//! VFX tab: a preset gallery (offline sketch thumbnails), effects in `Design/vfx/*.toml` with
+//! sliders for the main knobs (amount, size, lifetime, speed, gravity, noise), tint / texture /
+//! blend / loop choices, a live sketch, a per-platform budget meter, "Build in Unity"
+//! (Shuriken prefab) and "Preview in Unity" (contact sheet, optional GIF).
+
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use studio_core::events::Level;
+use studio_core::vfx::{self, Platform, Status, VfxPlan, VfxSpec};
+use studio_media::vfx_textures::{self, SketchSprite};
+
+#[derive(Default)]
+pub struct VfxUi {
+    list: Vec<vfx::SpecEntry>,
+    selected: Option<String>,
+    /// The selected effect being edited (saved with "Save").
+    spec: Option<VfxSpec>,
+    dirty: bool,
+    sketch: Option<PathBuf>,
+    sheet: Option<PathBuf>,
+    gif: Option<PathBuf>,
+    thumbs_ready: bool,
+    loaded_ms: i64,
+    busy: Option<&'static str>,
+    last_build: Option<Value>,
+    show_editor: bool,
+    editor: Option<Entity<TextInput>>,
+    editor_for: Option<String>,
+}
+
+const TINTS: &[(&str, &str, &str)] = &[
+    ("Fire", "#ffd27a", "#ff5a1f"),
+    ("Ice", "#e6f8ff", "#7cc8ff"),
+    ("Toxic", "#d4ff7a", "#4fd13a"),
+    ("Arcane", "#d1a8ff", "#6b7bff"),
+    ("Blood", "#ff7a7a", "#8a0f0f"),
+    ("Gold", "#fff3b0", "#e0a030"),
+    ("Mono", "#ffffff", "#c8c8c8"),
+];
+
+fn studio_dir(root: &Path) -> PathBuf {
+    root.join(".gamedev-studio").join("vfx")
+}
+
+fn to_media(sprites: &[vfx::SketchSprite]) -> Vec<SketchSprite> {
+    sprites.iter().map(|s| SketchSprite { x: s.x as f32, y: s.y as f32, r: s.r as f32, rgba: s.rgba.map(|v| v as f32), stretch: s.stretch as f32, angle: s.angle as f32 }).collect()
+}
+
+/// Render the offline sketch of `plan` to `out`.
+fn render_sketch(plan: &VfxPlan, size: u32, out: &Path) -> anyhow::Result<PathBuf> {
+    let t = vfx::thumbnail_time(plan);
+    let sprites = vfx::sketch(plan, t, 7);
+    let b = vfx::sketch_bounds(&sprites);
+    vfx_textures::render_sketch(&to_media(&sprites), b.map(|v| v as f32), plan.renderer.blend == vfx::BlendMode::Additive, size, out)
+}
+
+fn base_plan(spec: &VfxSpec) -> Option<VfxPlan> {
+    vfx::plan(&vfx::spec_from_preset(&spec.name, spec.preset.as_deref().unwrap_or("custom"))).ok().or_else(|| vfx::plan(&VfxSpec { name: spec.name.clone(), ..Default::default() }).ok())
+}
+
+fn avg(r: [f64; 2]) -> f64 {
+    (r[0] + r[1]) / 2.0
+}
+
+fn arr(v: [f64; 2]) -> toml::Value {
+    toml::Value::Array(vec![toml::Value::Float(round3(v[0])), toml::Value::Float(round3(v[1]))])
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// Total emitted per second-ish (for the "amount" slider): rate + bursts.
+fn amount(p: &VfxPlan) -> f64 {
+    p.emission.rate + p.emission.rate_over_distance + p.emission.bursts.iter().map(|b| b.count[1] as f64).sum::<f64>()
+}
+
+#[derive(Clone, Copy)]
+enum Knob {
+    Amount,
+    Size,
+    Lifetime,
+    Speed,
+    Gravity,
+    Noise,
+}
+
+impl Knob {
+    fn label(self) -> &'static str {
+        match self {
+            Knob::Amount => "Amount",
+            Knob::Size => "Size",
+            Knob::Lifetime => "Lifetime",
+            Knob::Speed => "Speed",
+            Knob::Gravity => "Gravity",
+            Knob::Noise => "Turbulence",
+        }
+    }
+    /// Slider range: multipliers of the preset for the relative knobs, absolute otherwise.
+    fn range(self) -> (f64, f64) {
+        match self {
+            Knob::Gravity => (-1.0, 2.0),
+            Knob::Noise => (0.0, 2.0),
+            _ => (0.25, 3.0),
+        }
+    }
+    fn relative(self) -> bool {
+        !matches!(self, Knob::Gravity | Knob::Noise)
+    }
+    /// The knob's current value for `cur` relative to `base`.
+    fn value(self, cur: &VfxPlan, base: &VfxPlan) -> f64 {
+        let ratio = |a: f64, b: f64| if b.abs() < 1e-9 { 1.0 } else { a / b };
+        match self {
+            Knob::Amount => ratio(amount(cur), amount(base)),
+            Knob::Size => ratio(avg(cur.main.size), avg(base.main.size)),
+            Knob::Lifetime => ratio(avg(cur.main.lifetime), avg(base.main.lifetime)),
+            Knob::Speed => ratio(avg(cur.main.speed), avg(base.main.speed)),
+            Knob::Gravity => cur.main.gravity,
+            Knob::Noise => cur.noise.strength,
+        }
+    }
+    /// Write the overrides that put the knob at `v`.
+    fn apply(self, spec: &mut VfxSpec, base: &VfxPlan, v: f64) {
+        let k = v;
+        match self {
+            Knob::Amount => {
+                vfx::set_override(spec, "emission.rate", toml::Value::Float(round3(base.emission.rate * k)));
+                vfx::set_override(spec, "emission.rate_over_distance", toml::Value::Float(round3(base.emission.rate_over_distance * k)));
+                let bursts: Vec<toml::Value> = base
+                    .emission
+                    .bursts
+                    .iter()
+                    .map(|b| {
+                        let mut t = toml::Table::new();
+                        t.insert("time".into(), toml::Value::Float(b.time));
+                        let c = |n: u32| toml::Value::Integer(((n as f64 * k).round() as i64).max(1));
+                        t.insert("count".into(), toml::Value::Array(vec![c(b.count[0]), c(b.count[1])]));
+                        t.insert("cycles".into(), toml::Value::Integer(b.cycles as i64));
+                        t.insert("interval".into(), toml::Value::Float(b.interval));
+                        toml::Value::Table(t)
+                    })
+                    .collect();
+                vfx::set_override(spec, "emission.bursts", toml::Value::Array(bursts));
+                vfx::set_override(spec, "main.max_particles", toml::Value::Integer(((base.main.max_particles as f64 * k).ceil() as i64).clamp(1, 100_000)));
+            }
+            Knob::Size => vfx::set_override(spec, "main.size", arr([base.main.size[0] * k, base.main.size[1] * k])),
+            Knob::Lifetime => vfx::set_override(spec, "main.lifetime", arr([base.main.lifetime[0] * k, base.main.lifetime[1] * k])),
+            Knob::Speed => vfx::set_override(spec, "main.speed", arr([base.main.speed[0] * k, base.main.speed[1] * k])),
+            Knob::Gravity => vfx::set_override(spec, "main.gravity", toml::Value::Float(round3(v))),
+            Knob::Noise => {
+                vfx::set_override(spec, "noise.strength", toml::Value::Float(round3(v)));
+                if base.noise.frequency <= 0.0 {
+                    vfx::set_override(spec, "noise.frequency", toml::Value::Float(0.8));
+                }
+            }
+        }
+    }
+}
+
+const KNOBS: &[Knob] = &[Knob::Amount, Knob::Size, Knob::Lifetime, Knob::Speed, Knob::Gravity, Knob::Noise];
+const CELLS: usize = 24;
+
+fn status_color(s: Status) -> u32 {
+    match s {
+        Status::Ok => OK,
+        Status::Warn => WARN,
+        Status::Over => ERR,
+    }
+}
+
+impl StudioApp {
+    fn refresh_vfx(&mut self, force: bool) {
+        let now = studio_core::db::now_ms();
+        if !force && now - self.vfx_ui.loaded_ms < 3000 {
+            return;
+        }
+        self.vfx_ui.loaded_ms = now;
+        let Some(s) = self.backend.studio() else { return };
+        self.vfx_ui.list = s.vfx_specs();
+        if !self.vfx_ui.thumbs_ready {
+            // one sketch per preset (cheap; regenerated when missing)
+            let dir = studio_dir(&s.paths.root).join("thumbs");
+            for (k, _) in vfx::PRESETS {
+                let out = dir.join(format!("{k}.png"));
+                if out.is_file() {
+                    continue;
+                }
+                if let Ok(p) = vfx::plan(&vfx::spec_from_preset("Thumb", k)) {
+                    if let Err(e) = render_sketch(&p, 112, &out) {
+                        self.backend.log(Level::Warn, "vfx", format!("thumbnail {k}: {e:#}"));
+                    }
+                }
+            }
+            self.vfx_ui.thumbs_ready = true;
+        }
+        if self.vfx_ui.selected.is_none() {
+            if let Some(first) = self.vfx_ui.list.first().map(|e| e.name.clone()) {
+                self.select_vfx(first);
+            }
+        }
+    }
+
+    fn select_vfx(&mut self, name: String) {
+        let spec = self.vfx_ui.list.iter().find(|e| e.name == name).and_then(|e| e.spec.clone());
+        self.vfx_ui.selected = Some(name);
+        self.vfx_ui.spec = spec;
+        self.vfx_ui.dirty = false;
+        self.vfx_ui.sheet = None;
+        self.vfx_ui.gif = None;
+        self.vfx_ui.last_build = None;
+        self.vfx_ui.editor_for = None;
+        self.update_vfx_sketch();
+    }
+
+    fn update_vfx_sketch(&mut self) {
+        let Some(s) = self.backend.studio() else { return };
+        let Some(plan) = self.vfx_ui.spec.as_ref().and_then(|sp| vfx::plan(sp).ok()) else { return };
+        // a new file per render: images are cached by path
+        let out = studio_dir(&s.paths.root).join(format!("sketch-{}-{}.png", plan.name, studio_core::db::now_ms()));
+        match render_sketch(&plan, 280, &out) {
+            Ok(p) => {
+                if let Some(old) = self.vfx_ui.sketch.replace(p) {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
+            Err(e) => self.backend.log(Level::Warn, "vfx", format!("sketch: {e:#}")),
+        }
+    }
+
+    fn new_vfx(&mut self, preset: &str) {
+        let Some(s) = self.backend.studio() else { return };
+        let root = s.paths.root.clone();
+        let stem: String = preset.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect();
+        let name = (1..1000).map(|i| if i == 1 { stem.clone() } else { format!("{stem}{i}") }).find(|n| !root.join(vfx::spec_rel(n)).exists()).unwrap_or(stem);
+        match vfx::save(&root, &vfx::spec_from_preset(&name, preset)) {
+            Ok(rel) => {
+                self.backend.log(Level::Info, "vfx", format!("created {rel} from the {preset} preset"));
+                self.refresh_vfx(true);
+                self.select_vfx(name);
+            }
+            Err(e) => self.backend.log(Level::Error, "vfx", format!("{e:#}")),
+        }
+    }
+
+    fn save_vfx(&mut self) -> bool {
+        let (Some(s), Some(spec)) = (self.backend.studio(), self.vfx_ui.spec.clone()) else { return false };
+        match vfx::save(&s.paths.root, &spec) {
+            Ok(rel) => {
+                self.backend.log(Level::Info, "vfx", format!("saved {rel}"));
+                self.vfx_ui.dirty = false;
+                self.vfx_ui.editor_for = None;
+                self.refresh_vfx(true);
+                true
+            }
+            Err(e) => {
+                self.backend.log(Level::Error, "vfx", format!("{e:#}"));
+                false
+            }
+        }
+    }
+
+    fn vfx_editor(&mut self, cx: &mut Context<Self>) -> Option<Entity<TextInput>> {
+        let spec = self.vfx_ui.spec.as_ref()?;
+        let key = format!("{}:{}", spec.name, self.vfx_ui.dirty);
+        if self.vfx_ui.editor_for.as_deref() != Some(key.as_str()) || self.vfx_ui.editor.is_none() {
+            let text = vfx::to_toml(spec).unwrap_or_default();
+            self.vfx_ui.editor = Some(cx.new(|cx| {
+                let mut t = TextInput::new(cx, "TOML effect spec (Shift+Enter for a new line)", true);
+                t.text = text;
+                t
+            }));
+            self.vfx_ui.editor_for = Some(key);
+        }
+        self.vfx_ui.editor.clone()
+    }
+
+    fn apply_vfx_toml(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.vfx_ui.editor.as_ref().map(|e| e.read(cx).text.clone()) else { return };
+        match vfx::parse(&text).and_then(|sp| vfx::plan(&sp).map(|_| sp)) {
+            Ok(sp) => {
+                self.vfx_ui.spec = Some(sp);
+                self.vfx_ui.dirty = true;
+                self.update_vfx_sketch();
+            }
+            Err(e) => self.backend.log(Level::Error, "vfx", format!("{e:#}")),
+        }
+    }
+
+    fn edit_vfx(&mut self, f: impl FnOnce(&mut VfxSpec, &VfxPlan)) {
+        let Some(spec) = self.vfx_ui.spec.as_mut() else { return };
+        let Some(base) = base_plan(spec) else { return };
+        f(spec, &base);
+        self.vfx_ui.dirty = true;
+        self.update_vfx_sketch();
+    }
+
+    fn run_vfx_job<T: Send + 'static>(
+        &mut self,
+        busy: &'static str,
+        fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut StudioApp, T) + 'static,
+    ) {
+        self.vfx_ui.busy = Some(busy);
+        self.run_bg("vfx", async move { Ok(fut.await) }, cx, move |app, r: anyhow::Result<T>| {
+            app.vfx_ui.busy = None;
+            match r {
+                Ok(v) => done(app, v),
+                Err(e) => app.backend.log(Level::Error, "vfx", format!("{e:#}")),
+            }
+        });
+    }
+
+    fn build_vfx(&mut self, cx: &mut Context<Self>) {
+        if self.vfx_ui.dirty && !self.save_vfx() {
+            return;
+        }
+        let (Some(s), Some(spec)) = (self.backend.studio(), self.vfx_ui.spec.clone()) else { return };
+        let plan = match vfx::plan(&spec) {
+            Ok(p) => p,
+            Err(e) => return self.backend.log(Level::Error, "vfx", format!("{e:#}")),
+        };
+        let root = s.paths.root.clone();
+        self.run_vfx_job(
+            "building…",
+            async move {
+                let tex = vfx::procedural_textures(&plan);
+                tokio::task::spawn_blocking(move || vfx_textures::ensure(&root, &tex)).await??;
+                s.vfx_build(&plan).await
+            },
+            cx,
+            |app, v: Value| app.vfx_ui.last_build = Some(v),
+        );
+    }
+
+    fn preview_vfx(&mut self, gif: bool, cx: &mut Context<Self>) {
+        let (Some(s), Some(spec)) = (self.backend.studio(), self.vfx_ui.spec.clone()) else { return };
+        let Ok(plan) = vfx::plan(&spec) else { return };
+        let dir = studio_dir(&s.paths.root).join(format!("{}-{}", plan.name, studio_core::db::now_ms()));
+        self.run_vfx_job(
+            "rendering in Unity…",
+            async move {
+                let r = s.vfx_preview(&plan, 8, 256).await?;
+                let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
+                if frames.is_empty() {
+                    anyhow::bail!("no frames were rendered: {}", r["frames"]);
+                }
+                let sheet = dir.join("contact-sheet.png");
+                let (f2, s2) = (frames.clone(), sheet.clone());
+                tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&f2, 4, 1200, &s2)).await??;
+                let gif_path = if gif {
+                    let ff = studio_media::trailer::Ffmpeg::resolve(None)?;
+                    let seq = dir.join("frames");
+                    std::fs::create_dir_all(&seq)?;
+                    for (i, f) in frames.iter().enumerate() {
+                        std::fs::copy(f, seq.join(format!("frame_{i:03}.png")))?;
+                    }
+                    let out = dir.join("preview.gif");
+                    let args = vfx_textures::gif_from_frames_args(&seq, 10, &out);
+                    tokio::task::spawn_blocking(move || ff.run(&args, std::time::Duration::from_secs(60))).await??;
+                    Some(out)
+                } else {
+                    None
+                };
+                Ok((sheet, gif_path))
+            },
+            cx,
+            |app, (sheet, gif): (PathBuf, Option<PathBuf>)| {
+                app.vfx_ui.sheet = Some(sheet);
+                if let Some(g) = gif {
+                    app.backend.log(Level::Info, "vfx", format!("GIF: {}", g.display()));
+                    app.vfx_ui.gif = Some(g);
+                }
+            },
+        );
+    }
+
+    fn knob_row(&self, ix: usize, knob: Knob, cur: &VfxPlan, base: &VfxPlan, cx: &mut Context<Self>) -> impl IntoElement {
+        let (lo, hi) = knob.range();
+        let v = knob.value(cur, base);
+        let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let mut bar = div().flex().flex_1().h(px(12.)).gap(px(1.));
+        for c in 0..CELLS {
+            let at = c as f64 / (CELLS - 1) as f64;
+            let target = lo + (hi - lo) * at;
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("vfx-k{ix}-{c}")))
+                    .flex_1()
+                    .h_full()
+                    .rounded_xs()
+                    .bg(rgb(if at <= frac + 1e-9 { ACCENT } else { BORDER }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_vfx(|spec, base| knob.apply(spec, base, target));
+                        cx.notify();
+                    })),
+            );
+        }
+        let shown = if knob.relative() { format!("×{v:.2}") } else { format!("{v:.2}") };
+        div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(80.)).text_xs().text_color(rgb(TEXT)).child(knob.label()))
+            .child(bar)
+            .child(div().w(px(52.)).text_xs().text_color(rgb(MUTED)).child(shown))
+            .child(button(SharedString::from(format!("vfx-k{ix}-reset")), "↺", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                this.edit_vfx(|spec, base| {
+                    let def = match knob {
+                        Knob::Gravity => base.main.gravity,
+                        Knob::Noise => base.noise.strength,
+                        _ => 1.0,
+                    };
+                    knob.apply(spec, base, def)
+                });
+                cx.notify();
+            })))
+    }
+
+    fn budget_view(&self, plan: &VfxPlan, tex: Option<u32>) -> impl IntoElement {
+        let mut col = div().flex().flex_col().gap_1();
+        for pl in [Platform::Mobile, Platform::Desktop] {
+            let b = vfx::budget(plan, pl, tex);
+            let mut rows = div().flex().flex_col().gap(px(2.));
+            for l in &b.lines {
+                let frac = if l.limit > 0.0 { (l.value / l.limit).min(1.25) / 1.25 } else { 0.0 };
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(82.)).text_xs().text_color(rgb(MUTED)).child(l.metric))
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .h(px(8.))
+                                .rounded_xs()
+                                .bg(rgb(BORDER))
+                                .child(div().h_full().w(px((150.0 * frac) as f32)).rounded_xs().bg(rgb(status_color(l.status)))),
+                        )
+                        .child(div().text_xs().text_color(rgb(status_color(l.status))).child(format!("{} / {}", trim(l.value), trim(l.limit)))),
+                );
+            }
+            col = col
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_xs().text_color(rgb(TEXT)).child(match pl {
+                            Platform::Mobile => "Mobile",
+                            Platform::Desktop => "Desktop",
+                        }))
+                        .child(chip(
+                            match b.status {
+                                Status::Ok => "within budget",
+                                Status::Warn => "close to the limit",
+                                Status::Over => "over budget",
+                            },
+                            status_color(b.status),
+                        )),
+                )
+                .child(rows);
+        }
+        col
+    }
+
+    pub(super) fn vfx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_vfx(false);
+        let editor = if self.vfx_ui.show_editor { self.vfx_editor(cx) } else { None };
+        let root = self.backend.studio().map(|s| s.paths.root.clone());
+        let busy = self.vfx_ui.busy;
+
+        // preset gallery
+        let mut gallery = div().flex().flex_wrap().gap_2();
+        for (ix, (k, d)) in vfx::PRESETS.iter().enumerate() {
+            let thumb = root.as_ref().map(|r| studio_dir(r).join("thumbs").join(format!("{k}.png"))).filter(|p| p.is_file());
+            let key = k.to_string();
+            gallery = gallery.child(
+                div()
+                    .id(("vfx-preset", ix as u64))
+                    .w(px(124.))
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(PANEL2))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(match thumb {
+                        Some(t) => div().w(px(112.)).h(px(112.)).rounded_sm().overflow_hidden().child(img(t).w(px(112.)).h(px(112.))),
+                        None => div().w(px(112.)).h(px(112.)).rounded_sm().bg(rgb(BG)),
+                    })
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(k.replace('_', " ")))
+                    .child(div().text_xs().text_color(rgb(MUTED)).line_clamp(2).child(*d))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_vfx(&key);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        // effects list
+        let mut list = div().flex().flex_wrap().gap_1();
+        for (ix, e) in self.vfx_ui.list.iter().enumerate() {
+            let sel = self.vfx_ui.selected.as_deref() == Some(e.name.as_str());
+            let n = e.name.clone();
+            list = list.child(
+                button(("vfx-row", ix as u64), format!("{}{}", e.name, if e.problems.is_empty() { String::new() } else { format!(" ({} problem(s))", e.problems.len()) }), if sel { ACCENT } else if e.problems.is_empty() { MUTED } else { ERR }).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if this.vfx_ui.dirty {
+                            this.backend.log(Level::Warn, "vfx", "unsaved changes to the previous effect were dropped");
+                        }
+                        this.select_vfx(n.clone());
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+
+        let mut detail = div().flex().flex_col().gap_1();
+        if let Some(spec) = self.vfx_ui.spec.clone() {
+            match vfx::plan(&spec) {
+                Ok(plan) => {
+                    let base = base_plan(&spec).unwrap_or_else(|| plan.clone());
+                    let mut knobs = div().flex().flex_col().gap_1();
+                    for (ix, k) in KNOBS.iter().enumerate() {
+                        knobs = knobs.child(self.knob_row(ix, *k, &plan, &base, cx));
+                    }
+                    // tint / texture / blend / loop
+                    let mut tints = div().flex().flex_wrap().gap_1().child(button("vfx-tint-preset", "Preset colours", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        this.edit_vfx(|spec, _| {
+                            if let Some(m) = spec.overrides.get_mut("main").and_then(|m| m.as_table_mut()) {
+                                m.remove("color");
+                            }
+                        });
+                        cx.notify();
+                    })));
+                    for (ix, (n, a, b)) in TINTS.iter().enumerate() {
+                        let (a, b) = (a.to_string(), b.to_string());
+                        let on = plan.main.color[0].eq_ignore_ascii_case(&a) && plan.main.color[1].eq_ignore_ascii_case(&b);
+                        tints = tints.child(
+                            div()
+                                .id(("vfx-tint", ix as u64))
+                                .flex()
+                                .gap_1()
+                                .items_center()
+                                .px_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(if on { ACCENT } else { BORDER }))
+                                .cursor_pointer()
+                                .child(div().w(px(10.)).h(px(10.)).rounded_xs().bg(rgb(u32::from_str_radix(&a[1..], 16).unwrap_or(0xffffff))))
+                                .child(div().w(px(10.)).h(px(10.)).rounded_xs().bg(rgb(u32::from_str_radix(&b[1..], 16).unwrap_or(0xffffff))))
+                                .child(div().text_xs().text_color(rgb(TEXT)).child(*n))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let v = toml::Value::Array(vec![toml::Value::String(a.clone()), toml::Value::String(b.clone())]);
+                                    this.edit_vfx(|spec, _| vfx::set_override(spec, "main.color", v));
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    let mut textures = div().flex().flex_wrap().gap_1();
+                    for (ix, (t, _)) in vfx::PROCEDURAL_TEXTURES.iter().enumerate() {
+                        let on = plan.renderer.texture == *t;
+                        let tv = t.to_string();
+                        textures = textures.child(
+                            button(("vfx-tex", ix as u64), t.replace('_', " "), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                                let v = toml::Value::String(tv.clone());
+                                this.edit_vfx(|spec, _| vfx::set_override(spec, "renderer.texture", v));
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let additive = plan.renderer.blend == vfx::BlendMode::Additive;
+                    let looping = plan.main.looping;
+                    let toggles = div()
+                        .flex()
+                        .gap_1()
+                        .child(button("vfx-blend", if additive { "Blend: additive (glow)" } else { "Blend: alpha (smoke, dust)" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                            let v = toml::Value::String(if additive { "alpha" } else { "additive" }.into());
+                            this.edit_vfx(|spec, _| vfx::set_override(spec, "renderer.blend", v));
+                            cx.notify();
+                        })))
+                        .child(button("vfx-loop", if looping { "Looping" } else { "One-shot" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_vfx(|spec, _| vfx::set_override(spec, "main.looping", toml::Value::Boolean(!looping)));
+                            cx.notify();
+                        })));
+
+                    let sketch = self.vfx_ui.sketch.clone().filter(|p| p.is_file());
+                    let tex_px: Option<u32> = None;
+                    let dirty = self.vfx_ui.dirty;
+                    detail = detail
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(primary("vfx-build", if busy == Some("building…") { "Building…" } else { "▶ Build in Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.vfx_ui.busy.is_none() {
+                                        this.build_vfx(cx);
+                                    }
+                                    cx.notify();
+                                })))
+                                .child(button("vfx-preview", if busy == Some("rendering in Unity…") { "Rendering…" } else { "Preview in Unity" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.vfx_ui.busy.is_none() {
+                                        this.preview_vfx(false, cx);
+                                    }
+                                    cx.notify();
+                                })))
+                                .child(button("vfx-gif", "Preview + GIF (ffmpeg)", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.vfx_ui.busy.is_none() {
+                                        this.preview_vfx(true, cx);
+                                    }
+                                    cx.notify();
+                                })))
+                                .child(button("vfx-save", if dirty { "Save changes" } else { "Saved" }, if dirty { OK } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_vfx();
+                                    cx.notify();
+                                })))
+                                .when(dirty, |d| {
+                                    d.child(button("vfx-revert", "Revert", WARN).on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(n) = this.vfx_ui.selected.clone() {
+                                            this.refresh_vfx(true);
+                                            this.select_vfx(n);
+                                        }
+                                        cx.notify();
+                                    })))
+                                })
+                                .child(button("vfx-toml", if self.vfx_ui.show_editor { "Hide TOML" } else { "Edit TOML" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                    this.vfx_ui.show_editor = !this.vfx_ui.show_editor;
+                                    cx.notify();
+                                }))),
+                        )
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                            "{} · {} → {} · {} system(s) · {}{}",
+                            spec.name,
+                            plan.kind.replace('_', " "),
+                            plan.prefab_path,
+                            1 + plan.sub_emitters.len(),
+                            if plan.main.looping { "looping" } else { "one-shot" },
+                            if dirty { " · unsaved changes" } else { "" }
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(match sketch {
+                                            Some(p) => div().w(px(280.)).h(px(280.)).rounded_md().overflow_hidden().child(img(p).w(px(280.)).h(px(280.))),
+                                            None => div().w(px(280.)).h(px(280.)).rounded_md().bg(rgb(BG)),
+                                        })
+                                        .child(div().text_xs().text_color(rgb(MUTED)).child("Sketch (side view, approximate) — Preview in Unity renders the real effect.")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(section("SHAPE OF THE EFFECT"))
+                                        .child(knobs)
+                                        .child(section("COLOUR"))
+                                        .child(tints)
+                                        .child(section("TEXTURE"))
+                                        .child(textures)
+                                        .child(div().text_xs().text_color(rgb(MUTED)).child(vfx::PROCEDURAL_TEXTURES.iter().find(|(n, _)| *n == plan.renderer.texture).map(|(_, u)| u.to_string()).unwrap_or_else(|| format!("custom texture {}", plan.renderer.texture))))
+                                        .child(toggles)
+                                        .child(section("BUDGET (peak particles · overdraw at 8 m · texture · sub-emitters)"))
+                                        .child(self.budget_view(&plan, tex_px)),
+                                ),
+                        );
+                }
+                Err(e) => {
+                    detail = detail.child(div().text_xs().text_color(rgb(ERR)).child(format!("{e:#}")));
+                }
+            }
+            if let Some(b) = &self.vfx_ui.last_build {
+                detail = detail.child(div().text_xs().text_color(rgb(OK)).child(format!(
+                    "built {} ({} system(s), {} pipeline){}",
+                    b["prefab"].as_str().unwrap_or("?"),
+                    b["systems"],
+                    b["pipeline"].as_str().unwrap_or("?"),
+                    if b["replaced"].as_bool() == Some(true) { " — updated the existing prefab" } else { "" }
+                )));
+                for w in b["warnings"].as_array().into_iter().flatten() {
+                    detail = detail.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {}", w.as_str().unwrap_or(""))));
+                }
+            }
+            if let Some(sheet) = self.vfx_ui.sheet.clone().filter(|p| p.is_file()) {
+                detail = detail.child(section("UNITY PREVIEW (8 frames)")).child(img(sheet).w(px(600.)));
+            }
+            if let Some(ed) = editor {
+                detail = detail
+                    .child(section(SharedString::from(format!("SPEC ({})", vfx::spec_rel(&spec.name)))))
+                    .child(div().min_h(px(200.)).child(ed))
+                    .child(button("vfx-apply", "Apply TOML", OK).on_click(cx.listener(|this, _, _, cx| {
+                        this.apply_vfx_toml(cx);
+                        cx.notify();
+                    })));
+            }
+        }
+
+        let n = self.vfx_ui.list.len();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Particle effects (Shuriken) from presets: pick one below to start, shape it with the sliders, check the budget, then Build in Unity (a prefab under Assets/_Project/VFX/). Specs live in Design/vfx/<name>.toml; agents use vfx_presets / vfx_build / vfx_preview.",
+            ))
+            .child(
+                div().flex().gap_2().child(section("START FROM A PRESET")).child(button("vfx-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_vfx(true);
+                    cx.notify();
+                }))).when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
+            )
+            .child(gallery)
+            .child(section(SharedString::from(format!("EFFECTS ({n})"))))
+            .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects under Design/vfx/ yet — click a preset above.")))
+            .child(list)
+            .child(detail)
+    }
+}
+
+fn trim(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v:.2}")
+    }
+}

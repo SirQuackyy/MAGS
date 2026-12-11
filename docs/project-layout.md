@@ -54,10 +54,10 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
 | `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
-| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
-| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
-| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/animation/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, animator_spec, animator_build, animator_inspect, rig_setup |
+| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**`, `Design/vfx/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, vfx_presets, vfx_build, vfx_preview |
+| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**`, `Design/animation/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview, animator_spec, animator_build, animator_inspect, rig_setup |
+| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**`, `Design/vfx/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, vfx_presets, vfx_build, vfx_preview |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
 | `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
 
@@ -132,6 +132,22 @@ on every redirect, `asset_library.max_download_mb` cap (default 512), file names
 sanitised, zip entries flattened (zip-slip safe), downloads never executed.
 Textures and HDRIs staged under `models/` are submitted with `kind:"model"`; the
 gate checks file headers and resolution instead of running a mesh audit.
+
+## Animator generator & VFX generator (bridge 0.8.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `animator_spec` | animation, unity-systems | `Design/animation/<name>.toml` specs: list / get (plan summary + state graph per layer) / validate / save / template — parameters, layers with avatar masks by body part, states (clips, `Model.fbx#Clip` sub-clips, 1D/2D/direct blend trees), sub-state machines, transitions with readable conditions |
+| `animator_build` | animation, unity-systems | bridge `animator_build`: creates or updates the controller in place (same GUID), generated `.mask` assets, states laid out from the transition graph; reports missing clips |
+| `animator_inspect` | animation, unity-systems | bridge `animator_inspect`: an existing controller → spec (round-trips with `animator_build`) |
+| `rig_setup` | animation, unity-systems | bridge `rig_setup`: Animation Rigging Rig + RigBuilder layer, TwoBoneIK (feet/hands with targets + hints), MultiAim look-at, DampedTransform chains from the spec's `[rig]` |
+| `vfx_presets` | 2D/UI, 3D | presets (explosion, muzzle_flash, hit_spark, smoke, fire, magic_burst, trail, dust_puff, heal_aura, rain, snow) and `Design/vfx/<name>.toml` specs (preset + overrides) with a mobile/desktop budget (peak particles, overdraw, texture size, sub-emitters) |
+| `vfx_build` | 2D/UI, 3D | bridge `vfx_build`: Shuriken prefab at `Assets/_Project/VFX/<name>.prefab`, shared particle materials (`VFX/Materials/`), procedural textures (`VFX/Textures/vfx_*.png`) |
+| `vfx_preview` | 2D/UI, 3D | bridge `vfx_preview`: simulated frames → contact sheet (+ GIF with ffmpeg) and the budget with real texture sizes |
+
+The Animator tab draws each layer's state graph with an inspector and findings;
+the VFX tab has a preset gallery with offline sketch thumbnails, sliders,
+tint/texture/blend choices and a live budget meter.
 
 ## Generation tools (paid APIs / Blender)
 

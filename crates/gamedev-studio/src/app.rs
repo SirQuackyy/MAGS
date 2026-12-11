@@ -18,6 +18,8 @@ mod crashes;
 mod design_doc;
 mod devices;
 mod cutscenes;
+mod animator;
+mod vfx;
 mod diff_view;
 mod knowledge;
 mod local_models;
@@ -98,6 +100,8 @@ pub enum Tab {
     Playtests,
     Heatmaps,
     Cutscenes,
+    Animator,
+    Vfx,
     Localization,
     Accessibility,
     StoreKit,
@@ -165,6 +169,8 @@ pub struct StudioApp {
     playtest_ui: playtest::PlaytestUi,
     heatmap_ui: heatmaps::HeatmapUi,
     cutscene_ui: cutscenes::CutsceneUi,
+    animator_ui: animator::AnimatorUi,
+    vfx_ui: vfx::VfxUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     tutorial_ui: tutorial::TutorialUi,
@@ -446,6 +452,8 @@ impl StudioApp {
             playtest_ui: Default::default(),
             heatmap_ui: Default::default(),
             cutscene_ui: Default::default(),
+            animator_ui: Default::default(),
+            vfx_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             tutorial_ui: Default::default(),
@@ -1135,6 +1143,8 @@ impl StudioApp {
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
             .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
+            .child(tab_btn("t-an", "Animator".into(), Tab::Animator, self.tab))
+            .child(tab_btn("t-vfx", "VFX".into(), Tab::Vfx, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
@@ -1179,6 +1189,8 @@ impl StudioApp {
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
+            Tab::Animator => self.animator_tab(cx).into_any_element(),
+            Tab::Vfx => self.vfx_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),

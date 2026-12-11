@@ -23,9 +23,11 @@
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 //! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
+//! * [`animator`] / [`vfx`] — Animator Controller specs (layers, blend trees, sub-machines, rigging) and Shuriken VFX presets/specs with budgets.
 //! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
 
 pub mod ai_playtest;
+pub mod animator;
 pub mod autopilot;
 pub mod balance;
 pub mod data_table;
@@ -95,6 +97,7 @@ pub mod unity_meta;
 pub mod unity_requests;
 pub mod upgrade;
 pub mod usage;
+pub mod vfx;
 pub mod voice;
 pub mod watchdog;
 pub mod webgl_preview;
