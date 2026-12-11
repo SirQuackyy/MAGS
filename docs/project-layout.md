@@ -17,6 +17,8 @@ and the Unity bridge. Change it here first.
 ├── Docs/Pitches/                  # ideation pitches (markdown)
 ├── Docs/QA/                       # QA verification reports
 ├── Tests/Replays/                 # deterministic input replay .json files
+├── Tests/Saves/                   # shipped save formats: schema_v<N>.json + sample save_v<N>.json (migration fixtures)
+├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -45,13 +47,13 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | role dir | writes | primary MCP tools |
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, balance_simulate, data_table (types/export) |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold |
 | `3d-modeling` | `_Staging/*/models/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review |
 | `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**` | sprite_tool, asset_library_search/fetch, ui_resolution_matrix_renderer, style_bible_checker, localization_string_extractor, submit_for_review |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, asset_library_search/fetch, audio_batch_master, submit_for_review |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, localization_string_extractor |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Tests/Saves/**`, `Docs/QA/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, localization_string_extractor, save_schema_snapshot, save_migration_scaffold |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`.
@@ -88,6 +90,24 @@ on every redirect, `asset_library.max_download_mb` cap (default 512), file names
 sanitised, zip entries flattened (zip-slip safe), downloads never executed.
 Textures and HDRIs staged under `models/` are submitted with `kind:"model"`; the
 gate checks file headers and resolution instead of running a mesh audit.
+
+## Balance & save data
+
+| tool | roles | what it does |
+|---|---|---|
+| `balance_simulate` | ideation, unity-systems | seeded Monte Carlo over `Design/balance/<name>.toml` (XP/level curves, currency sources/sinks, weighted drop tables with pity) for N players × M sessions; percentiles per session, time-to-level, drop shares, pity stats, warnings; `overrides` compare tunings without editing the file. Formulas are a bounded arithmetic language (no code execution) |
+| `data_table` | unity-systems (types/export/import), ideation (types/export) | ScriptableObjects of one type ⇄ CSV via the bridge (`guid,path,<propertyPath>…`); imports are Undo-recorded and type-checked per cell; changed `.asset` paths are recorded as bridge-written for the sweep/merge gate |
+| `save_schema_snapshot` | unity-systems, QA | records the `SaveData` shape (`Tests/Saves/schema_v<N>.json`) + a deterministic sample save (`save_v<N>.json`) and installs `Assets/_Project/Tests/EditMode/Saves/` (migration + fuzz tests, `Game.Tests.Saves.asmdef`) |
+| `save_migration_scaffold` | unity-systems (QA: snapshot/tests only) | after a `SaveData` change: bumps `CurrentVersion`, writes `Migrations/SaveMigration_V<N>_To_V<N+1>.cs` (renames/type changes marked `TODO(save-migration)`), registers it in `SaveMigrations.cs`, snapshots the new version |
+
+The Balance tab runs the same simulator with charts and opens data tables in a
+sortable grid (column min/max/avg) that saves back through the bridge.
+
+**Merge gate (save data):** once `Tests/Saves/` holds a snapshot (a save format
+shipped), a feature that changes the save type (or a type it contains) is blocked
+unless the latest snapshot matches the code (static read, same fingerprint), every
+snapshot step `vN → vN+1` has an `ISaveMigration`, and every snapshot has its
+`save_v<N>.json` fixture.
 
 ## Staging kind → destination on accept
 

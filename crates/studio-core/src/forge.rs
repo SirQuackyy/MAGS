@@ -134,6 +134,10 @@ pub fn run_merge_queue(
             MergeOutcome::Conflict(files) => report.conflicts.push((branch, files)),
         }
     }
+    // shipped save formats need a migration + fixture when the save type changes
+    if let Ok(changed) = worktree::changed_files(&integ.path, base) {
+        report.gate_violations.extend(crate::save_schema::merge_gate_check(&integ.path, &changed));
+    }
     Ok(report)
 }
 

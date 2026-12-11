@@ -12,6 +12,9 @@
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
 
 pub mod autopilot;
+pub mod balance;
+pub mod data_table;
+pub mod save_schema;
 pub mod blueprint;
 pub mod capabilities;
 pub mod bootstrap;

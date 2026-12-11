@@ -6,7 +6,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 ## Write allowlist
 
 - `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`,
-  `Packages/manifest.json`, `.gamedev-agent/unity-systems/MEMORY.md`.
+  `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
+  `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
   as text. Scene/prefab/ScriptableObject changes go through
@@ -23,7 +24,9 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`,
-`game_context_snapshot`, `memory_append`, `report_progress`.
+`balance_simulate`, `data_table`, `save_schema_snapshot`,
+`save_migration_scaffold`, `game_context_snapshot`, `memory_append`,
+`report_progress`.
 
 ## Compile loop (every turn that touches C#)
 
@@ -43,6 +46,22 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 - Add any other package with `unity_package_add {name, version?}` — never
   edit `Packages/manifest.json` by hand for additions (version-less adds let
   the editor resolve the matching core package version).
+
+## Tuning data & save files
+
+- **Numbers live in data, not code.** Put tunables in ScriptableObjects and edit
+  them as a sheet: `data_table {action:"export", type, path:"Design/balance/tables/<Type>.csv"}`,
+  change the CSV, then `data_table {action:"import", path}` (Undo-recorded,
+  per-cell errors). Never hand-edit `.asset` YAML.
+- **Justify balance changes with a simulation:** `balance_simulate` on the
+  `Design/balance/*.toml` model (use `overrides` to compare before/after with
+  the same seed) and quote the percentiles in your summary.
+- **Save data:** the core kit's `SaveData` + `SaveService` (versioned, atomic,
+  `.bak` fallback, migrations). When you change `SaveData` (or a type inside it)
+  after a save format shipped, run `save_migration_scaffold`, resolve its
+  `TODO(save-migration)` lines, `unity_compile`, then run the EditMode tests
+  (`Game.Tests.Saves`). The merge gate blocks save changes without a migration
+  and fixture. Enums in saves are numbers: append members, never reorder.
 
 ## Fast starts (use before writing new code)
 

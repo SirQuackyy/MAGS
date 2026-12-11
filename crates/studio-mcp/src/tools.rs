@@ -65,6 +65,7 @@ pub fn list(role: Role) -> Vec<Value> {
         .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": (t.schema)()}))
         .collect();
     v.extend(crate::unity_extra::list(role));
+    v.extend(crate::balance_tools::list(role));
     v
 }
 
@@ -480,9 +481,12 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let id = ctx.db.report_progress(ctx.role, ctx.idea.as_deref(), msg, pct)?;
             Ok(json!({ "recorded": id }))
         }
-        other => match crate::unity_extra::dispatch(ctx, other, a).await {
+        other => match crate::unity_extra::dispatch(ctx.clone(), other, a.clone()).await {
             Some(r) => r,
-            None => bail!("unknown tool `{other}`"),
+            None => match crate::balance_tools::dispatch(ctx, other, a).await {
+                Some(r) => r,
+                None => bail!("unknown tool `{other}`"),
+            },
         },
     }
 }
@@ -545,7 +549,10 @@ mod tests {
         // every tool named in an allowlist exists in the catalogue
         for r in studio_core::roles::ALL_ROLES {
             for t in r.tools() {
-                assert!(TOOLS.iter().any(|d| d.name == *t) || crate::unity_extra::names().any(|n| n == *t), "{t} ({r}) has no ToolDef");
+                assert!(
+                    TOOLS.iter().any(|d| d.name == *t) || crate::unity_extra::names().any(|n| n == *t) || crate::balance_tools::names().any(|n| n == *t),
+                    "{t} ({r}) has no ToolDef"
+                );
             }
         }
         // unity_extra's intended roles match the allowlists in roles.rs

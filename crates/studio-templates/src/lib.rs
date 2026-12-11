@@ -478,6 +478,25 @@ fn merge_lines(root: &Path, target: &Path, bundled: &[u8]) -> Result<bool> {
 
 static STARTER: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/starter");
 
+/// Test templates written into a project on demand (not starter-kit runtime code).
+static TESTKITS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/testkits");
+
+/// EditMode save-system tests (`SaveMigrationTests.cs`, `SaveFuzzTests.cs`, asmdef with a
+/// `{{SAVE_ASSEMBLY}}` placeholder) installed by the studio's save_migration_scaffold /
+/// save_schema_snapshot tools into `Assets/_Project/Tests/EditMode/Saves/`.
+pub fn save_test_templates() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = TESTKITS
+        .get_dir("Saves")
+        .map(|d| {
+            d.files()
+                .filter_map(|f| Some((f.path().file_name()?.to_string_lossy().into_owned(), String::from_utf8_lossy(f.contents()).into_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
 // ---------------------------------------------------------------- agent skills
 
 /// Bundled Codex agent skills (`skills/<name>/SKILL.md` + optional `references/`), installed
@@ -569,7 +588,8 @@ const STARTER_KITS: &[StarterKit] = &[
     StarterKit {
         id: "core",
         title: "Core systems",
-        description: "Input (Input System or legacy), ScriptableObject event channels, versioned JSON save slots, \
+        description: "Input (Input System or legacy), ScriptableObject event channels, versioned SaveData slots with a migration chain \
+                      and corrupt-file recovery (SaveService), \
                       pooled AudioManager with music crossfade and saved volumes, fading SceneLoader, ObjectPool/PrefabPool, \
                       StateMachine, Health/DamageOnContact, Cooldown, CameraFollow2D and a UI Toolkit pause/settings menu.",
         dir: "Core",
@@ -1011,6 +1031,7 @@ mod tests {
         let mut files = vec![];
         walk(&base.join("bundle"), &mut files);
         walk(&base.join("starter"), &mut files);
+        walk(&base.join("testkits"), &mut files);
         assert!(files.len() >= 50, "expected bridge + starter sources, found {}", files.len());
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into()).unwrap();

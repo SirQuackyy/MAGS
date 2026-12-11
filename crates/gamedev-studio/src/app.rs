@@ -5,6 +5,7 @@
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
 mod backlog;
+mod balance;
 
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
@@ -51,6 +52,7 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Balance,
     Lane(Role),
 }
 
@@ -93,6 +95,8 @@ pub struct StudioApp {
     palette_open: bool,
     /// Visual diff review overlay ("Review changes").
     diff_review: Option<diff_view::ReviewUi>,
+    /// Balance tab: simulation models + ScriptableObject data sheets.
+    balance: balance::BalanceUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -143,6 +147,7 @@ impl StudioApp {
         let preview = cx.new(|_| AssetPreview::new());
         let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
         let forge = forge::ForgeState::new(cx);
+        let balance = balance::BalanceUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
@@ -290,6 +295,7 @@ impl StudioApp {
             issues: vec![],
             attachments: vec![],
             forge,
+            balance,
             new_project_path,
             pipeline: "URP",
             use_lfs: true,
@@ -951,6 +957,7 @@ impl StudioApp {
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -960,6 +967,7 @@ impl StudioApp {
             Tab::Toolchain => self.toolchain_tab(cx).into_any_element(),
             Tab::Setup => self.setup_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
+            Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
@@ -1573,6 +1581,7 @@ impl Render for StudioApp {
         let right = self.right(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
+        let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1608,6 +1617,7 @@ impl Render for StudioApp {
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)
+            .children(sheet)
             .children(palette)
     }
 }

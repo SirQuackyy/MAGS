@@ -100,6 +100,7 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
+        e(Cmd::Tab(Tab::Balance), "Go to Balance (simulations & data tables)", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
     ];
     for (k, label) in forge::KINDS.iter().copied() {

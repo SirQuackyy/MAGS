@@ -3,6 +3,24 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- `data_table` command (balance sheets): `types` lists project ScriptableObject
+  types with asset counts; `export` writes every asset of one type (or the only
+  type in a folder) as CSV — `guid,path` key columns, then one column per
+  serialized int/float/double/bool/string/char/enum/LayerMask/Vector2-4/
+  Vector2Int/Vector3Int/Color property path (nested `[Serializable]` structs
+  flattened as `a.b`; arrays and object references listed as skipped);
+  `import` applies an edited CSV through SerializedObject in one Undo group,
+  type- and range-checked per cell (`dryRun` validates without writing).
+- `save_schema` command: the serialized field tree and version of the save
+  type (default `SaveData`) by reflection, following JsonUtility's rules, in the
+  studio's `Tests/Saves/schema_v<N>.json` layout.
+
+### Fixed
+- `Bridge.Version` fallback constant is back in sync with package.json.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
