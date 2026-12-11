@@ -19,6 +19,7 @@ mod setup;
 mod usage;
 mod updates;
 mod ship;
+mod team;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -99,6 +100,7 @@ pub struct StudioApp {
     usage_ui: usage::UsageUi,
     perf_ui: perf::PerfUi,
     ship: ship::ShipUi,
+    team: team::TeamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -156,6 +158,7 @@ impl StudioApp {
         let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
+        let team = team::TeamUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
@@ -314,6 +317,7 @@ impl StudioApp {
             usage_ui: Default::default(),
             perf_ui: Default::default(),
             ship,
+            team,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1132,6 +1136,7 @@ impl StudioApp {
                 })
             })
             .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url)))
+            .child(self.team_panel(&idea, cx))
             .when(gate == Some(GateState::Approved), |d| {
                 d.child(button("open-feature", "Open this feature in Unity (integration worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
                     if let (Some(s), Some(idea)) = (this.backend.studio(), this.model.selected_idea.clone()) {

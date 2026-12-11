@@ -105,6 +105,41 @@ label = "studio"
   project (each stage once); with `project` configured, its Projects v2 status moves too.
   Nothing is written to GitHub while sync is off except the two buttons above.
 
+## Team review mode (approvals through GitHub PR reviews)
+
+Opt in per project (Ship tab → GitHub → Team review, or by hand). Needs `[github] repo` and an
+`origin` remote on GitHub that you can push to:
+
+```toml
+[team]
+enabled = false                  # nothing is pushed or posted while false
+reviewers = ["alice", "bob"]     # GitHub logins; empty = anyone with write access
+required_approvals = 1
+allow_self_approval = true       # your own `/approve` comment counts (GitHub won't let you approve your own PR)
+on_changes_requested = "revise"  # "revise" = re-draft with the review text as constraints; "reject"
+merge_blueprint_doc = false      # merge approved blueprint PRs (Docs/blueprints/<idea>.md) instead of closing them
+draft = true                     # open blueprint/asset PRs as drafts
+```
+
+* **Tier 1:** when a blueprint is ready, the studio pushes `studio/<idea>/blueprint` (one file:
+  `Docs/blueprints/<idea>.md`, committed without touching your working tree) and opens a PR
+  "Blueprint: …" requesting the reviewers. It polls the PR every ~60 s (or **Refresh**):
+  enough distinct approvals → the gate is approved and agents start; *Request changes* → a revision
+  with the review text as constraints, pushed to the same PR (older reviews stop counting); a
+  `/reject <reason>` comment rejects. The latest review per reviewer wins, dismissed reviews don't
+  count, and reviews/commands from people who aren't reviewers are ignored. The PR is closed
+  (not merged, unless `merge_blueprint_doc`) once the gate is decided.
+* **Tier 2:** staged assets are posted to a PR on `studio/<idea>/assets` with thumbnails (images
+  and gate previews up to 5 MB each, pushed under `_Review/<idea>/`). Reviewers comment
+  `/approve #12`, `/reject #12 too noisy`, `/send-back #12 make the blade longer` or `/approve-all`
+  (assets can also be named by file name). Every decision is logged on the PR and in the gate
+  history; the PR closes when all posted assets are decided.
+* **Feature PR:** *Open PR* requests the reviewers, and **Merge into my project** stays blocked
+  until the PR is approved (your rule above, or GitHub's own required reviews).
+* **Owner override:** the studio's own Approve / Reject / Tier-2 buttons and **Owner override &
+  merge** keep working; each use is recorded on the PR. Autopilot never auto-approves blueprints
+  or auto-accepts assets while team review is on.
+
 ## What you need
 
 | For | Account / tool |
@@ -115,3 +150,4 @@ label = "studio"
 | iOS | a Mac with Xcode and an Apple Developer account for signing |
 | WebGL | Unity WebGL Build Support |
 | GitHub sync | GitHub CLI `gh` signed in (`gh auth login`); `project` scope for Projects v2 (`gh auth refresh -s project`) |
+| Team review | `gh auth login`, push access to `origin`; reviewers need a GitHub account with read access to the repo (write access if `reviewers` is empty) |
