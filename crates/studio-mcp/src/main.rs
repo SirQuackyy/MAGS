@@ -21,6 +21,7 @@ mod unity_extra;
 mod unity_ai_play;
 mod unity_playtest;
 mod unity_tweak;
+mod steam;
 
 use anyhow::Result;
 use clap::Parser;

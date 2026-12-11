@@ -752,6 +752,22 @@ pub static CATALOG: &[Capability] = &[
         tools: &[],
         docs: "https://github.com/inkle/ink-unity-integration",
     },
+    Capability {
+        id: "steam",
+        title: "Steamworks (achievements, stats, cloud saves, Workshop)",
+        summary: "Steamworks.NET 2025.165.0 + the `steam` starter kit: Achievements.Unlock / Stats.Add from Design/steam/achievements.toml, Steam Cloud saves, rich presence, Workshop mods (data-only loader). A test backend runs the game without Steam.",
+        category: "Platform",
+        experimental: false,
+        recommended: false,
+        roles: &[Role::UnitySystems, Role::QaTelemetry],
+        skills: &["steamworks-net"],
+        options: &[OptionSpec { key: "app_id", label: "Steam App ID (480 = Spacewar test app)", kind: OptionKind::Int { min: 0, max: 4_294_967_295 }, default: OptionDefault::Int(480) }],
+        intents: &["steam", "steamworks", "achievement", "stats", "cloud save", "rich presence", "workshop", "mod support", "mods", "ugc"],
+        always: false,
+        rule: "Steam features (achievements, stats, cloud saves, rich presence, Workshop/mods) → MUST use the `steamworks-net` skill: the `steam` starter kit API with the generated SteamIds constants, definitions edited with steam_achievements; never call Steamworks.* directly from gameplay code.",
+        tools: &[],
+        docs: "https://steamworks.github.io/",
+    },
 ];
 
 pub fn capability(id: &str) -> Option<&'static Capability> {
@@ -809,6 +825,12 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
                 "com.inkle.ink-unity-integration",
                 "https://github.com/inkle/ink-unity-integration.git#73cc147969899710843f473fdb06cea0e4d50fed",
                 "ink-unity-integration 2.0.0, MIT",
+            )),
+            // tag 2025.165.0 → commit ea51b029… (pinned by hash: tags can move)
+            "steam" => out.push(git(
+                "com.rlabrecque.steamworks.net",
+                "https://github.com/rlabrecque/Steamworks.NET.git?path=/com.rlabrecque.steamworks.net#ea51b029a5dbcb47a99d3c1fac930b811672ed32",
+                "Steamworks.NET 2025.165.0 (Steamworks SDK wrapper), MIT",
             )),
             _ => {}
         }

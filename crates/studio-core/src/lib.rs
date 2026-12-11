@@ -22,6 +22,7 @@
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
+//! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -41,6 +42,7 @@ pub mod context;
 pub mod dag;
 pub mod db;
 pub mod deps_update;
+pub mod devices;
 pub mod doctor;
 pub mod engine;
 pub mod events;
@@ -72,6 +74,7 @@ pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod steam;
 pub mod team_review;
 pub mod shader;
 pub mod router;

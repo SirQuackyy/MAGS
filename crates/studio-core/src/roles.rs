@@ -128,6 +128,7 @@ impl Role {
                 "Design/balance/**",
                 "Tests/Saves/**",
                 "Design/progression.toml",
+                "Design/steam/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
@@ -140,6 +141,7 @@ impl Role {
                 // narrative mode: ink scripts + character bibles
                 "Assets/_Project/Narrative/**",
                 "Design/characters/**",
+                "Design/steam/icons/**",
             ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
@@ -190,6 +192,7 @@ impl Role {
                 "tweak_set",
                 "feel_apply",
                 "progression_check",
+                "steam_achievements",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -276,6 +279,7 @@ impl Role {
                 "crash_list",
                 "dialogue_check",
                 "progression_check",
+                "steam_achievements",
             ],
         }
     }

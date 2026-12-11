@@ -9,6 +9,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Assets/_Project/Levels/**` (level layout JSON),
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
+  `Design/steam/**` (via `steam_achievements`),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -218,6 +219,17 @@ details; follow it when it is attached).
   `unity_play_mode`) and check it matches the blueprint before reporting done.
 - Verify with `unity_compile` (zero errors) and the QA test run before
   reporting done; never leave the project with compiler errors.
+
+## Steam (when the `steam` capability is on)
+
+- Follow the `steamworks-net` skill: game code calls the `steam` starter kit
+  (`Achievements.Unlock(SteamIds.Achievement.X)`, `Stats.Add(SteamIds.Stat.y, 1)`,
+  `SteamCloudSaves.Pull/Push`, `SteamRichPresence.SetStatus`), never `Steamworks.*`.
+- Define achievements and stats with `steam_achievements` (`upsert_stat`,
+  `upsert_achievement`, then it regenerates `SteamIds.g.cs`); install the kit
+  first with `unity_starter_kit_install kit=steam` if it is missing.
+- Mods stay data-only (`ModLoader`); never add runtime code loading. Never call
+  `SteamWorkshop.Upload` except from an explicit "Upload" button.
 
 ## Adversarial critique duty
 

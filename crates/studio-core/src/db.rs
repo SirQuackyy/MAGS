@@ -98,6 +98,12 @@ CREATE TABLE IF NOT EXISTS turn_commits (
     turn_id TEXT PRIMARY KEY, thread_id TEXT, worktree TEXT NOT NULL, commit_oid TEXT NOT NULL,
     ref_name TEXT NOT NULL, ts_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS device_perf (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL,
+    package TEXT NOT NULL, source TEXT NOT NULL, frames INTEGER NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL,
+    janky_pct REAL, pss_kb INTEGER, java_kb INTEGER, native_kb INTEGER, graphics_kb INTEGER
+);
+CREATE INDEX IF NOT EXISTS device_perf_dev ON device_perf(serial, package, id);
 "#;
 
 #[derive(Clone)]

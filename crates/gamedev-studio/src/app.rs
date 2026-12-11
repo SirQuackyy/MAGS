@@ -15,6 +15,7 @@ pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (D
 mod capabilities;
 mod crashes;
 mod design_doc;
+mod devices;
 mod diff_view;
 mod knowledge;
 mod doctor;
@@ -33,6 +34,7 @@ mod settings;
 mod timeline;
 mod tutorial;
 mod setup;
+mod steam;
 mod usage;
 mod updates;
 mod ship;
@@ -98,6 +100,7 @@ pub enum Tab {
     Narrative,
     Progression,
     Tutorial,
+    Devices,
     Lane(Role),
 }
 
@@ -152,6 +155,8 @@ pub struct StudioApp {
     tweak_ui: tweak::TweakUi,
     narrative_ui: narrative::NarrativeUi,
     progression_ui: progression::ProgressionUi,
+    devices: devices::DevicesUi,
+    steam: steam::SteamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -229,6 +234,8 @@ impl StudioApp {
         let jam_ui = jam::JamUi::new(cx);
         let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let tweak_ui = tweak::TweakUi::new(cx);
+        let devices = devices::DevicesUi::new(cx);
+        let steam = steam::SteamUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -410,6 +417,8 @@ impl StudioApp {
             tweak_ui,
             narrative_ui: Default::default(),
             progression_ui: Default::default(),
+            devices,
+            steam,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1086,6 +1095,7 @@ impl StudioApp {
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
+            .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
@@ -1123,6 +1133,7 @@ impl StudioApp {
             Tab::Narrative => self.narrative_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
+            Tab::Devices => self.devices_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
