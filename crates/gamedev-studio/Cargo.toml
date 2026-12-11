@@ -41,3 +41,6 @@ tray-icon.workspace = true
 # Xcode Command Line Tools (the offline `metal` compiler ships with full Xcode only).
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders"] }
+
+[dev-dependencies]
+tempfile.workspace = true

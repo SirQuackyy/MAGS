@@ -10,7 +10,9 @@ mod backlog;
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
 mod forge;
+mod l10n;
 pub mod palette;
+mod playtest;
 mod settings;
 mod setup;
 
@@ -50,6 +52,8 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Playtests,
+    Localization,
     Lane(Role),
 }
 
@@ -86,6 +90,8 @@ pub struct StudioApp {
     bundle_committed: bool,
     settings: settings::SettingsForm,
     caps_ui: capabilities::CapsUi,
+    playtest_ui: playtest::PlaytestUi,
+    l10n_ui: l10n::L10nUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -222,8 +228,13 @@ impl StudioApp {
                 }
                 if this
                     .update(cx, |app, cx| {
+                        let mut merged = false;
                         for e in batch {
+                            merged |= playtest::is_main_merge(&e);
                             app.model.apply(e);
+                        }
+                        if merged {
+                            app.playtests_after_merge(cx);
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
@@ -294,6 +305,8 @@ impl StudioApp {
             bundle_committed: true,
             settings,
             caps_ui: Default::default(),
+            playtest_ui: Default::default(),
+            l10n_ui: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -946,6 +959,8 @@ impl StudioApp {
             .child(tab_btn("t-rv", format!("Review ({pending})"), Tab::Review, self.tab))
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
+            .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
+            .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
@@ -958,6 +973,8 @@ impl StudioApp {
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
+            Tab::Playtests => self.playtest_tab(cx).into_any_element(),
+            Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

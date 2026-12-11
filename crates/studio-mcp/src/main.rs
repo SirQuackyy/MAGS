@@ -9,6 +9,7 @@ mod blender_batch;
 mod gate;
 mod tools;
 mod unity_extra;
+mod unity_playtest;
 
 use anyhow::Result;
 use clap::Parser;

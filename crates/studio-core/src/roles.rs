@@ -158,6 +158,7 @@ impl Role {
                 "unity_sprite_slice",
                 "unity_sprite_animation",
                 "localization_string_extractor",
+                "unity_localization_tables",
                 "asset_library_search",
             ],
             Role::Modeling3d => &[
@@ -185,6 +186,7 @@ impl Role {
                 "ui_resolution_matrix_renderer",
                 "style_bible_checker",
                 "localization_string_extractor",
+                "unity_localization_tables",
                 "unity_screenshot",
                 "sprite_tool",
                 "unity_sprite_slice",
@@ -204,6 +206,8 @@ impl Role {
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
+                "unity_input_record",
+                "unity_localization_tables",
                 "unity_profiler_gate",
                 "unity_run_tests",
                 "unity_compile",

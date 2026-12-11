@@ -98,6 +98,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
+        e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
+        e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),

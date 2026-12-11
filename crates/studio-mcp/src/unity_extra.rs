@@ -101,12 +101,13 @@ pub const ROLE_TOOLS: &[(Role, &[&str])] = &[
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn names() -> impl Iterator<Item = &'static str> {
-    TOOLS.iter().map(|t| t.name)
+    TOOLS.iter().chain(crate::unity_playtest::TOOLS).map(|t| t.name)
 }
 
 pub fn list(role: Role) -> Vec<Value> {
     TOOLS
         .iter()
+        .chain(crate::unity_playtest::TOOLS)
         .filter(|t| role.may_call(t.name))
         .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": (t.schema)()}))
         .collect()
@@ -122,6 +123,9 @@ fn secs(a: &Value, default: u64, max: u64) -> u64 {
 
 /// `None` when `name` is not one of these tools.
 pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Option<Result<Value>> {
+    if crate::unity_playtest::contains(name) {
+        return Some(crate::unity_playtest::run(ctx, name, a).await);
+    }
     if !TOOLS.iter().any(|t| t.name == name) {
         return None;
     }

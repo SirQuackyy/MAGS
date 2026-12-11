@@ -36,6 +36,10 @@ pub const RULES_END: &str = "<!-- studio:capabilities:end -->";
 pub struct ProjectCapabilities {
     #[serde(default)]
     pub capabilities: BTreeMap<String, CapabilitySettings>,
+    /// Other top-level tables (`[playtest]`, `[localization]`, …) owned by other studio
+    /// features; kept verbatim across load/save.
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +113,19 @@ impl ProjectCapabilities {
              # installs packages/tools, syncs .agents/skills/ and updates .gamedev-agent/GLOBAL_RULES.md.\n\n{body}"
         );
         crate::unity::atomic_write(&p, text.as_bytes())
+    }
+
+    /// A feature's own table in project.toml (`[playtest]`, `[localization]`, …); defaults when
+    /// absent or unreadable.
+    pub fn feature<T: serde::de::DeserializeOwned + Default>(root: &Path, name: &str) -> T {
+        Self::load(root).ok().and_then(|c| c.extra.get(name).cloned()).and_then(|v| v.try_into().ok()).unwrap_or_default()
+    }
+
+    /// Store a feature table in project.toml (capabilities and other tables are kept).
+    pub fn set_feature<T: Serialize>(root: &Path, name: &str, value: &T) -> Result<()> {
+        let mut c = Self::load(root)?;
+        c.extra.insert(name.to_owned(), toml::Value::try_from(value)?);
+        c.save(root)
     }
 
     pub fn settings(&self, id: &str) -> CapabilitySettings {
