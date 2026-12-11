@@ -1230,7 +1230,10 @@ not json
         assert!(a.findings.iter().any(|f| f.kind == FindingKind::MemoryLeak && f.severity == Severity::High), "{:?}", a.findings);
         assert_eq!(run.backlog_ids.len(), a.findings.iter().filter(|f| f.severity == Severity::High).count());
         assert!(run.report_path(repo.path()).is_file());
-        assert!(run.samples_path.ends_with("samples.jsonl") && Path::new(&run.samples_path).starts_with(run_dir(repo.path(), &id)));
+        // macOS temp dirs are reached via the /var → /private/var symlink: compare canonical forms
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        assert!(run.samples_path.ends_with("samples.jsonl"));
+        assert!(canon(Path::new(&run.samples_path)).starts_with(canon(&run_dir(repo.path(), &id))), "{} vs {}", run.samples_path, run_dir(repo.path(), &id).display());
         let item = s.db.backlog_item(run.backlog_ids[0]).unwrap().unwrap();
         assert!(item.prompt.contains("Sample timeline") && item.labels.contains(&"soak".to_string()));
 
