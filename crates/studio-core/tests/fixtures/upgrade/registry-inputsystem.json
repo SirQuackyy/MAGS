@@ -1,0 +1,164 @@
+{
+ "name": "com.unity.inputsystem",
+ "dist-tags": {
+  "latest": "1.20.2"
+ },
+ "versions": {
+  "1.20.2": {
+   "name": "com.unity.inputsystem",
+   "version": "1.20.2",
+   "unity": "6000.0",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.20/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n\n- Fixed polling for interaction phases (such as `WasPerformedThisFrame`) being missed during `Update` due to interaction timeouts sometimes occurring during the later before-render period when a before-render device (such as an XR HMD) is added. This means that timeouts and interactions like Hold may now wait to perform until the next frame instead of the earliest chance during before-render. [UUM-147719](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-147719)\n- Fixed touch input from Unity Remote 5 being ignored in Unity 6000.5 and newer. [UUM-155327](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-155327)\n- Fixed actions enabled during startup, for "
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.20.1": {
+   "name": "com.unity.inputsystem",
+   "version": "1.20.1",
+   "unity": "6000.0",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.20/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n\n- Fixed the Input Actions editor window's unsaved-changes handling on close: it now uses the Editor's built-in save prompt (including on Editor quit), auto-saves pending changes when the window is closed with auto-save enabled, and prompts instead of silently dropping changes if an auto-save fails (e.g. version control refused the checkout). [UUM-154808](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-154808)\n- Fixed misaligned labels in the Input Actions editor properties pane. [UUM-154536](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-154536)\n- Fixed a single click producing two simultaneous touches when the Device Simulator view is open and \"Simu"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.20.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.20.0",
+   "unity": "6000.0",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.20/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n\n- Fixed input devices being lost (no keyboard, mouse, gamepad, etc.) after upgrading the package while the Editor is open (related to the recent fast enter playmode change). [ISX-2569]\n- Fixed `InputSystemProvider` disabling project-wide actions on shutdown when UI Toolkit destroys its objects mid-play. The provider now scopes its lifecycle to the UI action map only and does not disable project-wide actions [UUM-134130](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-134130)\n- Fixed `InputActionRebindingExtensions.GetBindingDisplayString(InputAction, InputBinding, ...)` returning an empty string for composite bindings when the binding mask filters by group [UUM-1414"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.19.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.19.0",
+   "unity": "2022.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.19/manual/index.html",
+   "_upm": {
+    "changelog": "### Changed\n\n- Reverted the deprecation of the USE_IMGUI_EDITOR_FOR_ASSETS feature option (ISX-2397).\n- Updated `m_ActionAssetInstanceID` in PlayerInputEditor.cs to use `EntityId` instead of `InstanceID`.\n- Consecutive wildcard characters ('*') used in input control-paths are now collapsed into a single wildcard when multiple consecutive wildcard characters are present.\n\n### Fixed\n\n- Fixed the `Auto-Save` toggle button with some extra pixels to align the text in the window better.\n- Align title font size with toolbar style in `Input Action` window.\n- Updated Action Properties headers to use colors consistent with GameObject component headers.\n- Fixed misaligned Virtual Cursor when changing r"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.18.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.18.0",
+   "unity": "2022.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.18/manual/index.html",
+   "_upm": {
+    "changelog": "### Changed\n\n- Updated documentation to reflect that the OnMouse MonoBehaviour events are now supported in Unity 6.4 and above.\n- Updated the supported devices documentation to clarify that touchscreens are supported on Linux.\n- Updated documentation to reflect PS5 controller support on Linux.\n\n### Fixed\n\n- Fixed add buttons use add icon in input actions window (ISX-2340)\n- Fixed warnings being generated on Unity 6.4 and 6.5. (ISX-2395).\n- Fixed extra empty lines being displayed in the control binding list when mouse buttons are pressed [ISXB-1677](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1677)\n- Fixed InputActionReference not being set when attempting to set it on a P"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.17.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.17.0",
+   "unity": "2022.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.17/manual/index.html",
+   "_upm": {
+    "changelog": "### Changed\n- Project-Wide Input Actions support can no longer be compiled out (removed the `UNITY_INPUT_SYSTEM_PROJECT_WIDE_ACTIONS` define). (ISX-2397)\n- Removed code that had to do with Unity versions older than Unity 2022.3 LTS. (ISX-2396)\n- Auto-save on focus lost can no longer be compiled out (ISX-2397)\n- Deprecated the `USE_IMGUI_EDITOR_FOR_ASSETS` feature option (ISX-2397)\n\n### Fixed\n- An issue where a UITK MouseEvent was triggered when changing from Scene View to Game View in the Editor has been fixed. [ISXB-1671](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1671)\n- Fix documentation error in file AndroidGameController.cs mentioning a wrong controller. [DOCATT-980"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.16.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.16.0",
+   "unity": "2022.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.16/manual/index.html",
+   "_upm": {
+    "changelog": "### Changed\n- Replaced \"Look\" rebinding button for \"Keyboard\" control scheme with a mouse sensitivity slider in `RebindingUISample` to illustrate how to support customizing scaling of mouse deltas and how to reapply the persisted setting between runs.\n- Changed: Input System no longer depends the obsolete com.unity.modules.vr package.\n- Removed code that had to do with Unity versions older than Unity 2021.3 LTS.\n\n### Added\n- Added an example of how to swap two similar controls to the `RebindingUISample`. This is accessible via a button with two arrows at the right hand-side of the screen. Pressing the button allows swapping the current bindings of the \"Move\" and \"Look\" gamepad bindings via t"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.15.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.15.0",
+   "unity": "2021.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.15/manual/index.html",
+   "_upm": {
+    "changelog": "### Changed\n- Expanded `RebindingUISample` to include a \"game mode\" state and a \"menu state\" to be more similar to a real game. Also added action-performed indicators (`InputActionIndicator`) illustrating when actions get triggered.\n\n### Added\n- Exposed MediaPlayPause, MediaRewind, MediaForward keys on Keyboard.\n- Added a new fluent API `WithSuppressedActionPropagation()` to `UnityEngine.InputSystem.InputActionRebindingExtensions` that allows suppressing actions from firing during interactive rebinding while allowing state updates to avoid actions triggering after state event suppression (default). ISXB-1546.\n- Added a new Monobehavior `InputActionLabel` to rebinding sample to allow dynamic "
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.14.2": {
+   "name": "com.unity.inputsystem",
+   "version": "1.14.2",
+   "unity": "2021.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.14/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n- Fixed an issue where using Pen devices on Android tablets would result in double clicks for UI interactions. [ISXB-1456](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1456)\n- Fixed an issue preventing an embedded platform from being released. It adds back some `#defines` to `XRSupport` and `InputDeviceCharacteristics`."
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.14.1": {
+   "name": "com.unity.inputsystem",
+   "version": "1.14.1",
+   "unity": "2021.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.14/manual/index.html",
+   "_upm": {
+    "changelog": "### Added\n\n- Support for Xbox controllers over USB on macOS, using macOS's default driver. [ISXB-1548]\n\n### Fixed\n- Fixed an analytics event being invoked twice when the Save button in the Actions view was pressed. [ISXB-1378](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1378)\n- Fixed an issue causing a number of errors to be displayed when using `InputTestFixture` in playmode tests with domain reloading disabled on playmode entry. [ISXB-1446](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1446)\n- Fixed issue where user was not prompted to save changes when loading a second input actions asset into an already opened editor. [ISXB-1343](https://issuetracker"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.14.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.14.0",
+   "unity": "2021.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.14/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n- Fixed an issue where all action maps were enabled initially for project wide actions, which overrode the PlayerInput action map configuration. [ISXB-920](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-920)\n- Fixed an issue where ButtonStates are not fully updated when switching SingleUnifiedPointer. [ISXB-1356](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1356)\n- Fixed errors when pasting composite parts into non-composites. [ISXB-757](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-757)\n\n### Changed\n- Changed enum value `Key.IMESelected` to obsolete which was not a real key. Please use the ButtonControl `imeSelected`.\n\n### Adde"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.13.1": {
+   "name": "com.unity.inputsystem",
+   "version": "1.13.1",
+   "unity": "2021.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.13/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n- Fixed a problem with the logic to get the active player settings object that cause an infinit reimport loop. [ISXB-1430](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-96793)\n- Fixed an issue where removing a newly created action in the Asset Editor would cause an exception. [UUM-95693](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-95693)\n- Fixed arrow key navigation of Input Actions after Action rename. [ISXB-1024](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1024)\n- Fixed gamepad navigation in UI Toolkit TextField when using InputSystemUIInputModule. [UUM-77364](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-77"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  },
+  "1.13.0": {
+   "name": "com.unity.inputsystem",
+   "version": "1.13.0",
+   "unity": "2021.3",
+   "documentationUrl": "https://docs.unity3d.com/Packages/com.unity.inputsystem@1.13/manual/index.html",
+   "_upm": {
+    "changelog": "### Fixed\n- Fixed an issue where the prompt to enable the InputSystem backends would interrupt the import of large assets.\n- Fixed Cut Mode for Action Maps and Actions to make renaming disabled. [ISXB-1155](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1155)\n- Fixed GamepadButton.LeftTrigger and GamepadButton.RightTrigger enum values not matching displayed dropdown values in editor when using GamepadButtonPropertyDrawer [ISXB-1270](https://issuetracker.unity3d.com/product/unity/issues/guid/ISXB-1270).\n- Fixed an issue causing InvalidOperationException when entering playmode with domain reload disabled. [ISXB-1208](https://issuetracker.unity3d.com/product/unity/issues/guid/I"
+   },
+   "dependencies": {
+    "com.unity.modules.uielements": "1.0.0"
+   }
+  }
+ }
+}

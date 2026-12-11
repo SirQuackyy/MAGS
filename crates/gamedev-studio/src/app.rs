@@ -37,6 +37,7 @@ mod voice;
 mod store_kit;
 mod runners;
 mod jam;
+mod upgrades;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -87,6 +88,7 @@ pub enum Tab {
     DesignDoc,
     Knowledge,
     Jam,
+    Upgrades,
     Lane(Role),
 }
 
@@ -136,6 +138,7 @@ pub struct StudioApp {
     knowledge_ui: knowledge::KnowledgeUi,
     runners_ui: runners::RunnersUi,
     jam_ui: jam::JamUi,
+    upgrades_ui: upgrades::UpgradesUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -211,6 +214,7 @@ impl StudioApp {
         let balance = balance::BalanceUi::new(cx);
         let runners_ui = runners::RunnersUi::new(cx);
         let jam_ui = jam::JamUi::new(cx);
+        let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -387,6 +391,7 @@ impl StudioApp {
             knowledge_ui: Default::default(),
             runners_ui,
             jam_ui,
+            upgrades_ui,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1060,6 +1065,7 @@ impl StudioApp {
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
             .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
@@ -1090,6 +1096,7 @@ impl StudioApp {
             Tab::DesignDoc => self.design_doc_tab(cx).into_any_element(),
             Tab::Knowledge => self.knowledge_tab(cx).into_any_element(),
             Tab::Jam => self.jam_tab(cx).into_any_element(),
+            Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

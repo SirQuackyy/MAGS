@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -37,6 +38,7 @@ pub mod crashes;
 pub mod context;
 pub mod dag;
 pub mod db;
+pub mod deps_update;
 pub mod doctor;
 pub mod engine;
 pub mod events;
@@ -73,6 +75,7 @@ pub mod timeline;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
+pub mod upgrade;
 pub mod usage;
 pub mod voice;
 pub mod watchdog;

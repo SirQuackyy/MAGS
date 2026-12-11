@@ -102,7 +102,10 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 impl UnityBridge {
     pub fn new(project: impl Into<PathBuf>, unity_exe: Option<PathBuf>) -> Self {
-        Self { project: project.into(), unity_exe, eval_cli: None }
+        let project = project.into();
+        // A Unity-upgrade worktree pins its target Editor (`upgrade::EDITOR_OVERRIDE_FILE`).
+        let unity_exe = crate::upgrade::editor_override(&project).or(unity_exe);
+        Self { project, unity_exe, eval_cli: None }
     }
 
     pub fn mailbox(&self) -> PathBuf {

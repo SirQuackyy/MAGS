@@ -1,0 +1,30 @@
+[Licensing::Module] Trying to connect to existing licensing client channel...
+[Licensing::Client] Successfully resolved entitlement details
+Built from '6000.7/staging' branch; Version is '6000.7.0f1 (abc123def456) revision 11254271'; Using compiler version '194234433'; Build Type 'Release'
+COMMAND LINE ARGUMENTS:
+/opt/Unity/Hub/Editor/6000.7.0f1/Editor/Unity
+-batchmode
+-nographics
+-quit
+-accept-apiupdate
+-projectPath
+/home/dev/Sky/.gamedev-agent/worktrees/integration-idea-0007-upgrade
+Successfully changed project path to: /home/dev/Sky/.gamedev-agent/worktrees/integration-idea-0007-upgrade
+[Package Manager] Done resolving packages in 4.21 seconds
+An error occurred while resolving packages:
+  Project has invalid dependencies:
+    com.example.missing: Package [com.example.missing@0.3.1] cannot be found
+A re-import of the project may be required to fix the issue or a manual modification of /home/dev/Sky/.gamedev-agent/worktrees/integration-idea-0007-upgrade/Packages/manifest.json file.
+Starting: /opt/Unity/Hub/Editor/6000.7.0f1/Editor/Data/Tools/ScriptUpdater/ScriptUpdater ...
+[API Updater] Update finished with success (2 files updated).
+Assets/_Project/Scripts/Enemies/Spawner.cs(31,27): error CS0619: 'Object.FindObjectsOfType<T>()' is obsolete: 'Object.FindObjectsOfType has been deprecated. Use Object.FindObjectsByType instead which lets you decide whether you need the results sorted or not.'
+Assets/_Project/Scripts/Save/SaveIds.cs(12,20): error CS0619: 'Object.GetInstanceID()' is obsolete: 'GetInstanceID is deprecated. Use GetEntityId instead.'
+Assets/Plugins/OldNet/NetClient.cs(8,9): error CS0246: The type or namespace name 'WWW' could not be found (are you missing a using directive or an assembly reference?)
+Assets/_Project/Scripts/Player/PlayerMotor.cs(44,13): warning CS0618: 'Rigidbody.drag' is obsolete: 'drag has been renamed to linearDamping.'
+Assets/_Project/Scripts/UI/Hud.cs(10,17): warning CS0414: The field 'Hud.unused' is assigned but its value is never used
+Assets/_Project/Scripts/Enemies/Spawner.cs(31,27): error CS0619: 'Object.FindObjectsOfType<T>()' is obsolete: 'Object.FindObjectsOfType has been deprecated. Use Object.FindObjectsByType instead which lets you decide whether you need the results sorted or not.'
+Assets/_Project/Scripts/Save/SaveIds.cs(12,20): error CS0619: 'Object.GetInstanceID()' is obsolete: 'GetInstanceID is deprecated. Use GetEntityId instead.'
+Scripts have compiler errors.
+Aborting batchmode due to failure:
+Scripts have compiler errors.
+Exiting without the bug reporter. Application will terminate with return code 1

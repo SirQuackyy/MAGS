@@ -46,6 +46,8 @@ pub mod docs;
 pub mod runners;
 /// Game jam mode: scope-cut plan, countdown, scope cutter, submission checklist, retrospective.
 pub mod jam;
+/// Unity upgrade assistant + dependency update bot.
+pub mod upgrade;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -684,6 +686,9 @@ impl Studio {
     pub async fn submit(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>) -> Result<Option<String>> {
         if let Some(r) = self.docs_remember_prefix(&prompt) {
             return r.map(|_| None); // `remember: …` → decision log, no agents
+        }
+        if let Some(bundle) = crate::deps_update::backlog_marker(&prompt) {
+            return self.start_dependency_bundle(bundle).map(Some);
         }
         let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
         let c = router::classify_opts(&prompt, &labels, quick_auto);

@@ -120,6 +120,9 @@ impl WorktreeManager {
 
     /// Share the main project's read-only `Library/PackageCache` with a worktree.
     pub fn link_package_cache(&self, worktree: &Path) -> Result<bool> {
+        if worktree.join(ISOLATED_PACKAGE_CACHE_MARKER).exists() {
+            return Ok(false);
+        }
         let src = self.repo_root.join("Library").join("PackageCache");
         if !src.is_dir() {
             return Ok(false);
@@ -181,6 +184,26 @@ fn create_dir_link(src: &Path, dst: &Path) -> Result<()> {
 #[cfg(not(windows))]
 fn create_dir_link(src: &Path, dst: &Path) -> Result<()> {
     std::os::unix::fs::symlink(src, dst).with_context(|| format!("symlink {} -> {}", dst.display(), src.display()))
+}
+
+/// Marker for worktrees that resolve their own packages (Unity upgrades, dependency updates):
+/// sharing the main project's `Library/PackageCache` there would let Package Manager rewrite
+/// it for *other* versions. Ignored by git (`/.gamedev-studio/`).
+pub const ISOLATED_PACKAGE_CACHE_MARKER: &str = ".gamedev-studio/isolated-package-cache";
+
+/// Mark `worktree` as resolving its own packages and remove an existing PackageCache link
+/// (only the link — never the main project's cache it points to).
+pub fn isolate_package_cache(worktree: &Path) -> Result<()> {
+    let marker = worktree.join(ISOLATED_PACKAGE_CACHE_MARKER);
+    std::fs::create_dir_all(marker.parent().unwrap())?;
+    std::fs::write(&marker, "this worktree resolves its own Unity packages\n")?;
+    let dst = worktree.join("Library").join("PackageCache");
+    if let Ok(m) = std::fs::symlink_metadata(&dst) {
+        if m.file_type().is_symlink() || is_junction(&dst) {
+            remove_dir_link(&dst)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
