@@ -485,6 +485,7 @@ def main() -> int:
 
     built: dict[str, Path] = {}
     failures: list[str] = []
+    report: list[tuple[str, str, list[str]]] = []  # (assembly, headline, detail lines) for CI
     warn_err = {w.strip() for w in args.warn_as_error.split(",") if w.strip()}
     for a in order:
         if not a.sources:
@@ -515,6 +516,7 @@ def main() -> int:
         if missing:
             failures.append(a.name)
             print(f"FAIL {a.name}: dependencies failed to build: {', '.join(missing)}")
+            report.append((a.name, f"dependencies failed: {', '.join(missing)}", []))
             continue
         out = work / "bin" / f"{a.name}.dll"
         rsp = work / f"{a.name}.rsp"
@@ -546,6 +548,7 @@ def main() -> int:
             print(f"FAIL {tag}{a.name} ({len(a.sources)} files): {len(errors)} error(s)")
             for l in (errors or outtxt.splitlines())[:60]:
                 print("   ", l)
+            report.append((a.name, f"{tag}{len(errors)} compile error(s)", (errors or outtxt.splitlines())[:40]))
             continue
         built[a.name] = out
         warns = [l for l in diag if " warning " in l]
@@ -556,12 +559,47 @@ def main() -> int:
         if bad_warn:
             failures.append(a.name)
             print(f"FAIL {tag}{a.name}: {len(bad_warn)} warning(s) treated as errors ({', '.join(sorted(warn_err))})")
+            report.append((a.name, f"{tag}{len(bad_warn)} obsolete-API warning(s) treated as errors", bad_warn[:40]))
     for n, why in sorted(skipped.items()):
         if any(a.name == n and a.target for a in asms):
             print(f"skip TARGET {n}: {why}")
     target_fail = [f for f in failures if by_name.get(f) and by_name[f].target]
     print(f"\n{len(built)} assemblies built, {len(failures)} failed ({len(target_fail)} target).")
+    if os.environ.get("GITHUB_ACTIONS") == "true" and report:
+        github_report(report, uver, args.manifest, work)
     return 1 if target_fail else 0
+
+
+def github_report(report, uver: str, manifest: str, work: Path):
+    """Surface failures as GitHub annotations (readable without a login, unlike job logs)
+    and in the job summary. GitHub keeps at most 10 error annotations per step, so each
+    annotation carries one assembly's errors, root causes (real compile errors) first."""
+    def esc(t: str) -> str:
+        return t.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    def prop(t: str) -> str:  # annotation properties additionally escape ':' and ','
+        return esc(t).replace(":", "%3A").replace(",", "%2C")
+
+    def short(line: str) -> str:
+        line = line.replace(str(work) + os.sep, "").replace(str(Path.cwd()) + os.sep, "")
+        return re.sub(r"^.*?/(pkgs/|crates/)", r"\1", line)
+
+    roots = [r for r in report if not r[1].startswith("dependencies failed")]
+    deps = [r for r in report if r[1].startswith("dependencies failed")]
+    for name, head, lines in roots[:9]:
+        body = "\n".join(short(l) for l in lines)
+        print(f"::error title={prop(f'Unity {uver} ({manifest}) {name} - {head}')}::{esc(body)}")
+    rest = roots[9:] + deps
+    if rest:
+        print(f"::error title={prop(f'Unity {uver} ({manifest}) also failed')}::{esc(chr(10).join(f'{n}: {h}' for n, h, _ in rest))}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"### Unity {uver} — {manifest} manifest\n\n")
+            for name, head, lines in report:
+                f.write(f"**{name}** — {head}\n\n")
+                if lines:
+                    f.write("```\n" + "\n".join(short(l) for l in lines) + "\n```\n\n")
 
 
 if __name__ == "__main__":
