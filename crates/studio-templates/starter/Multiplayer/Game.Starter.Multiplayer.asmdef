@@ -1,0 +1,33 @@
+{
+    "name": "Game.Starter.Multiplayer",
+    "rootNamespace": "Game.Starter.Multiplayer",
+    "references": [
+        "Game.Starter.Core",
+        "Unity.Netcode.Runtime",
+        "Unity.Netcode.Components",
+        "Unity.Networking.Transport",
+        "Unity.Multiplayer.Tools.NetworkSimulator.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "GAME_STARTER_NETCODE"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.netcode.gameobjects",
+            "expression": "1.8.0",
+            "define": "GAME_STARTER_NETCODE"
+        },
+        {
+            "name": "com.unity.multiplayer.tools",
+            "expression": "1.1.0",
+            "define": "GAME_STARTER_MP_TOOLS"
+        }
+    ],
+    "noEngineReferences": false
+}

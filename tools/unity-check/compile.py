@@ -395,6 +395,8 @@ def main() -> int:
     ap.add_argument("--langversion", default="9.0")
     ap.add_argument("--out", type=Path, default=Path("build/unity-check"))
     ap.add_argument("--registry", action="store_true", help="fetch packages the Editor does not bundle from packages.unity.com")
+    ap.add_argument("--with", dest="with_packages", action="append", default=[], metavar="PACKAGE",
+                    help="extra manifest package (bundled, or the newest compatible one from the registry with --registry), e.g. com.unity.netcode.gameobjects")
     ap.add_argument("--warn-as-error", default="CS0618,CS0619,CS0612", help="warning codes that fail target assemblies")
     args = ap.parse_args()
 
@@ -413,7 +415,7 @@ def main() -> int:
     targets = [load_package(p.resolve()) for p in args.package]
     if any(t is None for t in targets):
         print("a --package has no package.json"); return 2
-    manifest = MANIFESTS[args.manifest]
+    manifest = MANIFESTS[args.manifest] + list(args.with_packages)
     pkgs = idx.closure(manifest, targets)
     versions = {n: p.version for n, p in pkgs.items()}
     versions["Unity"] = uver

@@ -18,7 +18,10 @@ and produce the structured PR verification report.
 `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
 `localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `save_schema_snapshot`,
-`save_migration_scaffold`, `game_context_snapshot`,
+`save_migration_scaffold`, `netcode_check` (multiplayer projects: run
+it in every verification pass, errors fail the PR), `crash_list` (imported
+crash groups — reproduce the top open ones and turn each into a failing
+regression test first), `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 ## Verification protocol (run in this order)

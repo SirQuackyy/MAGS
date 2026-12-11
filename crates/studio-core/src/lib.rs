@@ -15,6 +15,9 @@
 //! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
 //! * [`plugins`] — plugin SDK: custom roles, command-backed MCP tools, merge gates, skills.
 //! * [`voice`] — Voice Quick Edit settings and the pinned speech-to-text downloads.
+//! * [`netcode`] / [`netcode_check`] — multiplayer packages per Editor, local multi-instance
+//!   launch plan, static Netcode for GameObjects checks.
+//! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -29,6 +32,7 @@ pub mod bootstrap;
 pub mod checkpoint;
 pub mod codex;
 pub mod config;
+pub mod crashes;
 pub mod context;
 pub mod dag;
 pub mod db;
@@ -44,6 +48,8 @@ pub mod index;
 pub mod instructions;
 pub mod l10n;
 pub mod models;
+pub mod netcode;
+pub mod netcode_check;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;

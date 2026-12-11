@@ -45,14 +45,14 @@ pub const TOOLS: &[ExtraTool] = &[
     },
     ExtraTool {
         name: "unity_starter_kit_install",
-        description: "Install a deterministic, tested C# starter kit into Assets/_Project/Scripts/Starter/ (no agent time): core (input, event channels, save system, audio manager, scene loader, pools, state machine, health, cooldowns, pause/settings menu), third-person, first-person, platformer-2d, top-down. Reuse these instead of writing new controllers. Never overwrites edited files. Run unity_compile afterwards.",
-        schema: || obj(json!({"kit": {"type":"string","enum":["core","third-person","first-person","platformer-2d","top-down"]}}), &["kit"]),
+        description: "Install a deterministic, tested C# starter kit into Assets/_Project/Scripts/Starter/ (no agent time): core (input, event channels, save system, audio manager, scene loader, pools, state machine, health, cooldowns, pause/settings menu), third-person, first-person, platformer-2d, top-down, multiplayer (Netcode for GameObjects: NetworkManager on 127.0.0.1, player prefab, RPC/NetworkVariable samples — compiles once the packages it lists are added). Reuse these instead of writing new controllers. Never overwrites edited files. Run unity_compile afterwards.",
+        schema: || obj(json!({"kit": {"type":"string","enum":["core","third-person","first-person","platformer-2d","top-down","multiplayer"]}}), &["kit"]),
     },
     ExtraTool {
         name: "unity_starter_scene",
         description: "Build a playable scene for an installed starter kit: greybox level, player with the kit controller, camera rig, and a Systems object (AudioManager, SceneLoader, PauseMenu). Saved to Assets/_Project/Scenes/Starter_<Kit>.unity and added to Build Settings.",
         schema: || obj(json!({
-            "kit": {"type":"string","enum":["third-person","first-person","platformer-2d","top-down-2d","top-down-3d"]},
+            "kit": {"type":"string","enum":["third-person","first-person","platformer-2d","top-down-2d","top-down-3d","multiplayer"]},
             "scenePath": {"type":"string"}, "overwrite": {"type":"boolean"}, "force": {"type":"boolean","description":"discard unsaved changes in open scenes"},
             "addToBuild": {"type":"boolean"}
         }), &["kit"]),
@@ -188,6 +188,16 @@ async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 "Run unity_compile, then unity_starter_scene{} to get a playable scene. Extend these scripts instead of duplicating them.",
                 if k.scenes.is_empty() { String::new() } else { format!(" (kit: {})", k.scenes.join(" or ")) }
             ));
+            if id == "multiplayer" {
+                // the kit's assemblies compile only once Netcode for GameObjects is in the project
+                let editor = std::fs::read_to_string(ctx.worktree.join("ProjectSettings/ProjectVersion.txt"))
+                    .ok()
+                    .and_then(|t| t.lines().find_map(|l| l.strip_prefix("m_EditorVersion:")).map(|v| v.trim().to_owned()));
+                let settings = studio_core::capabilities::ProjectCapabilities::load(&ctx.worktree).unwrap_or_default().settings("netcode");
+                let pkgs = studio_core::netcode::package_requirements(&settings, editor.as_deref(), &Default::default());
+                v["packages"] = json!(pkgs.iter().map(|p| json!({"name": p.name, "version": p.spec, "why": p.why})).collect::<Vec<_>>());
+                v["next"] = json!("unity_package_add each entry of `packages` (skip ones already in Packages/manifest.json), unity_compile, then unity_starter_scene {kit:\"multiplayer\"} (or unity_multiplayer_scene). Local tests listen on 127.0.0.1 only; run netcode_check before finishing.");
+            }
             Ok(v)
         }
         "unity_starter_scene" => {

@@ -44,6 +44,12 @@ All notable changes to this package are documented here. The format follows
 - `save_schema` command: the serialized field tree and version of the save
   type (default `SaveData`) by reflection, following JsonUtility's rules, in the
   studio's `Tests/Saves/schema_v<N>.json` layout.
+- `multiplayer_scene` command: builds the Netcode for GameObjects starter
+  content from the `multiplayer` starter kit (NetworkManager prefab with Unity
+  Transport on 127.0.0.1:7777, NetworkPlayer prefab, NetworkPrefabsList,
+  Host/Client/Server panel, scene in Build Settings). The kit is found by
+  assembly name at run time, so the bridge has no compile-time dependency on
+  NGO. `starter_scene {kit:"multiplayer"}` forwards to it.
 
 ## [0.5.0] - 2026-12-11
 

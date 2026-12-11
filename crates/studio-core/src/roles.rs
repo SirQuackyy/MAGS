@@ -170,6 +170,9 @@ impl Role {
                 "data_table",
                 "save_schema_snapshot",
                 "save_migration_scaffold",
+                "netcode_check",
+                "unity_multiplayer_scene",
+                "crash_list",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -242,6 +245,8 @@ impl Role {
                 "accessibility_audit",
                 "save_schema_snapshot",
                 "save_migration_scaffold",
+                "netcode_check",
+                "crash_list",
             ],
         }
     }

@@ -2048,6 +2048,10 @@ impl Studio {
         let _ = crate::perf::record_build(&self.db, idea.as_deref(), target, result.is_ok().then_some(out.as_path()), started.elapsed().as_secs_f64(), result.is_ok());
         match result {
             Ok(v) => {
+                // commit/version/target next to the player, so crash reports can be matched to this build
+                if let Err(e) = crate::crashes::write_build_info(Some(&self.db), &project, &out, target) {
+                    self.log(Level::Warn, "build", format!("could not write {}: {e:#}", crate::crashes::BUILD_INFO_FILE));
+                }
                 self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
                 Ok(out)
             }

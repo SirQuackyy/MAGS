@@ -457,6 +457,17 @@ impl Backend {
                 if rep.skipped_modified.is_empty() { String::new() } else { format!(", {} kept (you edited them)", rep.skipped_modified.len()) }
             ),
         );
+        if rep.kits.iter().any(|k| k == "multiplayer") {
+            // The kit compiles only with Netcode for GameObjects: turn on the capability (skill +
+            // Editor-matched packages) so the packages get added before the scene step.
+            let mut pc = studio_core::capabilities::ProjectCapabilities::load(root)?;
+            if !pc.is_enabled("netcode") {
+                pc.set_enabled("netcode", true);
+                pc.save(root)?;
+                self.log(Level::Info, "starter", "enabled the Multiplayer (netcode) capability for this project");
+            }
+            self.capability_packages(root, &pc).await?;
+        }
         let Some(scene) = scene else { return Ok(()) };
         let bridge = UnityBridge::new(root, self.config().unity.editor_path.clone());
         if !bridge.is_online() {

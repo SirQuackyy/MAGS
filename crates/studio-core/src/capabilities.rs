@@ -717,6 +717,25 @@ pub static CATALOG: &[Capability] = &[
         tools: &[],
         docs: "https://docs.unity3d.com/Packages/com.unity.addressables@latest",
     },
+    Capability {
+        id: "netcode",
+        title: "Multiplayer (Netcode for GameObjects)",
+        summary: "Host/client multiplayer with Unity Netcode for GameObjects + Unity Transport, the multiplayer starter kit, Multiplayer Play Mode and latency presets. Local tests stay on 127.0.0.1.",
+        category: "Gameplay",
+        experimental: false,
+        recommended: false,
+        roles: &[Role::UnitySystems, Role::QaTelemetry],
+        skills: &["netcode-gameobjects"],
+        options: &[
+            OptionSpec { key: "network_simulator", label: "Network Simulator (Multiplayer Tools: latency/loss presets)", kind: OptionKind::Bool, default: OptionDefault::Bool(false) },
+            OptionSpec { key: "play_mode", label: "Multiplayer Play Mode (Unity 6: virtual players in the Editor)", kind: OptionKind::Bool, default: OptionDefault::Bool(true) },
+        ],
+        intents: &["multiplayer", "netcode", "networked", "network", "online", "co-op", "coop", "host", "client", "server", "rpc", "networkvariable", "lobby", "pvp", "lag", "latency"],
+        always: false,
+        rule: "Multiplayer/networked gameplay → Netcode for GameObjects per the `netcode-gameobjects` skill: start from the multiplayer starter kit, server-written NetworkVariables + validated RPCs, local tests on 127.0.0.1 only, run netcode_check before finishing.",
+        tools: &[],
+        docs: "https://docs.unity3d.com/Packages/com.unity.netcode.gameobjects@latest",
+    },
 ];
 
 pub fn capability(id: &str) -> Option<&'static Capability> {
@@ -768,6 +787,7 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
             "vcontainer" => out.push(git("jp.hadashikick.vcontainer", "https://github.com/hadashiA/VContainer.git?path=VContainer/Assets/VContainer#1.19.0", "VContainer 1.19.0, MIT")),
             "graphy" => out.push(git("com.tayx.graphy", "https://github.com/Tayx94/graphy.git#v4.0.0", "Graphy 4.0.0, MIT")),
             "addressables" => out.push(reg("com.unity.addressables", "5.0.0", "1.29.0", "Addressables")),
+            "netcode" => out.extend(crate::netcode::package_requirements(&s, editor_version, bundled)),
             _ => {}
         }
     }

@@ -13,6 +13,7 @@ mod balance;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod crashes;
 mod diff_view;
 mod doctor;
 mod forge;
@@ -76,6 +77,7 @@ pub enum Tab {
     Accessibility,
     StoreKit,
     Balance,
+    Crashes,
     Lane(Role),
 }
 
@@ -135,6 +137,7 @@ pub struct StudioApp {
     store_kit: store_kit::StoreKitUi,
     /// Balance tab: simulation models + ScriptableObject data sheets.
     balance: balance::BalanceUi,
+    crashes: crashes::CrashesUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -371,6 +374,7 @@ impl StudioApp {
             timeline_ui,
             a11y: Default::default(),
             store_kit: store_kit::StoreKitUi::new(cx),
+            crashes: Default::default(),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -391,6 +395,7 @@ impl StudioApp {
     }
 
     fn refresh_lists(&mut self) {
+        self.refresh_crashes();
         let Some(s) = self.backend.studio() else { return };
         self.review = s.db.review_items(None).unwrap_or_default().into_iter().filter(|i| !matches!(i.status, ReviewStatus::Superseded)).rev().collect();
         self.pitches = s.db.pitches().unwrap_or_default();
@@ -1034,6 +1039,7 @@ impl StudioApp {
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
+            .child(tab_btn("t-cr", "Crashes".into(), Tab::Crashes, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -1053,6 +1059,7 @@ impl StudioApp {
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
+            Tab::Crashes => self.crashes_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1695,6 +1702,10 @@ impl Render for StudioApp {
             .capture_key_down(cx.listener(Self::voice_key_down))
             .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
+                    cx.notify();
+                    return;
+                }
                 for p in paths.paths() {
                     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp") {

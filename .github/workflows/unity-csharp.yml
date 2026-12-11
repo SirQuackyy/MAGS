@@ -76,15 +76,28 @@ jobs:
           python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}
           --dotnet "$(command -v dotnet)" --registry --manifest recorder --out build/recorder
           --package crates/studio-templates/bundle/Packages/com.studio.agentbridge
+      - name: Compile multiplayer starter kit against Netcode for GameObjects (experimental)
+        # NGO pulls Collections/Burst/Transport sources this harness may not build on every
+        # editor yet; the result is informative and does not fail the job.
+        continue-on-error: true
+        run: |
+          python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }} \
+            --dotnet "$(command -v dotnet)" --registry --manifest full --out build/netcode \
+            --with com.unity.netcode.gameobjects --with com.unity.multiplayer.tools \
+            --package crates/studio-templates/bundle/Packages/com.studio.agentbridge --assets crates/studio-templates/starter
       - name: Static API check (documented Unity 6000.7 API; #if-gated code is not evaluated, so newest editor only)
         if: always() && matrix.version == '6000.7.0f1'
         run: |
           ref=$(ls -d "$DOTNET_ROOT"/packs/Microsoft.NETCore.App.Ref/*/ref/net8.0 | tail -1)
           mkdir -p build/docs && tar -xzf unity/Editor/Data/Resources/PackageManager/Editor/com.unity.nuget.newtonsoft-json-*.tgz -C build/docs package/Runtime/Newtonsoft.Json.xml || true
+          # Multiplayer Tools (Network Simulator) is not bundled with the Editor: read its sources
+          # from the registry (SHA-1 checked; NGO / Transport come from the Editor itself).
+          python3 tools/unity-check/fetch_package.py com.unity.multiplayer.tools 2.2.13 build/pkgs
           dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor"
           [ -d crates/studio-templates/starter ] && dirs="$dirs crates/studio-templates/starter"
           # Unity Recorder sources fetched by the optional recorder compile (types used under STUDIO_HAS_RECORDER)
           extra_src=""
           for d in build/recorder/pkgs/com.unity.recorder-*/; do if [ -f "$d/package.json" ]; then extra_src="$extra_src --package-src $d"; fi; done
           python3 tools/unity-check/api_check.py --unity unity/Editor/Data --dotnet-ref "$ref" \
-            --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml $extra_src $dirs
+            --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml \
+            --package-src build/pkgs/com.unity.multiplayer.tools/package $extra_src $dirs

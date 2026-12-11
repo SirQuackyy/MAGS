@@ -107,8 +107,9 @@ namespace Studio.AgentBridge
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode first");
             string id = CliArgs.RequireStr(args, "kit").Trim().ToLowerInvariant();
+            if (id == "multiplayer") return MultiplayerSceneCommand.Run(args);
             Kit kit = Kits.FirstOrDefault(k => k.Id == id);
-            if (kit == null) throw new CliException("kit must be one of: " + string.Join(", ", Kits.Select(k => k.Id)));
+            if (kit == null) throw new CliException("kit must be one of: " + string.Join(", ", Kits.Select(k => k.Id)) + ", multiplayer");
 
             string scenePath = ProjectPaths.NormalizeAssetPath(CliArgs.Str(args, "scenePath", "Assets/_Project/Scenes/Starter_" + kit.Title + ".unity"));
             if (!scenePath.EndsWith(".unity", StringComparison.Ordinal)) throw new CliException("scenePath must end with .unity");
