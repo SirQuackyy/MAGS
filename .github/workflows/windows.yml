@@ -2,9 +2,12 @@ name: windows
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+# tagged releases (signed, SHA256SUMS) are built by release.yml
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -35,8 +38,3 @@ jobs:
         with:
           name: gamedev-studio-windows-x64
           path: gamedev-studio-windows-x64.zip
-      - name: Attach to release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: gamedev-studio-windows-x64.zip
