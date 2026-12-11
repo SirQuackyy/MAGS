@@ -9,6 +9,7 @@ mod backlog;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod diff_view;
 mod forge;
 pub mod palette;
 mod settings;
@@ -90,6 +91,8 @@ pub struct StudioApp {
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
     palette_open: bool,
+    /// Visual diff review overlay ("Review changes").
+    diff_review: Option<diff_view::ReviewUi>,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -297,6 +300,7 @@ impl StudioApp {
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
+            diff_review: None,
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1077,6 +1081,7 @@ impl StudioApp {
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
+                                .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
                                 .when(merged_commit.is_none(), |d| {
                                     d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {
@@ -1155,6 +1160,7 @@ impl StudioApp {
                         .flex()
                         .flex_wrap()
                         .gap_2()
+                        .when(v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
                         .when(merged.is_none() && v.is_some_and(|v| v.diff.is_some()), |d| {
                             d.child(primary("qe-apply", "✔ Apply to my project", OK).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.model.selected_idea.clone() {
@@ -1566,6 +1572,7 @@ impl Render for StudioApp {
         let center = self.center(cx);
         let right = self.right(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
+        let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1600,6 +1607,7 @@ impl Render for StudioApp {
             .child(top)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
+            .children(review)
             .children(palette)
     }
 }

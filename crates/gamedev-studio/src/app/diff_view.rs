@@ -1,0 +1,959 @@
+//! Visual diff review (before "Merge into my project" / "Apply" / "Open PR"):
+//! side-by-side or unified hunks with intra-line word highlights, C# syntax colours,
+//! foldable hunks and expandable unchanged regions; semantic scene/prefab/material
+//! summaries; before/after image heat-maps, model turntables and audio
+//! waveform/loudness; per-file "Open in editor" and confirm-then-"Revert file".
+
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*};
+use gpui::{canvas, div, fill, img, point, prelude::*, px, rgb, rgba, Bounds, Context, HighlightStyle, Pixels, RenderImage, SharedString, Stateful, StyledText};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use studio_core::events::{Level, StudioEvent};
+use studio_core::review_diff::{self as rd, DiffLine, FileKind, FileReview, Gap, KindGroup, LineKind, ReviewDiff, Tok, YamlSummary};
+
+/// Rows rendered per file before the view asks you to open the file instead.
+const MAX_ROWS: usize = 3_000;
+const YAW: [f32; 4] = [30.0, 120.0, 210.0, 300.0];
+
+const ADD_BG: u32 = 0x1d3325;
+const DEL_BG: u32 = 0x3b1f27;
+const ADD_WORD: u32 = 0x2f6b40;
+const DEL_WORD: u32 = 0x80303f;
+
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+/// Decoded media for one file (built on a worker thread, turned into GPU images on the UI thread).
+enum AssetData {
+    Image { old: Option<image::RgbaImage>, new: Option<image::RgbaImage>, heat: Option<image::RgbaImage>, stats: String },
+    Model { old: Vec<image::RgbaImage>, new: Vec<image::RgbaImage>, old_stats: String, new_stats: String },
+    Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
+}
+
+pub enum AssetView {
+    Image { old: Option<Arc<RenderImage>>, new: Option<Arc<RenderImage>>, heat: Option<Arc<RenderImage>>, stats: String },
+    Model { old: Vec<Arc<RenderImage>>, new: Vec<Arc<RenderImage>>, old_stats: String, new_stats: String },
+    Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
+}
+
+pub struct ReviewUi {
+    pub idea: String,
+    title: String,
+    quick: bool,
+    /// Bumped on every (re)load so late worker results for an older diff are dropped.
+    generation: u64,
+    diff: Load<Arc<ReviewDiff>>,
+    sel: usize,
+    group: Option<KindGroup>,
+    split: bool,
+    folded: HashSet<(usize, usize)>,
+    expanded: HashSet<(usize, usize)>,
+    raw_yaml: HashSet<usize>,
+    full: HashMap<usize, Load<Arc<Vec<String>>>>,
+    assets: HashMap<usize, Load<AssetView>>,
+    confirm_revert: Option<String>,
+    busy: bool,
+    /// Files can be reverted until the feature is merged into your project.
+    can_revert: bool,
+}
+
+fn to_render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
+    for p in img.pixels_mut() {
+        p.0.swap(0, 2); // gpui expects BGRA
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+}
+
+impl AssetData {
+    fn into_view(self) -> AssetView {
+        match self {
+            AssetData::Image { old, new, heat, stats } => AssetView::Image { old: old.map(to_render_image), new: new.map(to_render_image), heat: heat.map(to_render_image), stats },
+            AssetData::Model { old, new, old_stats, new_stats } => AssetView::Model { old: old.into_iter().map(to_render_image).collect(), new: new.into_iter().map(to_render_image).collect(), old_stats, new_stats },
+            AssetData::Audio { old, new } => AssetView::Audio { old, new },
+        }
+    }
+}
+
+/// Bytes of one side: the git blob (LFS-resolved), else — for the new side — the file
+/// in the integration worktree (LFS smudged on checkout).
+fn side_bytes(root: &Path, oid: Option<&str>, fallback: Option<&Path>) -> Option<Vec<u8>> {
+    let oid = oid?;
+    rd::blob_bytes(root, oid).ok().flatten().or_else(|| fallback.and_then(|p| std::fs::read(p).ok()))
+}
+
+/// Write one side to a temp file (decoders and the mesh loader are path based).
+fn temp_file(oid: &str, path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("gamedev-studio-review");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("bin");
+    let p = dir.join(format!("{}.{ext}", &oid[..oid.len().min(16)]));
+    std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+    Ok(p)
+}
+
+fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result<AssetData, String> {
+    let old = side_bytes(root, f.old_oid.as_deref(), None);
+    let new = side_bytes(root, f.new_oid.as_deref(), head_file.as_deref().filter(|p| p.is_file()));
+    if f.old_oid.is_some() && old.is_none() && f.new_oid.is_some() && new.is_none() {
+        return Err("Git LFS objects are not downloaded on this machine (git lfs pull)".into());
+    }
+    match f.kind {
+        FileKind::Texture => {
+            let dec = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| studio_media::image_diff::decode(b).ok());
+            let (o, n) = (dec(&old), dec(&new));
+            if o.is_none() && n.is_none() {
+                return Err(format!("cannot decode {} (PNG, JPEG, TGA and BMP are previewed)", f.path));
+            }
+            let (heat, stats) = match (&o, &n) {
+                (Some(a), Some(b)) => {
+                    let d = studio_media::image_diff::compare(a, b, 2);
+                    (Some(d.heatmap), d.stats.describe())
+                }
+                (None, Some(b)) => (None, format!("new image {}×{}", b.width(), b.height())),
+                (Some(a), None) => (None, format!("removed image {}×{}", a.width(), a.height())),
+                (None, None) => (None, String::new()),
+            };
+            Ok(AssetData::Image { old: o, new: n, heat, stats })
+        }
+        FileKind::Model => {
+            let mut previewer = studio_mesh::render::Previewer::new(true);
+            let mut side = |oid: Option<&str>, bytes: &Option<Vec<u8>>, direct: Option<&Path>| -> (Vec<image::RgbaImage>, String) {
+                let (Some(oid), Some(bytes)) = (oid, bytes) else { return (vec![], "—".into()) };
+                // glTF with external buffers only loads from its real folder.
+                let path = match direct {
+                    Some(p) => p.to_path_buf(),
+                    None => match temp_file(oid, &f.path, bytes) {
+                        Ok(p) => p,
+                        Err(e) => return (vec![], e),
+                    },
+                };
+                match studio_mesh::scene::load_scene(&path) {
+                    Ok(scene) => {
+                        let shots = YAW
+                            .iter()
+                            .filter_map(|&yaw_deg| previewer.render(&scene, &studio_mesh::render::RenderParams { width: 200, height: 170, yaw_deg, ..Default::default() }).ok())
+                            .collect();
+                        let stats = format!(
+                            "{} tris · {} meshes · {} materials · {} clips · {} joints",
+                            scene.triangle_count(),
+                            scene.meshes.len(),
+                            scene.materials.len(),
+                            scene.clips.len(),
+                            scene.joint_nodes().len()
+                        );
+                        (shots, stats)
+                    }
+                    Err(e) => (vec![], format!("cannot load: {e:#}")),
+                }
+            };
+            let (o, os) = side(f.old_oid.as_deref(), &old, None);
+            let direct = head_file.as_deref().filter(|p| p.is_file());
+            let (n, ns) = side(f.new_oid.as_deref(), &new, direct);
+            Ok(AssetData::Model { old: o, new: n, old_stats: os, new_stats: ns })
+        }
+        FileKind::Audio => {
+            let side = |oid: Option<&str>, bytes: &Option<Vec<u8>>| -> Option<(Vec<(f32, f32)>, String)> {
+                let (oid, bytes) = (oid?, bytes.as_ref()?);
+                let p = temp_file(oid, &f.path, bytes).ok()?;
+                let stats = match studio_media::audio::analyze(&p) {
+                    Ok(s) => {
+                        let db = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.1} {unit}")).unwrap_or_else(|| format!("— {unit}"));
+                        format!(
+                            "{:.2} s · {} Hz · {} ch · {} · peak {} · lead/trail silence {:.2}/{:.2} s",
+                            s.duration_s,
+                            s.sample_rate,
+                            s.channels,
+                            db(s.integrated_lufs, "LUFS"),
+                            db(s.true_peak_dbtp, "dBTP"),
+                            s.leading_silence_s,
+                            s.trailing_silence_s
+                        )
+                    }
+                    Err(e) => format!("cannot decode: {e:#}"),
+                };
+                Some((studio_media::audio::waveform(&p, 240).unwrap_or_default(), stats))
+            };
+            Ok(AssetData::Audio { old: side(f.old_oid.as_deref(), &old), new: side(f.new_oid.as_deref(), &new) })
+        }
+        _ => Err("no media preview for this file".into()),
+    }
+}
+
+/// Byte-range highlights for one line: syntax colours, plus a background on the
+/// words that differ from the paired line.
+fn line_highlights(kind: FileKind, line: &DiffLine) -> Vec<(Range<usize>, HighlightStyle)> {
+    let toks = rd::syntax_tokens(kind, &line.text);
+    let mut changed: Vec<Range<usize>> = vec![];
+    if line.spans.iter().map(|s| s.text.len()).sum::<usize>() == line.text.len() {
+        let mut at = 0;
+        for s in &line.spans {
+            if s.changed {
+                changed.push(at..at + s.text.len());
+            }
+            at += s.text.len();
+        }
+    }
+    if toks.is_empty() && changed.is_empty() {
+        return vec![];
+    }
+    let mut cuts: Vec<usize> = toks.iter().flat_map(|(r, _)| [r.start, r.end]).chain(changed.iter().flat_map(|r| [r.start, r.end])).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let word_bg = if line.kind == LineKind::Added { ADD_WORD } else { DEL_WORD };
+    let mut out = vec![];
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b || !line.text.is_char_boundary(a) || !line.text.is_char_boundary(b) {
+            continue;
+        }
+        let tok = toks.iter().find(|(r, _)| r.start <= a && b <= r.end).map(|(_, t)| *t);
+        let hot = changed.iter().any(|r| r.start <= a && b <= r.end);
+        if tok.is_none() && !hot {
+            continue;
+        }
+        let color = tok.map(|t| {
+            rgb(match t {
+                Tok::Keyword => 0xc792ea,
+                Tok::Type => 0x7fdbca,
+                Tok::String => 0xc3e88d,
+                Tok::Comment => 0x7f848e,
+                Tok::Number => 0xf78c6c,
+                Tok::Attribute => 0xffcb6b,
+                Tok::Plain => TEXT,
+            })
+            .into()
+        });
+        out.push((a..b, HighlightStyle { color, background_color: hot.then(|| rgb(word_bg).into()), ..Default::default() }));
+    }
+    out
+}
+
+/// Tabs → single spaces (keeps byte offsets of the highlights valid).
+fn display_text(t: &str) -> String {
+    t.replace('\t', " ")
+}
+
+fn code_text(kind: FileKind, line: &DiffLine) -> StyledText {
+    let text = display_text(&line.text);
+    let hl = line_highlights(kind, line);
+    let t = StyledText::new(SharedString::from(if text.is_empty() { " ".to_owned() } else { text }));
+    if hl.is_empty() {
+        t
+    } else {
+        t.with_highlights(hl)
+    }
+}
+
+fn num_cell(n: Option<u32>) -> gpui::Div {
+    div().w(px(40.)).flex_none().text_right().pr_1().text_color(rgb(MUTED)).child(n.map(|n| n.to_string()).unwrap_or_default())
+}
+
+fn line_bg(k: LineKind) -> Option<u32> {
+    match k {
+        LineKind::Added => Some(ADD_BG),
+        LineKind::Removed => Some(DEL_BG),
+        LineKind::Context => None,
+    }
+}
+
+fn unified_row(kind: FileKind, l: &DiffLine) -> gpui::Div {
+    let marker = match l.kind {
+        LineKind::Added => "+",
+        LineKind::Removed => "−",
+        LineKind::Context => " ",
+    };
+    div()
+        .flex()
+        .w_full()
+        .when_some(line_bg(l.kind), |d, c| d.bg(rgb(c)))
+        .child(num_cell(l.old_no))
+        .child(num_cell(l.new_no))
+        .child(div().w(px(14.)).flex_none().text_color(rgb(if l.kind == LineKind::Added { OK } else { ERR })).child(marker))
+        .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(code_text(kind, l)))
+}
+
+fn half_cell(kind: FileKind, l: Option<&DiffLine>, old: bool) -> gpui::Div {
+    let cell = div().flex().flex_1().min_w_0().w_0();
+    match l {
+        None => cell.bg(rgb(PANEL)),
+        Some(l) => cell
+            .when_some(line_bg(l.kind), |d, c| d.bg(rgb(c)))
+            .child(num_cell(if old { l.old_no } else { l.new_no }))
+            .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(code_text(kind, l))),
+    }
+}
+
+fn split_row(kind: FileKind, a: Option<&DiffLine>, b: Option<&DiffLine>) -> gpui::Div {
+    div().flex().w_full().gap(px(2.)).child(half_cell(kind, a, true)).child(half_cell(kind, b, false))
+}
+
+fn yaml_panel(y: &YamlSummary) -> gpui::Div {
+    let mut d = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(BG)).text_xs().child(div().text_color(rgb(ACCENT)).child(y.headline()));
+    if y.is_empty() {
+        return d.child(div().text_color(rgb(MUTED)).child("No object or property changes (formatting / ordering only)."));
+    }
+    for a in y.added.iter().take(100) {
+        d = d.child(div().text_color(rgb(OK)).child(format!("+ {a}")));
+    }
+    for r in y.removed.iter().take(100) {
+        d = d.child(div().text_color(rgb(ERR)).child(format!("− {r}")));
+    }
+    let mut last: Option<&str> = None;
+    for c in y.changed.iter().take(400) {
+        if last != Some(c.object.as_str()) {
+            d = d.child(div().mt_1().text_color(rgb(TEXT)).child(c.object.clone()));
+            last = Some(c.object.as_str());
+        }
+        d = d.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .pl_3()
+                .font_family(MONO)
+                .child(div().text_color(rgb(MUTED)).child(c.property.clone()))
+                .child(div().text_color(rgb(ERR)).child(c.old.clone().unwrap_or_else(|| "∅".into())))
+                .child(div().text_color(rgb(MUTED)).child("→"))
+                .child(div().text_color(rgb(OK)).child(c.new.clone().unwrap_or_else(|| "∅".into()))),
+        );
+    }
+    if y.truncated || y.changed.len() > 400 {
+        d = d.child(div().text_color(rgb(MUTED)).child("… more changes not shown"));
+    }
+    d
+}
+
+fn waveform(wf: Vec<(f32, f32)>, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            window.paint_quad(fill(bounds, rgb(BG)));
+            let n = wf.len().max(1) as f32;
+            let mid = bounds.origin.y + bounds.size.height / 2.0;
+            let half = bounds.size.height / 2.0;
+            let w = bounds.size.width / n;
+            for (i, (lo, hi)) in wf.iter().enumerate() {
+                let x = bounds.origin.x + w * i as f32;
+                let top = mid - half * hi.clamp(0.0, 1.0);
+                let bottom = mid - half * lo.clamp(-1.0, 0.0);
+                window.paint_quad(fill(Bounds::new(point(x, top), gpui::size((w - px(0.5)).max(px(1.)), (bottom - top).max(px(1.)))), rgb(color)));
+            }
+        },
+    )
+    .w_full()
+    .h(px(90.))
+}
+
+fn picture(label: &str, im: Option<Arc<RenderImage>>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_xs().text_color(rgb(MUTED)).child(label.to_owned()))
+        .child(match im {
+            Some(im) => div().bg(rgb(0x3a3f4b)).rounded_md().p_1().child(img(im).max_w(px(320.)).max_h(px(320.))),
+            None => div().w(px(120.)).h(px(80.)).rounded_md().bg(rgb(PANEL)).flex().items_center().justify_center().text_xs().text_color(rgb(MUTED)).child("—"),
+        })
+}
+
+fn asset_panel(v: &AssetView) -> gpui::Div {
+    match v {
+        AssetView::Image { old, new, heat, stats } => div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_xs().text_color(rgb(TEXT)).child(stats.clone()))
+            .child(div().flex().flex_wrap().gap_3().child(picture("Before", old.clone())).child(picture("After", new.clone())).when(heat.is_some(), |d| d.child(picture("Changed pixels", heat.clone())))),
+        AssetView::Model { old, new, old_stats, new_stats } => {
+            let strip = |label: &str, shots: &[Arc<RenderImage>], stats: &str| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{label} — {stats}")))
+                    .child(div().flex().flex_wrap().gap_1().children(shots.iter().map(|s| div().rounded_md().bg(rgb(BG)).child(img(s.clone()).w(px(200.)).h(px(170.))))))
+            };
+            div().flex().flex_col().gap_2().child(strip("Before", old, old_stats)).child(strip("After", new, new_stats))
+        }
+        AssetView::Audio { old, new } => {
+            let side = |label: &str, s: &Option<(Vec<(f32, f32)>, String)>, color: u32| {
+                let d = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(label.to_owned()));
+                match s {
+                    Some((wf, stats)) => d.child(waveform(wf.clone(), color)).child(div().text_xs().text_color(rgb(TEXT)).child(stats.clone())),
+                    None => d.child(div().text_xs().text_color(rgb(MUTED)).child("—")),
+                }
+            };
+            div().flex().flex_col().gap_2().child(side("Before", old, MUTED)).child(side("After", new, OK))
+        }
+    }
+}
+
+/// "🔍 Review changes" for the selected idea (feature card and Quick Edit card).
+pub(super) fn review_button(cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> {
+    button("review-diff", "🔍 Review changes", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+        if let Some(idea) = this.model.selected_idea.clone() {
+            this.open_diff_review(idea, cx);
+        }
+    }))
+}
+
+impl StudioApp {
+    pub(super) fn open_diff_review(&mut self, idea: String, cx: &mut Context<Self>) {
+        let v = self.model.ideas.get(&idea);
+        let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
+        let quick = v.is_some_and(|v| v.quick);
+        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && !v.discarded);
+        self.diff_review = Some(ReviewUi {
+            idea,
+            title,
+            quick,
+            generation: 0,
+            diff: Load::Loading,
+            sel: 0,
+            group: None,
+            split: true,
+            folded: HashSet::new(),
+            expanded: HashSet::new(),
+            raw_yaml: HashSet::new(),
+            full: HashMap::new(),
+            assets: HashMap::new(),
+            confirm_revert: None,
+            busy: false,
+            can_revert,
+        });
+        self.reload_diff_review(cx);
+        cx.notify();
+    }
+
+    /// Run `work` on a blocking worker; `apply` runs on the UI thread if the review it
+    /// was started for is still open (same idea and generation).
+    fn review_task<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+        apply: impl FnOnce(&mut ReviewUi, Result<T, String>) + 'static,
+    ) {
+        let Some(rv) = self.diff_review.as_ref() else { return };
+        let (idea, generation) = (rv.idea.clone(), rv.generation);
+        let h = self.backend.rt.spawn_blocking(work);
+        cx.spawn(async move |this, cx| {
+            let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
+            let _ = this.update(cx, |app, cx| {
+                if let Some(rv) = app.diff_review.as_mut().filter(|r| r.idea == idea && r.generation == generation) {
+                    apply(rv, r);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reload_diff_review(&mut self, cx: &mut Context<Self>) {
+        let (Some(s), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
+        rv.generation += 1;
+        rv.diff = Load::Loading;
+        rv.full.clear();
+        rv.assets.clear();
+        rv.folded.clear();
+        rv.expanded.clear();
+        let idea = rv.idea.clone();
+        self.review_task(
+            cx,
+            move || s.review_diff(&idea).map(Arc::new).map_err(|e| format!("{e:#}")),
+            |rv, r| {
+                rv.diff = match r {
+                    Ok(d) => {
+                        rv.sel = rv.sel.min(d.files.len().saturating_sub(1));
+                        Load::Ready(d)
+                    }
+                    Err(e) => Load::Failed(e),
+                }
+            },
+        );
+    }
+
+    fn review_ready(&self) -> Option<Arc<ReviewDiff>> {
+        match &self.diff_review.as_ref()?.diff {
+            Load::Ready(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    /// Select a file (or re-check the current one) and start loading its media preview.
+    fn select_review_file(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
+        let (Some(s), Some(d)) = (self.backend.studio(), self.review_ready()) else { return };
+        let Some(rv) = self.diff_review.as_mut() else { return };
+        if let Some(i) = i {
+            rv.sel = i;
+            rv.confirm_revert = None;
+        }
+        let i = rv.sel;
+        let Some(f) = d.files.get(i).cloned() else { return };
+        if !f.kind.is_media() || rv.assets.contains_key(&i) {
+            return;
+        }
+        rv.assets.insert(i, Load::Loading);
+        let root = s.paths.root.clone();
+        let head_file = s.worktrees.path_for(&format!("integration-{}", rv.idea)).join(&f.path);
+        self.review_task(cx, move || load_asset(&root, Some(head_file), &f), move |rv, r| {
+            rv.assets.insert(i, match r {
+                Ok(a) => Load::Ready(a.into_view()),
+                Err(e) => Load::Failed(e),
+            });
+        });
+    }
+
+    fn expand_gap(&mut self, fi: usize, gi: usize, cx: &mut Context<Self>) {
+        let (Some(s), Some(d)) = (self.backend.studio(), self.review_ready()) else { return };
+        let Some(rv) = self.diff_review.as_mut() else { return };
+        if !rv.expanded.insert((fi, gi)) {
+            rv.expanded.remove(&(fi, gi));
+            return;
+        }
+        if rv.full.contains_key(&fi) {
+            return;
+        }
+        let Some(oid) = d.files.get(fi).and_then(|f| f.new_oid.clone().or_else(|| f.old_oid.clone())) else { return };
+        rv.full.insert(fi, Load::Loading);
+        let root = s.paths.root.clone();
+        self.review_task(cx, move || rd::blob_lines(&root, &oid).map(Arc::new).map_err(|e| format!("{e:#}")), move |rv, r| {
+            rv.full.insert(fi, match r {
+                Ok(l) => Load::Ready(l),
+                Err(e) => Load::Failed(e),
+            });
+        });
+    }
+
+    fn revert_review_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let Some(rv) = self.diff_review.as_mut() else { return };
+        rv.busy = true;
+        rv.confirm_revert = None;
+        let (idea, quick) = (rv.idea.clone(), rv.quick);
+        let tx = self.backend.tx.clone();
+        let entity = cx.entity().downgrade();
+        let h = self.backend.rt.spawn_blocking(move || s.review_revert_file(&idea, &path).map(|r| (idea, path, r)));
+        cx.spawn(async move |_, cx| {
+            let r = h.await;
+            let _ = entity.update(cx, |app, cx| {
+                if let Some(rv) = app.diff_review.as_mut() {
+                    rv.busy = false;
+                }
+                match r {
+                    Ok(Ok((idea, path, (commit, diff)))) => {
+                        let _ = tx.try_send(StudioEvent::log(Level::Info, "review", format!("reverted {path} on {idea} ({}) — it will not be merged", &commit[..8.min(commit.len())])));
+                        let _ = tx.try_send(StudioEvent::DiffReady { idea, quick, diff });
+                        app.reload_diff_review(cx);
+                    }
+                    Ok(Err(e)) => {
+                        let _ = tx.try_send(StudioEvent::log(Level::Error, "review", format!("{e:#}")));
+                    }
+                    Err(e) => {
+                        let _ = tx.try_send(StudioEvent::log(Level::Error, "review", format!("revert failed: {e}")));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_review_file(&self, path: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let Some(rv) = self.diff_review.as_ref() else { return };
+        let in_feature = s.worktrees.path_for(&format!("integration-{}", rv.idea)).join(path);
+        let target = if in_feature.is_file() { in_feature } else { s.paths.root.join(path) };
+        if target.is_file() {
+            cx.open_with_system(&target);
+        } else {
+            self.backend.log(Level::Warn, "review", format!("{} is not checked out (deleted in this feature, or the integration worktree was removed)", target.display()));
+        }
+    }
+
+    fn review_file_list(&self, d: &ReviewDiff, rv: &ReviewUi, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip_btn = |id: &str, label: String, on: bool| button(SharedString::from(id.to_owned()), label, if on { ACCENT } else { MUTED });
+        let mut filters = div().flex().flex_wrap().gap_1().child(chip_btn("rv-g-all", format!("All {}", d.files.len()), rv.group.is_none()).on_click(cx.listener(|this, _, _, cx| {
+            if let Some(r) = this.diff_review.as_mut() {
+                r.group = None;
+            }
+            cx.notify();
+        })));
+        for g in KindGroup::ALL {
+            let n = d.count(g);
+            if n == 0 {
+                continue;
+            }
+            filters = filters.child(chip_btn(&format!("rv-g-{g:?}"), format!("{} {n}", g.label()), rv.group == Some(g)).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(r) = this.diff_review.as_mut() {
+                    r.group = Some(g);
+                }
+                cx.notify();
+            })));
+        }
+        div()
+            .id("rv-files")
+            .w(px(320.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pr_1()
+            .overflow_y_scroll()
+            .child(filters)
+            .children(d.files.iter().enumerate().filter(|(_, f)| rv.group.is_none_or(|g| f.kind.group() == g)).map(|(i, f)| {
+                let c = match f.status.as_str() {
+                    "added" => OK,
+                    "deleted" => ERR,
+                    "renamed" => WARN,
+                    _ => ACCENT,
+                };
+                let stat = if f.kind.is_media() || f.binary {
+                    f.kind.label().to_owned()
+                } else if let Some(y) = f.yaml.as_ref() {
+                    format!("{} edits", y.added.len() + y.removed.len() + y.changed.len())
+                } else {
+                    format!("+{} −{}", f.insertions, f.deletions)
+                };
+                let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_owned();
+                let dir = f.path.rsplit_once('/').map(|(d, _)| d.to_owned()).unwrap_or_default();
+                div()
+                    .id(SharedString::from(format!("rv-f-{i}")))
+                    .flex()
+                    .flex_col()
+                    .px_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(i == rv.sel, |d| d.bg(rgb(PANEL2)).border_1().border_color(rgb(ACCENT)))
+                    .hover(|d| d.bg(rgb(PANEL2)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_review_file(Some(i), cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .text_xs()
+                            .child(div().w(px(8.)).h(px(8.)).flex_none().rounded_full().bg(rgb(c)))
+                            .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(name))
+                            .child(div().flex_none().text_color(rgb(MUTED)).child(stat)),
+                    )
+                    .child(div().pl_3().text_xs().truncate().text_color(rgb(MUTED)).child(dir))
+            }))
+    }
+
+    fn review_hunks(&self, fi: usize, f: &FileReview, rv: &ReviewUi, cx: &mut Context<Self>) -> gpui::Div {
+        let mut out = div().flex().flex_col().font_family(MONO).text_xs().rounded_md().bg(rgb(BG)).overflow_hidden();
+        let full = match rv.full.get(&fi) {
+            Some(Load::Ready(l)) => Some(l.clone()),
+            _ => None,
+        };
+        let mut rows = 0usize;
+        let gap_row = |gi: usize, g: Gap, open: bool, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("rv-gap-{fi}-{gi}")))
+                .px_2()
+                .py(px(1.))
+                .bg(rgb(PANEL))
+                .text_color(rgb(ACCENT))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(PANEL2)))
+                .child(if open { format!("▴ hide {} unchanged lines", g.len) } else { format!("⋯ {} unchanged lines (lines {}–{}) — click to expand", g.len, g.new_start, g.new_start + g.len - 1) })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.expand_gap(fi, gi, cx);
+                    cx.notify();
+                }))
+        };
+        for hi in 0..=f.hunks.len() {
+            if rows >= MAX_ROWS {
+                break;
+            }
+            if let Some(g) = f.gap_before(hi) {
+                let open = rv.expanded.contains(&(fi, hi));
+                out = out.child(gap_row(hi, g, open, cx));
+                if open {
+                    match &full {
+                        Some(lines) => {
+                            for k in 0..g.len {
+                                let text = lines.get((g.new_start + k - 1) as usize).cloned().unwrap_or_default();
+                                let l = DiffLine { kind: LineKind::Context, old_no: Some(g.old_start + k), new_no: Some(g.new_start + k), text, spans: vec![] };
+                                out = out.child(if rv.split { split_row(f.kind, Some(&l), Some(&l)) } else { unified_row(f.kind, &l) });
+                                rows += 1;
+                            }
+                        }
+                        None => out = out.child(div().px_2().text_color(rgb(MUTED)).child("loading…")),
+                    }
+                }
+            }
+            let Some(h) = f.hunks.get(hi) else { break };
+            let folded = rv.folded.contains(&(fi, hi));
+            out = out.child(
+                div()
+                    .id(SharedString::from(format!("rv-h-{fi}-{hi}")))
+                    .flex()
+                    .gap_2()
+                    .px_2()
+                    .py(px(1.))
+                    .bg(rgb(PANEL2))
+                    .text_color(rgb(MUTED))
+                    .cursor_pointer()
+                    .child(if folded { "▸" } else { "▾" })
+                    .child(format!("@@ −{},{} +{},{} @@", h.old_start, h.old_lines, h.new_start, h.new_lines))
+                    .child(div().text_color(rgb(ACCENT)).truncate().child(h.header.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(r) = this.diff_review.as_mut() {
+                            if !r.folded.remove(&(fi, hi)) {
+                                r.folded.insert((fi, hi));
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+            if folded {
+                continue;
+            }
+            if rv.split {
+                for (a, b) in h.side_by_side() {
+                    out = out.child(split_row(f.kind, a.map(|i| &h.lines[i]), b.map(|i| &h.lines[i])));
+                    rows += 1;
+                }
+            } else {
+                for l in &h.lines {
+                    out = out.child(unified_row(f.kind, l));
+                    rows += 1;
+                }
+            }
+        }
+        if rows >= MAX_ROWS || f.truncated {
+            out = out.child(div().px_2().py_1().text_color(rgb(WARN)).child("Diff truncated — open the file to see the rest."));
+        }
+        out
+    }
+
+    fn review_file_detail(&self, fi: usize, f: &FileReview, rv: &ReviewUi, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = f.path.clone();
+        let confirm = rv.confirm_revert.as_deref() == Some(f.path.as_str());
+        let size = |b: Option<u64>| b.map(|b| if b >= 1 << 20 { format!("{:.1} MB", b as f64 / 1048576.0) } else { format!("{:.1} KB", b as f64 / 1024.0) }).unwrap_or_else(|| "—".into());
+        let p2 = path.clone();
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(chip(f.status.to_uppercase(), match f.status.as_str() {
+                "added" => OK,
+                "deleted" => ERR,
+                _ => ACCENT,
+            }))
+            .child(chip(f.kind.label(), MUTED))
+            .when(f.lfs, |d| d.child(chip("LFS", WARN)))
+            .child(div().flex_1().min_w_0().text_sm().text_color(rgb(TEXT)).child(f.display_path()))
+            .when(f.binary || f.kind.is_media(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} → {}", size(f.old_size), size(f.new_size)))))
+            .when(f.status != "deleted", |d| {
+                d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
+            })
+            .when(rv.can_revert && !confirm && !rv.busy, |d| {
+                let p = path.clone();
+                d.child(button("rv-revert", "↶ Revert file", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = this.diff_review.as_mut() {
+                        r.confirm_revert = Some(p.clone());
+                    }
+                    cx.notify();
+                })))
+            })
+            .when(rv.busy, |d| d.child(chip("reverting…", WARN)));
+        let partner = if f.path.ends_with(".meta") { f.path.trim_end_matches(".meta").to_owned() } else { format!("{}.meta", f.path) };
+        let with_meta = self.review_ready().is_some_and(|d| d.files.iter().any(|x| x.path == partner));
+        let confirm_row = confirm.then(|| {
+            let p = path.clone();
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(WARN))
+                .child(div().text_xs().text_color(rgb(WARN)).child(format!(
+                    "Revert {}{} on the feature branch? It goes back to how it is in your project; the feature keeps its other changes. (One commit — the feature's history keeps the old version.)",
+                    f.path,
+                    if with_meta { " and its .meta" } else { "" }
+                )))
+                .child(primary("rv-revert-yes", "Yes, revert", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                    this.revert_review_file(p.clone(), cx);
+                    cx.notify();
+                })))
+                .child(button("rv-revert-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(r) = this.diff_review.as_mut() {
+                        r.confirm_revert = None;
+                    }
+                    cx.notify();
+                })))
+        });
+        let mut body = div().flex().flex_col().gap_2();
+        if let Some(y) = &f.yaml {
+            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(y));
+        }
+        if f.kind.is_media() {
+            body = body.child(section("PREVIEW")).child(match rv.assets.get(&fi) {
+                Some(Load::Ready(v)) => asset_panel(v),
+                Some(Load::Failed(e)) => div().text_xs().text_color(rgb(WARN)).child(e.clone()),
+                _ => div().text_xs().text_color(rgb(MUTED)).child("rendering preview…"),
+            });
+        }
+        let show_text = !f.hunks.is_empty() && (f.yaml.is_none() || rv.raw_yaml.contains(&fi) || f.kind == FileKind::Meta || f.kind == FileKind::Material);
+        if f.yaml.is_some() && !f.hunks.is_empty() && f.kind != FileKind::Meta && f.kind != FileKind::Material {
+            let on = rv.raw_yaml.contains(&fi);
+            body = body.child(button("rv-raw", if on { "Hide raw YAML diff" } else { "Show raw YAML diff" }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(r) = this.diff_review.as_mut() {
+                    if !r.raw_yaml.remove(&fi) {
+                        r.raw_yaml.insert(fi);
+                    }
+                }
+                cx.notify();
+            })));
+        }
+        if show_text {
+            body = body.child(self.review_hunks(fi, f, rv, cx));
+        } else if f.hunks.is_empty() && !f.kind.is_media() && f.yaml.is_none() {
+            body = body.child(div().text_xs().text_color(rgb(MUTED)).child(if f.binary { "Binary file — no text diff." } else { "No content changes (mode or rename only)." }));
+        }
+        div()
+            .id("rv-detail")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(header)
+            .children(confirm_row)
+            .child(body)
+    }
+
+    /// Full-window review overlay (rendered from `Render for StudioApp`).
+    pub(super) fn diff_review_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        // the first file's media preview starts once the diff has arrived
+        self.select_review_file(None, cx);
+        let Some(rv) = self.diff_review.as_ref() else { return div() };
+        let merged = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merged_commit.is_some());
+        let discarded = self.model.ideas.get(&rv.idea).is_some_and(|v| v.discarded);
+        let headline = match &rv.diff {
+            Load::Ready(d) => d.headline(),
+            Load::Loading => "loading…".into(),
+            Load::Failed(_) => "could not load the diff".into(),
+        };
+        let split = rv.split;
+        let top = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(div().text_lg().text_color(rgb(TEXT)).child(format!("Review — {}", rv.title)))
+            .when(rv.quick, |d| d.child(chip("⚡ QUICK EDIT", WARN)))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(headline))
+            .child(div().flex_1())
+            .child(button("rv-split", if split { "Unified" } else { "Side-by-side" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(r) = this.diff_review.as_mut() {
+                    r.split = !r.split;
+                }
+                cx.notify();
+            })))
+            .child(button("rv-reload", "⟳ Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.reload_diff_review(cx);
+                cx.notify();
+            })))
+            .when(!merged && !discarded && matches!(rv.diff, Load::Ready(_)), |d| {
+                d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(idea) = this.diff_review.as_ref().map(|r| r.idea.clone()) {
+                        this.merge_feature(idea.clone());
+                        if this.model.ideas.get(&idea).is_some_and(|v| v.merged_commit.is_some()) {
+                            this.diff_review = None;
+                        }
+                    }
+                    cx.notify();
+                })))
+            })
+            .when(merged, |d| d.child(chip("merged into your project", OK)))
+            .child(button("rv-close", "✕ Close", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.diff_review = None;
+                cx.notify();
+            })));
+        let body = match &rv.diff {
+            Load::Loading => div().text_sm().text_color(rgb(MUTED)).child("Computing the diff (hunks, word diffs, scene summaries)…").into_any_element(),
+            Load::Failed(e) => div().text_sm().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
+            Load::Ready(d) if d.files.is_empty() => div().text_sm().text_color(rgb(MUTED)).child("No changes against your project.").into_any_element(),
+            Load::Ready(d) => {
+                let d = d.clone();
+                let sel = rv.sel.min(d.files.len() - 1);
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap_3()
+                    .child(self.review_file_list(&d, rv, cx))
+                    .child(self.review_file_detail(sel, &d.files[sel], rv, cx))
+                    .into_any_element()
+            }
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(rgba(0x000000b0))
+            .occlude()
+            .p_4()
+            .flex()
+            .child(
+                div()
+                    .id("diff-review")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .occlude()
+                    .child(top)
+                    .child(body),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use studio_core::review_diff::Span;
+
+    #[test]
+    fn highlights_merge_syntax_and_word_changes() {
+        let text = "public float jumpHeight = 7f;";
+        let (_, spans) = rd::word_diff("public float jumpHeight = 5f;", text);
+        let l = DiffLine { kind: LineKind::Added, old_no: None, new_no: Some(3), text: text.into(), spans };
+        let hl = line_highlights(FileKind::CSharp, &l);
+        let at = |s: &str| hl.iter().find(|(r, _)| &text[r.clone()] == s).map(|(_, h)| *h);
+        assert!(at("public").is_some_and(|h| h.color.is_some() && h.background_color.is_none()));
+        let seven = at("7f").expect("changed number");
+        assert!(seven.color.is_some() && seven.background_color.is_some());
+        // ranges are ordered and non-overlapping
+        assert!(hl.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        // spans that do not cover the text are ignored rather than mis-highlighting
+        let bad = DiffLine { kind: LineKind::Added, old_no: None, new_no: None, text: "abc".into(), spans: vec![Span { text: "x".into(), changed: true }] };
+        assert!(line_highlights(FileKind::Text, &bad).is_empty());
+        assert_eq!(display_text("\tx"), " x");
+    }
+}

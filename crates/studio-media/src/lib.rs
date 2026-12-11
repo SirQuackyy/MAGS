@@ -5,6 +5,7 @@
 //! | [`audio`] | `audio_batch_master` (+ waveform/LUFS readouts in the review queue) |
 //! | [`player`] | review-queue click-to-play / loop tester (Windows, macOS) |
 //! | [`sprite`] | sprite/alpha/mip inspector, `oxipng` optimisation |
+//! | [`image_diff`] | before/after heat-map in the visual diff review |
 //! | [`uxml`] | `ui_resolution_matrix_renderer` |
 //! | [`localization`] | `localization_string_extractor` |
 //! | [`style`] | `style_bible_checker` (heuristic pre-filter, not CLIP) |
@@ -15,6 +16,7 @@
 //! Every report type serialises to camelCase JSON for MCP responses.
 
 pub mod audio;
+pub mod image_diff;
 pub mod localization;
 pub mod library;
 pub mod player;
