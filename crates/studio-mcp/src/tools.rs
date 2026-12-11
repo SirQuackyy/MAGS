@@ -86,6 +86,9 @@ fn s<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
 }
 
 pub async fn call(ctx: Arc<Ctx>, name: &str, args: Value) -> Value {
+    if let Some(r) = crate::plugin_tools::intercept(&ctx, name, &args).await {
+        return r;
+    }
     if !ctx.role.may_call(name) {
         return err(format!("tool `{name}` is not available to the {} role", ctx.role));
     }

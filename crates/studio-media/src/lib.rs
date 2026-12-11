@@ -11,6 +11,7 @@
 //! | [`style`] | `style_bible_checker` (heuristic pre-filter, not CLIP) |
 //! | [`sfx`] | `sfx_generate` (sfxr-style procedural SFX, no API key) |
 //! | [`sprite_ops`] | `sprite_tool` (atlas packing, grid slicing, pixelate, palette ops, outline/trim/pad) |
+//! | [`voice`] | Voice Quick Edit: push-to-talk capture, 16 kHz WAV, whisper.cpp / OpenAI transcription |
 //! | [`library`] | `asset_library_search` / `asset_library_fetch` (Poly Haven, ambientCG, local packs) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
@@ -25,6 +26,7 @@ pub mod sprite;
 pub mod sprite_ops;
 pub mod style;
 pub mod uxml;
+pub mod voice;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).
 pub(crate) fn rel_path(root: &std::path::Path, p: &std::path::Path) -> String {

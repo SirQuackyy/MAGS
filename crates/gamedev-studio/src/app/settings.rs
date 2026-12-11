@@ -97,6 +97,8 @@ impl StudioApp {
             })));
         }
         let capabilities = self.capabilities_section(cx);
+        let plugins = self.plugins_section(cx);
+        let voice = self.voice_settings_section(cx);
         let effort_opts = ["default", "low", "medium", "high"];
         let mut efforts = vec![];
         for e in effort_opts {
@@ -165,6 +167,8 @@ impl StudioApp {
             .child(div().flex().gap_1().child(self.settings.ap_parallel.clone()).child(self.settings.ap_scripts.clone()).child(self.settings.ap_assets.clone()))
             .child(div().flex().flex_col().gap_1().children(ap_toggles))
             .child(capabilities)
+            .child(plugins)
+            .child(voice)
             .child(section("ASSET LIBRARY (free CC0 + your packs)"))
             .child(self.settings.lib_folders.clone())
             .child(div().flex().items_center().gap_1().child(self.settings.lib_mb.clone()).child(div().text_xs().text_color(rgb(MUTED)).child("default resolution")).children(resolutions))

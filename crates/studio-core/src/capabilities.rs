@@ -36,6 +36,9 @@ pub const RULES_END: &str = "<!-- studio:capabilities:end -->";
 pub struct ProjectCapabilities {
     #[serde(default)]
     pub capabilities: BTreeMap<String, CapabilitySettings>,
+    /// Other sections (`[plugins]`, …) — kept as they are when the capabilities are saved.
+    #[serde(flatten)]
+    pub other: toml::Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

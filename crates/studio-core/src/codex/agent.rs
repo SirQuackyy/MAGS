@@ -26,6 +26,8 @@ pub const STUDIO_MCP_SERVER: &str = "gamedev-studio";
 pub struct McpBinding {
     pub exe: PathBuf,
     pub project_root: PathBuf,
+    /// Plugin role (`<plugin>/<role>`) the thread runs as — scopes the plugin tools it sees.
+    pub persona: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,10 @@ impl AgentSpec {
                 args.push("--idea".into());
                 args.push(i.clone());
             }
+            if let Some(p) = &m.persona {
+                args.push("--persona".into());
+                args.push(p.clone());
+            }
             config.insert(key("args"), json!(args));
             config.insert(
                 key("env"),
@@ -96,6 +102,7 @@ impl AgentSpec {
                     "STUDIO_IDEA_ID": self.idea.clone().unwrap_or_default(),
                     "STUDIO_WORKTREE": self.cwd,
                     "STUDIO_PROJECT_ROOT": m.project_root,
+                    "STUDIO_PERSONA": m.persona.clone().unwrap_or_default(),
                 }),
             );
             config.insert(key("startup_timeout_sec"), json!(30));
@@ -597,7 +604,7 @@ mod tests {
             model: None,
             effort: None,
             developer_instructions: "rules".into(),
-            mcp: Some(McpBinding { exe: PathBuf::from("gamedev-studio-mcp"), project_root: cwd.to_path_buf() }),
+            mcp: Some(McpBinding { exe: PathBuf::from("gamedev-studio-mcp"), project_root: cwd.to_path_buf(), persona: None }),
             extra_mcp: vec![("unity".into(), json!({"command": "unity", "args": ["mcp"]}))],
         }
     }

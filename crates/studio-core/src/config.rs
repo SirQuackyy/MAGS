@@ -134,6 +134,11 @@ pub struct StudioConfig {
     /// Machine-specific tool paths for capabilities (`"aseprite.exe_path"` → path). Kept here,
     /// not in the committed project.toml, so every project on this machine reuses them.
     pub capability_paths: std::collections::BTreeMap<String, PathBuf>,
+    /// Voice Quick Edit (push-to-talk speech-to-text).
+    pub voice: crate::voice::VoiceConfig,
+    /// Plugins this machine agreed to run code for: plugin name → the content hash that was
+    /// reviewed. A changed plugin (different hash) must be approved again.
+    pub plugin_consent: BTreeMap<String, String>,
 }
 
 /// `[asset_library]`: free (CC0) online sources and asset packs already on disk,
@@ -251,6 +256,7 @@ impl StudioConfig {
         if !matches!(self.asset_library.default_resolution.to_ascii_lowercase().as_str(), "1k" | "2k" | "4k" | "8k") {
             bail!("asset_library.default_resolution must be 1k, 2k, 4k or 8k");
         }
+        self.voice.validate()?;
         Ok(())
     }
 

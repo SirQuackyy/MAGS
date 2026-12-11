@@ -70,6 +70,8 @@ and **New Game Project / Initialize** all happen in-app.
 | **No-API-key audio & 2D** | `sfx_generate` (16 retro/UI presets, mastered), `sprite_tool` (atlas packing, slicing, pixelate, palette quantize/swap, outline, trim) |
 | **Blender without the GUI** | `blender_batch`: Unity-ready FBX export, `_LOD0.._LODn` decimation (Unity builds the LOD Group), auto-UV, apply transforms, thumbnails |
 | **Capabilities & Skills** (Settings, per project) | Recast navigation, Effekseer VFX, meshoptimizer/gltfpack, pixelfx, Jolt, Aseprite (built from source), ImageMagick, UniTask, VContainer, Graphy, Addressables — one consent click per machine installs pinned tools and Codex skills once (shared by all projects — other projects just switch them on; Unity packages are the only per-project part); agents get the matching skills attached on turn 1 and a routing rule in GLOBAL_RULES.md |
+| **Voice Quick Edit** (hold Ctrl+Shift+Space / Cmd+Shift+Space, or 🎙 next to the prompt) | push-to-talk → transcript in the prompt box for review (optional *send on release*); local whisper.cpp by default (pinned, audio never leaves the machine) or opt-in OpenAI transcription with your `OPENAI_API_KEY` |
+| **Plugins** (Settings → Plugins, [docs/plugins.md](docs/plugins.md)) | `plugin.toml` folders in the project or shared on this machine: custom roles the orchestrator can assign, command-backed MCP tools, merge gates, Codex skills; commands run only after you allow them per machine (re-asked when the plugin changes); example: `examples/plugins/lint-gate` |
 | **Command palette** (Ctrl+K) | every action; F5 run game, Ctrl+B build, Ctrl+Shift+U open in Unity, Ctrl+Shift+S save point, Ctrl+Shift+A autopilot |
 
 ## Guardrails (what the harness enforces)

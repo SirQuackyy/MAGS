@@ -1,0 +1,49 @@
+# Example GameDev Agent Studio plugin — see docs/plugins.md.
+# Copy this folder to <project>/.gamedev-agent/plugins/lint-gate/ (or Settings → Plugins →
+# "+ Folder → this project"), enable it, review its commands and allow them.
+
+name = "lint-gate"
+version = "1.0.0"
+description = "House C# rules: a TODO/Debug.Log scanner tool, a no-Debug.Log merge gate, a read-only code reviewer role and a style skill."
+author = "GameDev Agent Studio examples"
+
+# An MCP tool: JSON arguments on stdin, one JSON result on stdout.
+[[tool]]
+name = "csharp_todo_scan"
+description = "List TODO/FIXME/HACK comments and Debug.Log calls in C# files (paths relative to your worktree; default Assets/_Project/Scripts)."
+command = ["python", "{plugin}/tools/todo_scan.py"]
+timeout_sec = 30
+roles = ["unity-systems", "qa-telemetry"]
+[tool.input_schema]
+type = "object"
+additionalProperties = false
+[tool.input_schema.properties.paths]
+type = "array"
+items = { type = "string" }
+description = "Folders or .cs files to scan"
+[tool.input_schema.properties.limit]
+type = "integer"
+description = "Max hits to return (default 200)"
+
+# A merge gate: must exit 0 in the unity-systems worktree before the feature is merged.
+[[gate]]
+name = "no-debug-log"
+description = "Runtime scripts must not call Debug.Log (Editor/ folders and `// lint-allow: debug-log` lines are exempt)."
+command = ["python", "{plugin}/gates/no_debug_log.py"]
+timeout_sec = 60
+roles = ["unity-systems"]
+
+# A specialist the orchestrator may assign tasks to (runs on top of qa-telemetry).
+[[role]]
+id = "reviewer"
+title = "C# Code Reviewer"
+base = "qa-telemetry"
+agent_md = "roles/reviewer.md"
+tools = ["csharp_todo_scan", "unity_compile", "unity_console", "gdd_and_symbol_indexer"]
+worktree = false
+description = "reviews the feature's C# for allocations, coupling and leftover debug code; read-only"
+
+# A Codex skill attached for these roles.
+[[skill]]
+path = "skills/csharp-house-style"
+roles = ["unity-systems", "reviewer"]

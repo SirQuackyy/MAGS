@@ -456,7 +456,8 @@ impl Studio {
         // The project's enabled skills (shared store, one copy per machine) and its own
         // .agents/skills are visible to agents in every worktree; then check what Codex sees.
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
-        let roots = crate::capabilities::skill_roots(&self.paths.root, &self.skill_store(), &caps);
+        let mut roots = crate::capabilities::skill_roots(&self.paths.root, &self.skill_store(), &caps);
+        roots.extend(crate::plugins::skill_roots(&self.active_plugins().plugins));
         if !roots.is_empty() {
             if let Err(e) = s.skills_extra_roots_set(&roots).await {
                 self.log(Level::Warn, "skills", format!("skills/extraRoots/set failed ({e:#}); skills are still attached explicitly per turn"));
@@ -623,7 +624,7 @@ impl Studio {
                 &instructions::developer_instructions(cwd, role, idea, extra),
                 &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
             ),
-            mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone() }),
+            mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
         }
     }
@@ -1235,10 +1236,12 @@ impl Studio {
     }
 
     async fn draft(&self, orch: &mut AgentSession, prompt: &str, ctl: &TurnControl) -> Result<FeatureBlueprint> {
-        let mut text = prompt.to_owned();
+        // plugin roles the orchestrator may assign tasks to (no-op without plugins)
+        let personas = self.plugin_personas();
+        let mut text = format!("{prompt}{}", crate::plugins::planner_hint(&personas));
         let mut last_err = String::new();
         for _ in 0..3 {
-            let out = orch.drive(&text, Some(blueprint::blueprint_schema()), ctl).await?;
+            let out = orch.drive(&text, Some(crate::plugins::blueprint_schema_with(&personas)), ctl).await?;
             if out.status != TurnStatus::Completed {
                 bail!("orchestrator turn {:?}: {}", out.status, out.error.map(|e| e.message).unwrap_or_default());
             }
@@ -1247,7 +1250,10 @@ impl Studio {
                 .and_then(|v| serde_json::from_value::<FeatureBlueprint>(v).map_err(Into::into))
                 .and_then(|bp| bp.to_dag().map(|_| bp).map_err(Into::into));
             match parsed {
-                Ok(bp) => return Ok(bp),
+                Ok(mut bp) => {
+                    crate::plugins::normalize_blueprint(&personas, &mut bp);
+                    return Ok(bp);
+                }
                 Err(e) => {
                     last_err = format!("{e:#}");
                     text = format!("Your blueprint was invalid: {last_err}. Reply again with the corrected JSON only.");
@@ -1416,12 +1422,17 @@ impl Studio {
         }
     }
 
-    async fn session_for(&self, idea: &str, role: Role, cwd: &Path) -> Result<SharedSession> {
-        let key = (idea.to_owned(), role);
+    async fn session_for(&self, idea: &str, role: Role, cwd: &Path, persona: Option<&crate::plugins::Persona>) -> Result<SharedSession> {
+        // a plugin persona gets its own thread (instructions, tools) on top of the base role
+        let key = (persona.map(|p| format!("{idea}\u{1f}{}", p.id)).unwrap_or_else(|| idea.to_owned()), role);
         if let Some(s) = self.sessions.lock().await.get(&key) {
             return Ok(s.clone());
         }
-        let spec = self.spec(role, Some(idea), None, cwd, SandboxMode::WorkspaceWrite, None);
+        let sandbox = if persona.is_some_and(|p| !p.writes) { SandboxMode::ReadOnly } else { SandboxMode::WorkspaceWrite };
+        let mut spec = self.spec(role, Some(idea), None, cwd, sandbox, persona.map(|p| p.instructions.as_str()));
+        if let (Some(p), Some(m)) = (persona, spec.mcp.as_mut()) {
+            m.persona = Some(p.id.clone());
+        }
         let s = Arc::new(tokio::sync::Mutex::new(self.new_session(spec).await?));
         self.sessions.lock().await.insert(key, s.clone());
         Ok(s)
@@ -1498,7 +1509,13 @@ impl Studio {
             }
         }
 
-        let session = self.session_for(idea, role, &wt).await?;
+        let persona = bp
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.persona.clone())
+            .and_then(|id| crate::plugins::find_persona(&self.plugin_personas(), &id).cloned());
+        let session = self.session_for(idea, role, &wt, persona.as_ref()).await?;
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
         // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
@@ -1529,7 +1546,12 @@ impl Studio {
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
-        let skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
+        let mut skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
+        for sk in crate::plugins::skills_for(&self.active_plugins().plugins, role, persona.as_ref().map(|p| p.id.as_str())) {
+            if !skills.iter().any(|(n, _)| *n == sk.0) {
+                skills.push(sk);
+            }
+        }
         if !skills.is_empty() {
             self.log(Level::Info, "skills", format!("{role}/{task_id}: {}", skills.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
         }
@@ -1701,7 +1723,7 @@ impl Studio {
     }
 
     async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
-        let session = self.session_for(idea, role, wt).await?;
+        let session = self.session_for(idea, role, wt, None).await?;
         let mut s = session.lock().await;
         let ctl = self.ctl(self.sink(role, Some(idea.into()), None));
         s.drive(text, None, &ctl).await?;
@@ -1805,6 +1827,13 @@ impl Studio {
             if !extra.is_empty() {
                 accepted_dirs.entry(r).or_default().extend(extra);
             }
+        }
+        // plugin gates (commands that must pass in each role worktree) run before anything merges
+        if let Err(msg) = self.run_plugin_gates(idea, &order).await {
+            self.log(Level::Warn, "plugins", format!("{idea}: {msg}"));
+            self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok: false });
+            self.toast("Merge queue needs attention", &msg);
+            return;
         }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(r) => {

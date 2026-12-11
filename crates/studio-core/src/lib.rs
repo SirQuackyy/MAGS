@@ -10,6 +10,8 @@
 //! * [`engine`] — the orchestration runtime the UI drives.
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
+//! * [`plugins`] — plugin SDK: custom roles, command-backed MCP tools, merge gates, skills.
+//! * [`voice`] — Voice Quick Edit settings and the pinned speech-to-text downloads.
 
 pub mod autopilot;
 pub mod blueprint;
@@ -30,6 +32,7 @@ pub mod health;
 pub mod index;
 pub mod instructions;
 pub mod notify;
+pub mod plugins;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;
@@ -38,6 +41,7 @@ pub mod router;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
+pub mod voice;
 pub mod watchdog;
 pub mod worktree;
 
