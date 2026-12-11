@@ -383,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "simulates macOS paths; on a Windows host Path::join inserts backslashes")]
     fn macos_aseprite_build() {
         let t = tempfile::tempdir().unwrap();
         // Spaces and a quote in the path must survive the shell script.

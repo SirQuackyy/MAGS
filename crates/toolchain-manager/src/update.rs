@@ -1291,7 +1291,8 @@ mod tests {
         let mac = Applied { relaunch: PathBuf::from("/Applications").join(MAC_APP_NAME), moved_aside: vec![] };
         let (prog, args) = relaunch_command(&mac, 7, false);
         assert_eq!(prog, "/bin/sh");
-        assert_eq!(&args[3..], ["7", "/usr/bin/open", "-n", "/Applications/GameDev Agent Studio.app"]);
+        let app = mac.relaunch.display().to_string(); // backslash separator when this test runs on a Windows host
+        assert_eq!(&args[3..], ["7", "/usr/bin/open", "-n", app.as_str()]);
     }
 
     #[cfg(unix)]

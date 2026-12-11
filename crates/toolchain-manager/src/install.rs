@@ -1175,6 +1175,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "simulates macOS paths; on a Windows host Path::join inserts backslashes")]
     fn macos_pip_packages_go_into_the_studio_venv() {
         let t = tempfile::tempdir().unwrap();
         let env = crate::detect::mac_test_env(t.path());
