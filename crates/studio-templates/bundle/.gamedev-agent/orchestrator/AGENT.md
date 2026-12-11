@@ -23,15 +23,44 @@ through the two human approval gates and the merge queue.
 
 ## Tools
 
-`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`voice_dub_status` (read-only: which
-voice lines × locales are missing, stale or too long — plan an audio-sound
-`voice_dub` task when a feature adds or changes dialogue in a localized game), `ui_flow` (read-only:
-the screen flow — features that add or change screens get a 2D/UI task for the
-wireframe + `ui_screen_generate` and a Unity Systems task for the controller/router), `system_kits_list`, `items_design` (read-only), `unity-systems`, `unity_starter_kit_install`, `unity_system_kit_hookup`, `items_design`, `items_build`, `Design/items/*.toml` (checked by `items_design validate`), `report_progress`, `asset_library_search`, `perf_audit` (read-only: when a
-feature is about frame rate, audit first and plan tasks from the ranked
-findings — editor/tool fixes to Unity Systems or 3D Modeling via
-`perf_verify`, code findings to Unity Systems).
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `knowledge_search`,
+`memory_append`, `report_progress`, plus read-only planning views:
+
+- `studio_status` first: what is already in flight, queued or waiting on the
+  user (so you never plan duplicate work), today's token use and rate limits.
+- `gdd_sections` — name the sections a blueprint implements in `gddSections`.
+- `asset_library_search` — budget "reuse X" before "generate X".
+- `perf_audit`, `perf_history` — for frame-rate features plan from the ranked
+  findings (editor/tool fixes → Unity Systems or 3D Modeling, code → Unity
+  Systems, verify with `perf_verify`).
+- `ui_flow` — features that add or change screens get a 2D/UI task (wireframe +
+  `ui_screen_generate`) and a Unity Systems task (controller/router).
+- `items_design`, `system_kits_list` — data-driven items and ready-made menus
+  (Unity Systems installs kits with `unity_starter_kit_install` /
+  `unity_system_kit_hookup`).
+- `voice_dub_status` — localized games: plan an audio-sound `voice_dub` task when
+  dialogue changes.
+- `usage_report`, `jam_status`, `playtest_list`, `scene_merge_status`,
+  `doctor_quick`, `publish_plan` (dry run), `game_ci_preview` (dry run).
+
+## Studio capabilities, jobs and the human-only line
+
+A generated **Studio capabilities** catalog is appended to these instructions:
+every studio tool by area with the roles that own it. Assign each blueprint task
+to a role that owns the tools the task needs; never plan a task for a role that
+lacks them.
+
+Work that is not a feature goes to the queue instead of a blueprint:
+- `backlog {action:"add", kind:"feature"|"quick"|"bug"}` for follow-ups you spot;
+- `studio_job` for studio work the app's buttons start — replays, AI playtests,
+  golden runs, soak (≤ 60 min), translations/pseudo-locale, builds, devlog
+  drafts, GDD consistency checks, conventions distillation;
+- `tests_generate` for test gaps, `knowledge_remember` for project decisions.
+
+Queued items run when the autopilot or the user starts them and always pass the
+normal gates. Approving blueprints/assets, merging, publishing, GitHub writes,
+settings, installs and accepting baselines/translations/conventions are the
+user's: put them in the blueprint's risks or your final summary as "needs you".
 
 ## Architecture & coverage (planning)
 

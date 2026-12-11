@@ -87,6 +87,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::asset3d::list(role));
     v.extend(crate::flow_sketch::list(role));
     v.extend(crate::items_tools::list(role));
+    v.extend(crate::studio_actions::list(role));
     v
 }
 
@@ -547,6 +548,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::asset3d::handles(other) => crate::asset3d::dispatch(ctx, other, a).await,
         other if crate::flow_sketch::handles(other) => crate::flow_sketch::dispatch(ctx, other, a).await,
         other if crate::items_tools::handles(other) => crate::items_tools::dispatch(ctx, other, a).await,
+        other if crate::studio_actions::handles(other) => crate::studio_actions::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -601,6 +603,121 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every tool the MCP server can serve (plugin tools are per-project and excluded).
+    fn registry() -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = TOOLS.iter().map(|t| t.name).collect();
+        v.extend(crate::unity_extra::names());
+        v.extend(crate::gen::names());
+        v.extend(crate::accessibility::names());
+        v.extend(crate::balance_tools::names());
+        v.extend(crate::netcode_crash::names());
+        v.extend(crate::design_tools::names());
+        v.extend(crate::gameplay_design::names());
+        v.extend(crate::narrative_tools::names());
+        v.extend(crate::health::names());
+        v.extend(crate::license_tools::names());
+        v.extend(crate::anim_vfx_tools::names());
+        v.extend(crate::env_tools::names());
+        v.extend(crate::qa_regress::names());
+        v.extend(crate::music_tools::names());
+        v.extend(crate::ai_feel_tools::names());
+        v.extend(crate::guardrail_tools::names());
+        v.extend(crate::perf_tools::names());
+        v.extend(crate::difficulty_tools::names());
+        v.extend(crate::voice_tools::names());
+        v.extend(crate::asset3d::names());
+        v.extend(crate::flow_sketch::names());
+        v.extend(crate::items_tools::names());
+        v.extend(crate::studio_actions::names());
+        if crate::knowledge::handles("knowledge_search") {
+            v.push("knowledge_search");
+        }
+        v
+    }
+
+    /// (a) role tools exist (role_scoped_listing) · (b) every served tool belongs to a role ·
+    /// (c) every tool is in the planners' capability catalog and the catalog names no unknown tool.
+    #[test]
+    fn registry_roles_and_catalog_agree() {
+        use studio_core::roles::{ALL_ROLES, COMMON_TOOLS};
+        let reg = registry();
+        let mut dups = reg.clone();
+        dups.sort();
+        let n = dups.len();
+        dups.dedup();
+        assert_eq!(n, dups.len(), "a tool name is registered twice");
+        for t in &reg {
+            assert!(COMMON_TOOLS.contains(t) || ALL_ROLES.iter().any(|r| r.tools().contains(t)), "`{t}` is served but no role may call it — assign it in roles.rs or remove it");
+        }
+        let catalog: Vec<&str> = studio_core::capability_catalog::tools().collect();
+        for t in &reg {
+            assert!(catalog.contains(t), "`{t}` is missing from studio-core/src/capability_catalog.rs (planners would not know it exists)");
+        }
+        for t in &catalog {
+            assert!(reg.contains(t), "the capability catalog names `{t}`, which no module serves");
+        }
+    }
+
+    /// (d) docs/agent-tool-parity.md: every public Studio method is triaged, no row is left
+    /// "missing", and every tool the table names exists.
+    #[test]
+    fn parity_doc_covers_every_studio_action() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let doc = std::fs::read_to_string(root.join("docs/agent-tool-parity.md")).expect("docs/agent-tool-parity.md");
+        let reg = registry();
+        let mut missing_rows = vec![];
+        for line in doc.lines().filter(|l| l.starts_with('|') && !l.starts_with("|---") && !l.starts_with("| Action")) {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            let status = cells.get(4).copied().unwrap_or_default();
+            if status.is_empty() || status.eq_ignore_ascii_case("missing") {
+                missing_rows.push(line.to_owned());
+            }
+            // the tools column: every `backticked` name must be a served tool
+            let tools = cells.get(3).copied().unwrap_or_default();
+            for (i, name) in tools.split('`').enumerate() {
+                if i % 2 == 1 {
+                    assert!(reg.contains(&name), "parity table names unknown tool `{name}` in: {line}");
+                }
+            }
+        }
+        assert!(missing_rows.is_empty(), "rows without a status / still missing:\n{}", missing_rows.join("\n"));
+        for k in studio_core::agent_jobs::JobKind::ALL {
+            assert!(doc.contains(&format!("`{}`", k.id())), "studio job `{}` is not documented in docs/agent-tool-parity.md", k.id());
+        }
+        // every pub method of an `impl Studio` block appears in the table (new actions must be triaged)
+        let src = root.join("crates/studio-core/src");
+        let mut untriaged = vec![];
+        let mut stack = vec![src];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let mut in_impl = false;
+                    for l in text.lines() {
+                        if l.starts_with("impl Studio {") {
+                            in_impl = true;
+                        } else if in_impl && l.starts_with('}') {
+                            in_impl = false;
+                        } else if in_impl {
+                            let t = l.trim_start();
+                            if l.starts_with("    pub fn ") || l.starts_with("    pub async fn ") {
+                                let name = t.trim_start_matches("pub ").trim_start_matches("async ").trim_start_matches("fn ").split(['(', '<']).next().unwrap_or_default();
+                                if !doc.contains(&format!("`{name}`")) {
+                                    untriaged.push(format!("{}: {name}", p.file_name().unwrap().to_string_lossy()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        untriaged.sort();
+        assert!(untriaged.is_empty(), "add these Studio methods to docs/agent-tool-parity.md (tool, human-only or n/a):\n{}", untriaged.join("\n"));
+    }
 
     #[test]
     fn images_replace_structured_content() {
@@ -659,7 +776,8 @@ mod tests {
                         || crate::voice_tools::names().any(|n| n == *t)
                         || crate::asset3d::names().any(|n| n == *t)
                         || crate::flow_sketch::names().any(|n| n == *t)
-                        || crate::items_tools::names().any(|n| n == *t),
+                        || crate::items_tools::names().any(|n| n == *t)
+                        || crate::studio_actions::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

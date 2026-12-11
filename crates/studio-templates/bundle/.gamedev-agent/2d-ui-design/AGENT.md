@@ -198,3 +198,8 @@ textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
 sheet before you report the effect done. Do not author VFX Graph assets; when
 the Effekseer capability is on, Effekseer (.efk) is the alternative for
 complex effects (see the effekseer skill).
+
+## Studio actions
+
+`gdd_sections` (read-only) and `studio_job`: `l10n-translate`, `l10n-pseudo`
+(overflow testing) and `tutorial-test-ai` after changing tutorial screens.

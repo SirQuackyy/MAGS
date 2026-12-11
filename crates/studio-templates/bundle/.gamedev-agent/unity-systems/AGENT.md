@@ -467,3 +467,11 @@ turns an existing controller into a spec before you change it.
   creates the CharacterFeel asset; assign it to PlatformerController2D /
   ThirdPersonController's Feel field instead of hand-tuning gravity numbers.
 - Explain changes in designer terms ("apex 0.30 s → 0.26 s: snappier").
+
+## Studio actions
+
+`studio_status`, `perf_history`, `playtest_list`, `gdd_sections`,
+`scene_merge_status` (never touch files with an open scene-merge conflict),
+`doctor_quick` and `game_ci_preview` are read-only. Queue follow-ups outside
+your task with `backlog {action:"add", kind:"quick"|"bug"|"feature"}` and player
+builds with `studio_job {kind:"build", args:{target, development}}`.

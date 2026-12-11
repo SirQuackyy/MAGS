@@ -221,3 +221,8 @@ textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
 sheet before you report the effect done. Do not author VFX Graph assets; when
 the Effekseer capability is on, Effekseer (.efk) is the alternative for
 complex effects (see the effekseer skill).
+
+## Studio actions
+
+`perf_history` (read-only): check build-size and frame-time trends before and
+after heavy assets land.
