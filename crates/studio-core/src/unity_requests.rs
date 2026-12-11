@@ -221,13 +221,12 @@ pub fn purge_taken(project_root: &Path, max_age_ms: u64) -> usize {
         if !(name.ends_with(".taken") || name.ends_with(".bad")) {
             continue;
         }
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .map(|d| d.as_millis() as u64 > max_age_ms)
-            .unwrap_or(false);
+        // Inclusive, and a modification time "in the future" (coarse/clock-skewed filesystem
+        // timestamps) counts as age 0 — so max_age 0 purges everything already claimed.
+        let old = match e.metadata().and_then(|m| m.modified()) {
+            Ok(t) => t.elapsed().unwrap_or_default().as_millis() as u64 >= max_age_ms,
+            Err(_) => false,
+        };
         if old && std::fs::remove_file(&p).is_ok() {
             n += 1;
         }
