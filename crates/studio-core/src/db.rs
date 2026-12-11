@@ -82,6 +82,11 @@ CREATE TABLE IF NOT EXISTS builds (
     output TEXT, size_bytes INTEGER, duration_s REAL NOT NULL, ok INTEGER NOT NULL, alert TEXT
 );
 CREATE INDEX IF NOT EXISTS builds_target ON builds(target, id);
+CREATE TABLE IF NOT EXISTS token_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, thread_id TEXT NOT NULL, idea_id TEXT, task_id TEXT,
+    role TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS token_ledger_ts ON token_ledger(ts_ms);
 "#;
 
 #[derive(Clone)]

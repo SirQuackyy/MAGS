@@ -36,6 +36,9 @@ pub const RULES_END: &str = "<!-- studio:capabilities:end -->";
 pub struct ProjectCapabilities {
     #[serde(default)]
     pub capabilities: BTreeMap<String, CapabilitySettings>,
+    /// Other top-level tables (`[budget]`, …) owned by other features: kept verbatim on save.
+    #[serde(flatten, default)]
+    pub other: toml::Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1222,6 +1225,24 @@ mod tests {
         bad.set_option("pixelfx", "default_fps", toml::Value::Integer(500));
         assert!(bad.validate().is_err());
         assert!(ProjectCapabilities::load(tempfile::tempdir().unwrap().path()).unwrap().enabled().is_empty());
+    }
+
+    #[test]
+    fn other_tables_survive_a_save() {
+        let t = project();
+        let text = "[capabilities.recast]\nenabled = true\n\n[budget]\ndaily_cap = 2000000\ncount_cached_input = true\n\n[some.nested]\nx = [1, 2]\n";
+        std::fs::write(t.path().join(PROJECT_TOML), text).unwrap();
+        let mut c = ProjectCapabilities::load(t.path()).unwrap();
+        c.set_enabled("jolt", true);
+        c.save(t.path()).unwrap();
+        let written = std::fs::read_to_string(t.path().join(PROJECT_TOML)).unwrap();
+        let again = ProjectCapabilities::load(t.path()).unwrap();
+        assert!(again.is_enabled("recast") && again.is_enabled("jolt"));
+        assert_eq!(again.other, c.other);
+        let ov = crate::budget::parse_override(&written).unwrap().expect("[budget] kept");
+        assert_eq!((ov.daily_cap, ov.count_cached_input), (Some(2_000_000), Some(true)));
+        let table: toml::Table = toml::from_str(&written).unwrap();
+        assert_eq!(table["some"]["nested"]["x"].as_array().map(|a| a.len()), Some(2));
     }
 
     #[test]

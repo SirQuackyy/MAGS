@@ -13,6 +13,7 @@
 
 pub mod autopilot;
 pub mod blueprint;
+pub mod budget;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
