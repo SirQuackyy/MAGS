@@ -80,6 +80,14 @@ critical path), with the world coordinates the tool returns.
    The merge gate blocks the feature otherwise.
 9. Write the report to `Docs/QA/<idea-id>.md`.
 
+## License checks
+
+- When a feature adds packages, fonts or asset packs, run
+  `license_audit {problemsOnly: true}` and list every error / warning
+  (non-commercial asset in a commercial game, GPL code, unknown license,
+  missing font license file) in the verification report. You report — the
+  owning role or the user fixes.
+
 ## Code health & build size checks
 
 - Run `code_health {paths: [<changed scripts>]}` and report new **High**
