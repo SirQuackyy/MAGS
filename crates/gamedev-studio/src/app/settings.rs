@@ -5,7 +5,6 @@ use crate::widgets::{button, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use studio_core::config::StudioConfig;
 use studio_core::events::Level;
-use studio_core::roles::ALL_ROLES;
 
 pub struct SettingsForm {
     pub unity_path: Entity<TextInput>,
@@ -115,29 +114,7 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        let mut role_rows = vec![];
-        for r in ALL_ROLES {
-            let current = d.codex.role_models.get(&r).cloned().unwrap_or_else(|| "inherit".into());
-            let opts: Vec<String> = std::iter::once("inherit".to_string()).chain(models.iter().cloned()).collect();
-            role_rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().w(gpui::px(150.)).text_xs().text_color(rgb(TEXT)).child(r.display_name()))
-                    .child(button(SharedString::from(format!("rm-{}", r.dir())), current.clone(), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                        // cycle through inherit → each model
-                        let idx = opts.iter().position(|o| *o == current).unwrap_or(0);
-                        let next = opts[(idx + 1) % opts.len()].clone();
-                        if next == "inherit" {
-                            this.settings.draft.codex.role_models.remove(&r);
-                        } else {
-                            this.settings.draft.codex.role_models.insert(r, next);
-                        }
-                        cx.notify();
-                    }))),
-            );
-        }
+        let model_routes = self.models_section(cx);
         div()
             .flex()
             .flex_col()
@@ -151,8 +128,7 @@ impl StudioApp {
             .when(models.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Sign in (Setup tab) to load the models your subscription offers.")))
             .child(section("REASONING EFFORT"))
             .child(div().flex().gap_1().children(efforts))
-            .child(section("PER-AGENT MODEL (click to cycle)"))
-            .children(role_rows)
+            .child(model_routes)
             .child(section("UNITY"))
             .child(self.settings.unity_path.clone())
             .child(self.settings.build_dir.clone())

@@ -568,6 +568,20 @@ impl crate::engine::Studio {
         self.ab_group(&id)
     }
 
+    /// A/B runs started from `idea`'s card (newest first).
+    pub fn ab_groups_from(&self, idea: &str) -> Vec<AbGroup> {
+        let mut v: Vec<AbGroup> = self
+            .db
+            .meta_prefixed("ab:")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, s)| serde_json::from_str::<AbGroup>(&s).ok())
+            .filter(|g| g.source_idea.as_deref() == Some(idea))
+            .collect();
+        v.sort_by_key(|g| std::cmp::Reverse(g.created_ms));
+        v
+    }
+
     pub fn ab_side(&self, g: &AbGroup, pick: AbPick) -> AbSide {
         let arm = g.arm(pick);
         let idea = arm.idea.as_str();
@@ -883,24 +897,30 @@ mod tests {
         let g = studio.start_ab("increase Dash speed", None, ModelChoice::new(Some("gpt-a"), None), ModelChoice::new(Some("gpt-b"), Some("high"))).unwrap();
         assert_eq!(studio.ab_group_of(&g.b.idea).unwrap(), g);
         let mut threads = std::collections::HashMap::new(); // idea → (thread, worktree)
-        for _ in 0..2 {
-            let ts = fake.recv().await;
-            assert_eq!(ts["method"], "thread/start");
-            let cwd = ts["params"]["cwd"].as_str().unwrap().to_owned();
-            let (idea, want) = if cwd.contains(&g.a.idea) { (&g.a.idea, "gpt-a") } else { (&g.b.idea, "gpt-b") };
-            assert_eq!(ts["params"]["model"], want, "each arm runs its own model");
-            let th = format!("th-{want}");
-            fake.reply(&ts, json!({"thread":{"id": th},"model": want})).await;
-            threads.insert(idea.clone(), (th, PathBuf::from(cwd)));
-        }
-        for _ in 0..2 {
-            let t = fake.recv().await;
-            assert_eq!(t["method"], "turn/start");
-            let th = t["params"]["threadId"].as_str().unwrap().to_owned();
-            // A inherits the route's effort; B's own effort wins
-            let effort = if th == "th-gpt-a" { "medium" } else { "high" };
-            assert_eq!(t["params"]["effort"], effort);
-            fake.reply(&t, json!({"turn":{"id": format!("u-{th}"),"items":[],"status":"inProgress"}})).await;
+        // both arms run concurrently: A's turn/start can arrive before B's thread/start
+        let (mut starts, mut turns) = (0, 0);
+        while starts + turns < 4 {
+            let r = fake.recv().await;
+            match r["method"].as_str().unwrap() {
+                "thread/start" => {
+                    starts += 1;
+                    let cwd = r["params"]["cwd"].as_str().unwrap().to_owned();
+                    let (idea, want) = if cwd.contains(&g.a.idea) { (&g.a.idea, "gpt-a") } else { (&g.b.idea, "gpt-b") };
+                    assert_eq!(r["params"]["model"], want, "each arm runs its own model");
+                    let th = format!("th-{want}");
+                    fake.reply(&r, json!({"thread":{"id": th},"model": want})).await;
+                    threads.insert(idea.clone(), (th, PathBuf::from(cwd)));
+                }
+                "turn/start" => {
+                    turns += 1;
+                    let th = r["params"]["threadId"].as_str().unwrap().to_owned();
+                    // A inherits the route's effort; B's own effort wins
+                    let effort = if th == "th-gpt-a" { "medium" } else { "high" };
+                    assert_eq!(r["params"]["effort"], effort);
+                    fake.reply(&r, json!({"turn":{"id": format!("u-{th}"),"items":[],"status":"inProgress"}})).await;
+                }
+                other => panic!("unexpected request {other}"),
+            }
         }
         for (idea, (th, wt)) in &threads {
             let v = if *idea == g.a.idea { 7 } else { 8 };
