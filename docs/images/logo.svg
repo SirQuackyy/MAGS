@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="GameDev Agent Studio logo">
+  <title>GameDev Agent Studio</title>
+  <defs>
+    <linearGradient id="gMark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c5cff"/><stop offset="1" stop-color="#22c3ee"/>
+    </linearGradient>
+    <linearGradient id="gShine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gText" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9b84ff"/><stop offset="1" stop-color="#3fd0f5"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(0,0) scale(1.0)">
+    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#gMark)"/>
+    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#gShine)"/>
+    <path d="M30 58c0-11 9-20 20-20h28c11 0 20 9 20 20l6 24c2 10-6 18-15 16-6-1-10-6-13-11l-2-3H54l-2 3c-3 5-7 10-13 11-9 2-17-6-15-16z" fill="#ffffff" fill-opacity="0.95"/>
+    <rect x="41" y="55" width="5" height="17" rx="2.5" fill="#5b3df5"/>
+    <rect x="35" y="61" width="17" height="5" rx="2.5" fill="#5b3df5"/>
+    <circle cx="80" cy="58" r="4.5" fill="#12b5e5"/>
+    <circle cx="89" cy="67" r="4.5" fill="#ff5c8a"/>
+    <path d="M96 14l4 10 10 4-10 4-4 10-4-10-10-4 10-4z" fill="#ffd166"/>
+  </g>
+</svg>

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="How GameDev Agent Studio works: idea, blueprint, your approval, agents in isolated worktrees, asset review, merge gates, merged into your project">
+<title>How it works</title>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#6b74b8"/></marker><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1024"/><stop offset="1" stop-color="#171c40"/></linearGradient></defs>
+<rect width="1200" height="640" rx="24" fill="url(#bg)"/>
+<text x="40" y="52" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="24" font-weight="800" fill="#ffffff">From idea to merged feature</text>
+<text x="40" y="78" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#8d95cf">You stay in charge at the two gates — everything in between is automated and checked.</text>
+<rect x="40" y="110" width="250" height="110" rx="16" fill="#151a3a" stroke="#ffd166" stroke-width="2"/><rect x="40" y="110" width="8" height="110" rx="4" fill="#ffd166"/><text x="62" y="140" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">1 · Your idea</text><text x="62" y="164" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">a prompt, a backlog item,</text><text x="62" y="185" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">a GitHub issue or a sketch</text>
+<line x1="292" y1="165" x2="338" y2="165" stroke="#6b74b8" stroke-width="3" marker-end="url(#ah)"/>
+<rect x="340" y="110" width="300" height="110" rx="16" fill="#151a3a" stroke="#7c5cff" stroke-width="2"/><rect x="340" y="110" width="8" height="110" rx="4" fill="#7c5cff"/><text x="362" y="140" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">2 · Orchestrator</text><text x="362" y="164" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">drafts a Feature Blueprint:</text><text x="362" y="185" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">tasks, roles, assets, tests</text>
+<line x1="642" y1="165" x2="688" y2="165" stroke="#6b74b8" stroke-width="3" marker-end="url(#ah)"/>
+<rect x="690" y="120" width="470" height="90" rx="16" fill="#7c5cff" fill-opacity="0.16" stroke="#7c5cff" stroke-width="2.5" stroke-dasharray="7 5"/><circle cx="720" cy="165.0" r="15" fill="#7c5cff"/><path d="M713 165.0l5 6 10-11" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><text x="746" y="161.0" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="800" fill="#ffffff">Tier-1 gate · you approve the plan</text><text x="746" y="183.0" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#d7dbf5">Approve · edit constraints · reject with feedback</text>
+<line x1="925" y1="212" x2="925" y2="254" stroke="#6b74b8" stroke-width="3" marker-end="url(#ah)"/>
+<rect x="40" y="256" width="1120" height="170" rx="18" fill="#12173a" stroke="#2d3466" stroke-width="2"/>
+<text x="64" y="288" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="800" fill="#ffffff">3 · The agent team works in parallel — each in its own git worktree</text>
+<rect x="60" y="306" width="128" height="40" rx="20" fill="#7c5cff" fill-opacity="0.2" stroke="#7c5cff" stroke-width="1.5"/>
+<circle cx="77" cy="326" r="6" fill="#7c5cff"/>
+<text x="89" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">Orchestrator</text>
+<rect x="196" y="306" width="128" height="40" rx="20" fill="#ffd166" fill-opacity="0.2" stroke="#ffd166" stroke-width="1.5"/>
+<circle cx="213" cy="326" r="6" fill="#ffd166"/>
+<text x="225" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">Ideation</text>
+<rect x="332" y="306" width="128" height="40" rx="20" fill="#22c3ee" fill-opacity="0.2" stroke="#22c3ee" stroke-width="1.5"/>
+<circle cx="349" cy="326" r="6" fill="#22c3ee"/>
+<text x="361" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">Unity Systems</text>
+<rect x="468" y="306" width="128" height="40" rx="20" fill="#ff8c42" fill-opacity="0.2" stroke="#ff8c42" stroke-width="1.5"/>
+<circle cx="485" cy="326" r="6" fill="#ff8c42"/>
+<text x="497" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">3D Modeling</text>
+<rect x="604" y="306" width="128" height="40" rx="20" fill="#ff5c8a" fill-opacity="0.2" stroke="#ff5c8a" stroke-width="1.5"/>
+<circle cx="621" cy="326" r="6" fill="#ff5c8a"/>
+<text x="633" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">Animation</text>
+<rect x="740" y="306" width="128" height="40" rx="20" fill="#4ade80" fill-opacity="0.2" stroke="#4ade80" stroke-width="1.5"/>
+<circle cx="757" cy="326" r="6" fill="#4ade80"/>
+<text x="769" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">2D &amp; UI</text>
+<rect x="876" y="306" width="128" height="40" rx="20" fill="#c084fc" fill-opacity="0.2" stroke="#c084fc" stroke-width="1.5"/>
+<circle cx="893" cy="326" r="6" fill="#c084fc"/>
+<text x="905" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">Audio</text>
+<rect x="1012" y="306" width="128" height="40" rx="20" fill="#38bdf8" fill-opacity="0.2" stroke="#38bdf8" stroke-width="1.5"/>
+<circle cx="1029" cy="326" r="6" fill="#38bdf8"/>
+<text x="1041" y="330.5" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#ffffff">QA</text>
+<text x="64" y="378" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">Tools: ~150 role-scoped MCP tools · Unity Editor bridge (a file mailbox — no sockets) · headless Blender · CC0 asset libraries</text>
+<text x="64" y="402" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">Guardrails: per-role write allowlists · tool allowlists · stall watchdog · budget caps · checkpoints you can rewind</text>
+<line x1="240" y1="428" x2="240" y2="470" stroke="#6b74b8" stroke-width="3" marker-end="url(#ah)"/>
+<rect x="40" y="472" width="410" height="100" rx="16" fill="#ff5c8a" fill-opacity="0.16" stroke="#ff5c8a" stroke-width="2.5" stroke-dasharray="7 5"/><circle cx="70" cy="522.0" r="15" fill="#ff5c8a"/><path d="M63 522.0l5 6 10-11" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><text x="96" y="518.0" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="800" fill="#ffffff">Tier-2 gate · you review assets</text><text x="96" y="540.0" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#d7dbf5">models · sprites · audio · VFX: accept / reject / send back</text>
+<line x1="452" y1="522" x2="490" y2="522" stroke="#6b74b8" stroke-width="3" marker-end="url(#ah)"/>
+<rect x="492" y="472" width="378" height="100" rx="16" fill="#151a3a" stroke="#22c3ee" stroke-width="2"/><rect x="492" y="472" width="8" height="100" rx="4" fill="#22c3ee"/><text x="514" y="502" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">4 · Merge gates</text><text x="514" y="526" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">compile · tests · code health · architecture</text><text x="514" y="547" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">golden images · licenses · save migrations</text>
+<line x1="872" y1="522" x2="918" y2="522" stroke="#6b74b8" stroke-width="3" marker-end="url(#ah)"/>
+<rect x="920" y="472" width="240" height="100" rx="16" fill="#151a3a" stroke="#4ade80" stroke-width="2"/><rect x="920" y="472" width="8" height="100" rx="4" fill="#4ade80"/><text x="942" y="502" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">5 · Merged</text><text x="942" y="526" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">into your project, locally —</text><text x="942" y="547" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#b9bfe6">with one-click undo</text>
+<text x="40" y="612" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#6b74b8">Quick Edit skips the blueprint and the Tier-1 gate for small tweaks: one agent, a compile-checked diff, Apply or Discard.</text>
+</svg>
