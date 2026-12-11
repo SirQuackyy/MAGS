@@ -349,6 +349,9 @@ pub struct ThreadStartParams {
     pub base_instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub developer_instructions: Option<String>,
+    /// Configured provider id for this thread (the studio's local server: `studio-local`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -768,6 +771,8 @@ pub struct ThreadForkParams {
     pub developer_instructions: Option<String>,
     /// Return only metadata (history stays server-side; we never need it in the client).
     pub exclude_turns: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

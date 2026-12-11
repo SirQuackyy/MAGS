@@ -38,6 +38,8 @@ use tokio::sync::{watch, Notify, Semaphore};
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
 mod budget_enforce;
+/// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
+pub mod chat;
 mod health_gate;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
@@ -324,6 +326,7 @@ impl Studio {
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
         bg.push(tokio::spawn(self.clone().budget_enforcer()));
+        bg.push(tokio::spawn(self.clone().editor_chat_poller()));
         bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
         bg.push(self.docs_poller()); // conventions distillation every N merges
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
@@ -567,7 +570,10 @@ impl Studio {
             let ev = match e {
                 AgentEvent::ThreadStarted { thread_id } => Some(lane(LaneState::Starting, format!("thread {thread_id}"), None, None)),
                 AgentEvent::TurnStarted { .. } => Some(lane(LaneState::Thinking, "thinking…".into(), None, None)),
-                AgentEvent::Delta { text } => Some(StudioEvent::AgentText { role, idea: idea.clone(), thread_id: String::new(), delta: text }),
+                AgentEvent::Delta { text } => {
+                    chat::tap(idea.as_deref(), &text);
+                    Some(StudioEvent::AgentText { role, idea: idea.clone(), thread_id: String::new(), delta: text })
+                }
                 AgentEvent::Item { view } => match view {
                     ItemView::CommandExecution { command, exit_code, .. } => Some(lane(
                         LaneState::RunningCommand,
@@ -648,6 +654,8 @@ impl Studio {
     pub(crate) fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
         let cfg = self.cfg.read();
         let choice = crate::models::choice_for(&cfg, &self.paths.root, &self.db, role, idea);
+        let local = cfg.local_models.binding_for(choice.provider.as_deref());
+        let choice = crate::models::ModelChoice { model: if local.is_some() { choice.model.or_else(|| cfg.local_models.default_model.clone()) } else { choice.model }, ..choice };
         AgentSpec {
             role,
             idea: idea.map(str::to_owned),
@@ -670,6 +678,7 @@ impl Studio {
             ),
             mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
+            local,
         }
     }
 
@@ -677,6 +686,9 @@ impl Studio {
         let server = self.server().await?;
         let s = AgentSession::start(server, spec.clone()).await?;
         self.db.record_thread(&s.thread_id, spec.idea.as_deref(), spec.task.as_deref(), spec.role, &spec.cwd, None)?;
+        if spec.local.is_some() {
+            crate::local_models::mark_thread(&self.db, &s.thread_id, spec.model.as_deref())?;
+        }
         (self.sink(spec.role, spec.idea.clone(), spec.task.clone()))(AgentEvent::ThreadStarted { thread_id: s.thread_id.clone() });
         Ok(s)
     }

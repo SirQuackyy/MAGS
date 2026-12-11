@@ -1518,6 +1518,7 @@ roles = ["unity-systems", "reviewer"]
             developer_instructions: String::new(),
             mcp: Some(McpBinding { exe: "gamedev-studio-mcp".into(), project_root: PathBuf::from("/p"), persona: Some("lint-gate/reviewer".into()) }),
             extra_mcp: vec![],
+            local: None,
         };
         let p = serde_json::to_value(spec.thread_params()).unwrap();
         let args = p["config"]["mcp_servers.gamedev-studio.args"].as_array().unwrap();

@@ -195,6 +195,11 @@ pub fn record_spend(db: &Db, thread_id: &str, idea: Option<&str>, task: Option<&
     if thread_id.is_empty() {
         return Ok(Tokens::default());
     }
+    if crate::local_models::is_local_thread(db, thread_id) {
+        // local model server: shown separately on the Usage tab, never part of the cloud caps
+        crate::local_models::record_usage(db, thread_id, idea, task, role, u)?;
+        return Ok(Tokens::default());
+    }
     let old: Option<(i64, i64, i64)> = db.with(|c| {
         c.query_row("SELECT input,cached_input,output FROM token_usage WHERE thread_id=?1", [thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()
     })?;

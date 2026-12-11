@@ -55,6 +55,7 @@ fn spec(cwd: &Path) -> AgentSpec {
         developer_instructions: "rules".into(),
         mcp: Some(McpBinding { exe: PathBuf::from("C:/Users/me/AppData/Local/gamedev-studio/app/gamedev-studio-mcp.exe"), project_root: cwd.to_path_buf(), persona: None }),
         extra_mcp: vec![("sculta".into(), json!({"command": "C:/tools/sculta.exe", "args": ["mcp"], "env_vars": ["SCULTA_KEY"]}))],
+        local: None,
     }
 }
 
@@ -101,6 +102,20 @@ async fn every_client_request_matches_official_schema() {
         json!({"thread": {"id": "t1"}, "model": "gpt-5.5-codex", "modelProvider": "openai", "cwd": "/x", "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite"}})
     );
     assert!(ts["params"]["config"].as_object().unwrap().keys().any(|k| k.starts_with("mcp_servers.gamedev-studio.")));
+    assert!(ts["params"].get("modelProvider").is_none(), "cloud threads leave the provider to Codex");
+    // a thread routed to the local model server: custom provider + per-thread provider config
+    let local = capture!(
+        |c: C, s: AgentSpec| async move {
+            let mut s = s;
+            s.model = Some("gpt-oss:20b".into());
+            s.local = Some(crate::local_models::LocalBinding { base_url: "http://127.0.0.1:11434/v1".into(), kind: crate::local_models::LocalKind::Ollama, stream_idle_timeout_ms: 600_000 });
+            c.thread_start(&s.thread_params()).await
+        },
+        json!({"thread": {"id": "t9"}, "model": "gpt-oss:20b", "modelProvider": "studio-local", "cwd": "/x", "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite"}})
+    );
+    assert_eq!(local["params"]["modelProvider"], "studio-local");
+    assert_eq!(local["params"]["config"]["model_providers.studio-local.wire_api"], "responses");
+    assert_eq!(local["params"]["config"]["model_providers.studio-local.base_url"], "http://127.0.0.1:11434/v1");
     capture!(|c: C, _s: AgentSpec| async move { c.thread_resume("t1").await }, json!({}));
     capture!(|c: C, _s: AgentSpec| async move { c.thread_revert("t1", "turn-2").await }, json!({}));
     capture!(|c: C, _s: AgentSpec| async move { c.thread_compact("t1").await }, json!({}));

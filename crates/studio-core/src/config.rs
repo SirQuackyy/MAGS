@@ -146,6 +146,8 @@ pub struct StudioConfig {
     pub plugin_consent: BTreeMap<String, String>,
     /// Remote build/agent runners reached over the user's own OpenSSH (see `remote`).
     pub runners: crate::remote::RunnersConfig,
+    /// Local model server (Ollama / LM Studio / OpenAI-compatible) for cheap routes (see `local_models`).
+    pub local_models: crate::local_models::LocalModelsConfig,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -286,6 +288,7 @@ impl StudioConfig {
         self.budget.validate()?;
         self.voice.validate()?;
         self.runners.validate()?;
+        self.local_models.validate()?;
         Ok(())
     }
 

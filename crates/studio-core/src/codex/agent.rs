@@ -45,6 +45,8 @@ pub struct AgentSpec {
     /// Extra MCP servers for this role (from the project's `.codex/config.toml`),
     /// passed per thread so worktrees don't depend on Codex project trust.
     pub extra_mcp: Vec<(String, Value)>,
+    /// Run this thread on the machine's local model server (see `crate::local_models`).
+    pub local: Option<crate::local_models::LocalBinding>,
 }
 
 /// API keys the studio MCP server may read for `role`. Codex only forwards listed variables
@@ -130,6 +132,9 @@ impl AgentSpec {
                 }
             }
         }
+        if let Some(l) = &self.local {
+            config.extend(l.thread_config());
+        }
         ThreadStartParams {
             model: self.model.clone(),
             cwd: Some(self.cwd.to_string_lossy().into_owned()),
@@ -139,6 +144,7 @@ impl AgentSpec {
             service_name: Some("gamedev-agent-studio".into()),
             base_instructions: None,
             developer_instructions: Some(self.developer_instructions.clone()),
+            model_provider: self.local.as_ref().map(|_| crate::local_models::PROVIDER_ID.to_owned()),
         }
     }
 
@@ -156,6 +162,7 @@ impl AgentSpec {
             config: t.config,
             developer_instructions: t.developer_instructions,
             exclude_turns: true,
+            model_provider: t.model_provider,
         }
     }
 }
@@ -648,6 +655,7 @@ mod tests {
             developer_instructions: "rules".into(),
             mcp: Some(McpBinding { exe: PathBuf::from("gamedev-studio-mcp"), project_root: cwd.to_path_buf(), persona: None }),
             extra_mcp: vec![("unity".into(), json!({"command": "unity", "args": ["mcp"]}))],
+            local: None,
         }
     }
 

@@ -34,6 +34,16 @@ zip.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 base64.workspace = true
 
+# Local model servers (Ollama / LM Studio / OpenAI-compatible): client-only model listing and the
+# tool-calling check (`local_models`). Same TLS setup as studio-media: native-tls on Windows and
+# macOS, rustls + ring elsewhere. Nothing here listens.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 junction.workspace = true
 tauri-winrt-notification.workspace = true
