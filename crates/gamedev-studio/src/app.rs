@@ -11,9 +11,11 @@ mod budget;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod cutscenes;
 mod diff_view;
 mod doctor;
 mod forge;
+mod heatmaps;
 mod l10n;
 mod models;
 pub mod palette;
@@ -67,6 +69,8 @@ pub enum Tab {
     Performance,
     Ship,
     Playtests,
+    Heatmaps,
+    Cutscenes,
     Localization,
     Lane(Role),
 }
@@ -109,6 +113,8 @@ pub struct StudioApp {
     perf_ui: perf::PerfUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
+    heatmap_ui: heatmaps::HeatmapUi,
+    cutscene_ui: cutscenes::CutsceneUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     budget_ui: budget::BudgetUi,
@@ -342,6 +348,8 @@ impl StudioApp {
             perf_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
+            heatmap_ui: Default::default(),
+            cutscene_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             budget_ui,
@@ -1004,6 +1012,8 @@ impl StudioApp {
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
+            .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
+            .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
@@ -1023,6 +1033,8 @@ impl StudioApp {
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
+            Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
+            Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
