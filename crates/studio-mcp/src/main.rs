@@ -14,6 +14,7 @@ mod plugin_tools;
 mod netcode_crash;
 mod knowledge;
 mod narrative_tools;
+mod qa_regress;
 mod health;
 mod tools;
 mod accessibility;

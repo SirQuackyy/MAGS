@@ -3,6 +3,31 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+- `golden_capture` command (golden-image regression tests): renders named views
+  of a scene — a copy of a scene camera (`camera`: hierarchy path) or a pose
+  (`position`/`rotation`/`fov`/`orthographicSize`) — at every requested
+  resolution into `out/<view>@<w>x<h>.png`. Deterministic: `Random.InitState`
+  before every render, optional quality level, no MSAA / dynamic resolution,
+  URP post anti-aliasing and dithering off (by reflection), listed volume
+  overrides (default MotionBlur, FilmGrain) disabled for the capture, warm-up
+  renders. `mode: "play"` enters Play Mode, waits `warmupFrames` at a fixed
+  60 fps `Time.captureDeltaTime`, captures and exits. Temporary camera only;
+  every changed setting is restored.
+- `soak_session` command (`start` / `stop` / `status`) for soak tests: samples
+  every `sampleEverySec` into `Library/AgentBridge/soak/<name>/samples.jsonl`
+  (allocated/reserved/mono/graphics memory, GC count, texture/mesh/material/
+  audio-clip and scene-object counts, frame-time p50/p95/max, errors since the
+  last sample) until the deadline (≤ 12 h). `input: random` enters Play Mode and
+  drives seeded random keyboard/mouse/gamepad presses (Input System), `idle`
+  enters Play Mode without input, `external` only samples while the studio
+  drives replays or AI playtests. An unexpected Play Mode exit ends the session
+  with a `playModeExited` event. State survives domain reloads
+  (`Library/AgentBridge/soak-session.json`).
+- `soak_sample` command: one sample now.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

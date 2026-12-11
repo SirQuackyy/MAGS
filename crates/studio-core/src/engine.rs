@@ -1995,6 +1995,7 @@ impl Studio {
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(mut r) => {
                 self.code_health_gate(idea, &base, &mut r);
+                self.golden_gate(idea, &base, &mut r).await;
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",

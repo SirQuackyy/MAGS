@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`golden`] / [`soak`] — golden-image screenshot regression (merge gate) and hours-long soak tests.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
@@ -30,6 +31,7 @@ pub mod autopilot;
 pub mod balance;
 pub mod data_table;
 pub mod save_schema;
+pub mod soak;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;
@@ -53,6 +55,7 @@ pub mod forge;
 pub mod gdd;
 pub mod gitops;
 pub mod github_sync;
+pub mod golden;
 pub mod guard;
 pub mod health;
 pub mod heatmap;

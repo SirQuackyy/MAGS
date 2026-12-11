@@ -144,7 +144,7 @@ impl Role {
                 "Design/steam/icons/**",
             ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
-            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
+            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Tests/Golden/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
 
@@ -297,6 +297,10 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "golden_capture",
+                "golden_compare",
+                "golden_accept",
+                "soak_report",
             ],
         }
     }

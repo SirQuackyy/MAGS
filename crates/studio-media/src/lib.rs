@@ -22,6 +22,7 @@
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
+//! | [`golden`] | golden-image screenshot regression (ΔE / SSIM / AA tolerance / masks) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -31,6 +32,7 @@ pub mod audio;
 pub mod audiogen;
 pub mod contact_sheet;
 pub mod genapi;
+pub mod golden;
 pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;
