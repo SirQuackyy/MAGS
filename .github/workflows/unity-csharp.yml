@@ -57,6 +57,12 @@ jobs:
         run: |
           extra=""
           [ -d crates/studio-templates/starter ] && extra="--assets crates/studio-templates/starter"
+          # save-system EditMode test templates (asmdef placeholder → the starter kit's assembly)
+          if [ -d crates/studio-templates/testkits/Saves ]; then
+            rm -rf build/testkits && mkdir -p build/testkits && cp -r crates/studio-templates/testkits/Saves build/testkits/
+            sed -i 's/{{SAVE_ASSEMBLY}}/Game.Starter.Core/' build/testkits/Saves/Game.Tests.Saves.asmdef
+            extra="$extra --assets build/testkits"
+          fi
           python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }} \
             --dotnet "$(command -v dotnet)" --registry --manifest full --out build/full \
             --package crates/studio-templates/bundle/Packages/com.studio.agentbridge $extra

@@ -8,6 +8,7 @@ mod ai_playtest;
 mod accessibility;
 mod backlog;
 mod budget;
+mod balance;
 
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
@@ -74,6 +75,7 @@ pub enum Tab {
     Localization,
     Accessibility,
     StoreKit,
+    Balance,
     Lane(Role),
 }
 
@@ -131,6 +133,8 @@ pub struct StudioApp {
     timeline_ui: timeline::TimelineUi,
     a11y: accessibility::A11yUi,
     store_kit: store_kit::StoreKitUi,
+    /// Balance tab: simulation models + ScriptableObject data sheets.
+    balance: balance::BalanceUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -186,6 +190,7 @@ impl StudioApp {
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
         let team = team::TeamUi::new(cx);
+        let balance = balance::BalanceUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -341,6 +346,7 @@ impl StudioApp {
             issues: vec![],
             attachments: vec![],
             forge,
+            balance,
             new_project_path,
             pipeline: "URP",
             use_lfs: true,
@@ -1027,6 +1033,7 @@ impl StudioApp {
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
+            .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -1037,6 +1044,7 @@ impl StudioApp {
             Tab::Ship => self.ship_tab(cx).into_any_element(),
             Tab::Setup => self.setup_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
+            Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
@@ -1673,6 +1681,7 @@ impl Render for StudioApp {
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         let budget_banner = self.budget_banner(cx);
+        let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1712,6 +1721,7 @@ impl Render for StudioApp {
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)
+            .children(sheet)
             .children(palette)
     }
 }

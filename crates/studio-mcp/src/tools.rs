@@ -67,6 +67,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::unity_extra::list(role));
     v.extend(crate::gen::list(role));
     v.extend(crate::accessibility::list(role));
+    v.extend(crate::balance_tools::list(role));
     v
 }
 
@@ -513,9 +514,12 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
             }
-            match crate::unity_extra::dispatch(ctx, other, a).await {
+            match crate::unity_extra::dispatch(ctx.clone(), other, a.clone()).await {
                 Some(r) => r,
-                None => bail!("unknown tool `{other}`"),
+                None => match crate::balance_tools::dispatch(ctx, other, a).await {
+                    Some(r) => r,
+                    None => bail!("unknown tool `{other}`"),
+                },
             }
         }
     }
@@ -596,7 +600,8 @@ mod tests {
                     TOOLS.iter().any(|d| d.name == *t)
                         || crate::unity_extra::names().any(|n| n == *t)
                         || crate::gen::names().any(|n| n == *t)
-                        || crate::accessibility::names().any(|n| n == *t),
+                        || crate::accessibility::names().any(|n| n == *t)
+                        || crate::balance_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

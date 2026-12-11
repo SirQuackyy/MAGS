@@ -105,6 +105,7 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
+        e(Cmd::Tab(Tab::Balance), "Go to Balance (simulations & data tables)", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
         e(Cmd::RunDoctor, "Run Doctor — self-test (Codex, MCP, Unity, Blender, git, GPU, disk)", ""),
         e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),

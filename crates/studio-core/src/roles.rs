@@ -118,18 +118,20 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Tests/**",
                 "Assets/_Project/Localization/**",
                 "Packages/manifest.json",
+                "Design/balance/**",
+                "Tests/Saves/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
             Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
-            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
+            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
 
@@ -138,7 +140,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -164,6 +166,10 @@ impl Role {
                 "unity_localization_tables",
                 "asset_library_search",
                 "input_rebind_ui_create",
+                "balance_simulate",
+                "data_table",
+                "save_schema_snapshot",
+                "save_migration_scaffold",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -234,6 +240,8 @@ impl Role {
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
                 "accessibility_audit",
+                "save_schema_snapshot",
+                "save_migration_scaffold",
             ],
         }
     }

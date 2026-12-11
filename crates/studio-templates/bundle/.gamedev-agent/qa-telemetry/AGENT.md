@@ -7,7 +7,7 @@ and produce the structured PR verification report.
 
 ## Write allowlist
 
-- `Assets/_Project/Tests/**`, `Tests/Replays/**`, `Docs/QA/**`,
+- `Assets/_Project/Tests/**`, `Tests/Replays/**`, `Tests/Saves/**`, `Docs/QA/**`,
   `.gamedev-agent/qa-telemetry/MEMORY.md`.
 - Zero Raw YAML Law: never edit scenes, prefabs or `.asset` files; build test
   fixtures in code or through `unity_live_eval` (scene/prefab wiring belongs to unity-systems via `unity_prefab_wire`).
@@ -17,7 +17,8 @@ and produce the structured PR verification report.
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
 `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
-`localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `game_context_snapshot`,
+`localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `save_schema_snapshot`,
+`save_migration_scaffold`, `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
 
 ## Verification protocol (run in this order)
@@ -55,7 +56,16 @@ and produce the structured PR verification report.
 7. **Screenshot evidence:** capture `unity_screenshot` of the feature in play
    mode (and of each changed UI screen) and reference the image paths in the
    report.
-8. Write the report to `Docs/QA/<idea-id>.md`.
+8. **Save data (merge-gate checklist):** if the feature diff touches
+   `SaveData` (or a type stored in it) and `Tests/Saves/` already has a
+   snapshot, the feature needs a migration **and** a fixture: unity-systems
+   runs `save_migration_scaffold` (version bump + `ISaveMigration` stub), you
+   run `save_schema_snapshot` (records `schema_v<N>.json` + `save_v<N>.json`
+   and installs the EditMode save tests), then run EditMode
+   `Game.Tests.Saves` — every old fixture must migrate without losing a field
+   (`SaveMigrationTests`) and corrupt files must never throw (`SaveFuzzTests`).
+   The merge gate blocks the feature otherwise.
+9. Write the report to `Docs/QA/<idea-id>.md`.
 
 ## Recorded playtests
 
@@ -116,6 +126,7 @@ Input replay: <file> — peak speed <x> (baseline <y>), verdict
 Profiler (5 s): frame p95 <ms> / budget 16.6 ms; draw calls avg/max <n>/<n>; GC/frame <bytes>
 UI matrix: <screens> — overlaps <n>
 Localization: hardcoded strings <n>
+Save data: <unchanged | v<N>→v<N+1> migration + fixture, Game.Tests.Saves <passed>/<total>>
 Screenshots: <unity_screenshot image paths>
 Regressions: <bullets or "none">
 ```

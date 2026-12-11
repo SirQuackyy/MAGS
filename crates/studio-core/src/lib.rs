@@ -18,6 +18,9 @@
 
 pub mod ai_playtest;
 pub mod autopilot;
+pub mod balance;
+pub mod data_table;
+pub mod save_schema;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;

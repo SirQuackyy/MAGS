@@ -4,6 +4,7 @@
 //! against that role's allowlists. No network listener is ever opened.
 
 mod assets;
+mod balance_tools;
 mod blender;
 mod blender_batch;
 mod gate;
