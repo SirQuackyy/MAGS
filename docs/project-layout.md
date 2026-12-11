@@ -52,20 +52,37 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 
 | role dir | writes | primary MCP tools |
 |---|---|---|
-| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
+| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, voice_dub_status |
 | `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
 | `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
 | `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
-| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
+| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**`, `Assets/_Project/Audio/**/*.visemes.json`, `Design/lipsync/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview, lipsync_generate, lipsync_map, lipsync_bake |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
-| `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
+| `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**`, `Assets/_Project/Audio/**/*.visemes.json`, `Design/lipsync/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate`, voice_dub, voice_dub_status, lipsync_generate, lipsync_map, lipsync_bake |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap, voice_dub_status |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
 
 Scene/prefab/ScriptableObject-asset mutations happen **only** through
 `unity_prefab_wire` / `unity_live_eval` / `tweak_set` / `feel_apply` (which run inside the Editor).
+
+## Lip-sync & localized voice (bridge 0.9.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `lipsync_generate` | audio-sound, animation-rigging | viseme tracks `<lineId>.visemes.json` (rest/AA/E/I/O/U/MBP/FV/L/WQ keys + word timings) next to every voice clip whose track is missing or stale (clip hash); free audio estimate, or `alignment:"forced"` → ElevenLabs `/v1/forced-alignment` (audio-sound; billed per second) |
+| `lipsync_map` | audio-sound, animation-rigging | `Design/lipsync/<character>.json`: viseme → blendshapes + blink shapes, auto-detected from the face mesh (`lipsync_blendshapes` bridge call) for Oculus `viseme_*`, ARKit 52, VRM / VRoid `A I U E O`, custom names |
+| `lipsync_bake` | audio-sound, animation-rigging | bridge `lipsync_bake`: tracks → AnimationClips with `blendShape.*` curves in `Assets/_Project/Animations/LipSync/` (Timeline cutscenes) |
+| `voice_dub` | audio-sound | per target locale: `tts` (Dialogue-table translation in the character's voice, `/with-timestamps` → exact lip-sync) or `dub` (ElevenLabs Dubbing of the source clip); mastered to the source loudness, length check (`[dubbing] max_growth_pct`, default 25 %), provenance (`kind:"dub"`) + viseme sidecars in `_Staging/<idea>/audio/voice/<locale>/`; plan/estimate first, `maxChars` / `maxMinutes` caps |
+| `voice_dub_status` | audio-sound, qa-telemetry, orchestrator | read-only lines × locales matrix (missing / needs translation / no source clip / needs review / ready / too long / stale / failed) |
+
+The studio's own runs (Narrative tab → LIP-SYNC, Localization tab → VOICE DUBBING) stage dubs in
+`.gamedev-studio/dubbing/staged/<locale>/` with a review queue (`.gamedev-studio/dubbing/pending.json`,
+A/B playback against the source, Accept / Reject per line or locale); accepted dubs live in
+`Assets/_Project/Audio/Voice/<locale>/<lineId>.wav`. "Update voice library" fills the `lipsync` starter kit's
+`VoiceLibrary` asset and the `VoiceLines` Asset Table (com.unity.localization) so runtime playback picks the
+active locale's clip (`VoiceLocale.Current`). See [lipsync-and-dubbing.md](lipsync-and-dubbing.md).
 
 ## Tier-2 review flow
 

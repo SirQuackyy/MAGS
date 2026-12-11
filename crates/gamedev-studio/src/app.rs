@@ -32,6 +32,8 @@ mod perf;
 mod playtest;
 mod plugins;
 mod narrative;
+mod lipsync;
+mod dubbing;
 mod progression;
 mod settings;
 mod timeline;
@@ -165,6 +167,8 @@ pub struct StudioApp {
     upgrades_ui: upgrades::UpgradesUi,
     tweak_ui: tweak::TweakUi,
     narrative_ui: narrative::NarrativeUi,
+    lipsync_ui: lipsync::LipsyncUi,
+    dub_ui: dubbing::DubUi,
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
     steam: steam::SteamUi,
@@ -431,6 +435,8 @@ impl StudioApp {
             upgrades_ui,
             tweak_ui,
             narrative_ui: Default::default(),
+            lipsync_ui: Default::default(),
+            dub_ui: Default::default(),
             progression_ui: Default::default(),
             devices,
             steam,
@@ -1142,7 +1148,7 @@ impl StudioApp {
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
-            Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Localization => div().flex().flex_col().gap_2().child(self.l10n_tab(cx)).child(self.dubbing_section(cx)).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),
@@ -1151,7 +1157,7 @@ impl StudioApp {
             Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
-            Tab::Narrative => self.narrative_tab(cx).into_any_element(),
+            Tab::Narrative => div().flex().flex_col().gap_2().child(self.narrative_tab(cx)).child(self.lipsync_section(cx)).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
