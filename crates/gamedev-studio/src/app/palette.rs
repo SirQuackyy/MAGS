@@ -56,6 +56,7 @@ pub enum Cmd {
     UpdateBridge,
     CopyDiagnostics,
     SyncCapabilities,
+    RunDoctor,
     Tab(Tab),
     Forge(forge::ForgeKind),
 }
@@ -101,6 +102,9 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
+        e(Cmd::RunDoctor, "Run Doctor — self-test (Codex, MCP, Unity, Blender, git, GPU, disk)", ""),
+        e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
+        e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
     ];
     for (k, label) in forge::KINDS.iter().copied() {
         v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: String::new() });
@@ -250,6 +254,10 @@ impl StudioApp {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                     self.backend.log(Level::Info, "setup", "diagnostics copied to the clipboard (secrets redacted)");
                 }
+            }
+            Cmd::RunDoctor => {
+                self.tab = Tab::Setup;
+                self.run_doctor();
             }
             Cmd::Tab(t) => {
                 self.tab = t;

@@ -310,8 +310,13 @@ impl Studio {
             if let Ok(rows) = s.db.progress_since(0) {
                 last_progress = rows.last().map(|r| r.0).unwrap_or(0);
             }
+            let mut perf_cursor = crate::perf::AlertCursor::current(&s.db);
             loop {
                 tokio::time::sleep(Duration::from_millis(1000)).await;
+                for alert in crate::perf::new_alerts(&s.db, &mut perf_cursor) {
+                    s.log(Level::Warn, "perf", format!("regression: {alert}"));
+                    s.toast("Performance regression", &alert);
+                }
                 if let Ok(max) = s.db.max_review_id() {
                     if max > last_review {
                         let pending = s.db.review_items(Some(ReviewStatus::Pending)).map(|v| v.len()).unwrap_or(0);
@@ -479,12 +484,14 @@ impl Studio {
         let mut rx = s.subscribe_all();
         let tx = self.events.clone();
         let gate = self.gate.clone();
+        let db = self.db.clone();
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 // account-wide notifications carry no threadId → only the global stream sees them
                 if let ServerEvent::Notification { method, params } = &ev {
                     if method == crate::codex::protocol::method::ACCOUNT_RATE_LIMITS_UPDATED {
                         if let Ok(n) = serde_json::from_value::<crate::codex::protocol::AccountRateLimitsUpdatedNotification>(params.clone()) {
+                            let _ = crate::usage::save_rate_limits(&db, &n.rate_limits);
                             gate.on_snapshot(n.rate_limits);
                         }
                     }
@@ -544,7 +551,8 @@ impl Studio {
                     ItemView::FileChange { paths, .. } => Some(lane(LaneState::Thinking, format!("edited {} file(s)", paths.len()), None, None)),
                     _ => None,
                 },
-                AgentEvent::Usage { usage } => {
+                AgentEvent::Usage { thread_id, usage } => {
+                    let _ = crate::usage::record(&db, &thread_id, idea.as_deref(), task.as_deref(), role, &usage);
                     let _ = db.telemetry(idea.as_deref(), task.as_deref(), Some(role), "tokens", Some(usage.last.total_tokens as f64), None);
                     let pct = crate::resilience::context_fraction(&usage).map(|f| f * 100.0);
                     Some(lane(LaneState::Thinking, String::new(), Some(usage.total.total_tokens), pct))
@@ -1898,7 +1906,10 @@ impl Studio {
         let mut bridge = UnityBridge::new(&project, cfg.unity.editor_path.clone());
         bridge.eval_cli = cfg.unity.eval_cli.clone();
         self.emit(StudioEvent::Build { ok: true, message: format!("building {}…", out.display()), output: None });
-        match bridge.build_player(target, &out, development, Duration::from_secs(3600)).await {
+        let started = std::time::Instant::now();
+        let result = bridge.build_player(target, &out, development, Duration::from_secs(3600)).await;
+        let _ = crate::perf::record_build(&self.db, idea.as_deref(), target, result.is_ok().then_some(out.as_path()), started.elapsed().as_secs_f64(), result.is_ok());
+        match result {
             Ok(v) => {
                 self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
                 Ok(out)

@@ -269,7 +269,8 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let r = ctx.bridge().call("profiler_capture", args, &ctx.bridge_opts(600)).await?.into_result()?;
             let gate = profiler_gate(&r, &a);
             let _ = ctx.db.telemetry(ctx.idea.as_deref(), None, Some(ctx.role), "frame_ms_p95", r.pointer("/frameTimeMs/p95").and_then(Value::as_f64), Some(&r));
-            Ok(json!({ "capture": r, "gate": gate }))
+            let regression = studio_core::perf::record_profiler_run(&ctx.db, ctx.idea.as_deref(), &r, &gate).ok().flatten();
+            Ok(json!({ "capture": r, "gate": gate, "regression": regression }))
         }
         "mesh_budget_and_rig_auditor" => {
             let (abs, _) = ctx.read_path(s(&a, "path").context("path is required")?)?;
