@@ -455,7 +455,7 @@ impl Studio {
                 Some((v["at"].as_i64().unwrap_or(0), MergeNote { idea: k.trim_start_matches("main-merge:").to_owned(), title: v["title"].as_str().unwrap_or_default().to_owned(), commit, files }))
             })
             .collect();
-        recs.sort_by(|a, b| b.0.cmp(&a.0));
+        recs.sort_by_key(|r| std::cmp::Reverse(r.0));
         recs.into_iter().take(n).map(|(_, m)| m).collect()
     }
 
@@ -573,7 +573,7 @@ mod tests {
         let task = gdd::NewFinding { suggestion: Suggestion::CreateTask, section_id: "controls".into(), task_title: "Add gamepad dash".into(), ..f.clone() };
         let ids = gdd::store_findings(&s.db, 1, &[f.clone(), task]).unwrap();
         assert!(s.gdd_finding_to_task(ids[0]).is_ok(), "any open finding can become a task");
-        let ids = gdd::store_findings(&s.db, 2, &[f.clone()]).unwrap();
+        let ids = gdd::store_findings(&s.db, 2, std::slice::from_ref(&f)).unwrap();
         s.gdd_apply_finding(ids[0]).unwrap();
         assert!(s.gdd_doc().section("mechanics").unwrap().body.contains("25 stamina"));
         assert!(s.gdd_apply_finding(ids[0]).is_err(), "already applied");

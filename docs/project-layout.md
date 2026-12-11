@@ -12,8 +12,10 @@ and the Unity bridge. Change it here first.
 ├── .gitignore                     # Unity + studio ignores (Library/, worktrees/, _Staging/, .gamedev-studio/)
 ├── .codex/config.toml             # registers gamedev-studio-mcp (+ commented Sculta/Tripo entries)
 ├── .gamedev-agent/                # agent rules + memories (committed)
-├── .gamedev-studio/               # studio.db (SQLite WAL), logs, previews  (ignored)
-├── Docs/GDD.md                    # game design document (starter if missing)
+├── .gamedev-studio/               # studio.db (SQLite WAL), knowledge.db (search index), logs, previews  (ignored)
+├── Docs/GDD.md                    # living design doc; stable section ids `## Combat {#combat}`
+├── Docs/decisions/NNNN-<slug>.md  # decision records (ADR), captured automatically + "Remember this"
+├── Docs/CONVENTIONS.md            # project conventions (agent-distilled, accepted by you as a diff)
 ├── Docs/Pitches/                  # ideation pitches (markdown)
 ├── Docs/QA/                       # QA verification reports
 ├── Tests/Replays/                 # deterministic input replay .json files
@@ -54,7 +56,7 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, localization_string_extractor |
 
 Tools available to every role: `memory_append`, `report_progress`,
-`gdd_and_symbol_indexer`, `game_context_snapshot`.
+`gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
 
 Scene/prefab/ScriptableObject-asset mutations happen **only** through
 `unity_prefab_wire` / `unity_live_eval` (which run inside the Editor).
@@ -147,3 +149,27 @@ scrubs them from error text; downloaded media is decoded as data, never run.
 * "Fork from here" creates a Quick-Edit-style idea whose integration branch starts at that snapshot, and forks the
   Codex conversation through that turn (`thread/fork`, falling back to a fresh thread seeded with a transcript
   summary). Forks and A/B runs are never auto-merged.
+
+## Living design doc & knowledge base
+
+* **Design doc tab** — `Docs/GDD.md` sections get stable ids (`## Combat {#combat}` or `<!-- id: combat -->`;
+  without one the id is the heading's slug — "Pin section ids" writes them). Blueprints list the sections they
+  implement in `gddSections` (the orchestrator sees the section catalogue in its instructions); backlog items can
+  be linked by hand. Merging a feature marks its sections *possibly stale*. "Check consistency" runs one read-only
+  Ideation turn that compares each section with the code, tunables (`Design/balance/*.toml`, `Docs/Balance/*.csv`)
+  and merged features; each mismatch is a finding: **Update doc** (applies its find/replace patch inside that
+  section), **Create backlog task** (queues the code fix, linked to the section) or **Dismiss**. Tables `gdd_links`,
+  `gdd_stale`, `gdd_findings` in `studio.db`.
+* **Decision log** — `Docs/decisions/NNNN-<slug>.md` (context, decision, alternatives, consequences, links,
+  `Source:` key). Written on blueprint approval (chosen approach + the orchestrator's rejected `alternatives`),
+  Tier-1 rejection (the feedback), merge into your branch (status → *Implemented (merged <sha>)*) and
+  "Remember this" (Knowledge tab, or type `remember: …` in the prompt box). Quick edits are not recorded.
+* **Conventions** — every N merges (`[knowledge] distill_every_merges`, default 5) or on demand, the Unity Systems
+  agent proposes a new `Docs/CONVENTIONS.md`; you accept or reject it as a line diff.
+* **Search** — local BM25 (no external service) over decisions, conventions, GDD sections, agent memories, the last
+  300 commits, Tier-2 feedback and C# comments, kept in `.gamedev-studio/knowledge.db` and refreshed per changed
+  source. Every agent session gets the top `inject_k` (4) relevant decisions/conventions appended to its
+  instructions (≤ `inject_max_chars`, 2400) with ids to cite; `knowledge_search {query, k, kinds, full}` searches
+  more. "Ask" answers a "why is X like this?" question in a read-only turn, citing the retrieved ids.
+* Studio-written docs are committed on their own right away (`commit_docs = true`, only those paths), so
+  "Merge into my project" never sees a dirty tree.

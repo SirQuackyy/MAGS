@@ -755,6 +755,9 @@ impl Studio {
     /// Quick Edit: one Unity Systems agent in its own worktree, no Tier-1
     /// blueprint gate; the result is a compile-checked diff you Apply or Discard.
     pub async fn quick_edit(self: Arc<Self>, prompt: String) -> Result<String> {
+        if let Some(r) = self.docs_remember_prefix(&prompt) {
+            return r; // `remember: …` → decision log (returns the ADR id)
+        }
         let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
         self.start_quick_edit(&body, None)
     }

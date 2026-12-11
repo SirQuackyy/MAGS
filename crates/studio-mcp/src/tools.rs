@@ -66,6 +66,7 @@ pub fn list(role: Role) -> Vec<Value> {
         .collect();
     v.extend(crate::unity_extra::list(role));
     v.extend(crate::gen::list(role));
+    v.extend(crate::knowledge::list(role));
     v
 }
 
@@ -505,6 +506,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             Ok(json!({ "recorded": id }))
         }
         other if crate::gen::handles(other) => crate::gen::dispatch(ctx, other, a).await,
+        other if crate::knowledge::handles(other) => crate::knowledge::dispatch(ctx, other, a).await,
         other => match crate::unity_extra::dispatch(ctx, other, a).await {
             Some(r) => r,
             None => bail!("unknown tool `{other}`"),

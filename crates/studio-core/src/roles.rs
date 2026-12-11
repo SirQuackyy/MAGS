@@ -53,7 +53,7 @@ pub const GLOBAL_DENY: &[&str] = &[
 
 /// Tools every role may call.
 pub const COMMON_TOOLS: &[&str] =
-    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot"];
+    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot", "knowledge_search"];
 
 impl Role {
     /// Folder name under `.gamedev-agent/`.

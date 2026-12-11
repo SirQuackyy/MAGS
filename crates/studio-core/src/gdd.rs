@@ -285,8 +285,8 @@ pub fn apply_patch(text: &str, id: &str, find: &str, replace: &str) -> Result<St
                     continue; // a match starts on a non-blank line (no overlapping duplicates)
                 }
                 let mut acc = String::new();
-                for b in a..rl.len() {
-                    acc.push_str(rl[b]);
+                for (b, line) in rl.iter().enumerate().skip(a) {
+                    acc.push_str(line);
                     let n = norm(&acc);
                     if n == want {
                         if found.is_some() {

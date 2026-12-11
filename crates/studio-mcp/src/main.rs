@@ -8,6 +8,7 @@ mod blender;
 mod blender_batch;
 mod gate;
 mod gen;
+mod knowledge;
 mod tools;
 mod unity_extra;
 mod unity_ai_play;
