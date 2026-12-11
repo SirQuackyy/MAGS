@@ -8,6 +8,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 - `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`,
   `Assets/_Project/Levels/**` (level layout JSON),
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
+  `Design/progression.toml` (quest & progression graph),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -27,8 +28,15 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
-`save_migration_scaffold`, `game_context_snapshot`, `memory_append`,
-`report_progress`.
+`save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
+`memory_append`, `report_progress`.
+
+**Quests, gates and abilities:** keep `Design/progression.toml` (areas,
+connections/gates with `requires`, items, abilities, quests with
+`requires`/`consumes`/`rewards`/`main`) in sync with the quest data you build,
+and run `progression_check` after changing either — it must report no
+`unreachable` main quests, no `cycle` and no `softlock`. Dialogue at runtime:
+`new Ink.Runtime.Story(inkFile.storyJson)` (see the `ink-narrative` skill).
 
 ## Compile loop (every turn that touches C#)
 

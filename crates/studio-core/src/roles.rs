@@ -127,10 +127,20 @@ impl Role {
                 "Packages/manifest.json",
                 "Design/balance/**",
                 "Tests/Saves/**",
+                "Design/progression.toml",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
-            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**", "Assets/_Project/Shaders/UI/**"],
+            Role::UiDesign2d => &[
+                "_Staging/{idea}/sprites/**",
+                "_Staging/{idea}/ui/**",
+                "_Staging/{idea}/vfx/**",
+                "Assets/_Project/Localization/**",
+                "Assets/_Project/Shaders/UI/**",
+                // narrative mode: ink scripts + character bibles
+                "Assets/_Project/Narrative/**",
+                "Design/characters/**",
+            ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
@@ -141,7 +151,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -179,6 +189,7 @@ impl Role {
                 "tweak_list",
                 "tweak_set",
                 "feel_apply",
+                "progression_check",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -227,6 +238,8 @@ impl Role {
                 "shader_create",
                 "shader_check",
                 "shader_preview",
+                "dialogue_check",
+                "dialogue_lines",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -237,6 +250,7 @@ impl Role {
                 "submit_for_review",
                 "audio_generate",
                 "voice_list",
+                "voice_lines_generate",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -259,6 +273,8 @@ impl Role {
                 "save_migration_scaffold",
                 "netcode_check",
                 "crash_list",
+                "dialogue_check",
+                "progression_check",
             ],
         }
     }

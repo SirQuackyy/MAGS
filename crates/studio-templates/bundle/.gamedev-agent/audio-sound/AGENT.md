@@ -17,6 +17,7 @@ ScriptableObject SoundBank types that play them.
 ## Tools
 
 `audio_batch_master`, `sfx_generate`, `audio_generate`, `voice_list`,
+`voice_lines_generate`,
 `asset_library_search`, `asset_library_fetch`, `submit_for_review`,
 `unity_create_asset`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
 `memory_append`, `report_progress`. Audio MCP generators when configured.
@@ -68,6 +69,18 @@ Kenney audio zips) and fetch them before generating with an Audio MCP.
    `unity_create_asset {type: "<Namespace>.SoundBankSO", path:
    "Assets/_Project/Audio/<idea-id>/SB_<Name>.asset", fields: {clips:
    [asset refs], mixerGroup, volumeRange, pitchRange, spatialBlend}}`.
+
+## Voice lines from the ink script (`voice_lines_generate`)
+
+Dialogue lives in `.ink` scripts with `#speaker:` and `#id:` tags; each
+character's ElevenLabs voice is the `voiceId` in `Design/characters/<name>.md`
+(find one with `voice_list`, then ask the writer — or note it in your summary —
+to put it in the bible). Always run `voice_lines_generate {dryRun:true}` first
+and report the plan (lines, characters ≈ credits, speakers without a voice).
+Then generate in batches (`limit`, default 25): clips land in
+`_Staging/<idea-id>/audio/voice/<lineId>.wav` with a provenance sidecar holding
+a text hash, so unchanged lines are skipped next time. Submit every clip with
+`submit_for_review`. Lines with `{…}` (dynamic) or without an id are skipped.
 
 ## Required gate before submitting
 

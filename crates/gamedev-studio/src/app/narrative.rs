@@ -1,0 +1,309 @@
+//! Narrative tab: ink dialogue lints + knot graph, line ids, character bibles, subtitles,
+//! "Generate voices" (plan → explicit confirmation of the count and character total → ElevenLabs)
+//! and "Write dialogue…" (the 2D / UI Design agent in narrative mode, Quick-Edit review path).
+
+use super::graph_view::graph_view;
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
+use studio_core::events::Level;
+use studio_core::narrative::graph::{Finding, Severity};
+use studio_core::narrative::lines::LineKind;
+use studio_core::narrative::voice::{self, VoicePlan};
+use studio_core::narrative::{self, characters, NarrativeReport};
+
+#[derive(Default)]
+pub struct NarrativeUi {
+    report: Option<NarrativeReport>,
+    loaded: bool,
+    scanning: bool,
+    story: usize,
+    selected: Option<String>,
+    brief: Option<Entity<TextInput>>,
+    new_char: Option<Entity<TextInput>>,
+    /// Set by "Generate voices…": shown for confirmation, nothing is sent before Confirm.
+    plan: Option<VoicePlan>,
+    generating: bool,
+    status: Option<String>,
+}
+
+pub(super) fn severity_color(s: Severity) -> u32 {
+    match s {
+        Severity::Error => ERR,
+        Severity::Warning => WARN,
+        Severity::Info => MUTED,
+    }
+}
+
+pub(super) fn finding_row(ix: usize, f: &Finding) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("fnd-{ix}")))
+        .flex()
+        .flex_col()
+        .pl_1()
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(chip(f.severity.label(), severity_color(f.severity)))
+                .child(div().text_xs().text_color(rgb(MUTED)).font_family(MONO).child(f.kind.clone()))
+                .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(f.message.clone())),
+        )
+        .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(format!("{}{}", if f.location().is_empty() { String::new() } else { format!("{} · ", f.location()) }, f.hint)))
+}
+
+fn input(cx: &mut Context<StudioApp>, placeholder: &str, multiline: bool) -> Entity<TextInput> {
+    cx.new(|cx| TextInput::new(cx, placeholder, multiline))
+}
+
+impl StudioApp {
+    fn narrative_rescan(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        if self.narrative_ui.scanning {
+            return;
+        }
+        self.narrative_ui.scanning = true;
+        let root = s.paths.root.clone();
+        self.run_bg("narrative", async move { Ok(tokio::task::spawn_blocking(move || narrative::analyze(&root)).await?) }, cx, |app, r: NarrativeReport| {
+            app.narrative_ui.scanning = false;
+            if app.narrative_ui.story >= r.stories.len() {
+                app.narrative_ui.story = 0;
+            }
+            app.narrative_ui.report = Some(r);
+        });
+    }
+
+    pub(super) fn narrative_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.narrative_ui.brief.is_none() {
+            self.narrative_ui.brief = Some(input(cx, "Scene brief, e.g. \"Ann meets the player at the docks; she wants the map but won't say why\"", true));
+            self.narrative_ui.new_char = Some(input(cx, "New character name", false));
+        }
+        if !self.narrative_ui.loaded {
+            self.narrative_ui.loaded = true;
+            self.narrative_rescan(cx);
+        }
+        let ui = &self.narrative_ui;
+        let has_project = self.backend.studio().is_some();
+        let report = ui.report.clone().unwrap_or_default();
+        let errors = report.errors();
+        let warnings = report.findings.iter().filter(|f| f.severity == Severity::Warning).count();
+        let lines = report.lines.iter().filter(|l| l.kind == LineKind::Line).count();
+        let no_id = report.lines.iter().filter(|l| l.kind == LineKind::Line && l.id.is_none()).count();
+        let story_ix = ui.story.min(report.stories.len().saturating_sub(1));
+        let selected = ui.selected.clone();
+        let graph = report.graphs.get(story_ix).cloned();
+        let plan = ui.plan.clone();
+        let generating = ui.generating;
+        let status = ui.status.clone();
+        let brief = ui.brief.clone();
+        let new_char = ui.new_char.clone();
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "ink scripts (any .ink under Assets/, written to {}) · character bibles in {} · ids are the shared key for voice clips (<id>.wav) and the `{}` subtitle table. See docs/narrative.md.",
+                narrative::NARRATIVE_DIR,
+                characters::CHARACTERS_DIR,
+                narrative::SUBTITLE_TABLE
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(chip(format!("{} stor{}", report.stories.len(), if report.stories.len() == 1 { "y" } else { "ies" }), ACCENT))
+                    .child(chip(format!("{lines} line(s)"), MUTED))
+                    .when(errors > 0, |d| d.child(chip(format!("{errors} error(s)"), ERR)))
+                    .when(warnings > 0, |d| d.child(chip(format!("{warnings} warning(s)"), WARN)))
+                    .when(no_id > 0, |d| d.child(chip(format!("{no_id} without #id"), WARN)))
+                    .child(div().flex_1())
+                    .child(button("nv-rescan", if self.narrative_ui.scanning { "Scanning…" } else { "Re-scan" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        this.narrative_rescan(cx);
+                        cx.notify();
+                    })))
+                    .child(button("nv-ids", "Add missing line ids", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = this.backend.studio() {
+                            let root = s.paths.root.clone();
+                            this.run_bg("narrative", async move { tokio::task::spawn_blocking(move || narrative::write_missing_ids(&root)).await? }, cx, |app, e: narrative::lines::IdEdit| {
+                                app.backend.log(Level::Info, "narrative", format!("added {} line id(s) in {} file(s){}", e.inserted.len(), e.files.len(), if e.manual.is_empty() { String::new() } else { format!("; {} line(s) need an id by hand (choices / gathers with diverts)", e.manual.len()) }));
+                                app.narrative_ui.loaded = false;
+                            });
+                        }
+                        cx.notify();
+                    })))
+                    .child(button("nv-subs", "Sync subtitles", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = this.backend.studio() {
+                            this.run_bg("narrative", async move { s.narrative_sync_subtitles().await }, cx, |app, n: usize| app.narrative_ui.status = Some(format!("{n} subtitle line(s) written to the {} table", narrative::SUBTITLE_TABLE)));
+                        }
+                        cx.notify();
+                    })))
+                    .child(button("nv-voices", "Generate voices…", if generating { MUTED } else { OK }).on_click(cx.listener(|this, _, _, cx| {
+                        if let (Some(s), false) = (this.backend.studio(), this.narrative_ui.generating) {
+                            let root = s.paths.root.clone();
+                            this.run_bg("narrative", async move { Ok(tokio::task::spawn_blocking(move || crate::backend::narrative::plan(&root, vec![])).await?) }, cx, |app, p: VoicePlan| {
+                                if p.jobs.is_empty() {
+                                    app.narrative_ui.status = Some(format!("nothing to generate — {}", voice::summary(&p)));
+                                    app.narrative_ui.plan = None;
+                                } else {
+                                    app.narrative_ui.plan = Some(p);
+                                }
+                            });
+                        }
+                        cx.notify();
+                    }))),
+            );
+        if !has_project {
+            return root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project first."));
+        }
+        if let Some(p) = plan {
+            let n = p.jobs.len();
+            let speakers: std::collections::BTreeSet<&str> = p.jobs.iter().map(|j| j.speaker.as_str()).collect();
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(PANEL2))
+                    .border_1()
+                    .border_color(rgb(WARN))
+                    .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Send {n} line(s) to ElevenLabs text-to-speech?")))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(voice::summary(&p)))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Speakers: {} · clips go to {}/<id>.wav (uncommitted changes in your project) · uses ELEVENLABS_API_KEY from Settings → API keys", speakers.into_iter().collect::<Vec<_>>().join(", "), voice::VOICE_DIR)))
+                    .children(p.jobs.iter().take(8).map(|j| div().text_xs().text_color(rgb(MUTED)).truncate().child(format!("{} · {}: {}", j.line_id, j.speaker, j.text))))
+                    .when(n > 8, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("… and {} more", n - 8))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(primary("nv-confirm", format!("Generate {n} clip(s)"), OK).on_click(cx.listener(|this, _, _, cx| {
+                                let (Some(s), Some(p)) = (this.backend.studio(), this.narrative_ui.plan.take()) else { return };
+                                this.narrative_ui.generating = true;
+                                let fut = this.backend.generate_voices(s.paths.root.clone(), p);
+                                this.run_bg("narrative", fut, cx, |app, r: crate::backend::narrative::VoiceRun| {
+                                    app.narrative_ui.generating = false;
+                                    let msg = format!("generated {} voice clip(s) in {}{}", r.generated.len(), r.folder, if r.failed.is_empty() { String::new() } else { format!("; {} failed: {}", r.failed.len(), r.failed.first().map(|f| f.1.clone()).unwrap_or_default()) });
+                                    app.backend.log(if r.failed.is_empty() { Level::Info } else { Level::Warn }, "narrative", msg.clone());
+                                    app.narrative_ui.status = Some(msg);
+                                });
+                                cx.notify();
+                            })))
+                            .child(button("nv-cancel", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                this.narrative_ui.plan = None;
+                                cx.notify();
+                            }))),
+                    ),
+            );
+        }
+        if generating {
+            root = root.child(div().text_xs().text_color(rgb(ACCENT)).child("Generating voice clips… (the log shows progress and errors)"));
+        }
+        if let Some(st) = status {
+            root = root.child(div().text_xs().text_color(rgb(MUTED)).child(st));
+        }
+
+        // graph
+        root = root.child(section(SharedString::from(format!("KNOT GRAPH{}", report.stories.get(story_ix).map(|s| format!(" — {}", s.main_file)).unwrap_or_default()))));
+        if report.stories.len() > 1 {
+            root = root.child(div().flex().flex_wrap().gap_1().children(report.stories.iter().enumerate().map(|(i, s)| {
+                button(("nv-story", i as u64), s.main_file.rsplit('/').next().unwrap_or(&s.main_file).to_owned(), if i == story_ix { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.narrative_ui.story = i;
+                    this.narrative_ui.selected = None;
+                    cx.notify();
+                }))
+            })));
+        }
+        match graph {
+            Some(g) => {
+                root = root.child(graph_view("nv-graph", &g, 260.0, selected.as_deref(), |app: &mut StudioApp, id| app.narrative_ui.selected = Some(id), cx));
+            }
+            None => {
+                root = root.child(div().text_xs().text_color(rgb(MUTED)).child(format!("No .ink files yet. Use \"Write dialogue…\" below, or add {}/main.ink.", narrative::NARRATIVE_DIR)));
+            }
+        }
+        if let Some(sel) = &selected {
+            let here: Vec<&Finding> = report.findings.iter().filter(|f| &f.subject == sel).collect();
+            let sel_lines: Vec<_> = report.lines.iter().filter(|l| &l.section == sel).take(40).collect();
+            root = root
+                .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{sel}: {} finding(s), {} line(s)", here.len(), sel_lines.len())))
+                .children(here.into_iter().enumerate().map(|(i, f)| finding_row(10_000 + i, f)))
+                .children(sel_lines.into_iter().map(|l| {
+                    div().text_xs().text_color(rgb(if l.kind == LineKind::Choice { ACCENT } else { TEXT })).truncate().child(format!(
+                        "{}{}{}{}",
+                        if l.kind == LineKind::Choice { "▸ " } else { "" },
+                        l.speaker.as_ref().map(|s| format!("{s}: ")).unwrap_or_default(),
+                        l.text,
+                        l.id.as_ref().map(|i| format!("   #id:{i}")).unwrap_or_else(|| "   (no id)".into())
+                    ))
+                }));
+        }
+
+        // findings
+        root = root.child(section(SharedString::from(format!("FINDINGS ({})", report.findings.len()))));
+        if report.findings.is_empty() && !report.stories.is_empty() {
+            root = root.child(div().text_xs().text_color(rgb(OK)).child("dialogue_check is clean."));
+        }
+        root = root.children(report.findings.iter().take(200).enumerate().map(|(i, f)| finding_row(i, f)));
+
+        // characters
+        root = root.child(section(SharedString::from(format!("CHARACTERS ({})", report.characters.len()))));
+        root = root.children(report.characters.iter().map(|c| {
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().text_xs().text_color(rgb(TEXT)).child(c.name.clone()))
+                .child(chip(if c.voice_id.is_some() { "voice set" } else { "no voiceId" }, if c.voice_id.is_some() { OK } else { WARN }))
+                .child(div().text_xs().text_color(rgb(MUTED)).font_family(MONO).truncate().child(c.path.clone()))
+        }));
+        if !report.unknown_speakers.is_empty() {
+            root = root.child(div().text_xs().text_color(rgb(WARN)).child(format!("Speakers without a bible: {}", report.unknown_speakers.join(", "))));
+        }
+        root = root.child(
+            div()
+                .flex()
+                .gap_1()
+                .items_center()
+                .when_some(new_char, |d, e| d.child(div().w(gpui::px(260.)).child(e)))
+                .child(button("nv-newchar", "New character", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    let name = this.narrative_ui.new_char.as_ref().map(|e| e.read(cx).text.trim().to_owned()).unwrap_or_default();
+                    if let (Some(s), false) = (this.backend.studio(), name.is_empty()) {
+                        match characters::create(&s.paths.root, &name) {
+                            Ok(rel) => {
+                                this.backend.log(Level::Info, "narrative", format!("created {rel} — fill in Voice / Vocabulary / Goals (and voiceId for voice lines)"));
+                                if let Some(e) = &this.narrative_ui.new_char {
+                                    e.update(cx, |t, _| t.text.clear());
+                                }
+                                this.narrative_ui.loaded = false;
+                            }
+                            Err(e) => this.backend.log(Level::Error, "narrative", format!("{e:#}")),
+                        }
+                    }
+                    cx.notify();
+                }))),
+        );
+
+        // writer
+        root.child(section("WRITE DIALOGUE (2D / UI Design agent, narrative mode — you review the diff)"))
+            .when_some(brief, |d, e| d.child(e))
+            .child(
+                div().flex().gap_1().child(primary("nv-write", "Write dialogue…", OK).on_click(cx.listener(|this, _, _, cx| {
+                    let brief = this.narrative_ui.brief.as_ref().map(|e| e.read(cx).text.clone()).unwrap_or_default();
+                    if let Some(s) = this.backend.studio() {
+                        if let Some(e) = &this.narrative_ui.brief {
+                            e.update(cx, |t, _| t.text.clear());
+                        }
+                        this.run_bg("narrative", async move { s.narrative_write(&brief) }, cx, |app, idea: String| {
+                            app.backend.log(Level::Info, "narrative", format!("{idea}: the writer is on it (the Quick Edit card shows the result)"));
+                        });
+                    }
+                    cx.notify();
+                }))),
+            )
+    }
+}

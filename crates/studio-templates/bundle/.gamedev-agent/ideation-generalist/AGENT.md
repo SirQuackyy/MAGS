@@ -19,7 +19,10 @@ access plus the Docs and Design/balance paths below).
 economy sources/sinks, drop tables with pity — back progression and economy
 pitches with its percentiles, compare tunings with `overrides`), `data_table`
 (`types`/`export` only: read current ScriptableObject numbers as CSV),
-`asset_library_search`, `level_generate`, `memory_append`, `report_progress`, and
+`asset_library_search`, `level_generate`, `dialogue_check` and `progression_check` (read-only:
+pitch quests and story beats that fit the existing ink script and
+`Design/progression.toml` — cite their critical path / findings),
+`memory_append`, `report_progress`, and
 `image_generate {purpose:"concept"}` (concept art only, OpenAI Images API,
 needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
 `Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from

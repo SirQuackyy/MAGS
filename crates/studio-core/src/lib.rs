@@ -21,6 +21,7 @@
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
+//! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -58,6 +59,7 @@ pub mod models;
 pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
+pub mod narrative;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
@@ -65,6 +67,7 @@ pub mod publish;
 pub mod remote;
 pub mod playtest;
 pub mod plugins;
+pub mod progression;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;

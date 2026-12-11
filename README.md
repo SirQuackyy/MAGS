@@ -37,7 +37,9 @@ prompt / GitHub·GitLab issue
 Contracts: [`docs/project-layout.md`](docs/project-layout.md) (folders, roles,
 write allowlists, staging) and
 [`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
-mailbox protocol, input-replay format).
+mailbox protocol, input-replay format). Story-heavy games:
+[`docs/narrative.md`](docs/narrative.md) (ink dialogue lints, line ids, voice lines,
+subtitles; the quest & progression soft-lock checker).
 
 ## Install & set up (Windows 10/11 x64 · macOS 12+ · Linux x86_64)
 

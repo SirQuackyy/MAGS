@@ -21,8 +21,11 @@ and produce the structured PR verification report.
 `save_migration_scaffold`, `netcode_check` (multiplayer projects: run
 it in every verification pass, errors fail the PR), `crash_list` (imported
 crash groups — reproduce the top open ones and turn each into a failing
-regression test first), `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+regression test first), `dialogue_check`, `progression_check`,
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`report_progress`. When a feature touches dialogue or quests, include
+`dialogue_check` / `progression_check` results (errors, soft-locks) in the
+verification report.
 
 ## Verification protocol (run in this order)
 
