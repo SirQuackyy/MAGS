@@ -60,9 +60,16 @@ NET_REFS = [
 # Editor-only UnityEditor.UI, e.g. UnityEditor.EventSystems).
 REFERENCE_ALIASES = {"Unity.ugui": ["UnityEngine.UI", "UnityEditor.UI"]}
 
-# From uGUI 2.0 (Unity 6) uGUI is a core package: every assembly can use it without listing
-# it, like an engine module (TextMeshPro inside it references only an internal bridge).
-CORE_PACKAGE_ASSEMBLIES = {"com.unity.ugui": (2, ["UnityEngine.UI", "UnityEditor.UI"])}
+# uGUI is a core package: assemblies use it without listing it, like an engine module
+# (2022.3 Core RP and Unity 6's TextMeshPro both rely on this).
+CORE_PACKAGE_ASSEMBLIES = {"com.unity.ugui": (1, ["UnityEngine.UI", "UnityEditor.UI"])}
+
+# Built-in scripting defines the Editor adds besides UNITY_x_y_OR_NEWER, read from the
+# native Editor binaries (2022.3.62f3, 6000.3.30f1, 6000.7.0f1).
+TEXTCORE_DEFINES = [
+    ((2022, 3), ["TEXTCORE_1_0_OR_NEWER", "TEXTCORE_FONT_ENGINE_1_5_OR_NEWER"]),
+    ((6000, 3), ["TEXTCORE_FONT_ENGINE_1_6_OR_NEWER", "TEXTCORE_TEXT_ENGINE_1_5_OR_NEWER"]),
+]
 
 # ----------------------------------------------------------------------------- versions
 
@@ -305,6 +312,11 @@ def unity_defines(unity_version: str, input_system: bool) -> set[str]:
     }
     if input_system:
         d.add("ENABLE_INPUT_SYSTEM")
+    for m in (3, 4, 5, 6):
+        d.add(f"UNITY_5_{m}_OR_NEWER")
+    for since, names in TEXTCORE_DEFINES:
+        if (major, minor) >= since:
+            d.update(names)
     d.add(f"UNITY_{major}")
     d.add(f"UNITY_{major}_{minor}")
     d.add(f"UNITY_{unity_version.split('f')[0].split('b')[0].split('a')[0].replace('.', '_')}")
