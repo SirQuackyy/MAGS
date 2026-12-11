@@ -26,6 +26,7 @@
 //! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
 
 pub mod ai_playtest;
+pub mod ai_tree;
 pub mod autopilot;
 pub mod balance;
 pub mod data_table;
@@ -49,6 +50,7 @@ pub mod devices;
 pub mod doctor;
 pub mod engine;
 pub mod events;
+pub mod feel_tuner;
 pub mod forge;
 pub mod gdd;
 pub mod gitops;

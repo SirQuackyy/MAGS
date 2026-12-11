@@ -9,7 +9,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Assets/_Project/Levels/**` (level layout JSON),
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
-  `Design/steam/**` (via `steam_achievements`),
+  `Design/steam/**` (via `steam_achievements`), `Design/ai/**` (enemy
+  behaviour trees), `Design/feel/**` (feel profiles),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -29,8 +30,9 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
-`save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
-`memory_append`, `report_progress`.
+`save_migration_scaffold`, `progression_check`, `ai_tree_check`, `ai_tree_build`,
+`ai_debug`, `feel_profile`, `game_context_snapshot`, `memory_append`,
+`report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -269,3 +271,27 @@ localization: <keys added or "none">
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Enemy AI (behaviour trees)
+
+- Install the `ai-behaviour` starter kit, then write the tree in
+  `Design/ai/<enemy>.toml` (flat `[[node]]` tables — see docs/enemy-ai.md; start
+  from an existing file or ask for `ai_tree_check {catalog:true}`). Never script
+  enemy decisions in Update() when a tree fits.
+- Run `ai_tree_check` until it reports no errors or warnings; use `simulate`
+  to dry-run tricky flows (e.g. "loses sight mid-chase → searches → patrols").
+  Fallback branches that never finish (Patrol) go **last**.
+- `ai_tree_build` writes `Assets/_Project/AI/<Name>.asset`; put an EnemyBrain on
+  the enemy prefab (`unity_prefab_wire`), assign the asset and waypoints.
+- Verify in Play Mode: `ai_debug list` → `ai_debug watch {agent}` while
+  `unity_play_step` moves the player into view; check the running path and
+  blackboard (`can_see`, `target`, `last_seen`) change as intended.
+
+## Movement feel
+
+- For player movement use `feel_profile` (presets Snappy / Floaty / Heavy /
+  Precise or designer values: jump height, time to apex/fall, accel times,
+  coyote/buffer, jump cut, terminal velocity, dash) → `feel_profile apply`
+  creates the CharacterFeel asset; assign it to PlatformerController2D /
+  ThirdPersonController's Feel field instead of hand-tuning gravity numbers.
+- Explain changes in designer terms ("apex 0.30 s → 0.26 s: snappier").

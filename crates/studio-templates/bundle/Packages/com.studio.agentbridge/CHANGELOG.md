@@ -3,6 +3,19 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+- `ai_tree_build {tree, path}`: creates or updates a `Game.Starter.AI.BehaviourTreeAsset`
+  (ai-behaviour starter kit) from the tree the studio compiled out of
+  `Design/ai/<enemy>.toml` (`JsonUtility.FromJsonOverwrite`; Undo-recorded on updates).
+- `ai_debug {action: list|watch|stop, agent, since}` (allowed while playing): the live
+  behaviour-tree debugger — running `EnemyBrain`s, and for a watched one the snapshots
+  `Game.Starter.AI.BTDebug` recorded after `since` (running path, the result of every node
+  ticked, the blackboard). Watches stop by themselves after 30 s without a poll.
+- `feel_profile_apply {path, values}`: creates or updates a `Game.Starter.CharacterFeel`
+  (core starter kit) from the studio's Feel tuner (float fields only; unknown names reported).
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

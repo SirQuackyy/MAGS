@@ -15,6 +15,7 @@ mod netcode_crash;
 mod knowledge;
 mod narrative_tools;
 mod health;
+mod ai_feel_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;

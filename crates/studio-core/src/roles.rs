@@ -129,6 +129,10 @@ impl Role {
                 "Tests/Saves/**",
                 "Design/progression.toml",
                 "Design/steam/**",
+                "Design/ai/**",
+                "Design/feel/**",
+                "Assets/_Project/AI/**",
+                "Assets/_Project/Settings/Feel/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
@@ -196,6 +200,10 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "ai_tree_check",
+                "ai_tree_build",
+                "ai_debug",
+                "feel_profile",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -297,6 +305,8 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "ai_tree_check",
+                "ai_debug",
             ],
         }
     }

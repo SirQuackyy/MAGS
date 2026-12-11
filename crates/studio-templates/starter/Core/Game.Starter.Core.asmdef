@@ -2,7 +2,8 @@
     "name": "Game.Starter.Core",
     "rootNamespace": "Game.Starter",
     "references": [
-        "Unity.InputSystem"
+        "Unity.InputSystem",
+        "Studio.AgentBridge.Runtime"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
