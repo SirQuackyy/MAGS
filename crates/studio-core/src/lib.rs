@@ -13,6 +13,7 @@
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
 //! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
 //! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
+//! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -27,6 +28,7 @@ pub mod config;
 pub mod context;
 pub mod dag;
 pub mod db;
+pub mod devices;
 pub mod doctor;
 pub mod engine;
 pub mod events;
@@ -48,6 +50,7 @@ pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod steam;
 pub mod team_review;
 pub mod router;
 pub mod timeline;

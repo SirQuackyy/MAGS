@@ -91,6 +91,13 @@ the selection and a screenshot of the moment. Reproduce from that context,
 and turn every fixed bug into a regression check (Play Mode test or an input
 replay under `Tests/Replays/`).
 
+## Steam features
+
+With the `steam` capability on, tests run against the kit's test backend
+(no Steam needed): assert `Achievements.IsUnlocked(...)` / `Stats.GetInt(...)`
+after playing the relevant flow, and run `steam_achievements` `validate`
+before a release so every achievement has a name, icon and valid threshold.
+
 ## Adversarial critique duty
 
 When the studio sends you a Feature Blueprint for critique, return at most 8

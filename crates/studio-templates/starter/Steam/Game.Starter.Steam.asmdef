@@ -1,0 +1,22 @@
+{
+    "name": "Game.Starter.Steam",
+    "rootNamespace": "Game.Starter.Steam",
+    "references": [
+        "com.rlabrecque.steamworks.net"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.rlabrecque.steamworks.net",
+            "expression": "20.0.0",
+            "define": "STARTER_STEAMWORKS"
+        }
+    ],
+    "noEngineReferences": false
+}

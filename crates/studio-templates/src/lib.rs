@@ -616,6 +616,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &["top-down-2d", "top-down-3d"],
     },
+    StarterKit {
+        id: "steam",
+        title: "Steamworks (achievements, stats, cloud saves, rich presence, Workshop mods)",
+        description: "SteamManager (init/callbacks/shutdown, Auto/Steam/Fake modes), Achievements.Unlock / Stats.Add with \
+                      threshold auto-unlocks, Steam Cloud sync of the save folder, rich presence, Workshop upload + \
+                      subscribed items, and a data-only ModLoader. Uses Steamworks.NET when the `steam` capability is on; \
+                      otherwise a local test backend logs everything so the game runs without Steam.",
+        dir: "Steam",
+        assembly: "Game.Starter.Steam",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

@@ -122,10 +122,11 @@ impl Role {
                 "Assets/_Project/Tests/**",
                 "Assets/_Project/Localization/**",
                 "Packages/manifest.json",
+                "Design/steam/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
-            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
+            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**", "Design/steam/icons/**"],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**"],
         }
@@ -161,6 +162,7 @@ impl Role {
                 "localization_string_extractor",
                 "unity_localization_tables",
                 "asset_library_search",
+                "steam_achievements",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -229,6 +231,7 @@ impl Role {
                 "unity_live_eval",
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
+                "steam_achievements",
             ],
         }
     }
