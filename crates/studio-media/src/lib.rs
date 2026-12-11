@@ -21,10 +21,9 @@
 //! Every report type serialises to camelCase JSON for MCP responses.
 
 pub mod audio;
-pub mod image_diff;
-pub mod localization;
 pub mod audiogen;
 pub mod genapi;
+pub mod image_diff;
 pub mod imagegen;
 pub mod library;
 pub mod localization;
