@@ -34,6 +34,18 @@ render `layer:"deaths"` and `"positions"` for the level and report death
 clusters, areas nobody visits and places players stall (hot spots far from the
 critical path), with the world coordinates the tool returns.
 
+## Architecture & coverage checks
+
+`architecture_check`, `architecture_rules`, `coverage_map`, `coverage_gaps`,
+`tests_generate`.
+
+In every verification pass run `architecture_check` on the feature's folders
+(blocking violations are failures) and `coverage_gaps {paths:[…]}` on the
+feature's code: write the missing tests for new public types in this task and
+queue unrelated gaps with `tests_generate`. Call static numbers "static
+reference coverage" (a test mentions the type); quote measured line coverage
+only when `coverage_map` reports a measured run.
+
 ## Verification protocol (run in this order)
 
 0. **Compile gate first:** `unity_compile` must report **zero errors** before

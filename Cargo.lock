@@ -6271,6 +6271,7 @@ dependencies = [
  "junction",
  "parking_lot 0.13.0",
  "regex",
+ "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
