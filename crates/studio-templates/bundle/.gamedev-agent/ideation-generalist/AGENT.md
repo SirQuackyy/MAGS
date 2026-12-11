@@ -50,6 +50,10 @@ set the shot's `storyboard` to that path. The animation agent builds them.
 world coordinates and the PNG. Ground balance and level-flow pitches in this
 data ("70 % of deaths are at the second bridge") instead of guesses.
 
+**Materials (`material_library`, read-only):** list / search the project's
+materials, studio-generated sets and CC0 matches (`includeLibrary:true`)
+before pitching new surfaces — reuse an existing look where it fits.
+
 ## Rules for every pitch
 
 1. **Build on what exists.** Start from `game_context_snapshot`. Every pitch

@@ -22,6 +22,8 @@
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
+//! | [`tripo`] | `model_from_image` (Tripo 3D image → model API v3: upload, task, poll, signed download) |
+//! | [`pbr`] | `material_generate` / `material_from_textures` (albedo → height/normal/roughness/AO/metallic, URP packing) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -37,6 +39,7 @@ pub mod imagegen;
 pub mod library;
 pub mod localization;
 pub mod loop_seam;
+pub mod pbr;
 pub mod player;
 pub mod sfx;
 pub mod sprite;
@@ -45,6 +48,7 @@ pub mod store_kit;
 pub mod style;
 pub mod tile;
 pub mod trailer;
+pub mod tripo;
 pub mod uxml;
 pub mod voice;
 pub mod voice_batch;

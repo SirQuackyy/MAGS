@@ -27,7 +27,11 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`, `tutorial_mechanics`
 (Input System actions + the code that reads them, in teaching order — use the
-exact action names as `{ActionName}` placeholders in tutorial/onboarding text).
+exact action names as `{ActionName}` placeholders in tutorial/onboarding text),
+`material_generate` / `material_from_textures` (tileable PBR sets for UI and
+2D surfaces into `_Staging/<idea>/sprites/materials/<Name>/`; submit
+`T_<Name>.png`, the other maps travel with it) and `material_library` (list,
+search, duplicates; create/apply with the Editor open).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**

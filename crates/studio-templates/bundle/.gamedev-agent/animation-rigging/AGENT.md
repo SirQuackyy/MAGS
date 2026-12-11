@@ -18,7 +18,9 @@ deliver **one `.fbx` file per individual animation clip** into
 `blender_queue_lock` (Blender MCP via `py -m blender_mcp`, serialized),
 `blender_batch` (headless recipes), `asset_library_search`,
 `asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
-`cutscene_script`, `cutscene_build`, `cutscene_preview`,
+`cutscene_script`, `cutscene_build`, `cutscene_preview`, `model_postprocess`
+(clean a mesh before rigging: scale to `targetHeight`, bottom-centre pivot,
+decimate to budget, UV checks),
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`.
 

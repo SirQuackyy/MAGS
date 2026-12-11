@@ -153,7 +153,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "material_library"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -212,6 +212,11 @@ impl Role {
                 "shader_preview",
                 "build_size_report",
                 "import_fix",
+                "model_from_image",
+                "model_postprocess",
+                "material_generate",
+                "material_from_textures",
+                "material_library",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -231,6 +236,7 @@ impl Role {
                 "cutscene_script",
                 "cutscene_build",
                 "cutscene_preview",
+                "model_postprocess",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -256,6 +262,9 @@ impl Role {
                 "tutorial_mechanics",
                 "build_size_report",
                 "import_fix",
+                "material_generate",
+                "material_from_textures",
+                "material_library",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",

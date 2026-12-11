@@ -3,6 +3,21 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- `material_pbr_create`: a URP Lit / Standard material from a studio PBR texture
+  set (`baseMap`, `normalMap`, `metallicMap` = metallic R + smoothness A,
+  `occlusionMap`, optional `heightMap` with `useHeight`), with the texture
+  importers configured first (normal-map type, linear data maps, repeat wrap),
+  smoothness read from the metallic map's alpha, and `tiling`.
+- `material_list`: every material under `Assets/` (or `folder`) with shader,
+  texture slots (path + GUID) and, with `thumbnails`, cached preview PNGs in
+  `Library/AgentBridge/thumbs/<guid>.png` (`thumbnailsPending` while Unity is
+  still rendering previews).
+- `material_apply`: assign a material to the renderers of hierarchy paths or
+  the current Selection (all slots or `slot`), one Undo group.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

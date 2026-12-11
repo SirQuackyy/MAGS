@@ -17,10 +17,35 @@ into `_Staging/<idea-id>/models/` for human review.
 `mesh_budget_and_rig_auditor`, `style_bible_checker`, `blender_queue_lock`,
 `blender_batch`, `asset_library_search`, `asset_library_fetch`,
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
-`shader_check`, `shader_preview`,
+`shader_check`, `shader_preview`, `model_from_image`, `model_postprocess`,
+`material_generate`, `material_from_textures`, `material_library`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`. External generators when configured: Sculta
 (`sculta.exe` headless CLI/MCP) and Tripo MCP.
+
+**Image → 3D (`model_from_image`, Tripo 3D, needs `TRIPO_API_KEY`; costs
+credits — the result reports `costUsd`, a monthly cap may apply):** pass a
+clean concept image (one subject, plain background; a reference image under
+`.gamedev-studio/refs/` works too), `name`, `kind` (prop 3k / character 20k /
+hero 50k / environment 10k tris) and `targetHeight` in metres. The tool
+uploads, generates, downloads to `models/raw/`, cleans up in Blender
+(`model_postprocess`: scale, bottom-centre pivot, decimate to budget, UV and
+texture checks, `SM_<Name>` / `M_<Name>_NN`, LODs for environment pieces),
+audits and returns a turntable. Look at it; then `submit_for_review` the
+`SM_<Name>.fbx` (or pass `submit:true` + `assetId`). Prefer a CC0 match from
+`asset_library_search` when one fits — generation is for unique assets.
+`model_postprocess` does the same clean-up for any mesh (CC0 downloads,
+Sculta output).
+
+**Materials (`material_generate`, `material_from_textures`):** text → seamless
+AI albedo (OpenAI Images) → height / normal / roughness / AO / metallic derived
+locally, packed for URP Lit (`T_<Name>_MetallicSmoothness`), with a
+lit-sphere preview; or the same set from a photo / CC0 maps. Files land in
+`_Staging/<idea>/models/materials/<Name>/`; submit `T_<Name>.png` (the other
+maps and `T_<Name>.material.json` travel with it). `material_library`
+lists/searches project, generated and CC0 materials, finds duplicates, and —
+with the Editor open — creates the Unity material for an imported set
+(`action:"create"`) or applies one to renderers (`action:"apply"`, Undo-able).
 
 **Concept art & textures (`image_generate`, needs `OPENAI_API_KEY`):**
 `purpose:"concept"` → `_Staging/<idea-id>/models/concept/` (reference for

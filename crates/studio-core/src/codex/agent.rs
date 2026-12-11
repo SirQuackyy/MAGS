@@ -52,7 +52,9 @@ pub struct AgentSpec {
 /// Credential Manager / Keychain; other roles never see them.
 pub fn studio_mcp_env_vars(role: Role) -> &'static [&'static str] {
     match role {
-        Role::IdeationGeneralist | Role::UiDesign2d | Role::Modeling3d => &["OPENAI_API_KEY"],
+        // 3D also gets Tripo for `model_from_image` (image → 3D)
+        Role::Modeling3d => &["OPENAI_API_KEY", "TRIPO_API_KEY"],
+        Role::IdeationGeneralist | Role::UiDesign2d => &["OPENAI_API_KEY"],
         Role::AudioSound => &["ELEVENLABS_API_KEY"],
         _ => &[],
     }
