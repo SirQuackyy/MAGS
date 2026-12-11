@@ -384,6 +384,13 @@ impl StudioApp {
                             let (b, r) = (this.backend.clone(), r.clone());
                             this.backend.spawn("starter", async move { b.install_starter(&r, id, None).await });
                         })));
+                        if studio_core::system_kits::system_kit(id).is_some_and(|s| !s.components.is_empty()) {
+                            let r = root.clone();
+                            row = row.child(primary(SharedString::from(format!("kit-hook-{id}")), "Add to scene", OK).on_click(cx.listener(move |this, _, _, _| {
+                                let (b, r) = (this.backend.clone(), r.clone());
+                                this.backend.spawn("starter", async move { b.system_kit_hookup(&r, id).await });
+                            })));
+                        }
                         for &scene in k.scenes {
                             let r = root.clone();
                             row = row.child(primary(SharedString::from(format!("kits-{scene}")), format!("Install + {scene} scene"), OK).on_click(cx.listener(move |this, _, _, _| {

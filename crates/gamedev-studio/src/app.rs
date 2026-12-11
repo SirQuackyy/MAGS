@@ -53,6 +53,7 @@ mod plugins;
 mod narrative;
 mod lipsync;
 mod dubbing;
+mod items;
 mod progression;
 mod settings;
 mod soak;
@@ -142,6 +143,7 @@ pub enum Tab {
     Tweak,
     Music,
     Narrative,
+    Items,
     Progression,
     Tutorial,
     Devices,
@@ -228,6 +230,7 @@ pub struct StudioApp {
     narrative_ui: narrative::NarrativeUi,
     lipsync_ui: lipsync::LipsyncUi,
     dub_ui: dubbing::DubUi,
+    items_ui: items::ItemsUi,
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
     steam: steam::SteamUi,
@@ -535,6 +538,7 @@ impl StudioApp {
             narrative_ui: Default::default(),
             lipsync_ui: Default::default(),
             dub_ui: Default::default(),
+            items_ui: Default::default(),
             progression_ui: Default::default(),
             devices,
             steam,
@@ -1237,6 +1241,7 @@ impl StudioApp {
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
             .child(tab_btn("t-mu", "Music".into(), Tab::Music, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
+            .child(tab_btn("t-it", "Items".into(), Tab::Items, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
@@ -1303,6 +1308,7 @@ impl StudioApp {
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
             Tab::Music => self.music_tab(cx).into_any_element(),
             Tab::Narrative => div().flex().flex_col().gap_2().child(self.narrative_tab(cx)).child(self.lipsync_section(cx)).into_any_element(),
+            Tab::Items => self.items_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),

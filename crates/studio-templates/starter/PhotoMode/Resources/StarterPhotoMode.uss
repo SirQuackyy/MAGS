@@ -1,0 +1,47 @@
+/* Photo mode. Colours, sizes and fonts come from StarterTheme.uss (--studio-* variables). */
+.photo-root {
+    background-color: initial;
+    justify-content: flex-start;
+    align-items: flex-end;
+}
+
+.photo-panel {
+    min-width: 380px;
+    width: 420px;
+    margin: 24px;
+    padding: 16px 20px;
+}
+
+.photo-title {
+    font-size: var(--studio-font-size);
+    -unity-font-style: bold;
+    color: var(--studio-accent);
+    margin-bottom: 8px;
+}
+
+.photo-frame {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+}
+
+.photo-frame-thin {
+    border-width: 12px;
+    border-color: var(--studio-text);
+}
+
+.photo-frame-polaroid {
+    border-left-width: 36px;
+    border-right-width: 36px;
+    border-top-width: 36px;
+    border-bottom-width: 140px;
+    border-color: var(--studio-text);
+}
+
+.photo-frame-cinematic {
+    border-top-width: 120px;
+    border-bottom-width: 120px;
+    border-color: var(--studio-backdrop);
+}

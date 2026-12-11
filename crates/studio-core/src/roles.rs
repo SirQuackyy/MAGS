@@ -143,6 +143,8 @@ impl Role {
                 "Design/ui/**",
                 "Assets/_Project/UI/Flow/**",
                 "Design/levels/**",
+                "Design/items/**",
+                "Assets/_Project/Data/Items/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
@@ -170,8 +172,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -247,6 +249,12 @@ impl Role {
                 "ui_flow",
                 "ui_screen_generate",
                 "level_sketch",
+                "items_design",
+                "loot_simulate",
+                "items_build",
+                "items_icons",
+                "system_kits_list",
+                "unity_system_kit_hookup",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -343,6 +351,9 @@ impl Role {
                 "material_library",
                 "ui_flow",
                 "ui_screen_generate",
+                "items_design",
+                "items_icons",
+                "system_kits_list",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -410,6 +421,8 @@ impl Role {
                 "difficulty_simulate",
                 "difficulty_fit",
                 "voice_dub_status",
+                "items_design",
+                "loot_simulate",
             ],
         }
     }

@@ -29,6 +29,7 @@
 //! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
 //! * [`animator`] / [`vfx`] — Animator Controller specs (layers, blend trees, sub-machines, rigging) and Shuriken VFX presets/specs with budgets.
 //! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
+//! * [`items`] / [`system_kits`] — inventory, crafting & loot designer (validation, loot simulation, build plan); the common systems kits catalog (settings, photo mode, save slots, pause, main menu).
 
 pub mod ai_playtest;
 pub mod animator;
@@ -72,6 +73,7 @@ pub mod health;
 pub mod heatmap;
 pub mod img3d;
 pub mod index;
+pub mod items;
 pub mod instructions;
 pub mod knowledge;
 pub mod jam;
@@ -102,6 +104,7 @@ pub mod review;
 pub mod review_diff;
 pub mod roles;
 pub mod steam;
+pub mod system_kits;
 pub mod size_audit;
 pub mod team_review;
 pub mod terrain;

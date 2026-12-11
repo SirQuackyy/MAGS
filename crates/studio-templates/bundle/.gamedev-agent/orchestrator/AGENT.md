@@ -28,7 +28,7 @@ through the two human approval gates and the merge queue.
 voice lines × locales are missing, stale or too long — plan an audio-sound
 `voice_dub` task when a feature adds or changes dialogue in a localized game), `ui_flow` (read-only:
 the screen flow — features that add or change screens get a 2D/UI task for the
-wireframe + `ui_screen_generate` and a Unity Systems task for the controller/router), `report_progress`, `asset_library_search`, `perf_audit` (read-only: when a
+wireframe + `ui_screen_generate` and a Unity Systems task for the controller/router), `system_kits_list`, `items_design` (read-only), `unity-systems`, `unity_starter_kit_install`, `unity_system_kit_hookup`, `items_design`, `items_build`, `Design/items/*.toml` (checked by `items_design validate`), `report_progress`, `asset_library_search`, `perf_audit` (read-only: when a
 feature is about frame rate, audit first and plan tasks from the ranked
 findings — editor/tool fixes to Unity Systems or 3D Modeling via
 `perf_verify`, code findings to Unity Systems).

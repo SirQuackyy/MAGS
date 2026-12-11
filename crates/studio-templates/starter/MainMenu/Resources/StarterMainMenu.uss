@@ -1,0 +1,44 @@
+/* Main menu. Colours, sizes and fonts come from StarterTheme.uss (--studio-* variables). */
+.mainmenu-root {
+    justify-content: center;
+    align-items: flex-start;
+    padding-left: 10%;
+}
+
+.mainmenu-column {
+    width: 460px;
+}
+
+.mainmenu-title {
+    font-size: var(--studio-font-size-title);
+    -unity-font-style: bold;
+    color: var(--studio-text);
+    margin-bottom: 32px;
+    white-space: normal;
+}
+
+.mainmenu-column .studio-button {
+    width: 100%;
+}
+
+.mainmenu-version {
+    position: absolute;
+    right: 24px;
+    bottom: 16px;
+    color: var(--studio-text-dim);
+    font-size: var(--studio-font-size-small);
+}
+
+.mainmenu-credits {
+    width: 800px;
+    height: 640px;
+}
+
+.mainmenu-credits-scroll {
+    flex-grow: 1;
+    margin-bottom: 12px;
+}
+
+.mainmenu-credits-scroll Label {
+    white-space: normal;
+}

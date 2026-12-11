@@ -25,7 +25,9 @@ crash groups — reproduce the top open ones and turn each into a failing
 regression test first), `dialogue_check`, `progression_check`, `playtest_heatmap`,
 `golden_capture`, `golden_compare`, `golden_accept`, `soak_report`,
 `ai_tree_check`, `ai_debug` (enemy behaviour trees: check them and watch enemies
-react during AI playtests), `voice_dub_status` (dubbed lines flagged too long / stale per locale — report them)
+react during AI playtests), `voice_dub_status` (dubbed lines flagged too long / stale per locale — report them) `items_design` (validate: no unobtainable items, duplicating crafting loops or
+vendor arbitrage may ship), `loot_simulate` (check rare drops against the
+design)
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`. When a feature touches dialogue or quests, include
 `dialogue_check` / `progression_check` results (errors, soft-locks) in the

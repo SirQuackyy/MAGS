@@ -27,7 +27,8 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `shader_check`, `shader_preview`, `dialogue_check`, `dialogue_lines`,
 `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `vfx_presets`, `vfx_build`, `vfx_preview`,
-`report_progress`, `tutorial_mechanics`
+`items_icons`, `<item id>.png`, `items_design` (read item names/rarities), `system_kits_list` (the menus' theme is `StarterTheme.uss` — restyle its
+`--studio-*` variables to match the style bible instead of new USS), `report_progress`, `tutorial_mechanics`
 (Input System actions + the code that reads them, in teaching order — use the
 exact action names as `{ActionName}` placeholders in tutorial/onboarding text),
 `material_generate` / `material_from_textures` (tileable PBR sets for UI and
