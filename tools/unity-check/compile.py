@@ -55,9 +55,14 @@ NET_REFS = [
 ]
 
 
-# Legacy assembly names Unity still resolves in asmdef `references` (Input System and
-# Localization reference uGUI as "Unity.ugui"; its assembly is UnityEngine.UI).
-REFERENCE_ALIASES = {"Unity.ugui": "UnityEngine.UI"}
+# Legacy assembly names Unity still resolves in asmdef `references`: Input System and
+# Localization reference uGUI as "Unity.ugui" (its assemblies are UnityEngine.UI and the
+# Editor-only UnityEditor.UI, e.g. UnityEditor.EventSystems).
+REFERENCE_ALIASES = {"Unity.ugui": ["UnityEngine.UI", "UnityEditor.UI"]}
+
+# From uGUI 2.0 (Unity 6) uGUI is a core package: every assembly can use it without listing
+# it, like an engine module (TextMeshPro inside it references only an internal bridge).
+CORE_PACKAGE_ASSEMBLIES = {"com.unity.ugui": (2, ["UnityEngine.UI", "UnityEditor.UI"])}
 
 # ----------------------------------------------------------------------------- versions
 
@@ -433,6 +438,11 @@ def main() -> int:
     engine += [unity / "Managed/UnityEditor.Graphs.dll"]
     api = unity / "UnityReferenceAssemblies/unity-4.8-api"
     net = [api / n for n in NET_REFS if (api / n).exists()] + sorted((api / "Facades").glob("*.dll"))
+    # Unity 6 adds extra BCL assemblies to Editor compiles (e.g. System.Reflection.Metadata,
+    # used by Test Framework 1.9).
+    bcl_ext = unity / "BCLExtensions/TargetingPacks/netstandard2.1/ref"
+    if bcl_ext.is_dir():
+        net += sorted(bcl_ext.glob("*.dll"))
 
     # ---- which assemblies to build: targets + their reference closure
     def asm_defines(a: Asm) -> set[str]:
@@ -453,10 +463,46 @@ def main() -> int:
         exc = a.data.get("excludePlatforms") or []
         return (not inc or "Editor" in inc) and "Editor" not in exc
 
-    def resolve_ref(r: str) -> Asm | None:
+    def resolve_refs(r: str) -> list[Asm]:
         if r.startswith("GUID:"):
-            return by_guid.get(r[5:])
-        return by_name.get(r) or by_name.get(REFERENCE_ALIASES.get(r, ""))
+            a = by_guid.get(r[5:])
+            return [a] if a else []
+        if r in by_name:
+            return [by_name[r]]
+        return [by_name[n] for n in REFERENCE_ALIASES.get(r, []) if n in by_name]
+
+    def explicit_refs(a: Asm) -> list[Asm]:
+        out: list[Asm] = []
+        for r in a.data.get("references", []) or []:
+            out += [x for x in resolve_refs(r) if x not in out]
+        return out
+
+    closure_memo: dict[str, set[str]] = {}
+
+    def closure(a: Asm) -> set[str]:
+        if a.name not in closure_memo:
+            closure_memo[a.name] = set()
+            acc: set[str] = set()
+            for x in explicit_refs(a):
+                acc.add(x.name)
+                acc |= closure(x)
+            closure_memo[a.name] = acc
+        return closure_memo[a.name]
+
+    implicit_names: list[str] = []
+    for pkg_name, (min_major, names) in CORE_PACKAGE_ASSEMBLIES.items():
+        if pkg_name in pkgs and parse_ver(pkgs[pkg_name].version)[0] >= min_major:
+            implicit_names += names
+
+    def all_refs(a: Asm) -> list[Asm]:
+        out = explicit_refs(a)
+        if not a.data.get("noEngineReferences"):
+            for n in implicit_names:
+                x = by_name.get(n)
+                # cycle-safe: never make a core assembly depend on something that needs it
+                if x and x.name != a.name and x not in out and a.name not in closure(x):
+                    out.append(x)
+        return out
 
     order: list[Asm] = []
     state: dict[str, str] = {}
@@ -472,10 +518,8 @@ def main() -> int:
         if not constraints_ok(a.data.get("defineConstraints", []) or [], asm_defines(a)):
             skipped[a.name] = f"defineConstraints {a.data.get('defineConstraints')} unmet"; return
         state[a.name] = "busy"
-        for r in a.data.get("references", []) or []:
-            ra = resolve_ref(r)
-            if ra:
-                visit(ra, chain + (a.name,))
+        for ra in all_refs(a):
+            visit(ra, chain + (a.name,))
         state[a.name] = "done"
         order.append(a)
 
@@ -495,15 +539,11 @@ def main() -> int:
         if not a.data.get("noEngineReferences"):
             refs += engine
         missing = []
-        for r in a.data.get("references", []) or []:
-            ra = resolve_ref(r)
-            if ra and ra.name in built:
+        # references to packages that are not installed resolve to nothing: Unity ignores them
+        for ra in all_refs(a):
+            if ra.name in built:
                 refs.append(built[ra.name])
-            elif ra and ra.name in skipped:
-                pass
-            elif not ra:
-                pass  # optional reference to a package that is not installed: Unity ignores it
-            else:
+            elif ra.name not in skipped:
                 missing.append(ra.name)
         if a.data.get("overrideReferences"):
             for n in a.data.get("precompiledReferences", []) or []:
