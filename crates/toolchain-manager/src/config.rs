@@ -1,5 +1,6 @@
 //! User-editable toolchain overrides, stored by the app at
-//! `%APPDATA%\gamedev-studio\toolchain.toml`.
+//! `%APPDATA%\gamedev-studio\toolchain.toml` (Windows) or
+//! `~/Library/Application Support/gamedev-studio/toolchain.toml` (macOS).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,9 +20,12 @@ pub struct ToolchainConfig {
     /// does not exist makes the tool report `Missing` instead of silently
     /// falling back to `PATH`.
     pub paths: BTreeMap<String, PathBuf>,
-    /// winget package ids used by the silent installers.
+    /// winget package ids used by the silent installers (Windows).
     pub winget: WingetIds,
-    /// PyPI package names installed with `py -m pip install -U <pkg>`.
+    /// Homebrew formula/cask names used by the installers (macOS).
+    pub brew: BrewNames,
+    /// PyPI package names installed with `py -m pip install -U <pkg>` (macOS:
+    /// into the studio's venv, see [`crate::studio_venv_python`]).
     pub pip: PipPackages,
     /// Where Sculta comes from. `None` (default): no installer is offered,
     /// because no official distribution channel is known.
@@ -51,13 +55,14 @@ impl Default for ToolchainConfig {
         Self {
             paths: BTreeMap::new(),
             winget: WingetIds::default(),
+            brew: BrewNames::default(),
             pip: PipPackages::default(),
             sculta_source: None,
             sculta_mcp_args: vec!["mcp".into()],
             unity_cli: UnityCliConfig::default(),
             tripo: TripoConfig::default(),
             blender_port: 9876,
-            blender_mcp_command: vec!["py".into(), "-m".into(), "blender_mcp".into()],
+            blender_mcp_command: vec![default_python().into(), "-m".into(), "blender_mcp".into()],
             extra_secret_names: Vec::new(),
             unity_version: None,
             unity_modules: Vec::new(),
@@ -87,6 +92,7 @@ impl ToolchainConfig {
     }
 
     /// Default location: `%APPDATA%\gamedev-studio\toolchain.toml` on Windows,
+    /// `~/Library/Application Support/gamedev-studio/toolchain.toml` on macOS,
     /// `$XDG_CONFIG_HOME/gamedev-studio/toolchain.toml` (or `~/.config/…`) elsewhere.
     pub fn default_path() -> Option<PathBuf> {
         crate::studio_config_dir().map(|d| d.join("toolchain.toml"))
@@ -130,6 +136,59 @@ impl Default for WingetIds {
             gh: "GitHub.cli".into(),
             glab: "GLab.GLab".into(),
             blender: "BlenderFoundation.Blender".into(),
+        }
+    }
+}
+
+/// `py` (Windows launcher) or `python3` on macOS. Linux keeps `py` so a
+/// `py` shim or the detection fallback (`python3`) resolves it.
+fn default_python() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "python3"
+    } else {
+        "py"
+    }
+}
+
+/// Homebrew names (macOS). A value may be prefixed `cask:` / `formula:`;
+/// bare names use the per-field default kind documented below. Verified on
+/// formulae.brew.sh (Dec 2026).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrewNames {
+    /// cask (OpenAI Codex CLI)
+    pub codex: String,
+    pub python: String,
+    /// cask
+    pub unity_hub: String,
+    /// cask (`unity` command)
+    pub unity_cli: String,
+    pub git_lfs: String,
+    pub ffmpeg: String,
+    pub uv: String,
+    pub oxipng: String,
+    pub git: String,
+    pub gh: String,
+    pub glab: String,
+    /// cask
+    pub blender: String,
+}
+
+impl Default for BrewNames {
+    fn default() -> Self {
+        Self {
+            codex: "cask:codex".into(),
+            python: "python@3.13".into(),
+            unity_hub: "cask:unity-hub".into(),
+            unity_cli: "cask:unity-cli".into(),
+            git_lfs: "git-lfs".into(),
+            ffmpeg: "ffmpeg".into(),
+            uv: "uv".into(),
+            oxipng: "oxipng".into(),
+            git: "git".into(),
+            gh: "gh".into(),
+            glab: "glab".into(),
+            blender: "cask:blender".into(),
         }
     }
 }
@@ -207,7 +266,7 @@ impl Default for TripoConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            command: "py".into(),
+            command: default_python().into(),
             args: vec!["-P".into(), "-m".into(), "server".into()],
         }
     }

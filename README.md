@@ -1,6 +1,6 @@
 # GameDev Agent Studio (`gamedev-studio`)
 
-A native Windows desktop app (Rust + [gpui](https://gpui.rs) on DirectX 11) that
+A native desktop app for Windows and macOS (Rust + [gpui](https://gpui.rs): DirectX 11 on Windows, Metal on macOS) that
 runs a **multi-agent Unity game-dev studio** on your existing **Codex
 subscription** (`codex login`). It drives `codex app-server` over stdio JSON-RPC,
 spins up only the agents a task needs, and puts two human approval gates in
@@ -39,15 +39,19 @@ write allowlists, staging) and
 [`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
 mailbox protocol, input-replay format).
 
-## Install & set up (Windows 10/11 x64)
+## Install & set up (Windows 10/11 x64 · macOS 12+)
 
 **→ Full step-by-step guide, what you must provide, and every file location: [`docs/SETUP.md`](docs/SETUP.md).**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\install.ps1   # prereqs + build + install + shortcuts + launch
+powershell -ExecutionPolicy Bypass -File tools\install.ps1   # Windows: prereqs + build + install + shortcuts + launch
 ```
 
-(or download the zip built by `.github/workflows/windows.yml`). The app opens on
+```sh
+bash tools/install.sh                                         # macOS: Xcode CLT/Homebrew checks + build + ~/Applications app + launch
+```
+
+(or download the zips built by `.github/workflows/windows.yml` / `macos.yml`). The app opens on
 the **Setup** tab: one click installs everything missing; ChatGPT sign-in,
 Windows sandbox setup, Unity Editor install, Blender MCP enable/launch, API keys
 and **New Game Project / Initialize** all happen in-app.

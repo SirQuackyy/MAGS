@@ -264,11 +264,13 @@ impl UnityBridge {
     /// One-click playable build. Development builds go through the bridge
     /// (`build_player`, `BuildOptions.Development`); release builds without an
     /// open Editor use Unity's own `-buildWindows64Player`.
-    pub async fn build_windows_player(&self, output_exe: &Path, development: bool, timeout: Duration) -> Result<Value> {
+    /// Build a standalone player. `target`: `"windows64"` or `"macos"` (see
+    /// `unity_meta::host_build_target`).
+    pub async fn build_player(&self, target: &str, output_exe: &Path, development: bool, timeout: Duration) -> Result<Value> {
         if self.is_online() || development {
             let opts = CallOptions { timeout, role: "studio".into(), allow_batch: true };
             return self
-                .call("build_player", json!({ "outputPath": output_exe, "development": development }), &opts)
+                .call("build_player", json!({ "outputPath": output_exe, "development": development, "target": target }), &opts)
                 .await?
                 .into_result();
         }
@@ -280,7 +282,7 @@ impl UnityBridge {
             studio_proc::tokio_command(&exe)
                 .args(["-batchmode", "-quit", "-projectPath"])
                 .arg(&self.project)
-                .arg("-buildWindows64Player")
+                .arg(if target == "macos" { "-buildOSXUniversalPlayer" } else { "-buildWindows64Player" })
                 .arg(output_exe)
                 .arg("-logFile")
                 .arg(&log)

@@ -5,6 +5,8 @@ same checklist so you know in advance what you will need to provide.
 
 ## 0. Install the app (once)
 
+### Windows 10/11 (x64)
+
 **Option A — prebuilt:** download `gamedev-studio-windows-x64.zip` from the
 repository's GitHub Actions artifacts / Releases (built by
 `.github/workflows/windows.yml`), unzip anywhere, run `gamedev-studio.exe`.
@@ -20,9 +22,39 @@ if missing, builds both executables, installs them to
 `%LOCALAPPDATA%\gamedev-studio\app\`, adds Start Menu + Desktop shortcuts and
 launches the app.
 
+### macOS 12+ (Apple Silicon; Intel builds from source)
+
+**Option A — prebuilt:** download `gamedev-studio-macos-arm64.zip` from the
+Actions artifacts / Releases (built by `.github/workflows/macos.yml`), unzip, and
+drag **GameDev Agent Studio.app** to *Applications*. The app is ad-hoc signed but
+not notarized (that needs a paid Apple Developer account), so the first launch is
+blocked: right-click the app → **Open** → **Open**, or run once
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/GameDev Agent Studio.app"
+```
+
+**Option B — from source:**
+
+```sh
+bash tools/install.sh
+```
+
+It checks for the Xcode Command Line Tools (opens Apple's installer if missing)
+and Homebrew (https://brew.sh — paste the command shown there if you don't have
+it), installs Rust via rustup if needed, builds both executables, bundles
+`~/Applications/GameDev Agent Studio.app` (ad-hoc signed, so no Gatekeeper
+prompt) and launches it.
+
+On macOS the Setup tab uses **Homebrew** where Windows uses winget (e.g. `brew
+install --cask codex unity-hub blender`, `brew install git-lfs python@3.13 ffmpeg
+oxipng uv gh`), API keys go to the **Keychain** instead of Credential Manager,
+builds produce `<Game>.app` (Build macOS app / Run game), and shortcuts use **Cmd**
+instead of Ctrl.
+
 ## 1. In-app Setup checklist (opens automatically on first run)
 
-Click **Install everything missing** to install all winget/pip items with one
+Click **Install everything missing** to install all winget (Windows) / Homebrew (macOS) and pip items with one
 confirmation (every command is shown before it runs), then work down the list.
 Items marked *you do* need you to click or sign in somewhere else.
 
@@ -114,6 +146,11 @@ Notes: Unity packages are added through the running Editor when it's open, other
 instructions to publish anything publicly (pixelfx's "publish on Patch") are overridden.
 
 ## 3. Where everything lives
+
+Paths below are Windows; on macOS `%APPDATA%\gamedev-studio` and `%LOCALAPPDATA%\gamedev-studio`
+are both `~/Library/Application Support/gamedev-studio`, the Unity Editor log is
+`~/Library/Logs/Unity/Editor.log`, Editors live in `/Applications/Unity/Hub/Editor/<version>/Unity.app`,
+and secrets are in **Keychain Access** (search `gamedev-studio`).
 
 | What | Path |
 |---|---|

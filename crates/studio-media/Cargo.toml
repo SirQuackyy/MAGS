@@ -24,14 +24,15 @@ walkdir.workspace = true
 serde_json.workspace = true
 zip.workspace = true
 
-# HTTP for the CC0 asset library (Poly Haven / ambientCG). Windows: native-tls → SChannel
-# (no C build, uses the Windows certificate store and corporate CAs). Elsewhere
-# (dev/CI hosts): rustls + ring with the bundled webpki roots.
-[target.'cfg(windows)'.dependencies]
+# HTTP for the CC0 asset library (Poly Haven / ambientCG). Windows and macOS: native-tls →
+# SChannel / Security.framework (no C build, the OS certificate store incl. corporate CAs).
+# Linux (dev/CI hosts): rustls + ring with the bundled webpki roots.
+# Audio preview (rodio/cpal): WASAPI on Windows, CoreAudio on macOS.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rodio.workspace = true
 ureq = { workspace = true, features = ["native-tls-no-default"] }
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls.workspace = true
 

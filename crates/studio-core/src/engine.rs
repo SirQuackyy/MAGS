@@ -1889,11 +1889,12 @@ impl Studio {
             None => self.paths.root.clone(),
         };
         let name = self.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Game".into());
-        let out = project.join(&cfg.unity.build_output_dir).join(format!("{name}.exe"));
+        let (target, file) = crate::unity_meta::host_build_target(&name);
+        let out = project.join(&cfg.unity.build_output_dir).join(file);
         let mut bridge = UnityBridge::new(&project, cfg.unity.editor_path.clone());
         bridge.eval_cli = cfg.unity.eval_cli.clone();
         self.emit(StudioEvent::Build { ok: true, message: format!("building {}…", out.display()), output: None });
-        match bridge.build_windows_player(&out, development, Duration::from_secs(3600)).await {
+        match bridge.build_player(target, &out, development, Duration::from_secs(3600)).await {
             Ok(v) => {
                 self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
                 Ok(out)

@@ -1,14 +1,14 @@
 //! Click-to-play audio preview for the Tier-2 review queue.
 //!
-//! Windows builds use `rodio` (WASAPI via cpal). Other platforms compile the
-//! same API but [`AudioPlayer::new`] returns an error, so the rest of the
+//! Windows and macOS builds use `rodio` (WASAPI / CoreAudio via cpal). Other platforms
+//! compile the same API but [`AudioPlayer::new`] returns an error, so the rest of the
 //! studio does not need `cfg` gates.
 
 use std::path::Path;
 
 use anyhow::Result;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod imp {
     use std::fs::File;
     use std::io::BufReader;
@@ -63,7 +63,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use std::path::Path;
 

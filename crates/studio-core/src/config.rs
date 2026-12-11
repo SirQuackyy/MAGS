@@ -279,29 +279,33 @@ impl StudioConfig {
     }
 }
 
-/// `%APPDATA%\gamedev-studio` on Windows, `$XDG_CONFIG_HOME/gamedev-studio` elsewhere
-/// (same rule as `toolchain_manager::studio_config_dir`).
+/// App config dir: `%APPDATA%\gamedev-studio` on Windows,
+/// `~/Library/Application Support/gamedev-studio` on macOS, `$XDG_CONFIG_HOME/gamedev-studio`
+/// (or `~/.config/gamedev-studio`) on Linux. An explicit `XDG_CONFIG_HOME` also wins on macOS
+/// (used by tests to isolate config). Same rule as `toolchain_manager::studio_config_dir`.
 pub fn studio_config_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|d| d.join("gamedev-studio"))
+        return std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"));
     }
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(x).join("gamedev-studio"));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(if cfg!(target_os = "macos") { home.join("Library/Application Support/gamedev-studio") } else { home.join(".config/gamedev-studio") })
 }
 
-/// `%LOCALAPPDATA%\gamedev-studio` (logs, bin, caches) / `$XDG_DATA_HOME/gamedev-studio`.
+/// Data dir (logs, bin, tools, skills, caches): `%LOCALAPPDATA%\gamedev-studio` on Windows,
+/// `~/Library/Application Support/gamedev-studio` on macOS, `$XDG_DATA_HOME/gamedev-studio`
+/// (or `~/.local/share/gamedev-studio`) on Linux; `XDG_DATA_HOME` also wins on macOS.
 pub fn studio_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .map(|d| d.join("gamedev-studio"))
+        return std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"));
     }
+    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
+        return Some(PathBuf::from(x).join("gamedev-studio"));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(if cfg!(target_os = "macos") { home.join("Library/Application Support/gamedev-studio") } else { home.join(".local/share/gamedev-studio") })
 }
 
 pub fn logs_dir() -> Option<PathBuf> {

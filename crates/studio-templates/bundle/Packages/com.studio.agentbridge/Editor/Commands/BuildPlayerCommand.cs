@@ -10,13 +10,17 @@ namespace Studio.AgentBridge
 {
     internal static class BuildPlayerCommand
     {
-        [CliCommand("build_player", Exclusive = true, Description = "Build a Windows 64-bit player (Development by default).")]
+        [CliCommand("build_player", Exclusive = true, Description = "Build a standalone player: target windows64 (.exe) or macos (.app); Development by default.")]
         public static object Run(JObject args)
         {
             string output = CliArgs.RequireStr(args, "outputPath");
+            string target = CliArgs.Str(args, "target") ?? (Application.platform == RuntimePlatform.OSXEditor ? "macos" : "windows64");
+            if (target != "windows64" && target != "macos")
+                throw new CliException("target must be windows64 or macos");
+            string ext = target == "macos" ? ".app" : ".exe";
             string full = Path.IsPathRooted(output) ? Path.GetFullPath(output) : ProjectPaths.Full(ProjectPaths.NormalizeRelative(output));
-            if (!full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                full = Path.Combine(full, SanitizeFileName(PlayerSettings.productName) + ".exe");
+            if (!full.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                full = Path.Combine(full, SanitizeFileName(PlayerSettings.productName) + ext);
             foreach (string forbidden in new[] { "Assets", "Library", "ProjectSettings", "Packages", "_Staging" })
             {
                 if (ProjectPaths.IsUnder(full, Path.Combine(ProjectPaths.Root, forbidden)))
@@ -42,6 +46,7 @@ namespace Studio.AgentBridge
                 ["outputFull"] = full,
                 ["scenes"] = scenesJson,
                 ["development"] = CliArgs.Bool(args, "development", true),
+                ["target"] = target,
             });
         }
 
@@ -84,7 +89,7 @@ namespace Studio.AgentBridge
             {
                 scenes = scenes,
                 locationPathName = output,
-                target = BuildTarget.StandaloneWindows64,
+                target = (string)job.State["target"] == "macos" ? BuildTarget.StandaloneOSX : BuildTarget.StandaloneWindows64,
                 targetGroup = BuildTargetGroup.Standalone,
                 options = development ? BuildOptions.Development : BuildOptions.None,
             };

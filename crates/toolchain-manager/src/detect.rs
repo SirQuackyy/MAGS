@@ -10,7 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::config::ToolchainConfig;
-use crate::install::{recipe_for, InstallRecipe};
+use crate::install::{recipe_for_env, InstallRecipe};
+use crate::platform::{Platform, HOMEBREW_INSTALL_COMMAND};
 
 /// A heartbeat older than this means the Unity Editor is not running the bridge.
 pub const HEARTBEAT_FRESH_MS: u64 = 5_000;
@@ -155,10 +156,13 @@ pub struct ScanEnv {
     pub user_profile: Option<PathBuf>,
     /// Codex home: `%CODEX_HOME%`, else `%USERPROFILE%\.codex`.
     pub codex_home: Option<PathBuf>,
-    /// Studio config dir: `%APPDATA%\gamedev-studio`.
+    /// Studio config dir: `%APPDATA%\gamedev-studio` / `~/Library/Application Support/gamedev-studio`.
     pub config_dir: Option<PathBuf>,
-    /// Scan Windows install layouts (`Unity.exe`, `blender.exe`).
-    pub windows_layout: bool,
+    /// Which install layouts to scan (`Unity.exe` under Program Files, or
+    /// `.app` bundles under [`ScanEnv::applications`] on macOS).
+    pub platform: Platform,
+    /// macOS application folders (`/Applications`, `~/Applications`).
+    pub applications: Vec<PathBuf>,
     pub cwd: PathBuf,
     pub codex_login_timeout: Duration,
     pub socket_timeout: Duration,
@@ -166,60 +170,93 @@ pub struct ScanEnv {
 
 impl ScanEnv {
     pub fn from_process() -> Self {
+        Self::for_platform(Platform::current())
+    }
+
+    /// The real process environment interpreted for `platform` (normally [`Platform::current`]).
+    pub fn for_platform(platform: Platform) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let studio_home = if cfg!(windows) {
-            var("LOCALAPPDATA").map(|d| d.join("gamedev-studio"))
-        } else {
-            var("XDG_DATA_HOME")
-                .or_else(|| var("HOME").map(|h| h.join(".local").join("share")))
-                .map(|d| d.join("gamedev-studio"))
+        let home = var("HOME");
+        let studio_home = match platform {
+            Platform::Windows => var("LOCALAPPDATA").map(|d| d.join("gamedev-studio")),
+            Platform::MacOS => home.as_ref().map(|h| crate::mac_app_support(h).join("gamedev-studio")),
+            Platform::Linux => var("XDG_DATA_HOME")
+                .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")))
+                .map(|d| d.join("gamedev-studio")),
         };
         let mut extra_dirs = Vec::new();
         if let Some(h) = &studio_home {
             extra_dirs.push(h.join("bin"));
         }
         let mut program_files = Vec::new();
-        if cfg!(windows) {
-            if let Some(l) = var("LOCALAPPDATA") {
-                // winget "portable" packages (ffmpeg, oxipng, uv) are linked here;
-                // the studio's own PATH may predate the install.
-                extra_dirs.push(l.join("Microsoft").join("WinGet").join("Links"));
-                // Per-user Python launcher (Python.Python.3.x installs it here).
-                extra_dirs.push(l.join("Programs").join("Python").join("Launcher"));
-            }
-            for k in ["ProgramFiles", "ProgramW6432"] {
-                if let Some(p) = var(k) {
-                    if !program_files.contains(&p) {
-                        program_files.push(p);
+        let mut applications = Vec::new();
+        match platform {
+            Platform::Windows => {
+                if let Some(l) = var("LOCALAPPDATA") {
+                    // winget "portable" packages (ffmpeg, oxipng, uv) are linked here;
+                    // the studio's own PATH may predate the install.
+                    extra_dirs.push(l.join("Microsoft").join("WinGet").join("Links"));
+                    // Per-user Python launcher (Python.Python.3.x installs it here).
+                    extra_dirs.push(l.join("Programs").join("Python").join("Launcher"));
+                }
+                for k in ["ProgramFiles", "ProgramW6432"] {
+                    if let Some(p) = var(k) {
+                        if !program_files.contains(&p) {
+                            program_files.push(p);
+                        }
                     }
                 }
+                if program_files.is_empty() {
+                    program_files.push(PathBuf::from(r"C:\Program Files"));
+                }
+                // Fresh Git for Windows installs are not on the studio's stale PATH.
+                for pf in &program_files {
+                    extra_dirs.push(pf.join("Git").join("cmd"));
+                }
             }
-            if program_files.is_empty() {
-                program_files.push(PathBuf::from(r"C:\Program Files"));
+            Platform::MacOS => {
+                // GUI apps start with launchd's minimal PATH: add Homebrew (arm64 + Intel)
+                // and the per-user tool dirs explicitly.
+                extra_dirs.extend(crate::platform::homebrew_bin_dirs());
+                if let Some(h) = &home {
+                    extra_dirs.push(h.join(".cargo").join("bin"));
+                    extra_dirs.push(h.join(".local").join("bin"));
+                }
+                applications.push(PathBuf::from("/Applications"));
+                if let Some(h) = &home {
+                    applications.push(h.join("Applications"));
+                }
             }
-            // Fresh Git for Windows installs are not on the studio's stale PATH.
-            for pf in &program_files {
-                extra_dirs.push(pf.join("Git").join("cmd"));
-            }
+            Platform::Linux => {}
         }
-        let user_profile = if cfg!(windows) { var("USERPROFILE") } else { var("HOME") };
+        let user_profile = if platform.is_windows() { var("USERPROFILE") } else { home.clone() };
         let codex_home = var("CODEX_HOME").or_else(|| user_profile.as_ref().map(|h| h.join(".codex")));
         Self {
             path_var: std::env::var_os("PATH"),
             extra_dirs,
             studio_home,
-            app_data: if cfg!(windows) { var("APPDATA") } else { None },
-            local_app_data: if cfg!(windows) { var("LOCALAPPDATA") } else { None },
+            app_data: match platform {
+                Platform::Windows => var("APPDATA"),
+                Platform::MacOS => home.as_ref().map(|h| crate::mac_app_support(h)),
+                Platform::Linux => None,
+            },
+            local_app_data: if platform.is_windows() { var("LOCALAPPDATA") } else { None },
             config_dir: crate::studio_config_dir(),
             user_profile,
             codex_home,
             program_files,
-            windows_layout: cfg!(windows),
+            platform,
+            applications,
             cwd,
             codex_login_timeout: Duration::from_secs(4),
             socket_timeout: Duration::from_millis(250),
         }
+    }
+
+    /// Windows install layouts (`Unity.exe`, `blender.exe` under Program Files).
+    pub fn windows_layout(&self) -> bool {
+        self.platform.is_windows()
     }
 
     fn search_path(&self) -> Option<OsString> {
@@ -262,18 +299,38 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     let codex = path_tool(cfg, env, "codex", "OpenAI Codex CLI", &["codex"])
         .docs("https://github.com/openai/codex");
     let codex_path = codex.path.clone().filter(|_| codex.is_ready());
-    items.push(with_recipe(codex, cfg));
+    items.push(with_recipe(codex, cfg, env));
 
-    let py_names: &[&str] = if env.windows_layout { &["py"] } else { &["py", "python3", "python"] };
-    let mut py = path_tool(cfg, env, "py", "Python launcher (py)", py_names)
-        .docs("https://www.python.org/downloads/windows/");
-    py.manual_steps.push(
-        "The studio always runs Python as `py -m …` (never uvx/pip.exe shims, which Smart App Control can block with os error 4551).".into(),
-    );
-    items.push(with_recipe(py, cfg));
+    let mac_names = crate::install::mac_python_names(cfg);
+    let mac_refs: Vec<&str> = mac_names.iter().map(String::as_str).collect();
+    let (py_names, py_display, py_docs): (&[&str], &str, &str) = match env.platform {
+        Platform::Windows => (&["py"], "Python launcher (py)", "https://www.python.org/downloads/windows/"),
+        Platform::MacOS => (&mac_refs, "Python 3 (python3)", "https://www.python.org/downloads/macos/"),
+        Platform::Linux => (&["py", "python3", "python"], "Python 3", "https://www.python.org/downloads/"),
+    };
+    let mut py = path_tool(cfg, env, "py", py_display, py_names).docs(py_docs);
+    if env.platform.is_macos()
+        && cfg.path_override("py").is_none()
+        && py.path.as_deref() == Some(Path::new(crate::install::MAC_SYSTEM_PYTHON))
+    {
+        // Apple's CLT Python is 3.9 (or an install shim); mcp-for-blender needs ≥ 3.10.
+        py.status = ToolStatus::Missing;
+        py.path = None;
+        py.manual_steps.push("Only Apple's /usr/bin/python3 (3.9) was found; the Blender MCP package needs Python 3.10 or newer (Homebrew `python@3.13`).".into());
+    }
+    py.manual_steps.push(if env.platform.is_windows() {
+        "The studio always runs Python as `py -m …` (never uvx/pip.exe shims, which Smart App Control can block with os error 4551).".into()
+    } else {
+        if env.platform.is_macos() {
+            "The studio installs MCP packages into its own Python environment (gamedev-studio/venv; Homebrew's Python is externally managed) and runs them as `python3 -m …` from there.".into()
+        } else {
+            "The studio runs Python as `python3 -m …`.".into()
+        }
+    });
+    items.push(with_recipe(py, cfg, env));
 
     let uv = path_tool(cfg, env, "uv", "uv / uvx", &["uv"]).docs("https://docs.astral.sh/uv/");
-    let mut uv = with_recipe(uv, cfg);
+    let mut uv = with_recipe(uv, cfg, env);
     if uv.is_ready() {
         uv.version = env.which(&["uvx"]).map(|_| "uvx present".into());
     }
@@ -287,11 +344,11 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
         ("glab", "GitLab CLI (glab)", &["glab"][..], "https://gitlab.com/gitlab-org/cli"),
     ] {
         let item = path_tool(cfg, env, id, display, names).docs(docs);
-        items.push(with_recipe(item, cfg));
+        items.push(with_recipe(item, cfg, env));
     }
 
     let lfs = path_tool(cfg, env, "git-lfs", "Git LFS", &["git-lfs"]).docs("https://git-lfs.com/");
-    items.push(with_recipe(lfs, cfg));
+    items.push(with_recipe(lfs, cfg, env));
 
     let gh_ready = items.iter().find(|i| i.id == "gh").filter(|i| i.is_ready()).and_then(|i| i.path.clone());
     let mut gh_auth = ToolItem::new("gh-auth", "GitHub CLI sign-in").docs("https://cli.github.com/");
@@ -311,17 +368,34 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
             "No official Sculta download channel is known. Set `sculta_source` in toolchain.toml (a verified cargo crate + version, or an https URL with its SHA-256), or set `paths.sculta`.".into(),
         );
     }
-    items.push(with_recipe(sculta, cfg));
+    items.push(with_recipe(sculta, cfg, env));
 
     let unity_cli_name = cfg.unity_cli.program.as_str();
     let mut unity_cli = path_tool(cfg, env, "unity-cli", "Unity CLI (optional)", &[unity_cli_name]);
     unity_cli.docs_url = Some("https://docs.unity.com/en-us/unity-cli/use-unity-cli".into());
     if !unity_cli.is_ready() {
-        unity_cli.manual_steps.push(
-            "Unity's official CLI (replaces the Hub CLI, which Unity Hub 4.0+ no longer runs). Installs with `winget install Unity.CLI`.".into(),
-        );
+        unity_cli.manual_steps.push(format!(
+            "Unity's official CLI (replaces the Hub CLI, which Unity Hub 4.0+ no longer runs). Installs with `{}`.",
+            if env.platform.is_macos() { "brew install --cask unity-cli" } else { "winget install Unity.CLI" }
+        ));
     }
-    items.push(with_recipe(unity_cli, cfg));
+    items.push(with_recipe(unity_cli, cfg, env));
+
+    // --- Homebrew (macOS installers) ------------------------------------------
+    if env.platform.is_macos() {
+        let mut brew = ToolItem::new("homebrew", "Homebrew (macOS package manager)").docs("https://brew.sh");
+        match env.which(&["brew"]) {
+            Some(p) => {
+                brew.status = ToolStatus::Ready;
+                brew.path = Some(p);
+            }
+            None => {
+                brew.status = ToolStatus::NeedsManualStep(format!("Install Homebrew in Terminal: {HOMEBREW_INSTALL_COMMAND}"));
+                brew.manual_steps.push("The installer asks for your macOS password; the studio never runs it for you.".into());
+            }
+        }
+        items.push(brew);
+    }
 
     // --- Unity Hub ----------------------------------------------------------
     let mut hub = ToolItem::new("unity-hub", "Unity Hub").docs("https://unity.com/download");
@@ -335,7 +409,7 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     hub.manual_steps.push(
         "Sign in with your Unity ID (https://id.unity.com) and activate a Personal license: Hub → Preferences → Licenses → Add.".into(),
     );
-    items.push(with_recipe(hub, cfg));
+    items.push(with_recipe(hub, cfg, env));
 
     // --- Unity editors ----------------------------------------------------
     let mut unity = ToolItem::new("unity-editor", "Unity Editor").docs("https://unity.com/download");
@@ -349,7 +423,7 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
             "Install Unity Hub, then install the project's editor version from the Hub (Installs → Install Editor).".into(),
         );
     }
-    items.push(with_recipe(unity, cfg));
+    items.push(with_recipe(unity, cfg, env));
 
     // --- Blender ----------------------------------------------------------
     let mut blender = ToolItem::new("blender", "Blender").docs("https://www.blender.org/download/");
@@ -360,7 +434,7 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     } else {
         blender.status = ToolStatus::Missing;
     }
-    items.push(with_recipe(blender, cfg));
+    items.push(with_recipe(blender, cfg, env));
 
     let mut addon = ToolItem::new("blender-mcp-addon", "Blender MCP add-on")
         .docs("https://github.com/ahujasid/blender-mcp");
@@ -376,7 +450,7 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     addon.manual_steps.push(
         "In Blender: Edit > Preferences > Add-ons > enable \"MCP for Blender\", then press Connect in the N-panel (port 9876).".into(),
     );
-    items.push(with_recipe(addon, cfg));
+    items.push(with_recipe(addon, cfg, env));
 
     let mut socket = ToolItem::new("blender-socket", "Blender MCP socket (127.0.0.1)");
     socket.status = if probe_blender_socket(cfg.blender_port, env.socket_timeout) {
@@ -462,9 +536,9 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     }
 }
 
-fn with_recipe(mut item: ToolItem, cfg: &ToolchainConfig) -> ToolItem {
+fn with_recipe(mut item: ToolItem, cfg: &ToolchainConfig, env: &ScanEnv) -> ToolItem {
     if !item.is_ready() {
-        item.install = recipe_for(&item.id, cfg);
+        item.install = recipe_for_env(&item.id, cfg, env);
     }
     item
 }
@@ -569,37 +643,39 @@ fn find_unity_hub(cfg: &ToolchainConfig, env: &ScanEnv) -> Option<PathBuf> {
     if let Some(over) = cfg.path_override("unity-hub") {
         return over.is_file().then(|| over.to_path_buf());
     }
-    if !env.windows_layout {
-        return None;
+    match env.platform {
+        Platform::Windows => env.program_files.iter().map(|pf| pf.join("Unity Hub").join("Unity Hub.exe")).find(|p| p.is_file()),
+        Platform::MacOS => env.applications.iter().map(|a| mac_unity_hub_exe(a)).find(|p| p.is_file()),
+        Platform::Linux => None,
     }
-    env.program_files
-        .iter()
-        .map(|pf| pf.join("Unity Hub").join("Unity Hub.exe"))
-        .find(|p| p.is_file())
+}
+
+/// `<Applications>/Unity Hub.app/Contents/MacOS/Unity Hub`.
+pub(crate) fn mac_unity_hub_exe(applications: &Path) -> PathBuf {
+    applications.join("Unity Hub.app").join("Contents").join("MacOS").join("Unity Hub")
+}
+
+/// `<root>/<version>/Unity.app/Contents/MacOS/Unity` (Hub layout on macOS).
+pub(crate) fn mac_editor_exe(version_dir: &Path) -> PathBuf {
+    version_dir.join("Unity.app").join("Contents").join("MacOS").join("Unity")
 }
 
 fn find_unity_editors(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<UnityEditor> {
     let mut out = Vec::new();
     if let Some(over) = cfg.path_override("unity-editor") {
         if over.is_file() {
-            let version = over
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .map(|s| s.to_string_lossy().into_owned())
+            let version = crate::setup::editor_version_from_path(over)
+                .or_else(|| over.parent().and_then(Path::parent).and_then(Path::file_name).map(|s| s.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| "custom".into());
             out.push(UnityEditor { version, path: over.to_path_buf() });
         }
         return out;
     }
-    if !env.windows_layout {
-        return out;
-    }
-    let mut roots: Vec<PathBuf> = env
-        .program_files
-        .iter()
-        .map(|pf| pf.join("Unity").join("Hub").join("Editor"))
-        .collect();
+    let mut roots: Vec<PathBuf> = match env.platform {
+        Platform::Windows => env.program_files.iter().map(|pf| pf.join("Unity").join("Hub").join("Editor")).collect(),
+        Platform::MacOS => env.applications.iter().map(|a| a.join("Unity").join("Hub").join("Editor")).collect(),
+        Platform::Linux => return out,
+    };
     if let Some(app_data) = &env.app_data {
         let secondary = app_data.join("UnityHub").join("secondaryInstallPath.json");
         if let Ok(text) = std::fs::read_to_string(secondary) {
@@ -614,7 +690,7 @@ fn find_unity_editors(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<UnityEditor> 
     for root in roots {
         let Ok(rd) = std::fs::read_dir(&root) else { continue };
         for entry in rd.flatten() {
-            let exe = entry.path().join("Editor").join("Unity.exe");
+            let exe = if env.platform.is_macos() { mac_editor_exe(&entry.path()) } else { entry.path().join("Editor").join("Unity.exe") };
             if exe.is_file() {
                 let version = entry.file_name().to_string_lossy().into_owned();
                 if !out.iter().any(|e: &UnityEditor| e.path == exe) {
@@ -635,7 +711,18 @@ fn find_blender_installs(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<BlenderIns
         }
         return out;
     }
-    if env.windows_layout {
+    if env.platform.is_macos() {
+        for a in &env.applications {
+            let exe = a.join("Blender.app").join("Contents").join("MacOS").join("Blender");
+            if exe.is_file() && !out.iter().any(|b| b.path == exe) {
+                let version = std::fs::read_to_string(a.join("Blender.app").join("Contents").join("Info.plist"))
+                    .ok()
+                    .and_then(|plist| plist_string(&plist, "CFBundleShortVersionString"));
+                out.push(BlenderInstall { version, path: exe });
+            }
+        }
+    }
+    if env.platform.is_windows() {
         for pf in &env.program_files {
             let base = pf.join("Blender Foundation");
             let Ok(rd) = std::fs::read_dir(&base) else { continue };
@@ -666,12 +753,12 @@ fn find_blender_installs(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<BlenderIns
     out
 }
 
-/// `%APPDATA%\Blender Foundation\Blender\<ver>\scripts\addons` (and the 4.2+
-/// `extensions\user_default` dir), newest version first. Only existing version
-/// dirs are listed; `scripts\addons` is returned even if not yet created.
+/// `%APPDATA%\Blender Foundation\Blender\<ver>\scripts\addons` on Windows,
+/// `~/Library/Application Support/Blender/<ver>/scripts/addons` on macOS (and the
+/// 4.2+ `extensions/user_default` dir), newest version first. Only existing version
+/// dirs are listed; `scripts/addons` is returned even if not yet created.
 pub(crate) fn blender_addon_dirs(env: &ScanEnv) -> Vec<PathBuf> {
-    let Some(app_data) = &env.app_data else { return Vec::new() };
-    let base = app_data.join("Blender Foundation").join("Blender");
+    let Some(base) = blender_user_config_base(env) else { return Vec::new() };
     let Ok(rd) = std::fs::read_dir(&base) else { return Vec::new() };
     let mut versions: Vec<(Vec<u64>, PathBuf)> = rd
         .flatten()
@@ -689,6 +776,24 @@ pub(crate) fn blender_addon_dirs(env: &ScanEnv) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Blender's per-user config root (holds one folder per Blender version).
+pub(crate) fn blender_user_config_base(env: &ScanEnv) -> Option<PathBuf> {
+    let app_data = env.app_data.as_ref()?;
+    Some(match env.platform {
+        Platform::MacOS => app_data.join("Blender"),
+        _ => app_data.join("Blender Foundation").join("Blender"),
+    })
+}
+
+/// `<key>K</key><string>V</string>` from an XML property list.
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let at = plist.find(&format!("<key>{key}</key>"))?;
+    let rest = &plist[at..];
+    let start = rest.find("<string>")? + "<string>".len();
+    let end = rest[start..].find("</string>")?;
+    Some(rest[start..start + end].trim().to_string()).filter(|v| !v.is_empty())
 }
 
 const ADDON_MARKERS: [&str; 3] = ["\"name\": \"MCP for Blender\"", "\"name\": \"Blender MCP\"", "BlenderMCP"];
@@ -794,6 +899,30 @@ pub(crate) fn parse_login_status(text: &str) -> CodexLoginState {
         }
     }
     CodexLoginState::Unknown
+}
+
+/// A synthetic macOS environment rooted at `root` (home `root/Users/dev`,
+/// applications `root/Applications`); nothing on PATH.
+#[cfg(test)]
+pub(crate) fn mac_test_env(root: &Path) -> ScanEnv {
+    let home = root.join("Users/dev");
+    let support = crate::mac_app_support(&home);
+    ScanEnv {
+        path_var: None,
+        extra_dirs: vec![],
+        studio_home: Some(support.join("gamedev-studio")),
+        app_data: Some(support.clone()),
+        local_app_data: None,
+        user_profile: Some(home.clone()),
+        codex_home: Some(home.join(".codex")),
+        config_dir: Some(support.join("gamedev-studio")),
+        program_files: vec![],
+        platform: Platform::MacOS,
+        applications: vec![root.join("Applications")],
+        cwd: root.to_path_buf(),
+        codex_login_timeout: Duration::from_secs(1),
+        socket_timeout: Duration::from_millis(50),
+    }
 }
 
 #[cfg(test)]

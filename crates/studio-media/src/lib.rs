@@ -3,7 +3,7 @@
 //! | module | backs MCP tool |
 //! |---|---|
 //! | [`audio`] | `audio_batch_master` (+ waveform/LUFS readouts in the review queue) |
-//! | [`player`] | review-queue click-to-play / loop tester (Windows only) |
+//! | [`player`] | review-queue click-to-play / loop tester (Windows, macOS) |
 //! | [`sprite`] | sprite/alpha/mip inspector, `oxipng` optimisation |
 //! | [`uxml`] | `ui_resolution_matrix_renderer` |
 //! | [`localization`] | `localization_string_extractor` |

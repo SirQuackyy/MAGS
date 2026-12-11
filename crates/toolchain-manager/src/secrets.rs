@@ -1,10 +1,12 @@
-//! Secrets for MCP servers (e.g. `TRIPO_API_KEY`), stored in Windows
-//! Credential Manager under service `gamedev-studio` and injected as
-//! environment variables when the studio spawns `codex app-server`. Codex
-//! forwards them to MCP servers that list them in `env_vars`, so no secret is
-//! ever written into `.codex/config.toml`.
+//! Secrets for MCP servers (e.g. `TRIPO_API_KEY`), stored in the OS secret
+//! store under service `gamedev-studio` — Windows Credential Manager (target
+//! `<NAME>.gamedev-studio`) or the macOS login Keychain (generic password,
+//! service `gamedev-studio`, account `<NAME>`) — and injected as environment
+//! variables when the studio spawns `codex app-server`. Codex forwards them to
+//! MCP servers that list them in `env_vars`, so no secret is ever written into
+//! `.codex/config.toml`.
 //!
-//! On non-Windows builds an in-memory store is used (with a warning) so the
+//! On other builds (Linux) an in-memory store is used (with a warning) so the
 //! app and tests still run; values do not persist.
 
 use std::collections::BTreeMap;
@@ -14,7 +16,7 @@ use std::sync::Mutex;
 use anyhow::{bail, Result};
 use serde::Serialize;
 
-/// Credential Manager service name.
+/// Credential Manager / Keychain service name.
 pub const SERVICE: &str = "gamedev-studio";
 
 /// Built-in secret names and what they are for.
@@ -99,12 +101,14 @@ impl fmt::Debug for SecretEnv {
 }
 
 enum Backend {
-    #[cfg(windows)]
-    CredentialManager,
+    /// Windows Credential Manager or the macOS Keychain (keyring v3).
+    #[cfg(any(windows, target_os = "macos"))]
+    Native,
     Memory(Mutex<BTreeMap<String, String>>),
 }
 
-/// Secret store: Windows Credential Manager on Windows, memory elsewhere.
+/// Secret store: Windows Credential Manager on Windows, the Keychain on macOS,
+/// memory elsewhere.
 pub struct SecretsVault {
     backend: Backend,
     extra_names: Vec<String>,
@@ -114,7 +118,9 @@ impl fmt::Debug for SecretsVault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let backend = match &self.backend {
             #[cfg(windows)]
-            Backend::CredentialManager => "credential-manager",
+            Backend::Native => "credential-manager",
+            #[cfg(target_os = "macos")]
+            Backend::Native => "keychain",
             Backend::Memory(_) => "memory",
         };
         f.debug_struct("SecretsVault").field("backend", &backend).finish_non_exhaustive()
@@ -134,22 +140,22 @@ fn validate_name(name: &str) -> Result<()> {
 }
 
 impl SecretsVault {
-    /// The platform vault (Credential Manager on Windows).
+    /// The platform vault (Credential Manager on Windows, Keychain on macOS).
     pub fn new(extra_names: Vec<String>) -> Self {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            Self { backend: Backend::CredentialManager, extra_names }
+            Self { backend: Backend::Native, extra_names }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             tracing::warn!(
-                "secrets vault: Windows Credential Manager unavailable on this OS; using a non-persistent in-memory store"
+                "secrets vault: no OS secret store on this platform (Windows Credential Manager / macOS Keychain); using a non-persistent in-memory store"
             );
             Self::in_memory(extra_names)
         }
     }
 
-    /// Non-persistent store (tests, non-Windows hosts).
+    /// Non-persistent store (tests, Linux hosts).
     pub fn in_memory(extra_names: Vec<String>) -> Self {
         Self { backend: Backend::Memory(Mutex::new(BTreeMap::new())), extra_names }
     }
@@ -165,8 +171,8 @@ impl SecretsVault {
             bail!("refusing to store an empty value for {name}");
         }
         match &self.backend {
-            #[cfg(windows)]
-            Backend::CredentialManager => {
+            #[cfg(any(windows, target_os = "macos"))]
+            Backend::Native => {
                 keyring::Entry::new(SERVICE, name)?.set_password(value)?;
             }
             Backend::Memory(m) => {
@@ -180,8 +186,8 @@ impl SecretsVault {
     pub fn get(&self, name: &str) -> Result<Option<SecretString>> {
         validate_name(name)?;
         match &self.backend {
-            #[cfg(windows)]
-            Backend::CredentialManager => match keyring::Entry::new(SERVICE, name)?.get_password() {
+            #[cfg(any(windows, target_os = "macos"))]
+            Backend::Native => match keyring::Entry::new(SERVICE, name)?.get_password() {
                 Ok(v) => Ok(Some(SecretString(v))),
                 Err(keyring::Error::NoEntry) => Ok(None),
                 Err(e) => Err(e.into()),
@@ -199,8 +205,8 @@ impl SecretsVault {
     pub fn delete(&self, name: &str) -> Result<bool> {
         validate_name(name)?;
         let deleted = match &self.backend {
-            #[cfg(windows)]
-            Backend::CredentialManager => match keyring::Entry::new(SERVICE, name)?.delete_credential() {
+            #[cfg(any(windows, target_os = "macos"))]
+            Backend::Native => match keyring::Entry::new(SERVICE, name)?.delete_credential() {
                 Ok(()) => true,
                 Err(keyring::Error::NoEntry) => false,
                 Err(e) => return Err(e.into()),

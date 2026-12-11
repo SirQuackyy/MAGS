@@ -31,6 +31,15 @@ pub fn find_exe(exe: &str) -> Option<PathBuf> {
     }
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let mut dirs: Vec<PathBuf> = vec![];
+    // macOS GUI apps don't inherit the shell PATH: Homebrew (arm64 / Intel), cargo, pipx/uv.
+    if cfg!(target_os = "macos") {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        if let Some(h) = env("HOME") {
+            dirs.push(h.join(".cargo/bin"));
+            dirs.push(h.join(".local/bin"));
+        }
+    }
     if let Some(l) = env("LOCALAPPDATA") {
         dirs.push(l.join("Microsoft").join("WinGet").join("Links"));
     }
@@ -44,10 +53,22 @@ pub fn find_exe(exe: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(exe)).find(|p| p.is_file())
 }
 
-/// Godot 4 installed by winget is a portable `Godot_v4.x-stable_win64.exe` (no `godot.exe`).
+/// A system tool on this machine: PATH / package-manager dirs, then its macOS app bundle.
+pub fn find_tool(t: &caps::SystemTool) -> Option<PathBuf> {
+    if std::ptr::eq(t, &caps::GODOT) {
+        return find_godot();
+    }
+    find_exe(&t.exe_name()).or_else(|| t.mac_app_exe.map(PathBuf::from).filter(|p| cfg!(target_os = "macos") && p.is_file()))
+}
+
+/// Godot 4: winget installs a portable `Godot_v4.x-stable_win64.exe` (no `godot.exe`);
+/// the Homebrew cask installs /Applications/Godot.app.
 pub fn find_godot() -> Option<PathBuf> {
     if let Some(p) = find_exe("godot.exe").or_else(|| find_exe("godot")) {
         return Some(p);
+    }
+    if cfg!(target_os = "macos") {
+        return caps::GODOT.mac_app_exe.map(PathBuf::from).filter(|p| p.is_file());
     }
     let pkgs = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Microsoft").join("WinGet").join("Packages");
     let mut found = vec![];
@@ -104,20 +125,20 @@ pub fn machine_path(cfg: &studio_core::config::StudioConfig, cap: &str, key: &st
 
 fn tool_done(cfg: &studio_core::config::StudioConfig, c: &Capability, set: &caps::CapabilitySettings, t: &ToolNeed) -> bool {
     match t {
-        ToolNeed::Download(d) => caps::tools_bin_dir().is_some_and(|b| b.join(d.exe).is_file()),
-        ToolNeed::Winget { exe, id, .. } => {
-            if *id == "GodotEngine.GodotEngine" {
-                find_godot().is_some()
-            } else {
-                find_exe(exe).is_some()
-            }
-        }
+        ToolNeed::Download(d) => d.host().is_some_and(|d| caps::tools_bin_dir().is_some_and(|b| b.join(d.exe).is_file())),
+        ToolNeed::System(t) => find_tool(t).is_some(),
         ToolNeed::UserExe { option, .. } => machine_path(cfg, c.id, option, set).is_some(),
-        ToolNeed::PythonOrUv => find_exe("uv.exe").or_else(|| find_exe("uv")).or_else(|| find_exe("py.exe")).is_some(),
+        ToolNeed::PythonOrUv => find_exe("uv.exe").or_else(|| find_exe("uv")).or_else(|| find_exe("py.exe")).or_else(|| find_exe("python3")).is_some(),
         ToolNeed::SkillSetup { .. } => effekseer_setup_done(),
         ToolNeed::RemoteTree(t) => tree_installed(t),
         ToolNeed::SourceBuild(b) => machine_path(cfg, c.id, b.option, set).is_some() || caps::source_build_exe(b).is_some_and(|p| p.is_file()),
     }
+}
+
+/// winget (Windows) / Homebrew (macOS) install recipe for a system tool.
+fn system_recipe(t: &caps::SystemTool) -> Option<toolchain_manager::InstallRecipe> {
+    let pkg = toolchain_manager::SystemPackage { winget: t.winget, brew_formula: t.brew_formula, brew_cask: t.brew_cask };
+    toolchain_manager::system_package_recipe(t.exe, t.title, &pkg, toolchain_manager::Platform::current())
 }
 
 impl Backend {
@@ -155,15 +176,22 @@ impl Backend {
         for t in c.tools {
             let done = tool_done(&cfg, c, &set, t);
             let (kind, label, detail) = match t {
-                ToolNeed::Download(d) => ("Download", format!("{} {}", d.name, d.version), format!("{} (SHA-256 {}…, {}) → %LOCALAPPDATA%\\gamedev-studio\\bin (shared by all projects)", d.url, &d.sha256[..12], d.license)),
-                ToolNeed::Winget { id, title, .. } => ("Install", title.to_string(), format!("winget install {id}")),
+                ToolNeed::Download(d) => match d.host() {
+                    Some(d) => ("Download", format!("{} {}", d.name, d.version), format!("{} (SHA-256 {}…, {}) → the studio's bin folder (shared by all projects)", d.url, &d.sha256[..12], d.license)),
+                    None => ("Not available", "this tool".into(), "no build for this platform".into()),
+                },
+                ToolNeed::System(t) => ("Install", t.title.to_string(), t.install_hint()),
                 ToolNeed::UserExe { title, get_it, .. } => ("You provide", title.to_string(), format!("set the path in the capability options ({get_it})")),
-                ToolNeed::PythonOrUv => ("Install", "uv (Python runner)".into(), "winget install astral-sh.uv, unless py/uv is already installed".into()),
-                ToolNeed::SkillSetup { title, script, skill } => ("Run", title.to_string(), format!("powershell -File .agents/skills/{skill}/{script}")),
+                ToolNeed::PythonOrUv => ("Install", "uv (Python runner)".into(), format!("{}, unless Python 3.11+/uv is already installed", caps::UV.install_hint())),
+                ToolNeed::SkillSetup { title, windows_script, unix_script, skill } => (
+                    "Run",
+                    title.to_string(),
+                    if cfg!(windows) { format!("powershell -File <skill store>/{skill}/{windows_script}") } else { format!("/bin/sh <skill store>/{skill}/{unix_script}") },
+                ),
                 ToolNeed::RemoteTree(r) => (
                     "Download",
                     format!("{} library", r.name),
-                    format!("github.com/{}@{} ({}, content-pinned) → %LOCALAPPDATA%\\gamedev-studio\\tools\\{} (env {})", r.repo, &r.commit[..7], r.license, r.dir_name(), r.env),
+                    format!("github.com/{}@{} ({}, content-pinned) → the studio's tools folder: {} (env {})", r.repo, &r.commit[..7], r.license, r.dir_name(), r.env),
                 ),
                 ToolNeed::SourceBuild(b) => (
                     "Build from source",
@@ -284,20 +312,32 @@ impl Backend {
                 }
                 match t {
                     ToolNeed::Download(d) => {
-                        let bin = caps::tools_bin_dir().context("no %LOCALAPPDATA%")?;
+                        let Some(d) = d.host() else {
+                            self.log(Level::Warn, "capabilities", format!("{}: no build of this tool for this platform", c.title));
+                            continue;
+                        };
+                        let bin = caps::tools_bin_dir().context("no studio data dir")?;
                         recipes.push((toolchain_manager::pinned_zip_tool_recipe(d.name, &format!("{} {}", d.name, d.version), d.url, d.sha256, d.member, &downloads_dir(), &bin), None));
                     }
-                    ToolNeed::Winget { id, title, .. } => recipes.push((toolchain_manager::winget_tool_recipe(id, title, id), None)),
-                    ToolNeed::PythonOrUv => recipes.push((toolchain_manager::winget_tool_recipe("uv", "uv", "astral-sh.uv"), None)),
+                    ToolNeed::System(t) => match system_recipe(t) {
+                        Some(r) => recipes.push((r, None)),
+                        None => self.log(Level::Warn, "capabilities", format!("{}: install {} yourself ({})", c.title, t.title, t.install_hint())),
+                    },
+                    ToolNeed::PythonOrUv => {
+                        if let Some(r) = system_recipe(&caps::UV) {
+                            recipes.push((r, None));
+                        }
+                    }
                     ToolNeed::SkillSetup { .. } => {} // after the skill itself is in the store (below)
                     ToolNeed::RemoteTree(r) => {
-                        let dest = caps::remote_tree_dir(r).context("no %LOCALAPPDATA%")?;
+                        let dest = caps::remote_tree_dir(r).context("no studio data dir")?;
                         let rec = toolchain_manager::verified_tree_recipe(r.name, &format!("{} library ({}@{})", r.name, r.repo, &r.commit[..7]), &r.archive_url(), "", r.include, r.tree_sha256, &dest);
                         recipes.push((rec, Some(After::TreeMarker(dest, r.tree_sha256))));
                     }
                     ToolNeed::SourceBuild(b) => {
-                        let build_root = caps::build_dir().context("no %LOCALAPPDATA%")?;
-                        let vs = toolchain_manager::find_vs_dev_cmd();
+                        let build_root = caps::build_dir().context("no studio data dir")?;
+                        // VsDevCmd.bat on Windows, the macOS SDK (xcrun) on macOS
+                        let vs = toolchain_manager::find_build_toolchain();
                         let spec = toolchain_manager::SourceBuildSpec {
                             tool_id: b.name,
                             title: b.title,
@@ -367,13 +407,14 @@ impl Backend {
         let cfg = self.config();
         for c in pc.enabled().iter().filter(|c| consent.contains(c.id)) {
             for t in c.tools {
-                if let ToolNeed::SkillSetup { skill, script, title } = t {
+                if let ToolNeed::SkillSetup { skill, windows_script, unix_script, title } = t {
                     if tool_done(&cfg, c, &pc.settings(c.id), t) {
                         continue;
                     }
                     let Some(md) = caps::skill_md(root, &store, skill) else { continue };
-                    let script = md.parent().unwrap().join(script);
+                    let script = md.parent().unwrap().join(if cfg!(windows) { windows_script } else { unix_script });
                     if script.is_file() {
+                        // PowerShell for .ps1, /bin/bash for .sh
                         let recipe = toolchain_manager::skill_setup_recipe(&format!("{skill}-setup"), title, &script, root);
                         match toolchain_manager::install(&recipe, &toolchain_manager::ProgressSink::default()).await {
                             Ok(l) if l.success => self.log(Level::Info, "capabilities", format!("done: {title}")),
@@ -437,17 +478,15 @@ impl Backend {
         for c in pc.enabled() {
             for t in c.tools {
                 match t {
-                    ToolNeed::Winget { id, exe, .. } => {
-                        if *id == "GodotEngine.GodotEngine" {
-                            if let Some(g) = find_godot() {
-                                vars.push(("GODOT".to_owned(), g.to_string_lossy().into_owned()));
-                                exes.push(g);
+                    ToolNeed::System(t) => {
+                        if let Some(p) = find_tool(t) {
+                            if std::ptr::eq(*t, &caps::GODOT) {
+                                vars.push(("GODOT".to_owned(), p.to_string_lossy().into_owned()));
                             }
-                        } else if let Some(p) = find_exe(exe) {
                             exes.push(p);
                         }
                     }
-                    ToolNeed::PythonOrUv => exes.extend(find_exe("uv.exe").or_else(|| find_exe("py.exe"))),
+                    ToolNeed::PythonOrUv => exes.extend(find_exe("uv.exe").or_else(|| find_exe("uv")).or_else(|| find_exe("py.exe")).or_else(|| find_exe("python3"))),
                     ToolNeed::UserExe { option, .. } => exes.extend(machine_path(&cfg, c.id, option, &pc.settings(c.id))),
                     ToolNeed::SourceBuild(b) => exes.extend(machine_path(&cfg, c.id, b.option, &pc.settings(c.id)).or_else(|| caps::source_build_exe(b).filter(|p| p.is_file()))),
                     _ => {}

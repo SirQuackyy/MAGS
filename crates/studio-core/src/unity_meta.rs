@@ -170,13 +170,27 @@ pub fn launch_editor(unity_exe: &Path, project: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Launch a built player (no console window).
+/// Launch a built player (no console window). macOS players are `.app` bundles → `open`.
 pub fn launch_player(exe: &Path) -> Result<()> {
+    if exe.extension().is_some_and(|e| e == "app") {
+        studio_proc::std_command("/usr/bin/open").arg(exe).spawn().with_context(|| format!("opening {}", exe.display()))?;
+        return Ok(());
+    }
     studio_proc::std_command(exe)
         .current_dir(exe.parent().unwrap_or(Path::new(".")))
         .spawn()
         .with_context(|| format!("launching {}", exe.display()))?;
     Ok(())
+}
+
+/// The standalone target matching this machine: `("windows64", "<name>.exe")` on Windows,
+/// `("macos", "<name>.app")` on macOS (Linux builds for Windows, which needs that module).
+pub fn host_build_target(name: &str) -> (&'static str, String) {
+    if cfg!(target_os = "macos") {
+        ("macos", format!("{name}.app"))
+    } else {
+        ("windows64", format!("{name}.exe"))
+    }
 }
 
 /// Bundled `com.studio.agentbridge` version (from the embedded package.json).

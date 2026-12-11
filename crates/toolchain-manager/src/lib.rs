@@ -7,9 +7,11 @@
 //! * [`install`] — runs an [`InstallRecipe`] (pure data) only when the UI calls
 //!   it after explicit user confirmation. Every child process uses
 //!   `studio_proc` (`CREATE_NO_WINDOW`).
-//! * [`SecretsVault`] — Windows Credential Manager (service `gamedev-studio`)
-//!   secrets injected as environment variables when spawning `codex app-server`
-//!   via [`secret_env`].
+//! * [`SecretsVault`] — Windows Credential Manager / macOS Keychain (service
+//!   `gamedev-studio`) secrets injected as environment variables when spawning
+//!   `codex app-server` via [`secret_env`].
+//! * [`Platform`] — Windows installs via winget, macOS via Homebrew
+//!   ([`system_package_recipe`]).
 //! * [`render_codex_config`] / [`write_project_config`] — the project's
 //!   `.codex/config.toml` with resolved absolute paths, preserving user edits.
 //! * [`setup_plan`] — the guided, in-app setup checklist (what you provide,
@@ -24,6 +26,7 @@ mod codex_config;
 mod config;
 mod detect;
 mod install;
+mod platform;
 mod secrets;
 mod setup;
 
@@ -33,25 +36,30 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 pub use capability_recipes::{
-    aseprite_build_recipe, find_vs_dev_cmd, pinned_zip_tool_recipe, skill_setup_recipe, verified_tree_recipe, winget_tool_recipe, SourceBuildSpec,
+    aseprite_build_recipe, aseprite_build_recipe_for, find_build_toolchain, find_macos_sdk, find_vs_dev_cmd, pinned_zip_tool_recipe,
+    skia_prebuilt, skill_setup_recipe, verified_tree_recipe, winget_tool_recipe, SourceBuildSpec,
 };
 pub use codex_config::{
     render_codex_config, write_project_config, ConfigContext, McpServerEntry, MANAGED_MARKER,
 };
 pub use config::{
-    PipPackages, ScultaSource, ToolchainConfig, TripoConfig, UnityCliConfig, WingetIds,
+    BrewNames, PipPackages, ScultaSource, ToolchainConfig, TripoConfig, UnityCliConfig, WingetIds,
+};
+pub use platform::{
+    brew_program_in, brew_spec, homebrew_bin_dirs, mac_arch, system_package_recipe, Platform, SystemPackage,
+    HOMEBREW_BIN_DIRS, HOMEBREW_INSTALL_COMMAND,
 };
 pub use detect::{
     probe_blender_socket, probe_live, scan, scan_with, BlenderInstall, CodexLoginState,
     LiveStatus, ScanEnv, ToolItem, ToolStatus, ToolchainStatus, UnityEditor, HEARTBEAT_FRESH_MS,
 };
 pub use install::{
-    install, recipe_for, sha256_file, tree_hash, verify_sha256, Command, InstallLog, InstallProgress,
+    install, recipe_for, recipe_for_env, sha256_file, studio_venv_python, tree_hash, verify_sha256, Command, InstallLog, InstallProgress,
     InstallRecipe, InstallStep, ProgressSink, StepLog,
 };
 pub use setup::{
     apply_secret_status, blender_enable_addon_recipe, create_unity_project_recipe, diagnostics,
-    install_all_missing, install_unity_editor_cli_recipe, install_unity_editor_recipe,
+    install_all_missing, install_all_missing_with, install_unity_editor_cli_recipe, install_unity_editor_recipe,
     launch_blender_command, launch_blender_with_mcp, locations, newest_lts, parse_editor_versions,
     editor_bundled_packages, editor_version_from_path, recommended_packages, recommended_packages_for, recommended_packages_patch, recommended_packages_patch_for, recommended_packages_patch_for_editor, manifest_add_dependencies, setup_plan, unity_cli_releases, unity_hub_cli,
     unity_hub_releases, Link, Location, RecommendedPackage, SetupAction, SetupStep,
@@ -62,8 +70,8 @@ pub use secrets::{
     SERVICE as SECRETS_SERVICE,
 };
 
-/// `%LOCALAPPDATA%\gamedev-studio` on Windows; `$XDG_DATA_HOME/gamedev-studio`
-/// (or `~/.local/share/gamedev-studio`) elsewhere.
+/// `%LOCALAPPDATA%\gamedev-studio` on Windows; `~/Library/Application Support/gamedev-studio`
+/// on macOS; `$XDG_DATA_HOME/gamedev-studio` (or `~/.local/share/gamedev-studio`) elsewhere.
 pub fn studio_home() -> Option<PathBuf> {
     ScanEnv::from_process().studio_home
 }
@@ -73,17 +81,23 @@ pub fn studio_bin_dir() -> Option<PathBuf> {
     studio_home().map(|h| h.join("bin"))
 }
 
-/// `%APPDATA%\gamedev-studio` on Windows; `$XDG_CONFIG_HOME/gamedev-studio`
-/// (or `~/.config/gamedev-studio`) elsewhere.
+/// `%APPDATA%\gamedev-studio` on Windows; `~/Library/Application Support/gamedev-studio`
+/// on macOS (the same dir as the data); `$XDG_CONFIG_HOME/gamedev-studio` (or
+/// `~/.config/gamedev-studio`) elsewhere.
 pub fn studio_config_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|d| d.join("gamedev-studio"))
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    match Platform::current() {
+        Platform::Windows => var("APPDATA").map(|d| d.join("gamedev-studio")),
+        Platform::MacOS => var("HOME").map(|h| mac_app_support(&h).join("gamedev-studio")),
+        Platform::Linux => var("XDG_CONFIG_HOME")
+            .or_else(|| var("HOME").map(|h| h.join(".config")))
+            .map(|d| d.join("gamedev-studio")),
     }
+}
+
+/// `~/Library/Application Support`.
+pub(crate) fn mac_app_support(home: &Path) -> PathBuf {
+    home.join("Library").join("Application Support")
 }
 
 /// Write via a sibling temp file + rename (replaces existing files on Windows too).

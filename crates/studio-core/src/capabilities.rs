@@ -213,16 +213,17 @@ pub struct OptionSpec {
 /// A native tool a capability needs on this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolNeed {
-    /// Downloaded with a pinned SHA-256 into `%LOCALAPPDATA%\gamedev-studio\bin`.
-    Download(&'static PinnedDownload),
-    /// Installed with winget; `exe` is looked up on PATH / known dirs.
-    Winget { id: &'static str, exe: &'static str, title: &'static str },
+    /// Downloaded with a pinned SHA-256 into the studio's `bin` dir (per-platform builds).
+    Download(&'static PlatformDownload),
+    /// A system package: winget on Windows, Homebrew on macOS; found on PATH / known dirs.
+    System(&'static SystemTool),
     /// Paid/manual app: the user points the studio at it via an option key.
     UserExe { option: &'static str, title: &'static str, get_it: &'static str, candidates: &'static [&'static str] },
     /// Python 3.11+ or uv (runs third-party skill tooling).
     PythonOrUv,
-    /// The pinned Effekseer skill's own `scripts/setup.ps1` (EffekseerCore + .NET runtime, ~250 MB).
-    SkillSetup { skill: &'static str, script: &'static str, title: &'static str },
+    /// A skill's own setup script, run once per machine (e.g. effekseer-vfx: EffekseerCore +
+    /// .NET runtime, ~250 MB): PowerShell on Windows, `/bin/sh` on macOS/Linux.
+    SkillSetup { skill: &'static str, windows_script: &'static str, unix_script: &'static str, title: &'static str },
     /// A pinned, hash-verified copy of a tool repository (read-only for agents).
     RemoteTree(&'static RemoteTree),
     /// Built from pinned source on this machine (personal-use licenses such as Aseprite's EULA).
@@ -276,11 +277,13 @@ pub struct SourceBuild {
     pub tag: &'static str,
     /// The tag must resolve to this commit (git objects are content-addressed, submodules pinned).
     pub commit: &'static str,
-    /// Prebuilt dependency archive (zip) + SHA-256.
+    /// Prebuilt dependency archive (zip) + SHA-256 — Windows x64 (the macOS Skia pins live in
+    /// `toolchain_manager::skia_prebuilt`, which the macOS build recipe uses).
     pub dep_url: &'static str,
     pub dep_sha256: &'static str,
-    /// `exe` relative to the source dir once built.
+    /// `exe` relative to the source dir once built (Windows / macOS-Linux).
     pub exe: &'static str,
+    pub exe_unix: &'static str,
     /// Option key that receives the built exe path.
     pub option: &'static str,
     pub license_note: &'static str,
@@ -300,11 +303,78 @@ pub static ASEPRITE_BUILD: SourceBuild = SourceBuild {
     dep_url: "https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Windows-Release-x64.zip",
     dep_sha256: "5a371a4b2819bb4eb96e36cd75fa623585e1d5477e253a970302b6f2471b6934",
     exe: "build/bin/aseprite.exe",
+    exe_unix: "build/bin/aseprite",
     option: "exe_path",
     license_note: "Aseprite EULA: compiling for your own personal use is allowed; do not redistribute the binary.",
-    needs: &["Visual Studio 2022 C++ Build Tools + Windows SDK", "CMake (winget Kitware.CMake)", "Ninja (winget Ninja-build.Ninja)", "Git"],
+    needs: &[
+        "Windows: Visual Studio 2022 C++ Build Tools + Windows SDK, CMake, Ninja (winget)",
+        "macOS: Xcode or the Command Line Tools, CMake, Ninja (Homebrew)",
+        "Git",
+    ],
     minutes: 30,
 };
+
+/// A tool installed with the platform package manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemTool {
+    pub title: &'static str,
+    pub winget: Option<&'static str>,
+    pub brew_formula: Option<&'static str>,
+    pub brew_cask: Option<&'static str>,
+    /// Executable base name (`magick`; `.exe` is added on Windows).
+    pub exe: &'static str,
+    /// macOS app-bundle executable for casks that do not link a CLI (e.g. Godot).
+    pub mac_app_exe: Option<&'static str>,
+}
+
+impl SystemTool {
+    pub fn exe_name(&self) -> String {
+        if cfg!(windows) { format!("{}.exe", self.exe) } else { self.exe.to_owned() }
+    }
+    /// "winget install X" / "brew install [--cask] X" for this machine.
+    pub fn install_hint(&self) -> String {
+        if cfg!(target_os = "macos") {
+            match (self.brew_formula, self.brew_cask) {
+                (Some(f), _) => format!("brew install {f}"),
+                (None, Some(c)) => format!("brew install --cask {c}"),
+                _ => "install it yourself".into(),
+            }
+        } else {
+            self.winget.map(|w| format!("winget install {w}")).unwrap_or_else(|| "install it yourself".into())
+        }
+    }
+}
+
+pub static IMAGEMAGICK: SystemTool = SystemTool { title: "ImageMagick", winget: Some("ImageMagick.ImageMagick"), brew_formula: Some("imagemagick"), brew_cask: None, exe: "magick", mac_app_exe: None };
+pub static NODE: SystemTool = SystemTool { title: "Node.js LTS (runs the pixelfx tools)", winget: Some("OpenJS.NodeJS.LTS"), brew_formula: Some("node"), brew_cask: None, exe: "node", mac_app_exe: None };
+pub static GODOT: SystemTool = SystemTool {
+    title: "Godot 4 (renders the review filmstrips)",
+    winget: Some("GodotEngine.GodotEngine"),
+    brew_formula: None,
+    brew_cask: Some("godot"),
+    exe: "godot",
+    mac_app_exe: Some("/Applications/Godot.app/Contents/MacOS/Godot"),
+};
+pub static UV: SystemTool = SystemTool { title: "uv (Python runner)", winget: Some("astral-sh.uv"), brew_formula: Some("uv"), brew_cask: None, exe: "uv", mac_app_exe: None };
+
+/// A pinned download with one build per platform (`None`: not available there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformDownload {
+    pub windows: Option<PinnedDownload>,
+    pub macos: Option<PinnedDownload>,
+}
+
+impl PlatformDownload {
+    pub fn host(&self) -> Option<&PinnedDownload> {
+        if cfg!(windows) {
+            self.windows.as_ref()
+        } else if cfg!(target_os = "macos") {
+            self.macos.as_ref()
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedDownload {
@@ -319,15 +389,26 @@ pub struct PinnedDownload {
     pub license: &'static str,
 }
 
-/// gltfpack v1.3 (zeux/meshoptimizer, MIT). Hash computed from the release asset (Dec 2026).
-pub static GLTFPACK: PinnedDownload = PinnedDownload {
-    name: "gltfpack",
-    version: "1.3",
-    url: "https://github.com/zeux/meshoptimizer/releases/download/v1.3/gltfpack-windows.zip",
-    sha256: "f6e9c09d66af23da3da71b86f0652d2413e81c734e0aecd1cd3d0e6e6e8645c0",
-    member: "gltfpack.exe",
-    exe: "gltfpack.exe",
-    license: "MIT",
+/// gltfpack v1.3 (zeux/meshoptimizer, MIT). Hashes computed from the release assets (Dec 2026).
+pub static GLTFPACK: PlatformDownload = PlatformDownload {
+    windows: Some(PinnedDownload {
+        name: "gltfpack",
+        version: "1.3",
+        url: "https://github.com/zeux/meshoptimizer/releases/download/v1.3/gltfpack-windows.zip",
+        sha256: "f6e9c09d66af23da3da71b86f0652d2413e81c734e0aecd1cd3d0e6e6e8645c0",
+        member: "gltfpack.exe",
+        exe: "gltfpack.exe",
+        license: "MIT",
+    }),
+    macos: Some(PinnedDownload {
+        name: "gltfpack",
+        version: "1.3",
+        url: "https://github.com/zeux/meshoptimizer/releases/download/v1.3/gltfpack-macos.zip",
+        sha256: "1002fe6a437aa005eca541502c27b8d2b184f91f4ad0c6d282e3614a1e35e75a",
+        member: "gltfpack",
+        exe: "gltfpack",
+        license: "MIT",
+    }),
 };
 
 /// A third-party skill folder fetched at a pinned commit and verified by file-tree hash
@@ -459,8 +540,13 @@ pub static CATALOG: &[Capability] = &[
         rule: "Particle / real-time VFX (hits, slashes, spells, explosions, beams) → MUST use `effekseer-vfx` to author (workspace `_Staging/<idea-id>/vfx/`, pass `--project _Staging/<idea-id>/vfx`), then `vfx-review` for an independent score before submitting; Unity wiring → `effekseer-unity`.",
         tools: &[
             ToolNeed::PythonOrUv,
-            ToolNeed::Winget { id: "GodotEngine.GodotEngine", exe: "godot.exe", title: "Godot 4 (renders the review filmstrips)" },
-            ToolNeed::SkillSetup { skill: "effekseer-vfx", script: "scripts/setup.ps1", title: "EffekseerCore + .NET runtime (the skill's own setup, ~250 MB)" },
+            ToolNeed::System(&GODOT),
+            ToolNeed::SkillSetup {
+                skill: "effekseer-vfx",
+                windows_script: "scripts/setup.ps1",
+                unix_script: "scripts/setup.sh",
+                title: "EffekseerCore + .NET runtime (the skill's own setup, ~250 MB)",
+            },
         ],
         docs: "https://github.com/kanaworksai-hue/effekseer-vfx-skill",
     },
@@ -497,7 +583,7 @@ pub static CATALOG: &[Capability] = &[
         always: false,
         rule: "Pixel-art VFX / sprite animations → MUST use `pixelfx-vfx` (studio workflow) with the `pixelfx` library skill: search the 244 existing effects first, render with `--sheet --out _Staging/<idea-id>/sprites/pixelfx`, palette from the style bible, slice + `sprite-pixel` preset + unity_sprite_animation. NEVER run the upstream \"Publish it on Patch\" steps (no pch, no global npm installs, no curl|sh).",
         tools: &[
-            ToolNeed::Winget { id: "OpenJS.NodeJS.LTS", exe: "node.exe", title: "Node.js LTS (runs the pixelfx tools)" },
+            ToolNeed::System(&NODE),
             ToolNeed::RemoteTree(&PIXELFX_LIB),
         ],
         docs: "https://github.com/patch-gg/pixelfx",
@@ -547,7 +633,7 @@ pub static CATALOG: &[Capability] = &[
         intents: &["mask map", "maskmap", "channel pack", "roughness", "smoothness", "metallic", "normal map", "texture", "resize", "pbr"],
         always: false,
         rule: "Texture channel packing (URP/HDRP mask maps), roughness→smoothness, normal-map conversion → MUST use the `imagemagick-textures` skill.",
-        tools: &[ToolNeed::Winget { id: "ImageMagick.ImageMagick", exe: "magick.exe", title: "ImageMagick" }],
+        tools: &[ToolNeed::System(&IMAGEMAGICK)],
         docs: "https://imagemagick.org/script/command-line-processing.php",
     },
     Capability {
@@ -1022,7 +1108,7 @@ pub fn gltfpack_args(input: &Path, output: &Path, mode: &str, textures: &str) ->
 
 /// The gltfpack executable: the pinned download, else `gltfpack` on PATH.
 pub fn gltfpack_exe() -> Option<PathBuf> {
-    let pinned = tools_bin_dir().map(|d| d.join(GLTFPACK.exe)).filter(|p| p.is_file());
+    let pinned = GLTFPACK.host().and_then(|d| tools_bin_dir().map(|b| b.join(d.exe))).filter(|p| p.is_file());
     pinned.or_else(|| which_on_path(if cfg!(windows) { "gltfpack.exe" } else { "gltfpack" }))
 }
 
@@ -1064,7 +1150,7 @@ pub fn remote_tree_dir(t: &RemoteTree) -> Option<PathBuf> {
 }
 
 pub fn source_build_exe(b: &SourceBuild) -> Option<PathBuf> {
-    build_dir().map(|d| d.join(format!("{}-{}", b.name, b.tag)).join(b.exe))
+    build_dir().map(|d| d.join(format!("{}-{}", b.name, b.tag)).join(if cfg!(windows) { b.exe } else { b.exe_unix }))
 }
 
 /// Extra environment for `codex app-server` (and therefore every agent shell) from the
@@ -1299,7 +1385,9 @@ mod tests {
         for r in REMOTE_SKILLS {
             assert!(r.commit.len() == 40 && r.tree_sha256.len() == 64 && r.archive_url().starts_with("https://codeload.github.com/"));
         }
-        assert_eq!(GLTFPACK.sha256.len(), 64);
+        for d in [GLTFPACK.windows.as_ref(), GLTFPACK.macos.as_ref()].into_iter().flatten() {
+            assert_eq!(d.sha256.len(), 64);
+        }
         assert!(ProjectCapabilities::recommended_for_new_project().is_enabled("recast"));
     }
 }

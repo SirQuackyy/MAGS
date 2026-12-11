@@ -5,6 +5,9 @@
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
 mod backlog;
+
+/// "Build" button label for this platform's standalone target.
+pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
 mod forge;
 pub mod palette;
@@ -127,13 +130,13 @@ fn lane_color(s: LaneState) -> u32 {
 
 impl StudioApp {
     pub fn new(backend: Arc<Backend>, cx: &mut Context<Self>) -> Self {
-        let prompt = cx.new(|cx| TextInput::new(cx, "Describe a feature, bug, asset or question…  (Enter send · Ctrl+Shift+Enter quick edit · Shift+Enter newline · Ctrl+K commands)", true));
+        let prompt = cx.new(|cx| TextInput::new(cx, &palette::keys_label("Describe a feature, bug, asset or question…  (Enter send · Ctrl+Shift+Enter quick edit · Shift+Enter newline · Ctrl+K commands)"), true));
         let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command…", false));
         let backlog_input = cx.new(|cx| TextInput::new(cx, "Request to queue (feature, asset, bug, or a quick tweak)…", true));
         let constraints = cx.new(|cx| TextInput::new(cx, "Constraint to add (e.g. \"no new save-data fields\")", false));
         let feedback = cx.new(|cx| TextInput::new(cx, "Review note / feedback for the agent", true));
         let project_path = cx.new(|cx| TextInput::new(cx, r"Project folder, e.g. D:\Games\MyUnityProject", false));
-        let secret = cx.new(|cx| TextInput::new(cx, "Paste API key (stored in Windows Credential Manager)", false).masked());
+        let secret = cx.new(|cx| TextInput::new(cx, &format!("Paste API key (stored in {})", toolchain_manager::Platform::current().secret_store_name()), false).masked());
         let preview = cx.new(|_| AssetPreview::new());
         let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
         let forge = forge::ForgeState::new(cx);
@@ -361,7 +364,7 @@ impl StudioApp {
                     self.backend.log(Level::Error, "run", format!("{e:#}"));
                 }
             }
-            None => self.backend.log(Level::Warn, "run", "no build yet — Build Windows (Dev) first (Ctrl+B)"),
+            None => self.backend.log(Level::Warn, "run", format!("no build yet — {} first ({}+B)", crate::app::BUILD_LABEL, palette::MOD_LABEL)),
         }
     }
 
@@ -501,7 +504,7 @@ impl StudioApp {
                 this.save_point();
                 cx.notify();
             })))
-            .child(primary("build", "▶ Build Windows (Dev)", OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
+            .child(primary("build", format!("▶ {BUILD_LABEL}"), OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
             .when(self.model.build_output.is_some(), |d| {
                 d.child(button("rungame", "▶ Run game (F5)", OK).on_click(cx.listener(|this, _, _, _| this.run_game())))
             })
@@ -536,7 +539,7 @@ impl StudioApp {
                 this.backend.refresh_codex();
                 cx.notify();
             })))
-            .child(button("palette", "⌘ Ctrl+K", MUTED).on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
+            .child(button("palette", format!("⌘ {}+K", palette::MOD_LABEL), MUTED).on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
     }
 
     fn left(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1448,7 +1451,11 @@ impl StudioApp {
                 }))
             })
             .child(section("SECRETS VAULT"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(if vault_persistent { "Stored in Windows Credential Manager; injected as env vars into codex app-server only." } else { "In-memory only on this OS (Windows uses Credential Manager)." }))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(if vault_persistent {
+                format!("Stored in {}; injected as env vars into codex app-server only.", toolchain_manager::Platform::current().secret_store_name())
+            } else {
+                "In-memory only on this OS (Windows: Credential Manager, macOS: Keychain).".to_owned()
+            }))
             .child(div().flex().gap_1().children(toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| {
                 let name = n.to_string();
                 let sel = self.secret_name == name;

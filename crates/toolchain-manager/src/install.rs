@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::config::{ScultaSource, ToolchainConfig};
 use crate::detect::ScanEnv;
+use crate::platform::Platform;
 
 /// A child process to run (always through `studio_proc`, `CREATE_NO_WINDOW`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,9 +216,136 @@ fn winget(tool_id: &str, title: &str, id: &str) -> InstallRecipe {
     }
 }
 
-/// The installer offered for a tool id, built from `cfg`. `None` when no safe
-/// automated installer exists (e.g. Sculta without a configured source, Bezi).
+/// The installer offered for a tool id on this machine, built from `cfg`.
+/// `None` when no safe automated installer exists (e.g. Sculta without a
+/// configured source, Bezi, anything on Linux).
 pub fn recipe_for(tool_id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe> {
+    recipe_for_env(tool_id, cfg, &ScanEnv::from_process())
+}
+
+/// [`recipe_for`] for an explicit environment: its `platform` picks winget
+/// (Windows) or Homebrew (macOS). Linux is a development/CI host and keeps the
+/// Windows-shaped recipes it always had.
+pub fn recipe_for_env(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option<InstallRecipe> {
+    match env.platform {
+        Platform::Windows | Platform::Linux => winget_recipe_for(tool_id, cfg, env),
+        Platform::MacOS => brew_recipe_for(tool_id, cfg, env),
+    }
+}
+
+/// macOS: the studio's own Python environment
+/// (`~/Library/Application Support/gamedev-studio/venv`). Homebrew marks its
+/// Python as externally managed (PEP 668), so `pip install` into it fails;
+/// MCP packages go into this venv and Codex starts them with its interpreter.
+/// `None` on other platforms (they use `py -m …`).
+pub fn studio_venv_python(env: &ScanEnv) -> Option<PathBuf> {
+    if !env.platform.is_macos() {
+        return None;
+    }
+    Some(env.studio_home.as_ref()?.join("venv").join("bin").join("python3"))
+}
+
+/// macOS Python executables to look for, best first: the versioned binary of
+/// the configured formula (`python@3.13` installs only `bin/python3.13`; the
+/// unversioned `python3` comes from Homebrew's default `python3` or python.org),
+/// then `python3`.
+pub(crate) fn mac_python_names(cfg: &ToolchainConfig) -> Vec<String> {
+    let (_, formula) = crate::platform::brew_spec(&cfg.brew.python, false);
+    let mut names = Vec::new();
+    if let Some(v) = formula.strip_prefix("python@") {
+        names.push(format!("python{v}"));
+    }
+    names.push("python3".to_string());
+    names
+}
+
+/// The Python that creates the macOS venv: a Homebrew/python.org one
+/// (Apple's `/usr/bin/python3` is 3.9, too old for `mcp-for-blender`, which
+/// needs ≥ 3.10), else where the configured Homebrew formula installs it.
+fn mac_base_python(cfg: &ToolchainConfig, env: &ScanEnv) -> PathBuf {
+    let names = mac_python_names(cfg);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    env.which(&refs).filter(|p| p != Path::new(MAC_SYSTEM_PYTHON)).unwrap_or_else(|| {
+        let brew = crate::platform::brew_program_in(&crate::platform::homebrew_bin_dirs());
+        brew.with_file_name(&names[0])
+    })
+}
+
+/// Apple's Command Line Tools Python (3.9; a CLT-install shim on fresh Macs).
+pub(crate) const MAC_SYSTEM_PYTHON: &str = "/usr/bin/python3";
+
+/// `pip install -U <pkg>` steps (+ the interpreter later steps must use).
+fn pip_install_steps(pkg: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> (Vec<InstallStep>, String) {
+    if let Some(venv_py) = studio_venv_python(env) {
+        let venv = venv_py.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+        let py = crate::display_path(&venv_py);
+        let steps = vec![
+            InstallStep::Run {
+                description: "Create the studio's Python environment (Homebrew Python is externally managed)".into(),
+                command: Command::new(crate::display_path(&mac_base_python(cfg, env)), ["-m".to_string(), "venv".into(), crate::display_path(&venv)]),
+            },
+            InstallStep::Run {
+                description: format!("Install the `{pkg}` Python package"),
+                command: Command::new(py.clone(), ["-m", "pip", "install", "-U", pkg]),
+            },
+        ];
+        return (steps, py);
+    }
+    let py = if env.platform.is_macos() { "python3" } else { "py" };
+    let steps = vec![InstallStep::Run {
+        description: format!("Install the `{pkg}` Python package"),
+        command: Command::new(py, ["-m", "pip", "install", "-U", pkg]),
+    }];
+    (steps, py.into())
+}
+
+/// Recipes that are the same on every OS apart from the Python interpreter.
+fn pip_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option<InstallRecipe> {
+    Some(match tool_id {
+        "blender-mcp-addon" => InstallRecipe {
+            tool_id: tool_id.into(),
+            title: "Blender MCP (Python package + Blender add-on)".into(),
+            steps: {
+                let (mut steps, python) = pip_install_steps(&cfg.pip.blender_mcp, cfg, env);
+                steps.push(InstallStep::CopyBlenderAddon { python });
+                steps
+            },
+            requires_confirmation: true,
+            unverified: false,
+            post_install_manual_steps: vec![
+                "In Blender: Edit > Preferences > Add-ons > enable \"MCP for Blender\", then press Connect in the N-panel (port 9876).".into(),
+            ],
+        },
+        "tripo-mcp" => InstallRecipe {
+            tool_id: tool_id.into(),
+            title: "Tripo MCP (Python package)".into(),
+            steps: pip_install_steps(&cfg.pip.tripo_mcp, cfg, env).0,
+            requires_confirmation: true,
+            unverified: true,
+            post_install_manual_steps: vec![
+                "Store your Tripo API key in the studio's secrets vault as TRIPO_API_KEY.".into(),
+            ],
+        },
+        "sculta" => sculta_recipe(cfg)?,
+        "unity-cli" => {
+            let (program, args) = cfg.unity_cli.install_command.split_first()?;
+            InstallRecipe {
+                tool_id: tool_id.into(),
+                title: "Unity CLI (custom command)".into(),
+                steps: vec![InstallStep::Run {
+                    description: "Install the Unity CLI".into(),
+                    command: Command::new(program.as_str(), args.iter().map(String::as_str)),
+                }],
+                requires_confirmation: true,
+                unverified: true,
+                post_install_manual_steps: vec![],
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn winget_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option<InstallRecipe> {
     let w = &cfg.winget;
     let r = match tool_id {
         "codex" => {
@@ -248,54 +376,11 @@ pub fn recipe_for(tool_id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe>
             );
             r
         }
-        "blender-mcp-addon" => InstallRecipe {
-            tool_id: tool_id.into(),
-            title: "Blender MCP (Python package + Blender add-on)".into(),
-            steps: vec![
-                InstallStep::Run {
-                    description: format!("Install the `{}` Python package", cfg.pip.blender_mcp),
-                    command: Command::new("py", ["-m", "pip", "install", "-U", cfg.pip.blender_mcp.as_str()]),
-                },
-                InstallStep::CopyBlenderAddon { python: "py".into() },
-            ],
-            requires_confirmation: true,
-            unverified: false,
-            post_install_manual_steps: vec![
-                "In Blender: Edit > Preferences > Add-ons > enable \"MCP for Blender\", then press Connect in the N-panel (port 9876).".into(),
-            ],
-        },
-        "tripo-mcp" => InstallRecipe {
-            tool_id: tool_id.into(),
-            title: "Tripo MCP (Python package)".into(),
-            steps: vec![InstallStep::Run {
-                description: format!("Install the `{}` Python package", cfg.pip.tripo_mcp),
-                command: Command::new("py", ["-m", "pip", "install", "-U", cfg.pip.tripo_mcp.as_str()]),
-            }],
-            requires_confirmation: true,
-            unverified: true,
-            post_install_manual_steps: vec![
-                "Store your Tripo API key in the studio's secrets vault as TRIPO_API_KEY.".into(),
-            ],
-        },
-        "sculta" => sculta_recipe(cfg)?,
-        "unity-cli" => match cfg.unity_cli.install_command.split_first() {
-            Some((program, args)) => InstallRecipe {
-                tool_id: tool_id.into(),
-                title: "Unity CLI (custom command)".into(),
-                steps: vec![InstallStep::Run {
-                    description: "Install the Unity CLI".into(),
-                    command: Command::new(program.as_str(), args.iter().map(String::as_str)),
-                }],
-                requires_confirmation: true,
-                unverified: true,
-                post_install_manual_steps: vec![],
-            },
-            None => {
-                let mut r = winget("unity-cli", "Unity CLI", &w.unity_cli);
-                r.post_install_manual_steps.push("Optional: run `unity auth login` to sign in with your Unity ID from the CLI.".into());
-                r
-            }
-        },
+        "unity-cli" if cfg.unity_cli.install_command.is_empty() => {
+            let mut r = winget("unity-cli", "Unity CLI", &w.unity_cli);
+            r.post_install_manual_steps.push("Optional: run `unity auth login` to sign in with your Unity ID from the CLI.".into());
+            r
+        }
         "git-lfs" => {
             let mut r = winget("git-lfs", "Git LFS", &w.git_lfs);
             r.steps.push(InstallStep::Run {
@@ -311,7 +396,70 @@ pub fn recipe_for(tool_id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe>
             );
             r
         }
-        _ => return None,
+        _ => return pip_recipe_for(tool_id, cfg, env),
+    };
+    Some(r)
+}
+
+/// macOS: Homebrew formulae/casks ([`crate::BrewNames`]); `brew` is resolved
+/// in the Homebrew prefixes because GUI apps do not inherit the shell PATH.
+fn brew_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option<InstallRecipe> {
+    let b = &cfg.brew;
+    let brew = env.which(&["brew"]).unwrap_or_else(|| crate::platform::brew_program_in(&crate::platform::homebrew_bin_dirs()));
+    let mk = |id: &str, title: &str, spec: &str| {
+        let (cask, name) = crate::platform::brew_spec(spec, false);
+        crate::platform::brew_recipe(id, title, &brew, name, cask)
+    };
+    let r = match tool_id {
+        "codex" => {
+            let mut r = mk("codex", "OpenAI Codex CLI", &b.codex);
+            r.post_install_manual_steps.push("Then run `codex login` and sign in with ChatGPT.".into());
+            r
+        }
+        "py" => mk("py", "Python 3 (python3)", &b.python),
+        "uv" => mk("uv", "uv / uvx", &b.uv),
+        "ffmpeg" => mk("ffmpeg", "FFmpeg", &b.ffmpeg),
+        "oxipng" => mk("oxipng", "oxipng", &b.oxipng),
+        "git" => mk("git", "Git", &b.git),
+        "gh" => {
+            let mut r = mk("gh", "GitHub CLI", &b.gh);
+            r.post_install_manual_steps.push("Then run `gh auth login`.".into());
+            r
+        }
+        "glab" => {
+            let mut r = mk("glab", "GitLab CLI", &b.glab);
+            r.post_install_manual_steps.push("Then run `glab auth login`.".into());
+            r
+        }
+        "blender" => mk("blender", "Blender", &b.blender),
+        "unity-editor" => {
+            let mut r = mk("unity-editor", "Unity Hub", &b.unity_hub);
+            r.post_install_manual_steps.push(
+                "Open Unity Hub, sign in, and install the project's editor version (Installs → Install Editor).".into(),
+            );
+            r
+        }
+        "unity-cli" if cfg.unity_cli.install_command.is_empty() => {
+            let mut r = mk("unity-cli", "Unity CLI", &b.unity_cli);
+            r.post_install_manual_steps.push("Optional: run `unity auth login` to sign in with your Unity ID from the CLI.".into());
+            r
+        }
+        "git-lfs" => {
+            let mut r = mk("git-lfs", "Git LFS", &b.git_lfs);
+            r.steps.push(InstallStep::Run {
+                description: "Enable Git LFS for your user".into(),
+                command: Command::new("git", ["lfs", "install"]),
+            });
+            r
+        }
+        "unity-hub" => {
+            let mut r = mk("unity-hub", "Unity Hub", &b.unity_hub);
+            r.post_install_manual_steps.push(
+                "Open Unity Hub, sign in with your Unity ID (https://id.unity.com) and activate a Personal license (Hub → Preferences → Licenses).".into(),
+            );
+            r
+        }
+        _ => return pip_recipe_for(tool_id, cfg, env),
     };
     Some(r)
 }
@@ -762,6 +910,12 @@ fn extract_zip(archive: &Path, include: &[String], strip_root: bool, subdir: &st
         std::fs::create_dir_all(dest_dir)?;
         let dest = dest_dir.join(Path::new(&files[0].0).file_name().context("bad name")?);
         crate::write_atomic(&dest, &files[0].1)?;
+        // macOS/Linux: a single tool binary must be executable (zip modes are not restored).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+        }
         return Ok(1);
     }
     install_tree(&files, dest_dir)
@@ -927,15 +1081,20 @@ mod tests {
         }
     }
 
+    /// recipe_for() on Windows (and Linux dev hosts): winget + `py -m pip`.
+    fn win_recipe(id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe> {
+        recipe_for_env(id, cfg, &ScanEnv::for_platform(Platform::Windows))
+    }
+
     #[test]
     fn recipes_are_confirmable_data() {
-        let cfg = ToolchainConfig::default();
+        let cfg = ToolchainConfig { blender_mcp_command: vec!["py".into(), "-m".into(), "blender_mcp".into()], ..Default::default() };
         for id in ["codex", "py", "uv", "ffmpeg", "oxipng", "git", "git-lfs", "gh", "glab", "blender", "unity-hub", "unity-editor", "blender-mcp-addon", "unity-cli", "tripo-mcp"] {
-            let r = recipe_for(id, &cfg).unwrap_or_else(|| panic!("{id}"));
+            let r = win_recipe(id, &cfg).unwrap_or_else(|| panic!("{id}"));
             assert!(r.requires_confirmation, "{id}");
             assert!(!r.steps.is_empty());
         }
-        let ff = recipe_for("ffmpeg", &cfg).unwrap();
+        let ff = win_recipe("ffmpeg", &cfg).unwrap();
         match &ff.steps[0] {
             InstallStep::Run { command, .. } => {
                 assert_eq!(command.program, "winget");
@@ -944,19 +1103,98 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let bl = recipe_for("blender-mcp-addon", &cfg).unwrap();
+        let bl = win_recipe("blender-mcp-addon", &cfg).unwrap();
         match &bl.steps[0] {
             InstallStep::Run { command, .. } => {
                 assert_eq!(command.display(), "py -m pip install -U mcp-for-blender");
             }
             other => panic!("{other:?}"),
         }
-        let uc = recipe_for("unity-cli", &cfg).unwrap();
+        let uc = win_recipe("unity-cli", &cfg).unwrap();
         assert!(!uc.unverified);
         assert!(matches!(&uc.steps[0], InstallStep::Run { command, .. } if command.args.iter().any(|a| a == "Unity.CLI")));
-        let lfs = recipe_for("git-lfs", &cfg).unwrap();
+        let lfs = win_recipe("git-lfs", &cfg).unwrap();
         assert!(matches!(&lfs.steps[1], InstallStep::Run { command, .. } if command.display() == "git lfs install"));
-        assert!(recipe_for("bezi", &cfg).is_none());
+        assert!(win_recipe("bezi", &cfg).is_none());
+        if !Platform::current().is_macos() {
+            for id in ["codex", "py", "git-lfs", "blender-mcp-addon", "unity-cli"] {
+                assert_eq!(recipe_for(id, &cfg), win_recipe(id, &cfg), "{id}: Windows/Linux recipes unchanged");
+            }
+        }
+    }
+
+    /// The `brew install` argv after `/usr/bin/env HOMEBREW_NO_AUTO_UPDATE=1 <brew>`.
+    fn brew_args(step: &InstallStep) -> Vec<String> {
+        match step {
+            InstallStep::Run { command, .. } => {
+                assert_eq!(command.program, "/usr/bin/env");
+                assert_eq!(command.args[0], "HOMEBREW_NO_AUTO_UPDATE=1");
+                assert!(command.args[1].ends_with("/brew"), "{:?}", command.args);
+                command.args[2..].to_vec()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn macos_recipes_use_homebrew() {
+        let t = tempfile::tempdir().unwrap();
+        let env = crate::detect::mac_test_env(t.path());
+        let cfg = ToolchainConfig::default();
+        for (id, args) in [
+            ("codex", &["install", "--cask", "codex"][..]),
+            ("py", &["install", "python@3.13"][..]),
+            ("uv", &["install", "uv"][..]),
+            ("ffmpeg", &["install", "ffmpeg"][..]),
+            ("oxipng", &["install", "oxipng"][..]),
+            ("git", &["install", "git"][..]),
+            ("gh", &["install", "gh"][..]),
+            ("glab", &["install", "glab"][..]),
+            ("blender", &["install", "--cask", "blender"][..]),
+            ("unity-hub", &["install", "--cask", "unity-hub"][..]),
+            ("unity-editor", &["install", "--cask", "unity-hub"][..]),
+            ("unity-cli", &["install", "--cask", "unity-cli"][..]),
+            ("git-lfs", &["install", "git-lfs"][..]),
+        ] {
+            let r = recipe_for_env(id, &cfg, &env).unwrap_or_else(|| panic!("{id}"));
+            assert!(r.requires_confirmation && !r.unverified, "{id}");
+            assert_eq!(brew_args(&r.steps[0]), args, "{id}");
+            assert!(r.post_install_manual_steps.iter().any(|m| m.contains("https://brew.sh")), "{id}");
+            for s in &r.steps {
+                assert!(!s.description().contains("winget"), "{id}: {s:?}");
+            }
+        }
+        let lfs = recipe_for_env("git-lfs", &cfg, &env).unwrap();
+        assert!(matches!(&lfs.steps[1], InstallStep::Run { command, .. } if command.display() == "git lfs install"));
+        // A configured spec can flip formula/cask.
+        let mut custom = cfg.clone();
+        custom.brew.ffmpeg = "cask:ffmpeg-gui".into();
+        assert_eq!(brew_args(&recipe_for_env("ffmpeg", &custom, &env).unwrap().steps[0]), ["install", "--cask", "ffmpeg-gui"]);
+        assert!(recipe_for_env("bezi", &cfg, &env).is_none());
+        assert!(recipe_for_env("sculta", &cfg, &env).is_none());
+    }
+
+    #[test]
+    fn macos_pip_packages_go_into_the_studio_venv() {
+        let t = tempfile::tempdir().unwrap();
+        let env = crate::detect::mac_test_env(t.path());
+        let venv_py = studio_venv_python(&env).unwrap();
+        assert!(venv_py.ends_with("Library/Application Support/gamedev-studio/venv/bin/python3"), "{}", venv_py.display());
+        assert!(studio_venv_python(&ScanEnv::for_platform(Platform::Windows)).is_none());
+        let r = recipe_for_env("blender-mcp-addon", &ToolchainConfig::default(), &env).unwrap();
+        match &r.steps[..] {
+            [InstallStep::Run { command: venv, .. }, InstallStep::Run { command: pip, .. }, InstallStep::CopyBlenderAddon { python }] => {
+                assert!(venv.program.ends_with("/python3.13"), "brew python@3.13 installs bin/python3.13: {}", venv.program);
+                assert_eq!(venv.args[..2], ["-m", "venv"]);
+                assert!(venv.args[2].ends_with("gamedev-studio/venv"));
+                assert_eq!(pip.program, crate::display_path(&venv_py));
+                assert_eq!(pip.args, ["-m", "pip", "install", "-U", "mcp-for-blender"]);
+                assert_eq!(python, &crate::display_path(&venv_py));
+            }
+            other => panic!("{other:?}"),
+        }
+        let tripo = recipe_for_env("tripo-mcp", &ToolchainConfig::default(), &env).unwrap();
+        assert!(matches!(&tripo.steps[1], InstallStep::Run { command, .. } if command.program == crate::display_path(&venv_py)));
     }
 
     #[cfg(unix)]
