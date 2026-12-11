@@ -13,6 +13,7 @@ mod forge;
 pub mod palette;
 mod settings;
 mod setup;
+mod ship;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -50,6 +51,7 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Ship,
     Lane(Role),
 }
 
@@ -86,6 +88,7 @@ pub struct StudioApp {
     bundle_committed: bool,
     settings: settings::SettingsForm,
     caps_ui: capabilities::CapsUi,
+    ship: ship::ShipUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -140,6 +143,7 @@ impl StudioApp {
         let preview = cx.new(|_| AssetPreview::new());
         let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
         let forge = forge::ForgeState::new(cx);
+        let ship = ship::ShipUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
@@ -294,6 +298,7 @@ impl StudioApp {
             bundle_committed: true,
             settings,
             caps_ui: Default::default(),
+            ship,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -359,6 +364,7 @@ impl StudioApp {
 
     fn run_game(&mut self) {
         match self.model.build_output.clone() {
+            Some(exe) if self.ship_run_output(&exe) => {}
             Some(exe) => {
                 if let Err(e) = studio_core::unity_meta::launch_player(std::path::Path::new(&exe)) {
                     self.backend.log(Level::Error, "run", format!("{e:#}"));
@@ -369,12 +375,12 @@ impl StudioApp {
     }
 
     fn build_dev(&mut self) {
-        if let Some(s) = self.backend.studio() {
+        if self.backend.studio().is_some() {
             let idea = self.model.selected_idea.clone().filter(|i| {
                 let v = self.model.ideas.get(i);
                 v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none())
             });
-            self.backend.spawn("build", async move { s.build_player(idea, true).await.map(|_| ()) });
+            self.ship_build(idea, true);
         }
     }
 
@@ -504,7 +510,7 @@ impl StudioApp {
                 this.save_point();
                 cx.notify();
             })))
-            .child(primary("build", format!("▶ {BUILD_LABEL}"), OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
+            .child(primary("build", format!("▶ {}", self.ship_build_label()), OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
             .when(self.model.build_output.is_some(), |d| {
                 d.child(button("rungame", "▶ Run game (F5)", OK).on_click(cx.listener(|this, _, _, _| this.run_game())))
             })
@@ -946,6 +952,7 @@ impl StudioApp {
             .child(tab_btn("t-rv", format!("Review ({pending})"), Tab::Review, self.tab))
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
+            .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
@@ -954,6 +961,7 @@ impl StudioApp {
             Tab::Pitches => self.pitches_tab(cx).into_any_element(),
             Tab::Checkpoints => self.checkpoints_tab(cx).into_any_element(),
             Tab::Toolchain => self.toolchain_tab(cx).into_any_element(),
+            Tab::Ship => self.ship_tab(cx).into_any_element(),
             Tab::Setup => self.setup_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
