@@ -706,6 +706,17 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "soak",
+        title: "Soak test probe (player builds)",
+        description: "SoakProbe: when a player build is started with -soak <folder> (the studio's Soak tab does this), it samples memory, \
+                      GC count, object counts, frame times and errors every few seconds to samples.jsonl, optionally drives seeded random \
+                      Input System presses (-soakInput random) and quits after -soakMinutes. Inert in normal runs.",
+        dir: "Soak",
+        assembly: "Game.Starter.Soak",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

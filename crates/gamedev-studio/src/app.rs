@@ -29,6 +29,7 @@ mod forge;
 mod game_ci;
 mod licenses;
 mod graph_view;
+mod golden;
 mod heatmaps;
 mod l10n;
 mod models;
@@ -42,6 +43,7 @@ mod plugins;
 mod narrative;
 mod progression;
 mod settings;
+mod soak;
 mod timeline;
 mod tutorial;
 mod setup;
@@ -101,6 +103,8 @@ pub enum Tab {
     Ship,
     Playtests,
     Heatmaps,
+    Golden,
+    Soak,
     Cutscenes,
     Animator,
     Vfx,
@@ -172,6 +176,8 @@ pub struct StudioApp {
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
     heatmap_ui: heatmaps::HeatmapUi,
+    golden_ui: golden::GoldenUi,
+    soak_ui: soak::SoakUi,
     cutscene_ui: cutscenes::CutsceneUi,
     animator_ui: animator::AnimatorUi,
     vfx_ui: vfx::VfxUi,
@@ -458,6 +464,8 @@ impl StudioApp {
             ship,
             playtest_ui: Default::default(),
             heatmap_ui: Default::default(),
+            golden_ui: Default::default(),
+            soak_ui: Default::default(),
             cutscene_ui: Default::default(),
             animator_ui: Default::default(),
             vfx_ui: Default::default(),
@@ -1153,6 +1161,8 @@ impl StudioApp {
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
+            .child(tab_btn("t-gl", "Golden tests".into(), Tab::Golden, self.tab))
+            .child(tab_btn("t-soak", "Soak".into(), Tab::Soak, self.tab))
             .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
             .child(tab_btn("t-an", "Animator".into(), Tab::Animator, self.tab))
             .child(tab_btn("t-vfx", "VFX".into(), Tab::Vfx, self.tab))
@@ -1201,6 +1211,8 @@ impl StudioApp {
             Tab::Licenses => self.licenses_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
+            Tab::Golden => self.golden_tab(cx).into_any_element(),
+            Tab::Soak => self.soak_tab(cx).into_any_element(),
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Animator => self.animator_tab(cx).into_any_element(),
             Tab::Vfx => self.vfx_tab(cx).into_any_element(),

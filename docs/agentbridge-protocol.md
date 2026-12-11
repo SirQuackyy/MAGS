@@ -153,6 +153,9 @@ so projects can add their own commands.
 | `lighting_snapshot` *(0.8.0)* | sync | `{views?=2 (0–4), size?=960 (256–1920, 16:9), label?}` — renders the main camera and orbit views around the scene bounds (32° down, every 360/views°) with a hidden temporary camera copied from the main one (URP post-processing on) to `Library/AgentBridge/shots/<id>_<label>_*.png` | `{scene, shots:[{path, view}], lights:[{name, kind, mode, shadows, position, range, intensity}], renderSettings, bounds, probes:{lightProbeGroups, reflectionProbes}}` |
 | `terrain_build` *(0.8.0)* | sync | `{name, heightsPath:"Design/terrain/<n>/heights.r16" (16-bit LE, row 0 = z 0), resolution:129\|257\|513\|1025, size:[x,height,z], alphamap:{path (layer-major u8, resolution² per layer), resolution, layers}, layers:[{name, diffuse?:"Assets/…", normal?, tileSize, color:[r,g,b,a]}], trees:[{name, prefab, instances:[[x,z (0..1), scale, yawDeg]…]}], props:[{name, prefab, instances, alignToNormal}], details:[{name, prefab?\|texture?, path (u8 instance counts, detailResolution²)}], detailResolution, assetDir?="Assets/_Project/Terrain/<name>", scenePath?, position?:[x,y,z] (default centred), replace?=true, save?=true, force?}` — writes `<name>.asset` (TerrainData) and `Layers/<layer>.terrainlayer` (layers without a texture get `<layer>_Color.png`), sets heights, alphamaps (re-normalised), tree instances (≤ 50 000), detail layers (instance-count mode), creates the `Terrain_<name>` GameObject and prop prefab instances (≤ 2000) under `Terrain_<name>/Props/<set>` | `{root, scene, createdScene, terrainData, resolution, size, layers, treePrototypes, trees, props, detailLayers, saved, assets, warnings}` |
 | `prop_scatter` *(0.8.0)* | sync | `{action:"bounds"\|"place", target:"Hierarchy/Path", prefab?, points?:[[x,z,yawDeg,scale]…] (world), maxSlope?=35, alignToNormal?=false, save?=true}` — bounds of the target's enabled non-trigger colliders; `place` ray-casts every point onto them first (hits on other objects are ignored), then instantiates the prefab into `<target>/Scatter_<prefab>` (replaced; ≤ 2000) | `bounds`: `{bounds:{min,max}, colliders}`; `place`: `{placed, missed, tooSteep, group, saved}` |
+| `golden_capture` *(0.8.0)* | sync (edit) / async (play), exclusive | `{scene:"Assets/….unity", views:[{name, camera? (hierarchy path to copy), position?:[x,y,z], rotation?:[x,y,z] (euler), fov?, orthographicSize?}] (≤ 64), resolutions:[[w,h]] (16–8192, ≤ 8), mode?="edit"\|"play", out?="Library/AgentBridge/golden/<id>" (inside the project), settings?:{seed?=1234, warmupFrames?=3, quality? (level name), disableEffects?=["MotionBlur","FilmGrain"] (volume override types), antialiasing?=false, postProcessing?=true}}` — see "Golden captures" below | `{scene, mode, outDir, captures:[{view, width, height, path} \| {view, error}], warnings:[…], unityVersion, renderPipeline, graphicsDevice}` |
+| `soak_session` *(0.8.0)* | sync (async for `start` with Play Mode), allowed while playing | `{action:"start"\|"stop"\|"status", name (start: letters/digits/-/_), durationMin?=30 (1–720), sampleEverySec?=10 (1–300), input?="random"\|"idle"\|"external", enterPlayMode? (default: input ≠ external), seed?=1, scene?}` — see "Soak sessions" below | status: `{active, name, input, seed, sampleEverySec, startedUtcMs, deadlineUtcMs, enteredPlayMode, samplesPath, samples, endReason?, endedUtcMs?, elapsedSec, remainingSec, playing}` |
+| `soak_sample` *(0.8.0)* | sync, allowed while playing | `{}` | one sample (fields below) |
 
 ### `prefab_wire` operations
 
@@ -348,6 +351,53 @@ Unity.exe -batchmode -nographics -projectPath <path>
 
 `BatchEntry.Run` executes one request (sync, or pumps async jobs until done),
 writes the response, and calls `EditorApplication.Exit(code)` (0 = ok).
+
+## Golden captures (`golden_capture`, 0.8.0)
+
+Each view is rendered from a temporary hidden camera: with `camera`, a `Camera.CopyFrom` of that
+scene camera at its transform (a camera-less object lends only its transform); otherwise the
+given pose. Then, for every resolution: `Random.InitState(seed)` + `warmupFrames` discarded
+renders + the capture (`Camera.Render` into an sRGB ARGB32 RenderTexture → PNG). For stable
+pixels: `allowMSAA` and dynamic resolution off; with URP (by reflection, no package reference)
+the camera's post anti-aliasing is set to None and dithering off, post-processing follows the
+source camera and `postProcessing`; the listed volume override types (`MotionBlur`,
+`FilmGrain` by default) are switched off on every loaded scene's volume profiles for the capture
+and restored afterwards, as are the quality level and `Random.state`. Edit Mode opens the scene
+additively when it is not loaded (and renders only that scene when several are open); Play Mode
+uses `playModeStartScene`, sets `Time.captureDeltaTime = 1/60` while warming up and restores
+everything on exit. Animated shaders keep their own time — mask such regions in `golden.toml`.
+
+The studio compares captures with `Tests/Golden/<scene key>/<view>@<w>x<h>.png` (CIE76 ΔE per
+pixel, SSIM, 1-px anti-aliasing allowance, ignore masks — `studio-media/src/golden.rs`). When no
+Editor has the project open and batch mode is allowed, it runs the command headless **with** a
+graphics device (`-batchmode` without `-nographics`).
+
+## Soak sessions (`soak_session` / `soak_sample`, 0.8.0)
+
+`start` writes `Library/AgentBridge/soak-session.json` and truncates
+`Library/AgentBridge/soak/<name>/samples.jsonl`; every `sampleEverySec` one JSON line is
+appended (and `{"event": …}` lines for `start`, `end`, `playModeExited`, `playModeExit`):
+
+```
+{t, utcMs, playing, paused, frame, allocatedMB, reservedMB, monoUsedMB, monoHeapMB, gfxMB, gcCount,
+ textures, meshes, materials, audioClips, gameObjects, frames, frameMsP50, frameMsP95, frameMsMax,
+ errors, warnings, lastError}
+```
+
+`textures`/`meshes`/`materials`/`audioClips` are `Resources.FindObjectsOfTypeAll` counts (they
+include Editor-owned objects in the Editor — trends matter, not absolute values);
+`gameObjects` counts objects in loaded scenes incl. DontDestroyOnLoad. Frame times are the
+player-frame deltas seen since the previous sample; `errors`/`warnings` the console entries since
+then. With `input: random` (Input System) 1–3 seeded controls (WASD, Space, Shift, E, mouse
+buttons, gamepad left stick / South / West) are held for 10–90 frames at a time through the same
+state-event injection as `play_step`; a project without those devices falls back to `idle`.
+The session ends at its deadline (`end` / `duration`), on `stop`, or — when it entered Play
+Mode itself — when Play Mode stops (`playModeExited`). With `input: external` Play Mode
+entries/exits are logged (`playModeExit`) and sampling continues.
+
+Player builds use the `soak` starter kit instead (`Game.Starter.SoakProbe`): started with
+`-soak <folder> -soakMinutes N -soakSampleSec S -soakSeed X -soakInput random`, it writes the
+same lines to `<folder>/samples.jsonl` and quits after the duration (no `end` line = crash/hang).
 
 ## Security notes
 

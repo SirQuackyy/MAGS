@@ -208,6 +208,16 @@ impl UnityBridge {
     /// [`Self::call_batch`] with environment variables for that Unity process only (e.g. signing
     /// passwords — never written to the request file) and extra command-line args (`-buildTarget`).
     pub async fn call_batch_env(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str]) -> Result<BridgeResponse> {
+        self.call_batch_impl(command, args, opts, env, extra_args, true).await
+    }
+
+    /// Batch mode **with** a graphics device (no `-nographics`) — for commands that render
+    /// (golden-image captures). Needs a desktop session / GPU on the machine.
+    pub async fn call_batch_graphics(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        self.call_batch_impl(command, args, opts, &[], &[], false).await
+    }
+
+    async fn call_batch_impl(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str], nographics: bool) -> Result<BridgeResponse> {
         let exe = self
             .unity_exe
             .clone()
@@ -221,7 +231,11 @@ impl UnityBridge {
         let log_path = dir.join(format!("{id}.log"));
         std::fs::write(&req_path, Self::request_json(&id, command, &args, opts).to_string())?;
         let mut cmd = studio_proc::tokio_command(&exe);
-        cmd.args(["-batchmode", "-nographics", "-projectPath"])
+        cmd.arg("-batchmode");
+        if nographics {
+            cmd.arg("-nographics");
+        }
+        cmd.arg("-projectPath")
             .arg(&self.project)
             .args(extra_args)
             .args(["-executeMethod", "Studio.AgentBridge.BatchEntry.Run", "-agentbridgeRequest"])

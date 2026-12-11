@@ -148,7 +148,7 @@ impl Role {
                 "Design/vfx/**",
             ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
-            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
+            Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Tests/Golden/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
 
@@ -333,6 +333,10 @@ impl Role {
                 "build_size_report",
                 "playtest_heatmap",
                 "license_audit",
+                "golden_capture",
+                "golden_compare",
+                "golden_accept",
+                "soak_report",
             ],
         }
     }

@@ -125,6 +125,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
         e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
         e(Cmd::Tab(Tab::Crashes), "Go to Crashes — import player logs / crash reports, file bugs", ""),
+        e(Cmd::Tab(Tab::Golden), "Go to Golden tests — screenshot regression, accept/reject baselines", ""),
+        e(Cmd::Tab(Tab::Soak), "Go to Soak — hours-long leak / drift / crash tests", ""),
         e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
         e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
     ];

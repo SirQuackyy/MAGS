@@ -24,6 +24,7 @@
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
 //! | [`vfx_textures`] | VFX generator: procedural particle textures, offline effect sketches, preview GIF args |
 //! | [`exposure`] | lighting assistant: luminance histogram, clipped/crushed %, exposure verdict |
+//! | [`golden`] | golden-image screenshot regression (ΔE / SSIM / AA tolerance / masks) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -34,6 +35,7 @@ pub mod audiogen;
 pub mod contact_sheet;
 pub mod exposure;
 pub mod genapi;
+pub mod golden;
 pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;

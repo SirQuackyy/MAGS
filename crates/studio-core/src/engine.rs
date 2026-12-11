@@ -2015,6 +2015,7 @@ impl Studio {
             Ok(mut r) => {
                 self.code_health_gate(idea, &base, &mut r);
                 self.license_gate(idea, &base);
+                self.golden_gate(idea, &base, &mut r).await;
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",

@@ -61,7 +61,7 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**`, `Design/animation/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview, animator_spec, animator_build, animator_inspect, rig_setup |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**`, `Design/vfx/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, vfx_presets, vfx_build, vfx_preview |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**`, `Tests/Golden/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap, golden_capture, golden_compare, golden_accept, soak_report |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
@@ -212,6 +212,20 @@ shipped), a feature that changes the save type (or a type it contains) is blocke
 unless the latest snapshot matches the code (static read, same fingerprint), every
 snapshot step `vN → vN+1` has an `ISaveMigration`, and every snapshot has its
 `save_v<N>.json` fixture.
+
+## Golden images & soak tests (bridge 0.8.0)
+
+| path / tool | what it is |
+|---|---|
+| `Tests/Golden/golden.toml` | scenes, views (scene camera or pose), resolutions, tolerances (ΔE, % changed, SSIM, AA allowance, ignore masks) and the merge-gate mode |
+| `Tests/Golden/<scene key>/<view>@<W>x<H>.png` | committed baselines (the developer approves every new one) |
+| `Tests/Golden/PROPOSED.md` | baselines QA proposed with a reason (`golden_accept`) |
+| `.gamedev-studio/golden/<run>/` | runs: `run.json`, `capture/`, `baseline/`, `diff/` heat-maps (merge gate + "Run golden tests") |
+| `.gamedev-studio/soak/<run>/` | soak runs: `run.json`, `samples.jsonl`, `report.md` |
+| `golden_capture` / `golden_compare` / `golden_accept` | qa-telemetry: capture + compare in the worktree, compare two images, propose baselines |
+| `soak_report` | qa-telemetry: soak findings (leaks on post-GC memory floors, object counts, frame-time drift, error bursts, crashes) |
+
+See [golden-and-soak.md](golden-and-soak.md).
 
 ## Staging kind → destination on accept
 

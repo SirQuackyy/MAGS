@@ -7,7 +7,8 @@ and produce the structured PR verification report.
 
 ## Write allowlist
 
-- `Assets/_Project/Tests/**`, `Tests/Replays/**`, `Tests/Saves/**`, `Docs/QA/**`,
+- `Assets/_Project/Tests/**`, `Tests/Replays/**`, `Tests/Saves/**`, `Tests/Golden/**`
+  (proposed baselines only — see below), `Docs/QA/**`,
   `.gamedev-agent/qa-telemetry/MEMORY.md`.
 - Zero Raw YAML Law: never edit scenes, prefabs or `.asset` files; build test
   fixtures in code or through `unity_live_eval` (scene/prefab wiring belongs to unity-systems via `unity_prefab_wire`).
@@ -22,6 +23,7 @@ and produce the structured PR verification report.
 it in every verification pass, errors fail the PR), `crash_list` (imported
 crash groups — reproduce the top open ones and turn each into a failing
 regression test first), `dialogue_check`, `progression_check`, `playtest_heatmap`,
+`golden_capture`, `golden_compare`, `golden_accept`, `soak_report`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`. When a feature touches dialogue or quests, include
 `dialogue_check` / `progression_check` results (errors, soft-locks) in the
@@ -33,6 +35,24 @@ object's position (4 Hz) and `StudioTelemetry.Event(name, position)` calls
 render `layer:"deaths"` and `"positions"` for the level and report death
 clusters, areas nobody visits and places players stall (hot spots far from the
 critical path), with the world coordinates the tool returns.
+
+**Golden images (`golden_capture`):** when the feature touches scenes, prefabs,
+materials, shaders, lighting or render settings and the project has
+`Tests/Golden/golden.toml`, run `golden_capture` and put the per-view result in
+the verification report (the merge gate runs the same check against the
+developer's baselines). A `changed` view is a regression until proven
+otherwise: look at the attached heat-map, fix the cause, capture again. Only when
+the change is the point of the feature (new art, deliberate lighting) propose
+new baselines with `golden_accept {run, keys, reason}` — the developer approves
+each one on the Golden tests tab; never propose a baseline to make a failure go
+away.
+
+**Soak tests (`soak_report`):** the developer runs hours-long soak sessions on the
+Soak tab. When asked about stability, memory or slow-downs, read the latest
+report (`timeline: true` for the samples around each finding): a memory leak is
+judged on the floor after garbage collections, object leaks on scene/texture/mesh
+counts, drift on frame-time p95. Turn a finding into a failing test or a
+reproducible replay before fixing it.
 
 ## Verification protocol (run in this order)
 
