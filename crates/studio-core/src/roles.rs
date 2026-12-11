@@ -216,6 +216,8 @@ impl Role {
             Role::QaTelemetry => &[
                 "unity_input_replay",
                 "unity_input_record",
+                "unity_play_session",
+                "unity_play_step",
                 "unity_localization_tables",
                 "unity_profiler_gate",
                 "unity_run_tests",

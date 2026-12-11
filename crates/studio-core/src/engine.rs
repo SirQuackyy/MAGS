@@ -970,6 +970,40 @@ impl Studio {
         Ok(out)
     }
 
+    /// One structured turn with a fresh read-only `role` session in the project root that also
+    /// stops when `cancel` flips to true (besides the studio-wide Stop) — the AI playtester's
+    /// Stop button and hard time cap. `extra` is appended to the developer instructions.
+    pub(crate) async fn structured_turn_cancellable(&self, role: Role, label: &str, prompt: &str, schema: Value, extra: Option<&str>, mut cancel: watch::Receiver<bool>) -> Result<Value> {
+        let spec = self.spec(role, None, Some(label), &self.paths.root, SandboxMode::ReadOnly, extra);
+        let mut session = self.new_session(spec).await?;
+        let mut ctl = self.ctl(self.sink(role, None, Some(label.into())));
+        let (tx, rx) = watch::channel(false);
+        let mut global = std::mem::replace(&mut ctl.cancel, rx);
+        let forward = tokio::spawn(async move {
+            let (mut g_open, mut c_open) = (true, true);
+            loop {
+                tokio::select! {
+                    r = global.changed(), if g_open => match r {
+                        Ok(()) if *global.borrow() => break,
+                        Ok(()) => {}
+                        Err(_) => g_open = false,
+                    },
+                    r = cancel.changed(), if c_open => match r {
+                        Ok(()) if *cancel.borrow() => break,
+                        Ok(()) => {}
+                        Err(_) => c_open = false,
+                    },
+                    else => return, // both senders gone: nothing can cancel any more
+                }
+            }
+            let _ = tx.send(true);
+        });
+        let out = session.drive(prompt, Some(schema), &ctl).await;
+        forward.abort();
+        let o = out?;
+        blueprint::extract_json(&o.final_message).with_context(|| format!("the {} agent did not return JSON ({:?})", role.display_name(), o.status))
+    }
+
     /// Write `Docs/Reports/<YYYY-MM-DD-HHMM>.md` for the window since `since_ms`.
     pub fn write_report(&self, since_ms: Option<i64>) -> Result<PathBuf> {
         let now = crate::db::now_ms();

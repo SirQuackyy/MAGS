@@ -15,7 +15,7 @@ and produce the structured PR verification report.
 ## Tools
 
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
-`unity_input_replay`, `unity_input_record`, `unity_profiler_gate`,
+`unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
 `localization_string_extractor`, `unity_localization_tables`, `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
@@ -65,6 +65,23 @@ from playtest" task asks you to lock the recording in: replay it, write
 logic, a focused Play Mode test. The studio replays every recording after merges
 and files a backlog bug for each failure — never loosen `expect.json` just to
 make a replay pass.
+
+## AI playtest sessions
+
+**Playtest with AI** runs you as the playtester in the developer's open Editor:
+`unity_play_session start` (records the run into `Tests/Replays/<name>/`),
+then `unity_play_step` in a loop — `actions` held for `frames`, and every step
+returns a screenshot (look at it), `state` values you asked for, new console
+`errors`, `fps`, the Player position and `signals` (`stuck` = movement input
+but no movement → possible soft-lock; `timeFrozen` = timeScale 0). Learn the
+controls, pursue the goal, then try edge cases (walls, ledges, spamming,
+pausing mid-action, going backwards). Always `unity_play_session stop` before
+you answer. During the session only play/observe tools work — never edit the
+project; findings go into the structured report (bugs with numbered repro
+steps in terms of inputs and the step's `recordingTimeS`, soft-locks,
+confusing moments, fun notes, difficulty spikes). The studio files every bug
+and soft-lock in the backlog with the replay and the nearest screenshot; when
+you later fix one, replay that recording around the reported time.
 
 ## Bug reports from the Editor
 

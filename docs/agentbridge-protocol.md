@@ -16,6 +16,7 @@ mailbox lives under `Library/`, which Unity never imports and git ignores.
 ├── requests/<id>.json     # Unity → Studio requests (Agent Studio window, menus, bug reports)
 ├── studio-status.json     # Studio → Unity status snapshot (written by the app)
 ├── recording.json         # Unity-private: armed/active `input_record` playtest (0.5.0)
+├── ai-session.json        # Unity-private: running AI `play_session` (caps, start scene) (0.6.0)
 └── shots/<id>.png         # screenshots (`screenshot` command, bug reports)
 ```
 
@@ -115,6 +116,8 @@ so projects can add their own commands.
 | `sprite_slice` *(0.3.0)* | sync | `{path, grid?:{cellWidth, cellHeight, padding?:n\|[x,y], offset?:[x,y], skipEmpty?=true} \| rects?:[{name?, x, y, w, h, pivot?}], origin?="top-left"\|"bottom-left", pivot?=[x,y]\|"center"\|"bottom-center"\|…, namePrefix?, pixelsPerUnit?, filterMode?="point"\|"bilinear"}` — Multiple sprite mode via `ISpriteEditorDataProvider` when `com.unity.2d.sprite` is installed (keeps `spriteID`s of unchanged names), otherwise `TextureImporter.spritesheet` | `{path, sprites, names:[…], skippedEmpty, textureSize:[w,h], api}` |
 | `input_record` *(0.5.0)* | sync, allowed while playing | `{action:"start"\|"stop"\|"status", name?, screenshotEverySec?=5, enterPlayMode?=true (start), exitPlayMode?=false (stop), description?}` — records a human playtest into `Tests/Replays/<name>/` (see "Playtest recordings" below); `start` refuses while an exclusive job runs; `stop` before Play was pressed cancels | start/status: `{available, recording, armed, name, dir, elapsedS, events, errors, shots, isPlaying, last}` · stop: `{name, dir, replayPath, logPath, durationS, events, errors, shots, stopReason, endedUtcMs}` or `{cancelled:true, dir}` |
 | `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` | export: `{available, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
+| `play_session` *(0.6.0)* | async (start/stop), sync (status), allowed while playing | `{action:"start", name?, scene?, goal?, maxSteps?=120 (≤1000), maxMinutes?=15 (≤60), screenshotEverySec?=5}` \| `{action:"stop", reason?}` \| `{action:"status"}` — AI playtest session: `start` (Edit Mode only; refuses while a recording or exclusive job runs) records the session with the `input_record` recorder and enters Play Mode; `stop` saves the recording, exits Play Mode and restores the play-mode start scene. See "AI playtest sessions" below | start: `{session:{name, phase, recording, steps, maxSteps, remainingS, deadlineUtcMs}, scene, recorder}` · stop: `{stopped, session, recording:<input_record stop result>}` · status: `{available, active, session, last, isPlaying, recorder}` |
+| `play_step` *(0.6.0)* | async, allowed while playing | `{actions?:[{device:"keyboard"\|"mouse"\|"gamepad", control, value?=1 (number, bool or [x,y]), holdFrames?=frames}] (≤32), frames?=30 (1–600), screenshot?=true, state?:[query…] (≤32), playerPath?}` — Play Mode only; counts against the session's step/time caps | `{framesAdvanced, gameTimeS, stepGameTimeS, realTimeS, fps, timeScale, scene, inputsWritten, player:{path, position, active}\|null, state:{query: value\|{error}}, errors:[{level, message, stack}], session, recording, recordingTimeS, screenshot?:{path, width, height, view}, screenshotError?}` |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 
 ### `prefab_wire` operations
@@ -315,3 +318,36 @@ forbiddenErrors:[substring…], peakSpeed?:{min?, max?}, avgSpeed?:{min?, max?},
 finalPosition?:{value:[x,y,z], tolerance}, notes}` — console entries come from
 `console {sinceUtcMs: <replay start>, minLevel:"error"}`. Hand-written replays
 (`Tests/Replays/<name>.json`) use `Tests/Replays/<name>.expect.json`.
+
+## AI playtest sessions (`play_session` / `play_step`, 0.6.0)
+
+The studio's **Playtest with AI** action drives a QA & Telemetry agent through
+these two commands in your open Editor:
+
+* `play_session start` writes `Library/AgentBridge/ai-session.json`
+  (`{active, phase: starting|running|stopping|expired, name, scene, goal, steps,
+  maxSteps, startedUtcMs, deadlineUtcMs, startSceneOverridden, prevStartScene,
+  recording}`), sets `EditorSceneManager.playModeStartScene` when `scene` is
+  given, arms the `input_record` recorder (screenshots every
+  `screenshotEverySec`) and enters Play Mode. It answers once five player
+  frames have run.
+* `play_step` queues one Input System state event per touched device (exactly
+  like `input_replay`; missing devices are added for the step and removed
+  afterwards), releases each action after its `holdFrames` (buttons/axes → 0,
+  sticks → `[0,0]`; mouse `position` keeps its value; `delta`/`scroll` are
+  one-shot), waits `frames` player frames across Editor updates, releases
+  everything, then captures the Game view (`ScreenCapture.CaptureScreenshot`
+  into `shots/play-step-<id>.png`). The recorder sees the injected input, so
+  the session's `replay.json` replays the AI's run. While a step runs the
+  Input System's background/Game-view-focus settings are overridden (like
+  `input_replay`) and restored afterwards.
+* State queries are read-only: `"Path/To/Object"` → `{active, position}`,
+  `"Path/To/Object:Component.member.sub"` → the field/property (public or not)
+  serialised like `eval` results.
+* Caps: a step past `maxSteps` or the deadline fails with "step cap reached" /
+  "time cap reached"; once a second the watchdog checks the deadline and, when
+  passed, stops the recording and exits Play Mode (`phase: expired`). Leaving
+  Play Mode any other way ends the session (`last.reason: "play mode ended"`).
+  The studio additionally caps the agent turn and always sends
+  `play_session stop` when the run ends or is cancelled.
+

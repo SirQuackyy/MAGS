@@ -12,6 +12,7 @@
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
 
+pub mod ai_playtest;
 pub mod autopilot;
 pub mod blueprint;
 pub mod build_targets;
