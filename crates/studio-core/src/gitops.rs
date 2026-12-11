@@ -150,6 +150,12 @@ pub fn merge_into_current(root: &Path, branch: &str, message: &str) -> Result<Ma
         return Ok(if after == before { MainMerge::UpToDate } else { MainMerge::Merged { commit: after } });
     }
     let paths: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_owned).collect();
+    // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
+    if !paths.is_empty() {
+        if let Ok(crate::yaml_merge::SmartOutcome::Committed { .. }) = crate::yaml_merge::finish_merge(root, branch, message, &identity_args(root)) {
+            return Ok(MainMerge::Merged { commit: head(root)? });
+        }
+    }
     let _ = git(root, &["merge", "--abort"]);
     if paths.is_empty() {
         bail!("git merge {branch} failed: {}", String::from_utf8_lossy(&out.stderr).trim());

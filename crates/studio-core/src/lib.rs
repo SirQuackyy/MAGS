@@ -95,5 +95,7 @@ pub mod voice;
 pub mod watchdog;
 pub mod webgl_preview;
 pub mod worktree;
+pub mod yaml_merge;
+pub mod devlog;
 
 pub use roles::Role;

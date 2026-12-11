@@ -49,6 +49,8 @@ mod runners;
 mod jam;
 mod upgrades;
 mod tweak;
+mod devlog;
+mod scene_merge;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -108,6 +110,7 @@ pub enum Tab {
     Tutorial,
     Devices,
     CodeHealth,
+    Devlog,
     Lane(Role),
 }
 
@@ -168,6 +171,8 @@ pub struct StudioApp {
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
     steam: steam::SteamUi,
+    devlog: devlog::DevlogUi,
+    scene_merge: scene_merge::SceneMergeUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -333,12 +338,17 @@ impl StudioApp {
                 if this
                     .update(cx, |app, cx| {
                         let mut merged = false;
+                        let mut scene = false;
                         for e in batch {
                             merged |= playtest::is_main_merge(&e);
+                            scene |= scene_merge::is_merge_event(&e);
                             app.model.apply(e);
                         }
                         if merged {
                             app.playtests_after_merge(cx);
+                        }
+                        if scene {
+                            app.refresh_scene_sessions(true);
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
@@ -434,6 +444,8 @@ impl StudioApp {
             progression_ui: Default::default(),
             devices,
             steam,
+            devlog: Default::default(),
+            scene_merge: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1113,6 +1125,7 @@ impl StudioApp {
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
+            .child(tab_btn("t-dl", "Devlog".into(), Tab::Devlog, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
@@ -1155,6 +1168,7 @@ impl StudioApp {
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
+            Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1785,6 +1799,8 @@ impl Render for StudioApp {
         let budget_banner = self.budget_banner(cx);
         let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
         let jam_banner = self.jam_banner(cx);
+        let scene_banner = self.scene_merge_banner(cx);
+        let scene_overlay = self.scene_merge.open.is_some().then(|| self.scene_merge_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1826,9 +1842,11 @@ impl Render for StudioApp {
             .child(top)
             .children(budget_banner)
             .children(jam_banner)
+            .children(scene_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)
+            .children(scene_overlay)
             .children(sheet)
             .children(palette)
     }

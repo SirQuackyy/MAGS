@@ -58,6 +58,8 @@ pub enum Cmd {
     SyncCapabilities,
     RunDoctor,
     AiPlaytest,
+    /// Open the "Resolve scene conflicts" window for the newest parked merge.
+    SceneConflicts,
     /// Local multiplayer test: host + N clients of the last build (127.0.0.1).
     Multiplayer(usize),
     Tab(Tab),
@@ -109,6 +111,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Narrative), "Go to Narrative — ink dialogue check, line ids, voices, subtitles", ""),
         e(Cmd::Tab(Tab::Progression), "Go to Progression — quest graph, soft-locks, critical path", ""),
         e(Cmd::Tab(Tab::Devices), "Go to Devices — run on an Android phone (USB) / iPhone, logcat, crashes, device performance", ""),
+        e(Cmd::Tab(Tab::Devlog), "Write a devlog — draft from this week's features, fixes and GIFs; copy for Steam / itch.io", ""),
+        e(Cmd::SceneConflicts, "Resolve scene conflicts — pick yours / theirs for overlapping scene & prefab changes", ""),
         e(Cmd::Tab(Tab::Ship), "Steamworks — achievements, stats, cloud saves, Workshop (Ship tab)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
@@ -275,6 +279,13 @@ impl StudioApp {
                 self.run_doctor();
             }
             Cmd::AiPlaytest => self.start_ai_playtest(String::new(), cx),
+            Cmd::SceneConflicts => {
+                self.refresh_scene_sessions(true);
+                match self.scene_merge.sessions.first().map(|s| s.id.clone()) {
+                    Some(id) => self.open_scene_session(id, cx),
+                    None => self.backend.log(studio_core::events::Level::Info, "scene-merge", "no scene/prefab merge is waiting for you".to_owned()),
+                }
+            }
             Cmd::Multiplayer(n) => self.launch_multiplayer(n, cx),
             Cmd::Tab(t) => {
                 self.tab = t;
