@@ -22,6 +22,9 @@ pub const RECIPES: &[(&str, &str, &str)] = &[
     ("auto_uv", include_str!("recipes/auto_uv.py"), "fbx"),
     ("apply_transforms", include_str!("recipes/apply_transforms.py"), "fbx"),
     ("render_thumbnail", include_str!("recipes/render_thumbnail.py"), "png"),
+    // driven by the `auto_rig` / `retarget` tools (gen/rig.rs), which build their bone maps
+    ("auto_rig", include_str!("recipes/auto_rig.py"), "fbx"),
+    ("retarget", include_str!("recipes/retarget.py"), "fbx"),
 ];
 
 pub const MODEL_INPUTS: &[&str] = &["fbx", "glb", "gltf", "obj", "blend", "dae"];

@@ -7,6 +7,7 @@ mod assets;
 mod blender;
 mod blender_batch;
 mod gate;
+mod gen;
 mod tools;
 mod unity_extra;
 
@@ -114,6 +115,8 @@ async fn main() -> Result<()> {
     // stdout is the protocol channel: logs go to %LOCALAPPDATA%\gamedev-studio\logs\mcp-<role>.log (or stderr).
     let args = Args::parse();
     let filter = tracing_subscriber::EnvFilter::try_from_env("STUDIO_MCP_LOG").unwrap_or_else(|_| "info".into());
+    // ureq logs raw request headers (API keys) at TRACE: cap the HTTP stack at DEBUG whatever STUDIO_MCP_LOG says
+    let filter = ["ureq=debug", "ureq_proto=debug", "rustls=info"].iter().fold(filter, |f, d| f.add_directive(d.parse().expect("static directive")));
     let log_file = studio_core::config::logs_dir().and_then(|d| {
         std::fs::create_dir_all(&d).ok()?;
         std::fs::OpenOptions::new().create(true).append(true).open(d.join(format!("mcp-{}.log", args.role))).ok()
