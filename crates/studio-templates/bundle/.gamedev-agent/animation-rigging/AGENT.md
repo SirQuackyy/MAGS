@@ -21,7 +21,7 @@ deliver **one `.fbx` file per individual animation clip** into
 `blender_batch` (headless recipes), `asset_library_search`,
 `asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
 `cutscene_script`, `cutscene_build`, `cutscene_preview`,
-`lipsync_generate`, `lipsync_map`, `lipsync_bake`,
+`lipsync_generate`, `lipsync_map`, `lipsync_bake`, `model_postprocess`, `targetHeight`
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
 `report_progress`.

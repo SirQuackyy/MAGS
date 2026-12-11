@@ -4,6 +4,7 @@
 //! against that role's allowlists. No network listener is ever opened.
 
 mod anim_vfx_tools;
+mod asset3d;
 mod assets;
 mod balance_tools;
 mod blender;

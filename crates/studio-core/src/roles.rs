@@ -164,7 +164,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -267,6 +267,11 @@ impl Role {
                 "perf_audit",
                 "perf_fix",
                 "perf_verify",
+                "model_from_image",
+                "model_postprocess",
+                "material_generate",
+                "material_from_textures",
+                "material_library",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -293,6 +298,7 @@ impl Role {
                 "lipsync_generate",
                 "lipsync_map",
                 "lipsync_bake",
+                "model_postprocess",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -321,6 +327,9 @@ impl Role {
                 "vfx_presets",
                 "vfx_build",
                 "vfx_preview",
+                "material_generate",
+                "material_from_textures",
+                "material_library",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",

@@ -21,7 +21,7 @@ pub const SERVICE: &str = "gamedev-studio";
 
 /// Built-in secret names and what they are for.
 pub const KNOWN_SECRETS: &[(&str, &str)] = &[
-    ("TRIPO_API_KEY", "Tripo 3D generation (Tripo MCP)"),
+    ("TRIPO_API_KEY", "Tripo 3D API key: image → 3D model (model_from_image, Asset Forge → Image → 3D) and the optional Tripo MCP"),
     ("ELEVENLABS_API_KEY", "ElevenLabs audio generation (Audio MCP)"),
     ("OPENAI_API_KEY", "OpenAI API key (not the ChatGPT sign-in): image_generate concept art / textures / sprites, and Voice Quick Edit's optional cloud transcription"),
     ("BUTLER_API_KEY", "itch.io publishing (butler) — studio only, never given to agents"),

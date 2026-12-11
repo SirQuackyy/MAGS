@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ForgeKind {
     Prop,
+    ImageTo3d,
     Character,
     EnvironmentKit,
     UiScreen,
@@ -24,6 +25,7 @@ pub enum ForgeKind {
 
 pub const KINDS: &[(ForgeKind, &str)] = &[
     (ForgeKind::Prop, "3D prop"),
+    (ForgeKind::ImageTo3d, "Image → 3D model (Tripo)"),
     (ForgeKind::Character, "Character + animations"),
     (ForgeKind::EnvironmentKit, "Modular environment kit"),
     (ForgeKind::UiScreen, "UI screen / HUD"),
@@ -109,6 +111,7 @@ pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&s
             vec!["audio".to_string()],
         ),
         ForgeKind::Feature => (format!("Implement a gameplay feature: **{name}**. {desc}"), vec!["feature".to_string()]),
+        ForgeKind::ImageTo3d => return super::img3d::build_img3d_prompt(name, desc, &super::img3d::Img3dOptions::default()),
     };
     (format!("{body}\n\n{common}"), labels)
 }
@@ -137,6 +140,8 @@ impl StudioApp {
             }
         }
         let hero = self.forge.hero;
+        let img3d_opts = (kind == ForgeKind::ImageTo3d).then(|| self.img3d_options(cx));
+        let img3d_jobs = self.img3d_jobs(cx);
         div()
             .flex()
             .flex_col()
@@ -152,6 +157,7 @@ impl StudioApp {
                     cx.notify();
                 })))
             })
+            .children(img3d_opts)
             .child(section("REFERENCE IMAGES"))
             .when(attachments.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("None — drop .png/.jpg concept art or screenshots onto the window.")))
             .child(div().flex().flex_wrap().gap_1().children(attachments.iter().enumerate().map(|(i, p)| {
@@ -183,7 +189,16 @@ impl StudioApp {
                 div().flex().gap_2().child(primary("forge-go", "Generate", OK).on_click(cx.listener(|this, _, _, cx| {
                     let name = this.forge.name.read(cx).text.clone();
                     let desc = this.forge.desc.read(cx).text.clone();
-                    let (prompt, labels) = build_prompt(this.forge.kind, &name, &desc, &this.forge.clips, this.forge.hero);
+                    if this.forge.kind == ForgeKind::ImageTo3d && !this.img3d_ready() {
+                        cx.notify();
+                        return;
+                    }
+                    let (prompt, labels) = if this.forge.kind == ForgeKind::ImageTo3d {
+                        let n = if name.trim().is_empty() { "Untitled" } else { name.trim() };
+                        super::img3d::build_img3d_prompt(n, &desc, &this.img3d.opts)
+                    } else {
+                        build_prompt(this.forge.kind, &name, &desc, &this.forge.clips, this.forge.hero)
+                    };
                     this.forge.name.update(cx, |t, _| t.text.clear());
                     this.forge.desc.update(cx, |t, _| t.text.clear());
                     this.submit_with_attachments(prompt, labels, cx);
@@ -193,7 +208,16 @@ impl StudioApp {
                     let Some(s) = this.backend.studio() else { return };
                     let name = this.forge.name.read(cx).text.clone();
                     let desc = this.forge.desc.read(cx).text.clone();
-                    let (prompt, labels) = build_prompt(this.forge.kind, &name, &desc, &this.forge.clips, this.forge.hero);
+                    if this.forge.kind == ForgeKind::ImageTo3d && !this.img3d_ready() {
+                        cx.notify();
+                        return;
+                    }
+                    let (prompt, labels) = if this.forge.kind == ForgeKind::ImageTo3d {
+                        let n = if name.trim().is_empty() { "Untitled" } else { name.trim() };
+                        super::img3d::build_img3d_prompt(n, &desc, &this.img3d.opts)
+                    } else {
+                        build_prompt(this.forge.kind, &name, &desc, &this.forge.clips, this.forge.hero)
+                    };
                     let refs = std::mem::take(&mut this.attachments);
                     match s.enqueue(&prompt, &labels, &refs, this.backlog_priority) {
                         Ok(id) => this.backend.log(studio_core::events::Level::Info, "backlog", format!("queued #{id} — the autopilot (Backlog tab) will run it")),
@@ -206,6 +230,7 @@ impl StudioApp {
                 }))),
             )
             .child(chip("Tip: every request still goes through the Tier-1 blueprint gate and per-asset Tier-2 review.", MUTED))
+            .child(img3d_jobs)
     }
 }
 

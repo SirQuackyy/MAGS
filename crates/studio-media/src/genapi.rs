@@ -1,4 +1,4 @@
-//! HTTPS client for the paid generation APIs (OpenAI Images, ElevenLabs).
+//! HTTPS client for the paid generation APIs (OpenAI Images, ElevenLabs, Tripo 3D).
 //!
 //! Same policy as [`crate::library::http`]: `ureq` as a client only (nothing
 //! listens), HTTPS only, and a size cap on every response. On top of that:
@@ -16,7 +16,10 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// Hosts the generation tools may call (exact match).
-pub const API_HOSTS: &[&str] = &["api.openai.com", "api.elevenlabs.io"];
+pub const API_HOSTS: &[&str] = &["api.openai.com", "api.elevenlabs.io", "openapi.tripo3d.ai"];
+
+/// Most redirects an unauthenticated result download may follow (each hop re-checked).
+pub const MAX_DOWNLOAD_REDIRECTS: usize = 3;
 
 pub const USER_AGENT: &str = concat!("gamedev-studio/", env!("CARGO_PKG_VERSION"), " (asset generation)");
 
@@ -160,6 +163,95 @@ impl ApiClient {
         let resp = rb.call().map_err(|e| anyhow!("GET {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
         self.finish(&strip_query(url), auth, resp)
     }
+
+    /// POST one file as `multipart/form-data` (Tripo `POST /v3/files`).
+    pub fn post_file(&self, url: &str, auth: &Auth, field: &str, filename: &str, content_type: &str, data: &[u8]) -> Result<ApiResponse> {
+        check_api_url(url)?;
+        let boundary = format!("gds-{:016x}", nonce());
+        let body = multipart_file_body(&boundary, field, filename, content_type, data)?;
+        let rb = Self::with_auth(self.agent.post(url), auth)
+            .header("Accept", "application/json")
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"));
+        let resp = rb.send(&body[..]).map_err(|e| anyhow!("POST {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
+        self.finish(&strip_query(url), auth, resp)
+    }
+
+    /// GET a short-lived signed result URL (e.g. a Tripo `model_url`) **without** any auth
+    /// header. Every hop must pass `host_ok` (HTTPS, no explicit port); redirects are followed by
+    /// hand (≤ [`MAX_DOWNLOAD_REDIRECTS`]) so each target is checked before it is contacted.
+    pub fn download(&self, url: &str, host_ok: impl Fn(&str) -> bool) -> Result<ApiResponse> {
+        let none = Auth::Header("x-none", "");
+        let mut current = url.to_owned();
+        for _ in 0..=MAX_DOWNLOAD_REDIRECTS {
+            check_download_url(&current, &host_ok)?;
+            let resp = self.agent.get(&current).call().map_err(|e| anyhow!("GET {}: {e}", strip_query(&current)))?;
+            let status = resp.status().as_u16();
+            if (300..400).contains(&status) {
+                let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).context("redirect without a Location header")?;
+                current = resolve_location(&current, loc)?;
+                continue;
+            }
+            return self.finish(&strip_query(&current), &none, resp);
+        }
+        bail!("{}: too many redirects (> {MAX_DOWNLOAD_REDIRECTS})", strip_query(url))
+    }
+}
+
+fn nonce() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64;
+    t ^ (std::process::id() as u64).rotate_left(32)
+}
+
+/// `multipart/form-data` body with one file part. The boundary must not occur in the data.
+pub fn multipart_file_body(boundary: &str, field: &str, filename: &str, content_type: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let safe = |s: &str| !s.is_empty() && !s.chars().any(|c| matches!(c, '"' | '\\' | '\r' | '\n'));
+    if !safe(field) || !safe(filename) || !safe(content_type) {
+        bail!("multipart field / file name / content type contains quotes or line breaks");
+    }
+    let marker = format!("--{boundary}");
+    if data.windows(marker.len()).any(|w| w == marker.as_bytes()) {
+        bail!("multipart boundary collides with the file data");
+    }
+    let mut out = Vec::with_capacity(data.len() + 256);
+    out.extend_from_slice(format!("{marker}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes());
+    out.extend_from_slice(data);
+    out.extend_from_slice(format!("\r\n{marker}--\r\n").as_bytes());
+    Ok(out)
+}
+
+/// HTTPS, no explicit port, and a host accepted by `host_ok` (downloads carry no secrets, so a
+/// provider's own CDN subdomains are fine — still never an arbitrary host).
+pub fn check_download_url(url: &str, host_ok: impl Fn(&str) -> bool) -> Result<()> {
+    let uri: ureq::http::Uri = url.parse().with_context(|| format!("bad URL `{}`", strip_query(url)))?;
+    if uri.scheme_str() != Some("https") {
+        bail!("only https:// downloads are allowed (got `{}`)", strip_query(url));
+    }
+    if uri.port().is_some() {
+        bail!("explicit ports are not allowed in download URLs");
+    }
+    let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+    if !host_ok(&host) {
+        bail!("download host `{host}` is not allowed for this provider");
+    }
+    Ok(())
+}
+
+/// `true` when `host` is `domain` or a subdomain of it (`cdn.tripo3d.ai` for `tripo3d.ai`).
+pub fn host_within(host: &str, domain: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == domain || h.ends_with(&format!(".{domain}"))
+}
+
+fn resolve_location(base: &str, loc: &str) -> Result<String> {
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return Ok(loc.to_owned());
+    }
+    let uri: ureq::http::Uri = base.parse()?;
+    let host = uri.host().context("redirect from a URL without a host")?;
+    if loc.starts_with('/') {
+        return Ok(format!("https://{host}{loc}"));
+    }
+    bail!("unsupported relative redirect `{loc}`")
 }
 
 impl ApiClient {
@@ -308,6 +400,26 @@ mod tests {
         assert!(text.ends_with(&format!("--{boundary}--\r\n")));
         assert!(multipart_body(&[("a\"b", "x".into())], &[]).is_err());
         assert!(multipart_body(&[], &[("file", "x\r\nEvil: 1", "audio/wav", b"")]).is_err());
+    }
+
+    #[test]
+    fn multipart_and_download_policy() {
+        let body = multipart_file_body("b0und", "file", "ref.png", "image/png", b"\x89PNG data").unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with("--b0und\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ref.png\"\r\nContent-Type: image/png\r\n\r\n"), "{text}");
+        assert!(text.ends_with("\r\n--b0und--\r\n"));
+        assert!(multipart_file_body("b0und", "file", "a\"b.png", "image/png", b"x").is_err(), "quotes in the file name");
+        assert!(multipart_file_body("b0und", "file", "a.png", "image/png", b"xx--b0undyy").is_err(), "boundary collision");
+        let tripo = |h: &str| host_within(h, "tripo3d.ai");
+        assert!(check_download_url("https://cdn.tripo3d.ai/output/model_pbr.glb?sig=abc", tripo).is_ok());
+        assert!(check_download_url("https://tripo3d.ai/x.glb", tripo).is_ok());
+        assert!(check_download_url("http://cdn.tripo3d.ai/x.glb", tripo).is_err(), "plain http");
+        assert!(check_download_url("https://cdn.tripo3d.ai.evil.example/x.glb", tripo).is_err());
+        assert!(check_download_url("https://eviltripo3d.ai/x.glb", tripo).is_err(), "suffix without a dot");
+        assert!(check_download_url("https://cdn.tripo3d.ai:8443/x.glb", tripo).is_err());
+        assert_eq!(resolve_location("https://cdn.tripo3d.ai/a?x=1", "/b/c.glb").unwrap(), "https://cdn.tripo3d.ai/b/c.glb");
+        assert!(check_api_url("https://openapi.tripo3d.ai/v3/files").is_ok());
+        assert!(check_api_url("https://cdn.tripo3d.ai/v3/files").is_err(), "the API allowlist stays exact");
     }
 
     #[test]
