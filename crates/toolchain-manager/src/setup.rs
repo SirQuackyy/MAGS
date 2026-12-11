@@ -1495,6 +1495,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "simulates macOS paths; on a Windows host Path::join inserts backslashes")]
     fn macos_plan_uses_homebrew_keychain_and_app_bundles() {
         let tmp = tempfile::tempdir().unwrap();
         let env = crate::detect::mac_test_env(tmp.path());
@@ -1551,6 +1552,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "simulates macOS paths; on a Windows host Path::join inserts backslashes")]
     fn macos_locations_and_redaction() {
         let tmp = tempfile::tempdir().unwrap();
         let env = crate::detect::mac_test_env(tmp.path());
