@@ -176,6 +176,9 @@ impl Role {
                 "crash_list",
                 "level_generate",
                 "unity_level_build",
+                "code_health",
+                "build_size_report",
+                "import_fix",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -190,6 +193,8 @@ impl Role {
                 "shader_create",
                 "shader_check",
                 "shader_preview",
+                "build_size_report",
+                "import_fix",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -204,6 +209,8 @@ impl Role {
                 "submit_for_review",
                 "auto_rig",
                 "retarget",
+                "build_size_report",
+                "import_fix",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -224,6 +231,8 @@ impl Role {
                 "shader_create",
                 "shader_check",
                 "shader_preview",
+                "build_size_report",
+                "import_fix",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -234,6 +243,8 @@ impl Role {
                 "submit_for_review",
                 "audio_generate",
                 "voice_list",
+                "build_size_report",
+                "import_fix",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -256,6 +267,8 @@ impl Role {
                 "save_migration_scaffold",
                 "netcode_check",
                 "crash_list",
+                "code_health",
+                "build_size_report",
             ],
         }
     }

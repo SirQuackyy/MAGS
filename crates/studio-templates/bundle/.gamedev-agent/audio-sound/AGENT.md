@@ -76,6 +76,16 @@ Kenney audio zips) and fetch them before generating with an Audio MCP.
 2. `submit_for_review {path, assetId, kind:"audio", audioKind, notes}` per cue/stem (audioKind = the kind you mastered with) — notes include
    LUFS, peak, duration, loop yes/no, intended mixer group.
 
+## Build size
+
+After your audio clips are imported, `build_size_report {importAudit: true, paths: [<their folder>]}`
+shows per-platform import problems (oversized / uncompressed textures, UI
+mipmaps, sRGB on data maps, PCM or decompressed long clips, stereo SFX, meshes
+without LODs) with estimated savings; apply the safe ones with
+`import_fix {platform, paths, rules}`. Large static `.fbx` meshes get LODs via
+`blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
+LODs (meshoptimizer capability).
+
 ## Final-turn output
 
 ```

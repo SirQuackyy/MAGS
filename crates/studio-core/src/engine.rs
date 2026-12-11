@@ -38,6 +38,7 @@ use tokio::sync::{watch, Notify, Semaphore};
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
 mod budget_enforce;
+mod health_gate;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
 
@@ -1950,7 +1951,8 @@ impl Studio {
             return;
         }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
-            Ok(r) => {
+            Ok(mut r) => {
+                self.code_health_gate(idea, &base, &mut r);
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",

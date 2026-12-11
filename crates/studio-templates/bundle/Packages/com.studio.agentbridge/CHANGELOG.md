@@ -3,6 +3,27 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-11
+
+### Added
+- `import_audit` command: read-only per-platform report of texture (source size,
+  effective max size, override / automatic format, compression, mipmaps, type,
+  sRGB, NPOT scale, Read/Write, filter), audio (length, channels, frequency, load
+  type, codec, quality, sample-rate setting, force mono) and model (triangles,
+  vertices, UV channels, blend shapes, Read/Write, mesh compression, skinned,
+  LODGroup) import settings for the studio's build-size audit.
+- `import_fix` command: applies import-setting fixes (platform overrides for max
+  size / format / compression and audio sample settings; mipmaps, sRGB,
+  Read/Write, texture type, NPOT scale, force mono, mesh compression) in one
+  `StartAssetEditing` batch and returns every item's previous values so the
+  studio can undo the batch. Assets under `Assets/` only; enum values are
+  allow-listed and parsed by name.
+- `lod_group_create` command: builds a prefab with a `LODGroup` from separate LOD
+  model assets (e.g. gltfpack-simplified `Rock_LOD1.glb` / `Rock_LOD2.glb`).
+- `build_player` writes the packed size of every asset
+  (`BuildReport.packedAssets`) to `Library/AgentBridge/build-reports/` (newest 40
+  kept) and returns the report path as `sizeReport`.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

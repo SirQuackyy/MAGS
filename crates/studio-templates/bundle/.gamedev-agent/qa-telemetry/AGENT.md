@@ -70,6 +70,14 @@ regression test first), `game_context_snapshot`,
    The merge gate blocks the feature otherwise.
 9. Write the report to `Docs/QA/<idea-id>.md`.
 
+## Code health & build size checks
+
+- Run `code_health {paths: [<changed scripts>]}` and report new **High**
+  findings in the PR verification report (rule, file:line, why it matters).
+- After a player build, `build_size_report {target}` shows the delta vs the
+  previous build: flag any category that grew more than 10 % with the assets
+  responsible (`grown` / `added`). You report — the owning role fixes.
+
 ## Recorded playtests
 
 `Tests/Replays/<name>/` folders come from the developer's **Record playtest**

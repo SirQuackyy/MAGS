@@ -84,6 +84,20 @@ Scene/prefab/ScriptableObject-asset mutations happen **only** through
 | `sprite_tool` | 2D/UI | `pack_atlas`, `slice_grid`, `pixelate`, `quantize_palette`, `outline`, `trim`, `pad`, `palette_swap` |
 | `blender_batch` | 3D, animation | headless `blender -b --factory-startup --disable-autoexec` recipes: `unity_fbx_export`, `glb_to_fbx`, `decimate_lods`, `auto_uv`, `apply_transforms`, `render_thumbnail`; serialized with `blender_queue_lock`'s machine lock |
 
+## Code health & build size
+
+| tool | roles | what it does |
+|---|---|---|
+| `code_health` | unity-systems, qa-telemetry | tree-sitter C# lints (per-frame lookups / GetComponent / Camera.main, per-frame allocations: new collections & arrays, string concat / interpolation / Format, LINQ, capturing lambdas, foreach over interfaces; SendMessage, empty callbacks, `tag ==`, public fields), asmdef graph + cycles, namespace cycles, god classes, and (`sections: ["unused"]`) unused scripts / assets from the GUID reference graph |
+| `build_size_report` | unity-systems, qa-telemetry, 3D, animation, 2D/UI, audio | latest player build by category / asset (bridge `build-reports/` JSON, else Editor.log "Build Report"), delta vs the previous build of the target, Addressables groups/bundles, optional per-platform import audit (bridge `import_audit`) with estimated savings |
+| `import_fix` | unity-systems, 3D, animation, 2D/UI, audio | applies recommended import settings via the bridge `import_fix` (platform overrides, mipmaps, sRGB, Read/Write, load type, codec, force mono, mesh compression); previous values go to `.gamedev-studio/import-fixes.jsonl` for undo |
+
+The merge queue runs the C# lints on every feature diff (`studio-core::code_health::gate`)
+and logs the findings the branch introduced. `[code_health]` in
+`.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block-high"` | `"off"`,
+`disabled_rules = [...]`, `god_class_lines = 600`, `god_class_methods = 40`,
+`keep_paths = ["Assets/Art/Source/"]` (never reported as unused).
+
 ## Multiplayer & crash tools
 
 | tool | roles | what it does |

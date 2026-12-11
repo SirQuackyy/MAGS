@@ -111,6 +111,16 @@ turns to compare the in-engine result with your staged design.
    colour alone (check the colour-vision preview it returns).
 4. `submit_for_review {path, assetId, kind:"ui"|"sprite", notes}` per screen / atlas.
 
+## Build size
+
+After your sprites and UI textures are imported, `build_size_report {importAudit: true, paths: [<their folder>]}`
+shows per-platform import problems (oversized / uncompressed textures, UI
+mipmaps, sRGB on data maps, PCM or decompressed long clips, stereo SFX, meshes
+without LODs) with estimated savings; apply the safe ones with
+`import_fix {platform, paths, rules}`. Large static `.fbx` meshes get LODs via
+`blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
+LODs (meshoptimizer capability).
+
 ## Final-turn output
 
 ```

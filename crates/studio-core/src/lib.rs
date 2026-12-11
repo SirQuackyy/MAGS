@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -31,6 +32,7 @@ pub mod budget;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
+pub mod code_health;
 pub mod codex;
 pub mod config;
 pub mod crashes;
@@ -62,6 +64,7 @@ pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod size_audit;
 pub mod team_review;
 pub mod shader;
 pub mod router;
