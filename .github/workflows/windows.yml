@@ -15,9 +15,15 @@ jobs:
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
       - name: Build release
-        run: cargo build --release -p gamedev-studio -p studio-mcp
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python tools/ci/annotate_cargo.py build.log; exit 1; }
       - name: Package
         shell: pwsh
         run: |
