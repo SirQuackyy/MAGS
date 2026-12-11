@@ -118,7 +118,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Levels/**",
@@ -131,7 +131,7 @@ impl Role {
                 "Design/steam/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
                 "_Staging/{idea}/ui/**",
@@ -153,7 +153,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -228,6 +228,9 @@ impl Role {
                 "retarget",
                 "build_size_report",
                 "import_fix",
+                "cutscene_script",
+                "cutscene_build",
+                "cutscene_preview",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -293,6 +296,7 @@ impl Role {
                 "steam_achievements",
                 "code_health",
                 "build_size_report",
+                "playtest_heatmap",
             ],
         }
     }

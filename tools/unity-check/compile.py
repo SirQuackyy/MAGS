@@ -43,6 +43,9 @@ FULL_MANIFEST = [
     "com.unity.render-pipelines.universal",
     "com.unity.nuget.newtonsoft-json",
     "com.unity.ugui",
+    # bridge 0.7.0 cutscenes: STUDIO_HAS_TIMELINE / STUDIO_HAS_CINEMACHINE3 code paths
+    "com.unity.timeline",
+    "com.unity.cinemachine",
 ]
 MINIMAL_MANIFEST = ["com.unity.test-framework", "com.unity.nuget.newtonsoft-json"]
 # Optional integrations compiled in a separate CI step (Unity Recorder → trailer_capture MP4 path).

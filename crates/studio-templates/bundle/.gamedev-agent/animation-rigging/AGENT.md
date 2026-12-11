@@ -6,7 +6,8 @@ deliver **one `.fbx` file per individual animation clip** into
 
 ## Write allowlist
 
-- `_Staging/*/animations/**` and `.gamedev-agent/animation-rigging/MEMORY.md`.
+- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts) and
+  `.gamedev-agent/animation-rigging/MEMORY.md`.
 - Never write `.anim`, `.controller`, `.overrideController` or `.meta` files;
   Animator controllers and import settings are created by `unity-systems`
   through the bridge after the clips are accepted.
@@ -17,8 +18,26 @@ deliver **one `.fbx` file per individual animation clip** into
 `blender_queue_lock` (Blender MCP via `py -m blender_mcp`, serialized),
 `blender_batch` (headless recipes), `asset_library_search`,
 `asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
+`cutscene_script`, `cutscene_build`, `cutscene_preview`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`.
+
+**Cutscenes (`cutscene_script` → `cutscene_build` → `cutscene_preview`):** a
+cutscene is a shot list in `Design/cutscenes/<name>.toml` — per `[[shot]]`:
+`id`, `duration`, `camera` (`wide`, `medium`, `close`, `over-shoulder`,
+`dolly-in`, `orbit`, `tracking`), `subject` (hierarchy path; camera offsets are
+in its local yaw frame), optional `look_at`, `offset`, `fov`, `blend` (seconds
+into this shot; script `default_blend`), `fade_in`/`fade_out`, `dialogue`
+(`{line, audio?, at, speaker?, text?}` — line ids from the dialogue system,
+`audio` an `Assets/…` voice clip), `animations` (`{target, clip, at}` with
+`Assets/….anim` or `model.fbx#Clip`), `triggers` (`{target, trigger, at}` →
+`Animator.SetTrigger`) and `signals`. Validate/save with `cutscene_script`,
+then `cutscene_build {name}` creates the Timeline (Cinemachine 3 cameras when
+installed) in the open scene and `cutscene_preview {name}` renders a contact
+sheet — check every shot frames its subject before reporting done. Camera
+positions are computed from where the subjects stand when you build: rebuild
+after moving them. Use only clips that already passed review (imported under
+`Assets/`); never hand-edit the `.playable`.
 
 **Auto-rig (`auto_rig {input}`, headless Blender + Rigify):** fits the Rigify
 Human metarig to the mesh bounds (mesh standing on the ground, T/A pose,

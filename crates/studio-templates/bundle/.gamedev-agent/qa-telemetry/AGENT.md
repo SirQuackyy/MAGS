@@ -21,11 +21,18 @@ and produce the structured PR verification report.
 `save_migration_scaffold`, `netcode_check` (multiplayer projects: run
 it in every verification pass, errors fail the PR), `crash_list` (imported
 crash groups — reproduce the top open ones and turn each into a failing
-regression test first), `dialogue_check`, `progression_check`,
+regression test first), `dialogue_check`, `progression_check`, `playtest_heatmap`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`. When a feature touches dialogue or quests, include
 `dialogue_check` / `progression_check` results (errors, soft-locks) in the
 verification report.
+
+**Heatmaps (`playtest_heatmap`):** every recording stores the `Player`-tagged
+object's position (4 Hz) and `StudioTelemetry.Event(name, position)` calls
+(starter `Health`: `damage`, `player_death`, …). After AI or human playtests,
+render `layer:"deaths"` and `"positions"` for the level and report death
+clusters, areas nobody visits and places players stall (hot spots far from the
+critical path), with the world coordinates the tool returns.
 
 ## Verification protocol (run in this order)
 

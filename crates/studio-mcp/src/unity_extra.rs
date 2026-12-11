@@ -101,7 +101,7 @@ pub const ROLE_TOOLS: &[(Role, &[&str])] = &[
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn names() -> impl Iterator<Item = &'static str> {
-    TOOLS.iter().chain(crate::unity_playtest::TOOLS).chain(crate::unity_ai_play::TOOLS).chain(crate::unity_tweak::TOOLS).chain(crate::tutorial_tools::TOOLS).chain(crate::steam::TOOLS).map(|t| t.name)
+    TOOLS.iter().chain(crate::unity_playtest::TOOLS).chain(crate::unity_ai_play::TOOLS).chain(crate::unity_tweak::TOOLS).chain(crate::tutorial_tools::TOOLS).chain(crate::steam::TOOLS).chain(crate::unity_cinematics::TOOLS).map(|t| t.name)
 }
 
 pub fn list(role: Role) -> Vec<Value> {
@@ -112,6 +112,7 @@ pub fn list(role: Role) -> Vec<Value> {
         .chain(crate::unity_tweak::TOOLS)
         .chain(crate::tutorial_tools::TOOLS)
         .chain(crate::steam::TOOLS)
+        .chain(crate::unity_cinematics::TOOLS)
         .filter(|t| role.may_call(t.name))
         .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": (t.schema)()}))
         .collect()
@@ -141,6 +142,9 @@ pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Option<Result<Valu
     }
     if crate::steam::contains(name) {
         return Some(crate::steam::run(ctx, name, a).await);
+    }
+    if crate::unity_cinematics::contains(name) {
+        return Some(crate::unity_cinematics::run(ctx, name, a).await);
     }
     if !TOOLS.iter().any(|t| t.name == name) {
         return None;

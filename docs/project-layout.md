@@ -53,13 +53,13 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | role dir | writes | primary MCP tools |
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
 | `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
 | `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
-| `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
+| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check` |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
@@ -143,6 +143,15 @@ gate checks file headers and resolution instead of running a mesh audit.
 | `voice_list` | audio | ElevenLabs `GET /v2/voices` (id, name, labels, preview URL) |
 | `auto_rig` | animation | headless Blender + Rigify: metarig fitted to the mesh bounds → generated rig → automatic weights → clean deform-only armature with Unity Humanoid names (or Rigify `DEF-*` + `<stem>.humanoid.json`), weight coverage + missing humanoid bones reported, `Rigify_<stem>.blend` kept |
 | `retarget` | animation | headless Blender: Mixamo-named (or `boneMap`) source clips → target rig via Copy Rotation/Location constraints after rest-pose alignment, NLA bake, one `SK_<Name>@<Clip>.fbx` per clip in `animations/clips/`, each audited |
+
+## Cutscenes and heatmaps (bridge 0.7.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `cutscene_script` | ideation, animation | list / get / validate / save shot lists in `Design/cutscenes/<name>.toml` (presets wide, medium, close, over-shoulder, dolly-in, orbit, tracking; dialogue line ids + voice clips, animations, triggers, signals, fades, letterbox) — see [cutscenes.md](cutscenes.md) |
+| `cutscene_build` | animation | studio plan → bridge `cutscene_build`: `Assets/_Project/Cutscenes/<name>/<name>.playable` on `Cutscene_<name>` (PlayableDirector) with Cinemachine 3 cameras (plain cameras without it), animation / audio / signal tracks and a letterbox + fade overlay; recorded as bridge-written paths for the merge gate |
+| `cutscene_preview` | animation | Edit Mode scrub → frames → contact sheet in `.gamedev-studio/previews/<idea>/cutscenes/` |
+| `playtest_heatmap` | QA, ideation | `Tests/Replays/*/log.json` positions / telemetry → gaussian heatmap over a `level_topdown_capture` map (stored in `.gamedev-studio/heatmaps/maps/`), hot spots in world coordinates |
 
 Keys are stored in Credential Manager / Keychain (Settings → API keys), injected
 into `codex app-server`'s environment and forwarded to the studio MCP server via

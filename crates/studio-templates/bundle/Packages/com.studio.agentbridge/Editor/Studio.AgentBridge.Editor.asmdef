@@ -12,7 +12,9 @@
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.2D.Sprite.Editor",
         "Unity.Recorder",
-        "Unity.Recorder.Editor"
+        "Unity.Recorder.Editor",
+        "Unity.Timeline",
+        "Unity.Cinemachine"
     ],
     "includePlatforms": [
         "Editor"
@@ -56,6 +58,16 @@
             "name": "com.unity.recorder",
             "expression": "4.0.0",
             "define": "STUDIO_HAS_RECORDER"
+        },
+        {
+            "name": "com.unity.timeline",
+            "expression": "1.5.0",
+            "define": "STUDIO_HAS_TIMELINE"
+        },
+        {
+            "name": "com.unity.cinemachine",
+            "expression": "3.0.0",
+            "define": "STUDIO_HAS_CINEMACHINE3"
         }
     ],
     "noEngineReferences": false

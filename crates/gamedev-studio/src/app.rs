@@ -17,11 +17,13 @@ mod code_health;
 mod crashes;
 mod design_doc;
 mod devices;
+mod cutscenes;
 mod diff_view;
 mod knowledge;
 mod doctor;
 mod forge;
 mod graph_view;
+mod heatmaps;
 mod l10n;
 mod models;
 mod levelgen;
@@ -88,6 +90,8 @@ pub enum Tab {
     Performance,
     Ship,
     Playtests,
+    Heatmaps,
+    Cutscenes,
     Localization,
     Accessibility,
     StoreKit,
@@ -147,6 +151,8 @@ pub struct StudioApp {
     size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
+    heatmap_ui: heatmaps::HeatmapUi,
+    cutscene_ui: cutscenes::CutsceneUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     tutorial_ui: tutorial::TutorialUi,
@@ -411,6 +417,8 @@ impl StudioApp {
             size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
+            heatmap_ui: Default::default(),
+            cutscene_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             tutorial_ui: Default::default(),
@@ -1094,6 +1102,8 @@ impl StudioApp {
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
+            .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
+            .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
@@ -1130,6 +1140,8 @@ impl StudioApp {
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
+            Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
+            Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),

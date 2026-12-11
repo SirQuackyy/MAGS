@@ -60,6 +60,30 @@ All notable changes to this package are documented here. The format follows
 - `build_player` writes the packed size of every asset
   (`BuildReport.packedAssets`) to `Library/AgentBridge/build-reports/` (newest 40
   kept) and returns the report path as `sizeReport`.
+- `cutscene_build` command: executes a studio cutscene plan (made from
+  `Design/cutscenes/<name>.toml`) — a `TimelineAsset` in
+  `Assets/_Project/Cutscenes/<name>/<name>.playable` on a `PlayableDirector`
+  (root `Cutscene_<name>`), one camera per shot (Cinemachine 3 `CinemachineCamera`
+  with `CinemachineHardLookAt` / `CinemachineFollow`, cut and blended by a
+  `CinemachineTrack`; plain cameras with hard cuts when Cinemachine 3 is not
+  installed) whose key-framed moves (dolly-in, orbit) are curves on a `Rig` child,
+  Animation tracks for character clips, Audio tracks for voice lines, a Signal
+  track (`Line.<id>`, `<Target>.<Trigger>` — triggers are wired to
+  `Animator.SetTrigger` automatically) and a letterbox + fade overlay (uGUI).
+  Rebuilds replace the previous build and keep the SignalReceiver reactions you
+  wired. Needs `com.unity.timeline` 1.5+.
+- `cutscene_preview` command: scrubs the director in Edit Mode
+  (`PlayableDirector.time` + `Evaluate`, `CinemachineBrain.ManualUpdate`), renders
+  frames for contact sheets and restores every touched object afterwards.
+- `level_topdown_capture` command: orthographic top-down (3D, X right / Z up) or
+  front (2D, X right / Y up) render of a scene's renderers with the exact
+  world→pixel transform, for playtest heatmaps; a hidden temporary camera, the
+  scene is not modified.
+- `input_record` records heatmap data into `log.json`: `positions` (`[t, x, y, z]`
+  of the `Player`-tagged object — or `track` — every `positionEverySec`, default
+  0.25 s), `telemetry` (events from the starter kit's
+  `StudioTelemetry.Event(name, position)`, subscribed by reflection) and `build`
+  (`commit`, `branch` read from `.git`, `appVersion`).
 
 ## [0.6.0] - 2026-12-11
 
