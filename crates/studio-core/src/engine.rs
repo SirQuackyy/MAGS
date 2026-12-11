@@ -49,6 +49,10 @@ pub mod runners;
 pub mod jam;
 /// Unity upgrade assistant + dependency update bot.
 pub mod upgrade;
+/// "Resolve scene conflicts": structural Unity YAML merge sessions.
+pub mod scene_merge;
+/// Devlog drafts from what happened in the project.
+pub mod devlog;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -904,7 +908,7 @@ impl Studio {
                 (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
             }
             Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
-            Ok(MainMerge::Conflict { paths }) => (false, format!("merge aborted (your project is unchanged) — conflicts in: {}. Resolve by hand or re-run the feature on top of your latest save point.", paths.join(", ")), None),
+            Ok(MainMerge::Conflict { paths }) => (false, format!("merge aborted (your project is unchanged) — conflicts in: {}. Resolve by hand or re-run the feature on top of your latest save point.{}", paths.join(", "), self.scene_conflict_hint(&worktree::integration_branch(idea))), None),
             Err(e) => (false, format!("{e:#}"), None),
         };
         self.log(if ok { Level::Info } else { Level::Warn }, "git", format!("{idea}: {message}"));
@@ -2000,7 +2004,7 @@ impl Studio {
                     "merged {} branch(es) into {}{}{}",
                     r.merged.len(),
                     r.integration_branch,
-                    if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}", r.conflicts) },
+                    if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}{}", r.conflicts, r.conflicts.iter().map(|(b, _)| self.scene_conflict_hint(b)).collect::<String>()) },
                     if r.gate_violations.is_empty() { String::new() } else { format!("; merge-gate violations: {}", r.gate_violations.join(", ")) },
                 );
                 self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });

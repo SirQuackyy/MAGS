@@ -267,6 +267,13 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
         .lines()
         .map(str::to_owned)
         .collect();
+    // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
+    if !conflicts.is_empty() {
+        let id = ["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost"];
+        if let Ok(crate::yaml_merge::SmartOutcome::Committed { .. }) = crate::yaml_merge::finish_merge(worktree, branch, message, &id) {
+            return Ok(MergeOutcome::Merged);
+        }
+    }
     let _ = git(worktree, &["merge", "--abort"]);
     if conflicts.is_empty() {
         bail!("git merge {branch} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
