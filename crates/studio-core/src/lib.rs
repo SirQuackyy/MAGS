@@ -24,7 +24,9 @@
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 //! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
 //! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
+//! * [`camera_rig`] / [`abilities`] — gameplay camera rigs (Cinemachine 3/2 or the cameras kit) and the ability & weapon designer (DPS/TTK, ScriptableObjects).
 
+pub mod abilities;
 pub mod ai_playtest;
 pub mod autopilot;
 pub mod balance;
@@ -33,6 +35,7 @@ pub mod save_schema;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;
+pub mod camera_rig;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;

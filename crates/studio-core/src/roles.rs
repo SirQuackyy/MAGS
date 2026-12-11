@@ -129,9 +129,13 @@ impl Role {
                 "Tests/Saves/**",
                 "Design/progression.toml",
                 "Design/steam/**",
+                "Design/cameras/**",
+                "Design/abilities/**",
+                "Assets/_Project/Abilities/**",
+                "Assets/_Project/Cameras/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/cameras/**", "Assets/_Project/Cameras/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
                 "_Staging/{idea}/ui/**",
@@ -153,7 +157,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "camera_rig", "ability_design", "ability_balance"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -196,6 +200,13 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "camera_rig",
+                "camera_rig_build",
+                "camera_rig_live",
+                "camera_rig_preview",
+                "ability_design",
+                "ability_balance",
+                "ability_build",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -231,6 +242,10 @@ impl Role {
                 "cutscene_script",
                 "cutscene_build",
                 "cutscene_preview",
+                "camera_rig",
+                "camera_rig_build",
+                "camera_rig_live",
+                "camera_rig_preview",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -297,6 +312,8 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "camera_rig_live",
+                "ability_balance",
             ],
         }
     }

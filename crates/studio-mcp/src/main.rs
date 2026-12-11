@@ -8,6 +8,7 @@ mod balance_tools;
 mod blender;
 mod blender_batch;
 mod design_tools;
+mod gameplay_design;
 mod gate;
 mod gen;
 mod plugin_tools;

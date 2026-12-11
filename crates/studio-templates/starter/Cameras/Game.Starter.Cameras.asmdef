@@ -1,0 +1,16 @@
+{
+    "name": "Game.Starter.Cameras",
+    "rootNamespace": "Game.Starter.Cameras",
+    "references": [
+        "Studio.AgentBridge.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

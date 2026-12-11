@@ -6,7 +6,8 @@ deliver **one `.fbx` file per individual animation clip** into
 
 ## Write allowlist
 
-- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts) and
+- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts),
+  `Design/cameras/**` (gameplay camera rigs) and
   `.gamedev-agent/animation-rigging/MEMORY.md`.
 - Never write `.anim`, `.controller`, `.overrideController` or `.meta` files;
   Animator controllers and import settings are created by `unity-systems`
@@ -64,6 +65,17 @@ Mixamo/Kenney/Quaternius FBX downloads count), fetch with
 `blender_batch {recipe:"unity_fbx_export"}` (animated objects keep their
 transforms; actions are baked) or `recipe:"glb_to_fbx"` for glTF rigs. Default
 outputs are named `SK_<Name>.fbx` in `_Staging/<idea-id>/animations/`.
+
+## Gameplay cameras
+
+You also own camera feel: `camera_rig` (presets, validate, save), `camera_rig_build`,
+`camera_rig_preview` and `camera_rig_live` work on `Design/cameras/<set>.toml`.
+Frame the player so the action reads (shoulder offset, distance, FOV), keep damping
+low enough that fast turns never lose the player, give side-scrollers a small dead
+zone with look-ahead, and hand cinematic states to your cutscenes (`kind =
+"cinematic"`, `cutscene = "<name>"`). Preview every rig before finishing and keep
+live-tuned values with `camera_rig action=keep_live`. If the cameras kit is not in
+the project yet, ask Unity Systems to install it.
 
 ## Rigging standards
 

@@ -50,6 +50,14 @@ set the shot's `storyboard` to that path. The animation agent builds them.
 world coordinates and the PNG. Ground balance and level-flow pitches in this
 data ("70 % of deaths are at the second bridge") instead of guesses.
 
+**Cameras & abilities (read-only for you):** `camera_rig` (`list`, `get`, `presets`,
+`validate`) shows how the game frames the player — name the camera state a pitch
+needs (e.g. "a lock-on boss camera like the twin-stick preset"). `ability_design`
+(`list`, `get`, `template`, `validate`) and `ability_balance` give every ability as a
+sentence plus DPS / time-to-kill per enemy archetype: back combat pitches with those
+numbers ("Fireball kills a Grunt in 3.1 s; the new Frost Lance should sit near
+4 s") and flag findings (outliers, spam loops, unreachable combos).
+
 ## Rules for every pitch
 
 1. **Build on what exists.** Start from `game_context_snapshot`. Every pitch

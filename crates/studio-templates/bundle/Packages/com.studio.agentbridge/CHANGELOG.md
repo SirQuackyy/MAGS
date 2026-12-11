@@ -3,6 +3,27 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- `camera_rig_build` command: executes a studio camera-rig plan (Design/cameras/<set>.toml →
+  `studio-core/src/camera_rig.rs`) in the open or given scene — `CameraRig_<set>` with one
+  `Rig_<id>` per camera state (the cameras starter kit's `StudioCameraRig` holding the settings),
+  `StudioCameraDirector` (state switching, blend table, cinematic hand-off to `Cutscene_<name>`)
+  and, with Cinemachine 3 (`Unity.Cinemachine`, new define-free path) or Cinemachine 2.x
+  (`Cinemachine`, new `STUDIO_HAS_CINEMACHINE2` define for `[2.6.0,3.0.0)`), a Cinemachine
+  camera per rig: ThirdPersonFollow / OrbitalFollow, HardLockToTarget + PanTilt, Follow
+  (world-space offset), PositionComposer (+ Confiner2D for level bounds), TargetGroup +
+  GroupFraming (lock-on), BasicMultiChannelPerlin noise, CinemachineBrain custom blends asset.
+  Optional feel-kit `CameraShake` on the main camera. Kit types are resolved by name.
+- `camera_rig_live` (allowed while playing): `status` (live state + tunable values per rig),
+  `set {rig, field, value}` (rig settings and its Cinemachine components), `state {state}`.
+- `camera_rig_preview`: renders the main camera's view of each rig in Edit Mode (Cinemachine
+  brain manual update, or the fallback rig's pose) and restores the scene.
+- `ability_build` command: imports the studio-written ability ScriptableObjects
+  (`AbilityDefinition`, `StatusEffectDefinition`, `ResistanceProfile`, `AbilityDatabase`),
+  links spawn-effect prefabs from `spawnPrefabPath` and verifies every asset's type.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added
