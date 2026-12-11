@@ -11,17 +11,27 @@
 //! | [`sfx`] | `sfx_generate` (sfxr-style procedural SFX, no API key) |
 //! | [`sprite_ops`] | `sprite_tool` (atlas packing, grid slicing, pixelate, palette ops, outline/trim/pad) |
 //! | [`library`] | `asset_library_search` / `asset_library_fetch` (Poly Haven, ambientCG, local packs) |
+//! | [`genapi`] | HTTPS client for the paid generation APIs (exact-host allowlist, env keys, redaction) |
+//! | [`imagegen`] | `image_generate` (OpenAI Images API, style-bible prompts) |
+//! | [`tile`] | texture edge-seam check + mirror/blend tileable fix (`image_generate`, `texture_tileable`) |
+//! | [`audiogen`] | `audio_generate` / `voice_list` (ElevenLabs SFX, music, TTS) |
+//! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
 pub mod audio;
-pub mod localization;
+pub mod audiogen;
+pub mod genapi;
+pub mod imagegen;
 pub mod library;
+pub mod localization;
+pub mod loop_seam;
 pub mod player;
 pub mod sfx;
 pub mod sprite;
 pub mod sprite_ops;
 pub mod style;
+pub mod tile;
 pub mod uxml;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).

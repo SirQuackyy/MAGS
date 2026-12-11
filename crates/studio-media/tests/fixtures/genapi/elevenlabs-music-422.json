@@ -1,0 +1,1 @@
+{"detail": [{"type": "greater_than_equal", "loc": ["body", "music_length_ms"], "msg": "Input should be greater than or equal to 3000", "input": 10, "ctx": {"ge": 3000}}]}
