@@ -51,7 +51,12 @@ namespace Studio.AgentBridge
         static void DumpGraphicText(Type textType, string source, Type graphicType, Type legacyText, Type tmpText,
             int screenH, JArray elements, int max)
         {
+#if UNITY_6000_7_OR_NEWER
+            // 6000.7 made the FindObjectsSortMode overloads obsolete (an error under our CS0618 policy).
+            UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(textType, FindObjectsInactive.Exclude);
+#else
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(textType, FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+#endif
             PropertyInfo textProp = textType.GetProperty("text");
             PropertyInfo colorProp = textType.GetProperty("color");
             PropertyInfo sizeProp = textType.GetProperty("fontSize");
@@ -211,7 +216,11 @@ namespace Studio.AgentBridge
 
         static void DumpUiToolkit(int screenW, int screenH, JArray elements, int max, JArray notes)
         {
+#if UNITY_6000_7_OR_NEWER
+            UIDocument[] docs = UnityEngine.Object.FindObjectsByType<UIDocument>(FindObjectsInactive.Exclude);
+#else
             UIDocument[] docs = UnityEngine.Object.FindObjectsByType<UIDocument>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+#endif
             foreach (UIDocument doc in docs)
             {
                 if (!doc.isActiveAndEnabled) continue;

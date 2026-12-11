@@ -988,7 +988,10 @@ pub fn commit_to_branch(repo: &Path, branch: &str, base: &str, files: &[(String,
             git_env(repo, Some(&index), &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
         }
         let tree = git_env(repo, Some(&index), &["write-tree"])?;
-        let commit = git_env(repo, None, &["commit-tree", &tree, "-p", &parent, "-m", message])?;
+        // like save points: the developer's identity when configured, else the studio's
+        let mut args: Vec<&str> = crate::gitops::identity_args(repo);
+        args.extend(["commit-tree", tree.as_str(), "-p", parent.as_str(), "-m", message]);
+        let commit = git_env(repo, None, &args)?;
         git_env(repo, None, &["update-ref", &format!("refs/heads/{branch}"), &commit])?;
         Ok(commit)
     })();

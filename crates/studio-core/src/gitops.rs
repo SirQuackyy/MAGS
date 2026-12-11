@@ -74,7 +74,7 @@ pub fn tracked_changes(root: &Path) -> Result<Vec<String>> {
 
 /// `-c user.name/-c user.email` only when the developer has no git identity configured,
 /// so save points and merges are authored by them when possible.
-fn identity_args(root: &Path) -> Vec<&'static str> {
+pub(crate) fn identity_args(root: &Path) -> Vec<&'static str> {
     let has = |k: &str| git(root, &["config", "--get", k]).map(|v| !v.trim().is_empty()).unwrap_or(false);
     if has("user.name") && has("user.email") {
         vec![]

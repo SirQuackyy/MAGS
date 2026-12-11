@@ -105,7 +105,11 @@ fn accept_loop(listener: TcpListener, root: PathBuf, port: u16, stop: Arc<Atomic
         active.fetch_add(1, Ordering::SeqCst);
         let (root, active2) = (root.clone(), active.clone());
         let spawned = std::thread::Builder::new().name("webgl-preview-conn".into()).spawn(move || {
+            let closer = stream.try_clone().ok();
             let _ = handle(stream, &root, port);
+            if let Some(c) = closer {
+                lingering_close(c);
+            }
             active2.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -204,6 +208,22 @@ fn respond_status(s: &mut TcpStream, code: u16, reason: &str, head: bool) -> std
         s.write_all(body.as_bytes())?;
     }
     s.flush()
+}
+
+/// Graceful close: send FIN, then drain what the client still sends (bounded) before the socket
+/// is dropped. Closing with unread bytes makes Windows reset the connection (RST), and the
+/// client can lose the response it has not read yet.
+fn lingering_close(mut s: TcpStream) {
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut buf = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 64 * 1024 {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => drained += n,
+        }
+    }
 }
 
 fn handle(stream: TcpStream, root: &Path, port: u16) -> std::io::Result<()> {
