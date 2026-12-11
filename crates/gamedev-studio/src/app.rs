@@ -32,6 +32,7 @@ mod perf;
 mod playtest;
 mod plugins;
 mod narrative;
+mod items;
 mod progression;
 mod settings;
 mod timeline;
@@ -104,6 +105,7 @@ pub enum Tab {
     Upgrades,
     Tweak,
     Narrative,
+    Items,
     Progression,
     Tutorial,
     Devices,
@@ -165,6 +167,7 @@ pub struct StudioApp {
     upgrades_ui: upgrades::UpgradesUi,
     tweak_ui: tweak::TweakUi,
     narrative_ui: narrative::NarrativeUi,
+    items_ui: items::ItemsUi,
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
     steam: steam::SteamUi,
@@ -431,6 +434,7 @@ impl StudioApp {
             upgrades_ui,
             tweak_ui,
             narrative_ui: Default::default(),
+            items_ui: Default::default(),
             progression_ui: Default::default(),
             devices,
             steam,
@@ -1110,6 +1114,7 @@ impl StudioApp {
             .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
+            .child(tab_btn("t-it", "Items".into(), Tab::Items, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
@@ -1152,6 +1157,7 @@ impl StudioApp {
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
             Tab::Narrative => self.narrative_tab(cx).into_any_element(),
+            Tab::Items => self.items_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
