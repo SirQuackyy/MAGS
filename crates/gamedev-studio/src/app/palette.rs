@@ -108,6 +108,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Narrative), "Go to Narrative — ink dialogue check, line ids, voices, subtitles", ""),
         e(Cmd::Tab(Tab::Progression), "Go to Progression — quest graph, soft-locks, critical path", ""),
+        e(Cmd::Tab(Tab::Cameras), "Go to Cameras — gameplay camera rigs, presets, live tuning", ""),
+        e(Cmd::Tab(Tab::Abilities), "Go to Abilities — abilities & weapons, DPS / time-to-kill, build ScriptableObjects", ""),
         e(Cmd::Tab(Tab::Devices), "Go to Devices — run on an Android phone (USB) / iPhone, logcat, crashes, device performance", ""),
         e(Cmd::Tab(Tab::Ship), "Steamworks — achievements, stats, cloud saves, Workshop (Ship tab)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
