@@ -33,15 +33,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: unity
-          key: unity-managed-${{ matrix.version }}
+          key: unity-managed-v2-${{ matrix.version }}
       - name: Download Unity ${{ matrix.version }} (managed assemblies + bundled packages only)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p unity
+          # BCLExtensions exists only in Unity 6+; tar exits non-zero for patterns that match
+          # nothing, so verify the required parts afterwards instead of failing on that.
           curl -fsSL "https://download.unity3d.com/download_unity/${{ matrix.changeset }}/LinuxEditorInstaller/Unity-${{ matrix.version }}.tar.xz" \
             | xz -dc -T0 | tar -x -C unity --wildcards \
               'Editor/Data/Managed/*' 'Editor/Data/UnityReferenceAssemblies/*' 'Editor/Data/NetStandard/*' \
-              'Editor/Data/Resources/PackageManager/BuiltInPackages/*' 'Editor/Data/Resources/PackageManager/Editor/*'
+              'Editor/Data/BCLExtensions/TargetingPacks/*' \
+              'Editor/Data/Resources/PackageManager/BuiltInPackages/*' 'Editor/Data/Resources/PackageManager/Editor/*' || true
+          test -f unity/Editor/Data/Managed/UnityEngine/UnityEngine.CoreModule.dll
+          test -d unity/Editor/Data/UnityReferenceAssemblies/unity-4.8-api
+          test -d unity/Editor/Data/Resources/PackageManager/BuiltInPackages
       - name: Compile bridge (minimal manifest — no optional packages)
         run: >
           python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}

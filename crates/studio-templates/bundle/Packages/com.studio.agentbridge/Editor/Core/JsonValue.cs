@@ -186,7 +186,8 @@ namespace Studio.AgentBridge
             {
                 ["name"] = o.name,
                 ["type"] = o.GetType().Name,
-                ["instanceId"] = o.GetInstanceID(),
+                // No instance id: GetInstanceID() is an obsolete error from Unity 6000.7
+                // (EntityId); assetPath/guid/objectPath identify the object instead.
             };
             if (EditorUtility.IsPersistent(o))
             {

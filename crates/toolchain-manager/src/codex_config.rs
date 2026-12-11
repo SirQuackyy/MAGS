@@ -504,10 +504,11 @@ model_reasoning_effort = "low"
         let p = write_project_config(dir.path(), &ctx).unwrap();
         let first = std::fs::read_to_string(&p).unwrap();
         let v = parse(&first);
-        assert_eq!(
-            Path::new(v["mcp_servers"]["gamedev-studio"]["args"][1].as_str().unwrap()),
-            dir.path().canonicalize().unwrap()
-        );
+        // The config holds a plain path (no Windows `\\?\` verbatim prefix that
+        // std::fs::canonicalize adds).
+        let canon = dir.path().canonicalize().unwrap();
+        let plain = canon.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        assert_eq!(v["mcp_servers"]["gamedev-studio"]["args"][1].as_str().unwrap(), plain);
         write_project_config(dir.path(), &ctx).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), first);
         let leftovers: Vec<_> = std::fs::read_dir(dir.path().join(".codex"))

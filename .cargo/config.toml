@@ -1,0 +1,6 @@
+[env]
+# MSVC 14.5x (Visual Studio 2026, now on GitHub's windows-latest) no longer defines
+# __STDC_NO_ATOMICS__, so libdeflate (pulled in by oxipng) includes <stdatomic.h>, which
+# requires C11 mode ("C atomics require C11 or later"). Compiling C as C11 works on both
+# VS 2022 (falls back to volatile) and VS 2026 (real C11 atomics). C++ code is unaffected.
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11"

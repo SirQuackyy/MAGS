@@ -148,8 +148,9 @@ namespace Game.Starter
             StarterInput.Enabled = !paused;
             if (lockCursorWhenPlaying)
             {
-                Cursor.lockState = paused ? CursorLockMode.None : CursorLockMode.Locked;
-                Cursor.visible = paused;
+                // fully qualified: UnityEngine.UIElements also has a Cursor type
+                UnityEngine.Cursor.lockState = paused ? CursorLockMode.None : CursorLockMode.Locked;
+                UnityEngine.Cursor.visible = paused;
             }
             Show(paused);
             if (!paused && AudioManager.Instance != null) AudioManager.Instance.SaveSettings();

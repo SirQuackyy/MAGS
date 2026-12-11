@@ -145,8 +145,26 @@ pub fn load_or_build(cache: Option<&Path>, roots: &[PathBuf]) -> LocalIndex {
     idx
 }
 
+/// `canonicalize` without Windows' `\\?\` verbatim prefix (8.3 short names like `RUNNER~1`
+/// are expanded too), so configured folders and resolved files compare and print cleanly.
+pub fn canon(p: &Path) -> PathBuf {
+    match std::fs::canonicalize(p) {
+        Ok(c) => {
+            let s = c.to_string_lossy();
+            match s.strip_prefix(r"\\?\") {
+                Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+                _ => c,
+            }
+        }
+        Err(_) => p.to_path_buf(),
+    }
+}
+
 fn root_of<'a>(roots: &'a [PathBuf], p: &Path) -> Option<&'a PathBuf> {
-    roots.iter().find(|r| p.starts_with(r))
+    roots.iter().find(|r| p.starts_with(r)).or_else(|| {
+        let cp = canon(p);
+        roots.iter().find(|r| cp.starts_with(canon(r)))
+    })
 }
 
 /// Look for a licence file next to `p` or in its parents up to the root.
@@ -177,7 +195,7 @@ pub fn detect_license(roots: &[PathBuf], p: &Path) -> (String, Option<PathBuf>) 
                 }
             }
         }
-        if Some(&d.to_path_buf()) == root || root.is_none() {
+        if root.is_none() || root.is_some_and(|r| d == r.as_path() || canon(d) == canon(r)) {
             break;
         }
         dir = d.parent();
@@ -240,8 +258,9 @@ pub fn resolve(roots: &[PathBuf], id: &str) -> Result<(PathBuf, Option<String>, 
         _ => (id, None),
     };
     let p = PathBuf::from(file);
-    let canon = std::fs::canonicalize(&p).with_context(|| format!("`{file}` does not exist"))?;
-    let canon_roots: Vec<PathBuf> = roots.iter().filter_map(|r| std::fs::canonicalize(r).ok()).collect();
+    anyhow::ensure!(p.exists(), "`{file}` does not exist");
+    let canon = self::canon(&p);
+    let canon_roots: Vec<PathBuf> = roots.iter().filter(|r| r.exists()).map(|r| self::canon(r)).collect();
     if !canon_roots.iter().any(|r| canon.starts_with(r)) {
         bail!("`{file}` is outside the configured asset_library folders");
     }
@@ -396,6 +415,27 @@ pub fn default_folders() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Windows: the configured folder (`C:\\Users\\RUNNER~1\\…`) and the canonical file path
+    /// (`\\?\\C:\\Users\\runneradmin\\…`) differ; reproduced here with a symlinked root.
+    #[cfg(unix)]
+    #[test]
+    fn licence_found_when_root_and_file_paths_differ_in_form() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real");
+        std::fs::create_dir_all(real.join("kenney_kit/Models")).unwrap();
+        std::fs::write(real.join("kenney_kit/Models/barrel.fbx"), b"fbx").unwrap();
+        std::fs::write(real.join("kenney_kit/License.txt"), "Creative Commons Zero, CC0").unwrap();
+        let link = t.path().join("packs");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let roots = vec![link.clone()];
+        let (path, _, _) = resolve(&roots, link.join("kenney_kit/Models/barrel.fbx").to_str().unwrap()).unwrap();
+        assert!(path.starts_with(canon(&real)), "resolved to the canonical file");
+        let (lic, file) = detect_license(&roots, &path);
+        assert_eq!(lic, "CC0 1.0");
+        assert!(file.unwrap().ends_with("License.txt"));
+    }
+
     use super::*;
     use std::io::Write;
 

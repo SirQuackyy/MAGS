@@ -306,6 +306,8 @@ pub(crate) mod tests {
     pub fn init_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]).unwrap();
+        // Tests compare file bytes after checkouts: no CRLF conversion (Git for Windows defaults to autocrlf).
+        git(dir.path(), &["config", "core.autocrlf", "false"]).unwrap();
         std::fs::write(dir.path().join(".gitignore"), "/worktrees/\n/Library/\n/_Staging/\n").unwrap();
         std::fs::create_dir_all(dir.path().join("Assets/_Project/Scripts")).unwrap();
         std::fs::write(dir.path().join("Assets/_Project/Scripts/A.cs"), "class A {}\n").unwrap();

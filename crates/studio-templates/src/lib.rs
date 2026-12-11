@@ -868,10 +868,9 @@ mod tests {
         );
         let args = server["args"].as_array().unwrap();
         assert_eq!(args[0].as_str().unwrap(), "--project");
-        assert_eq!(
-            Path::new(args[1].as_str().unwrap()),
-            root.canonicalize().unwrap().as_path()
-        );
+        // plain path in the config (std::fs::canonicalize adds `\\?\` on Windows)
+        let canon = root.canonicalize().unwrap();
+        assert_eq!(args[1].as_str().unwrap(), canon.to_string_lossy().trim_start_matches(r"\\?\"));
         assert_eq!(server["env"]["STUDIO_AGENT_ROLE"].as_str().unwrap(), "orchestrator");
         assert!(server["startup_timeout_sec"].as_integer().is_some());
         assert!(server["tool_timeout_sec"].as_integer().is_some());

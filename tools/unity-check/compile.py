@@ -55,6 +55,22 @@ NET_REFS = [
 ]
 
 
+# Legacy assembly names Unity still resolves in asmdef `references`: Input System and
+# Localization reference uGUI as "Unity.ugui" (its assemblies are UnityEngine.UI and the
+# Editor-only UnityEditor.UI, e.g. UnityEditor.EventSystems).
+REFERENCE_ALIASES = {"Unity.ugui": ["UnityEngine.UI", "UnityEditor.UI"]}
+
+# uGUI is a core package: assemblies use it without listing it, like an engine module
+# (2022.3 Core RP and Unity 6's TextMeshPro both rely on this).
+CORE_PACKAGE_ASSEMBLIES = {"com.unity.ugui": (1, ["UnityEngine.UI", "UnityEditor.UI"])}
+
+# Built-in scripting defines the Editor adds besides UNITY_x_y_OR_NEWER, read from the
+# native Editor binaries (2022.3.62f3, 6000.3.30f1, 6000.7.0f1).
+TEXTCORE_DEFINES = [
+    ((2022, 3), ["TEXTCORE_1_0_OR_NEWER", "TEXTCORE_FONT_ENGINE_1_5_OR_NEWER"]),
+    ((6000, 3), ["TEXTCORE_FONT_ENGINE_1_6_OR_NEWER", "TEXTCORE_TEXT_ENGINE_1_5_OR_NEWER"]),
+]
+
 # ----------------------------------------------------------------------------- versions
 
 def parse_ver(s: str) -> tuple:
@@ -296,6 +312,11 @@ def unity_defines(unity_version: str, input_system: bool) -> set[str]:
     }
     if input_system:
         d.add("ENABLE_INPUT_SYSTEM")
+    for m in (3, 4, 5, 6):
+        d.add(f"UNITY_5_{m}_OR_NEWER")
+    for since, names in TEXTCORE_DEFINES:
+        if (major, minor) >= since:
+            d.update(names)
     d.add(f"UNITY_{major}")
     d.add(f"UNITY_{major}_{minor}")
     d.add(f"UNITY_{unity_version.split('f')[0].split('b')[0].split('a')[0].replace('.', '_')}")
@@ -429,6 +450,11 @@ def main() -> int:
     engine += [unity / "Managed/UnityEditor.Graphs.dll"]
     api = unity / "UnityReferenceAssemblies/unity-4.8-api"
     net = [api / n for n in NET_REFS if (api / n).exists()] + sorted((api / "Facades").glob("*.dll"))
+    # Unity 6 adds extra BCL assemblies to Editor compiles (e.g. System.Reflection.Metadata,
+    # used by Test Framework 1.9).
+    bcl_ext = unity / "BCLExtensions/TargetingPacks/netstandard2.1/ref"
+    if bcl_ext.is_dir():
+        net += sorted(bcl_ext.glob("*.dll"))
 
     # ---- which assemblies to build: targets + their reference closure
     def asm_defines(a: Asm) -> set[str]:
@@ -449,8 +475,46 @@ def main() -> int:
         exc = a.data.get("excludePlatforms") or []
         return (not inc or "Editor" in inc) and "Editor" not in exc
 
-    def resolve_ref(r: str) -> Asm | None:
-        return by_guid.get(r[5:]) if r.startswith("GUID:") else by_name.get(r)
+    def resolve_refs(r: str) -> list[Asm]:
+        if r.startswith("GUID:"):
+            a = by_guid.get(r[5:])
+            return [a] if a else []
+        if r in by_name:
+            return [by_name[r]]
+        return [by_name[n] for n in REFERENCE_ALIASES.get(r, []) if n in by_name]
+
+    def explicit_refs(a: Asm) -> list[Asm]:
+        out: list[Asm] = []
+        for r in a.data.get("references", []) or []:
+            out += [x for x in resolve_refs(r) if x not in out]
+        return out
+
+    closure_memo: dict[str, set[str]] = {}
+
+    def closure(a: Asm) -> set[str]:
+        if a.name not in closure_memo:
+            closure_memo[a.name] = set()
+            acc: set[str] = set()
+            for x in explicit_refs(a):
+                acc.add(x.name)
+                acc |= closure(x)
+            closure_memo[a.name] = acc
+        return closure_memo[a.name]
+
+    implicit_names: list[str] = []
+    for pkg_name, (min_major, names) in CORE_PACKAGE_ASSEMBLIES.items():
+        if pkg_name in pkgs and parse_ver(pkgs[pkg_name].version)[0] >= min_major:
+            implicit_names += names
+
+    def all_refs(a: Asm) -> list[Asm]:
+        out = explicit_refs(a)
+        if not a.data.get("noEngineReferences"):
+            for n in implicit_names:
+                x = by_name.get(n)
+                # cycle-safe: never make a core assembly depend on something that needs it
+                if x and x.name != a.name and x not in out and a.name not in closure(x):
+                    out.append(x)
+        return out
 
     order: list[Asm] = []
     state: dict[str, str] = {}
@@ -466,10 +530,8 @@ def main() -> int:
         if not constraints_ok(a.data.get("defineConstraints", []) or [], asm_defines(a)):
             skipped[a.name] = f"defineConstraints {a.data.get('defineConstraints')} unmet"; return
         state[a.name] = "busy"
-        for r in a.data.get("references", []) or []:
-            ra = resolve_ref(r)
-            if ra:
-                visit(ra, chain + (a.name,))
+        for ra in all_refs(a):
+            visit(ra, chain + (a.name,))
         state[a.name] = "done"
         order.append(a)
 
@@ -479,6 +541,7 @@ def main() -> int:
 
     built: dict[str, Path] = {}
     failures: list[str] = []
+    report: list[tuple[str, str, list[str]]] = []  # (assembly, headline, detail lines) for CI
     warn_err = {w.strip() for w in args.warn_as_error.split(",") if w.strip()}
     for a in order:
         if not a.sources:
@@ -488,15 +551,11 @@ def main() -> int:
         if not a.data.get("noEngineReferences"):
             refs += engine
         missing = []
-        for r in a.data.get("references", []) or []:
-            ra = resolve_ref(r)
-            if ra and ra.name in built:
+        # references to packages that are not installed resolve to nothing: Unity ignores them
+        for ra in all_refs(a):
+            if ra.name in built:
                 refs.append(built[ra.name])
-            elif ra and ra.name in skipped:
-                pass
-            elif not ra:
-                pass  # optional reference to a package that is not installed: Unity ignores it
-            else:
+            elif ra.name not in skipped:
                 missing.append(ra.name)
         if a.data.get("overrideReferences"):
             for n in a.data.get("precompiledReferences", []) or []:
@@ -509,6 +568,7 @@ def main() -> int:
         if missing:
             failures.append(a.name)
             print(f"FAIL {a.name}: dependencies failed to build: {', '.join(missing)}")
+            report.append((a.name, f"dependencies failed: {', '.join(missing)}", []))
             continue
         out = work / "bin" / f"{a.name}.dll"
         rsp = work / f"{a.name}.rsp"
@@ -540,6 +600,7 @@ def main() -> int:
             print(f"FAIL {tag}{a.name} ({len(a.sources)} files): {len(errors)} error(s)")
             for l in (errors or outtxt.splitlines())[:60]:
                 print("   ", l)
+            report.append((a.name, f"{tag}{len(errors)} compile error(s)", (errors or outtxt.splitlines())[:40]))
             continue
         built[a.name] = out
         warns = [l for l in diag if " warning " in l]
@@ -550,12 +611,47 @@ def main() -> int:
         if bad_warn:
             failures.append(a.name)
             print(f"FAIL {tag}{a.name}: {len(bad_warn)} warning(s) treated as errors ({', '.join(sorted(warn_err))})")
+            report.append((a.name, f"{tag}{len(bad_warn)} obsolete-API warning(s) treated as errors", bad_warn[:40]))
     for n, why in sorted(skipped.items()):
         if any(a.name == n and a.target for a in asms):
             print(f"skip TARGET {n}: {why}")
     target_fail = [f for f in failures if by_name.get(f) and by_name[f].target]
     print(f"\n{len(built)} assemblies built, {len(failures)} failed ({len(target_fail)} target).")
+    if os.environ.get("GITHUB_ACTIONS") == "true" and report:
+        github_report(report, uver, args.manifest, work)
     return 1 if target_fail else 0
+
+
+def github_report(report, uver: str, manifest: str, work: Path):
+    """Surface failures as GitHub annotations (readable without a login, unlike job logs)
+    and in the job summary. GitHub keeps at most 10 error annotations per step, so each
+    annotation carries one assembly's errors, root causes (real compile errors) first."""
+    def esc(t: str) -> str:
+        return t.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    def prop(t: str) -> str:  # annotation properties additionally escape ':' and ','
+        return esc(t).replace(":", "%3A").replace(",", "%2C")
+
+    def short(line: str) -> str:
+        line = line.replace(str(work) + os.sep, "").replace(str(Path.cwd()) + os.sep, "")
+        return re.sub(r"^.*?/(pkgs/|crates/)", r"\1", line)
+
+    roots = [r for r in report if not r[1].startswith("dependencies failed")]
+    deps = [r for r in report if r[1].startswith("dependencies failed")]
+    for name, head, lines in roots[:9]:
+        body = "\n".join(short(l) for l in lines)
+        print(f"::error title={prop(f'Unity {uver} ({manifest}) {name} - {head}')}::{esc(body)}")
+    rest = roots[9:] + deps
+    if rest:
+        print(f"::error title={prop(f'Unity {uver} ({manifest}) also failed')}::{esc(chr(10).join(f'{n}: {h}' for n, h, _ in rest))}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"### Unity {uver} — {manifest} manifest\n\n")
+            for name, head, lines in report:
+                f.write(f"**{name}** — {head}\n\n")
+                if lines:
+                    f.write("```\n" + "\n".join(short(l) for l in lines) + "\n```\n\n")
 
 
 if __name__ == "__main__":
