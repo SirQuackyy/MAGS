@@ -177,6 +177,7 @@ namespace Studio.AgentBridge
                 restore.Restore();
             }
             BuildSummary summary = report.summary;
+            string sizeReport = BuildSizeReportWriter.TryWrite(report, target); // per-asset sizes for the studio's Size panel
 
             var errors = new JArray();
             foreach (BuildStep step in report.steps)
@@ -200,6 +201,7 @@ namespace Studio.AgentBridge
                 ["totalErrors"] = summary.totalErrors,
                 ["totalWarnings"] = summary.totalWarnings,
                 ["errors"] = errors,
+                ["sizeReport"] = sizeReport,
             });
         }
 

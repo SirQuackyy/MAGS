@@ -3,6 +3,88 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-11
+
+### Added
+- Runtime assembly `Studio.AgentBridge.Runtime` (auto-referenced, no UnityEditor
+  dependency) with `Studio.Tweaks.TweakableAttribute`:
+  `[Tweakable(min, max, step, "Group", Label = "…")]` on serialized fields of
+  MonoBehaviours and ScriptableObjects (float, int, bool, enum, Color,
+  Vector2/3/4, string).
+- `tweak_list` (allowed while playing): every `[Tweakable]` field with its value,
+  range, step, group and a stable target key — live objects in loaded scenes
+  (plus DontDestroyOnLoad) in Play Mode; open scenes, ScriptableObject assets and
+  optionally prefabs in Edit Mode.
+- `tweak_set` (allowed while playing): `{target, field, value}` or
+  `{changes:[…]}` (≤ 200). Values are coerced, clamped to the range and snapped
+  to the step. Play Mode: applied live without Undo; the first change of each
+  field records its original value. Edit Mode: SerializedObject + Undo, scene or
+  asset marked dirty (`save: true` saves).
+- Play-mode capture: when Play Mode ends, the current values of every field
+  touched while playing become *pending* changes
+  (`Library/AgentBridge/tweak-session.json`); runtime-spawned (`(Clone)`),
+  DontDestroyOnLoad and unsaved-scene objects are flagged as not persistable.
+- `tweak_pending` and `tweak_persist` (Edit Mode only): keep pending changes by
+  id (written into the scene/prefab/ScriptableObject and saved — scenes that had
+  other unsaved edits are only marked dirty) and discard the rest (asset/prefab
+  values revert to their pre-play value). Nothing is persisted without the
+  studio asking.
+- `feel_apply`: adds the `feel` starter kit's components (FeelPlayer + a
+  FeelPreset asset, SquashStretch, ImpactFlash, ParticleBurst with a
+  pipeline-matching particle material, CameraShake on the scene camera) to a
+  prefab or scene object and wires matching UnityEvents
+  (onDamaged/onHit, onJump, onLand/onGrounded, onPickup/onCollect,
+  onDied/onDeath) as persistent listeners; jump/land on `IsGrounded`
+  controllers get FeelMotionEvents; C# events get a generated hook script under
+  `Assets/_Project/Scripts/Feel/Generated/`. Returns every file it wrote.
+- `input_record` keeps the tutorial starter kit's step events: Debug.Log lines
+  starting with `[StudioTutorial] ` are stored (JSON payload + recording time `t`)
+  in `log.json` → `tutorial` instead of being dropped, survive a recompile during
+  play, and are counted in `status` / the stop summary (`tutorialEvents`). The
+  studio's Tutorial tab turns them into a per-step funnel. AI playtest sessions
+  (`play_session`) record them too.
+- `import_audit` command: read-only per-platform report of texture (source size,
+  effective max size, override / automatic format, compression, mipmaps, type,
+  sRGB, NPOT scale, Read/Write, filter), audio (length, channels, frequency, load
+  type, codec, quality, sample-rate setting, force mono) and model (triangles,
+  vertices, UV channels, blend shapes, Read/Write, mesh compression, skinned,
+  LODGroup) import settings for the studio's build-size audit.
+- `import_fix` command: applies import-setting fixes (platform overrides for max
+  size / format / compression and audio sample settings; mipmaps, sRGB,
+  Read/Write, texture type, NPOT scale, force mono, mesh compression) in one
+  `StartAssetEditing` batch and returns every item's previous values so the
+  studio can undo the batch. Assets under `Assets/` only; enum values are
+  allow-listed and parsed by name.
+- `lod_group_create` command: builds a prefab with a `LODGroup` from separate LOD
+  model assets (e.g. gltfpack-simplified `Rock_LOD1.glb` / `Rock_LOD2.glb`).
+- `build_player` writes the packed size of every asset
+  (`BuildReport.packedAssets`) to `Library/AgentBridge/build-reports/` (newest 40
+  kept) and returns the report path as `sizeReport`.
+- `cutscene_build` command: executes a studio cutscene plan (made from
+  `Design/cutscenes/<name>.toml`) — a `TimelineAsset` in
+  `Assets/_Project/Cutscenes/<name>/<name>.playable` on a `PlayableDirector`
+  (root `Cutscene_<name>`), one camera per shot (Cinemachine 3 `CinemachineCamera`
+  with `CinemachineHardLookAt` / `CinemachineFollow`, cut and blended by a
+  `CinemachineTrack`; plain cameras with hard cuts when Cinemachine 3 is not
+  installed) whose key-framed moves (dolly-in, orbit) are curves on a `Rig` child,
+  Animation tracks for character clips, Audio tracks for voice lines, a Signal
+  track (`Line.<id>`, `<Target>.<Trigger>` — triggers are wired to
+  `Animator.SetTrigger` automatically) and a letterbox + fade overlay (uGUI).
+  Rebuilds replace the previous build and keep the SignalReceiver reactions you
+  wired. Needs `com.unity.timeline` 1.5+.
+- `cutscene_preview` command: scrubs the director in Edit Mode
+  (`PlayableDirector.time` + `Evaluate`, `CinemachineBrain.ManualUpdate`), renders
+  frames for contact sheets and restores every touched object afterwards.
+- `level_topdown_capture` command: orthographic top-down (3D, X right / Z up) or
+  front (2D, X right / Y up) render of a scene's renderers with the exact
+  world→pixel transform, for playtest heatmaps; a hidden temporary camera, the
+  scene is not modified.
+- `input_record` records heatmap data into `log.json`: `positions` (`[t, x, y, z]`
+  of the `Player`-tagged object — or `track` — every `positionEverySec`, default
+  0.25 s), `telemetry` (events from the starter kit's
+  `StudioTelemetry.Event(name, position)`, subscribed by reflection) and `build`
+  (`commit`, `branch` read from `.git`, `appVersion`).
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

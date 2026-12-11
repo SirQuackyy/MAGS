@@ -55,7 +55,7 @@ pub const GLOBAL_DENY: &[&str] = &[
 
 /// Tools every role may call.
 pub const COMMON_TOOLS: &[&str] =
-    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot"];
+    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot", "knowledge_search"];
 
 impl Role {
     /// Folder name under `.gamedev-agent/`.
@@ -118,7 +118,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Levels/**",
@@ -127,10 +127,22 @@ impl Role {
                 "Packages/manifest.json",
                 "Design/balance/**",
                 "Tests/Saves/**",
+                "Design/progression.toml",
+                "Design/steam/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
-            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**", "Assets/_Project/Shaders/UI/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
+            Role::UiDesign2d => &[
+                "_Staging/{idea}/sprites/**",
+                "_Staging/{idea}/ui/**",
+                "_Staging/{idea}/vfx/**",
+                "Assets/_Project/Localization/**",
+                "Assets/_Project/Shaders/UI/**",
+                // narrative mode: ink scripts + character bibles
+                "Assets/_Project/Narrative/**",
+                "Design/characters/**",
+                "Design/steam/icons/**",
+            ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
@@ -141,7 +153,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -176,6 +188,14 @@ impl Role {
                 "crash_list",
                 "level_generate",
                 "unity_level_build",
+                "tweak_list",
+                "tweak_set",
+                "feel_apply",
+                "progression_check",
+                "steam_achievements",
+                "code_health",
+                "build_size_report",
+                "import_fix",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -190,6 +210,8 @@ impl Role {
                 "shader_create",
                 "shader_check",
                 "shader_preview",
+                "build_size_report",
+                "import_fix",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -204,6 +226,11 @@ impl Role {
                 "submit_for_review",
                 "auto_rig",
                 "retarget",
+                "build_size_report",
+                "import_fix",
+                "cutscene_script",
+                "cutscene_build",
+                "cutscene_preview",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -224,6 +251,11 @@ impl Role {
                 "shader_create",
                 "shader_check",
                 "shader_preview",
+                "dialogue_check",
+                "dialogue_lines",
+                "tutorial_mechanics",
+                "build_size_report",
+                "import_fix",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -234,6 +266,9 @@ impl Role {
                 "submit_for_review",
                 "audio_generate",
                 "voice_list",
+                "voice_lines_generate",
+                "build_size_report",
+                "import_fix",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -256,6 +291,12 @@ impl Role {
                 "save_migration_scaffold",
                 "netcode_check",
                 "crash_list",
+                "dialogue_check",
+                "progression_check",
+                "steam_achievements",
+                "code_health",
+                "build_size_report",
+                "playtest_heatmap",
             ],
         }
     }

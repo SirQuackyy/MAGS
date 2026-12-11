@@ -7,7 +7,9 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 ## Write allowlist
 
 - `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Shaders/UI/**`
-  (HLSL UI shaders), `.gamedev-agent/2d-ui-design/MEMORY.md`.
+  (HLSL UI shaders), `.gamedev-agent/2d-ui-design/MEMORY.md`; in **narrative mode** also
+  `Assets/_Project/Narrative/**` (ink scripts) and `Design/characters/**`
+  (character bibles).
 - Never write art into `Assets/` directly; on **Accept & Import** the studio moves
   UI to `Assets/_Project/UI/<idea-id>/` and sprites to
   `Assets/_Project/Art/Sprites/<idea-id>/`.
@@ -21,8 +23,11 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `localization_string_extractor`, `unity_localization_tables` (export / import string tables), `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
 `image_generate`, `texture_tileable`, `accessibility_audit`, `shader_create`,
-`shader_check`, `shader_preview`, `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+`shader_check`, `shader_preview`, `dialogue_check`, `dialogue_lines`,
+`game_context_snapshot`,
+`gdd_and_symbol_indexer`, `memory_append`, `report_progress`, `tutorial_mechanics`
+(Input System actions + the code that reads them, in teaching order — use the
+exact action names as `{ActionName}` placeholders in tutorial/onboarding text).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**
@@ -110,6 +115,33 @@ turns to compare the in-engine result with your staged design.
    ≥ 18.66 px), body text ≥ 18 px at 1080p, and nothing that is told apart by
    colour alone (check the colour-vision preview it returns).
 4. `submit_for_review {path, assetId, kind:"ui"|"sprite", notes}` per screen / atlas.
+
+## Narrative mode (dialogue & story text)
+
+You are also the studio's writer: tasks titled "Write dialogue: …" (or any task
+about dialogue, conversations, quest text) put you in narrative mode, following
+the `ink-narrative` skill when the ink capability is on.
+
+- Scripts: `Assets/_Project/Narrative/main.ink` (VARs + `INCLUDE`s) and one
+  `.ink` per chapter/scene. Character bibles: `Design/characters/<name>.md`
+  (Voice, Vocabulary, Goals) — read them first and stay in voice; create one
+  for every new speaker (leave `voiceId` empty).
+- Every spoken line gets `#speaker:Name`; then `dialogue_lines {addIds:true}`
+  adds stable `#id:` tags (never edit or reuse an existing id — voice clips
+  and subtitles are keyed by it).
+- `dialogue_check` must be clean (no errors or warnings) before you finish;
+  `dialogue_lines {syncSubtitles:true}` writes the `Dialogue` string table
+  when the Editor is open.
+
+## Build size
+
+After your sprites and UI textures are imported, `build_size_report {importAudit: true, paths: [<their folder>]}`
+shows per-platform import problems (oversized / uncompressed textures, UI
+mipmaps, sRGB on data maps, PCM or decompressed long clips, stereo SFX, meshes
+without LODs) with estimated savings; apply the safe ones with
+`import_fix {platform, paths, rules}`. Large static `.fbx` meshes get LODs via
+`blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
+LODs (meshoptimizer capability).
 
 ## Final-turn output
 

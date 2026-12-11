@@ -12,13 +12,17 @@ and the Unity bridge. Change it here first.
 ├── .gitignore                     # Unity + studio ignores (Library/, worktrees/, _Staging/, .gamedev-studio/)
 ├── .codex/config.toml             # registers gamedev-studio-mcp (+ commented Sculta/Tripo entries)
 ├── .gamedev-agent/                # agent rules + memories (committed)
-├── .gamedev-studio/               # studio.db (SQLite WAL), logs, previews  (ignored)
-├── Docs/GDD.md                    # game design document (starter if missing)
+├── .gamedev-studio/               # studio.db (SQLite WAL), knowledge.db (search index), logs, previews  (ignored)
+├── Docs/GDD.md                    # living design doc; stable section ids `## Combat {#combat}`
+├── Docs/decisions/NNNN-<slug>.md  # decision records (ADR), captured automatically + "Remember this"
+├── Docs/CONVENTIONS.md            # project conventions (agent-distilled, accepted by you as a diff)
 ├── Docs/Pitches/                  # ideation pitches (markdown)
 ├── Docs/QA/                       # QA verification reports
 ├── Tests/Replays/                 # deterministic input replay .json files
 ├── Tests/Saves/                   # shipped save formats: schema_v<N>.json + sample save_v<N>.json (migration fixtures)
 ├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
+├── Design/characters/<name>.md    # character bibles (voice, vocabulary, goals, ElevenLabs voiceId)
+├── Design/progression.toml        # quest & progression graph (progression_check)
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -26,6 +30,8 @@ and the Unity bridge. Change it here first.
 │   ├── Tests/PlayMode/            # UTF Play Mode tests (.asmdef)
 │   ├── Tests/EditMode/
 │   ├── Art/Models/  Art/Animations/  Art/Sprites/  Audio/  UI/  Data/  Localization/ (extracted string tables, CSV)
+│   ├── Narrative/                 # ink scripts (main.ink + one .ink per scene; #speaker / #id line tags)
+│   ├── Audio/Voice/<lineId>.wav   # voice clips made by the studio's "Generate voices" (agents' clips: Audio/<idea-id>/voice/)
 │   └── Prefabs/  Scenes/
 ├── _Staging/<idea-id>/            # generated assets awaiting Tier-2 review (ignored, never imported by Unity)
 │   ├── models/  animations/  sprites/  ui/  audio/
@@ -47,19 +53,19 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 | role dir | writes | primary MCP tools |
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
 | `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
-| `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
-| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview |
-| `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list |
+| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
+| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
+| `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
 
 Tools available to every role: `memory_append`, `report_progress`,
-`gdd_and_symbol_indexer`, `game_context_snapshot`.
+`gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
 
 Scene/prefab/ScriptableObject-asset mutations happen **only** through
-`unity_prefab_wire` / `unity_live_eval` (which run inside the Editor).
+`unity_prefab_wire` / `unity_live_eval` / `tweak_set` / `feel_apply` (which run inside the Editor).
 
 ## Tier-2 review flow
 
@@ -83,6 +89,20 @@ Scene/prefab/ScriptableObject-asset mutations happen **only** through
 | `sfx_generate` | audio | sfxr-style synth (16 presets), N seeded variations → `audio/raw/` → mastered into `audio/` with a gate preview per take |
 | `sprite_tool` | 2D/UI | `pack_atlas`, `slice_grid`, `pixelate`, `quantize_palette`, `outline`, `trim`, `pad`, `palette_swap` |
 | `blender_batch` | 3D, animation | headless `blender -b --factory-startup --disable-autoexec` recipes: `unity_fbx_export`, `glb_to_fbx`, `decimate_lods`, `auto_uv`, `apply_transforms`, `render_thumbnail`; serialized with `blender_queue_lock`'s machine lock |
+
+## Code health & build size
+
+| tool | roles | what it does |
+|---|---|---|
+| `code_health` | unity-systems, qa-telemetry | tree-sitter C# lints (per-frame lookups / GetComponent / Camera.main, per-frame allocations: new collections & arrays, string concat / interpolation / Format, LINQ, capturing lambdas, foreach over interfaces; SendMessage, empty callbacks, `tag ==`, public fields), asmdef graph + cycles, namespace cycles, god classes, and (`sections: ["unused"]`) unused scripts / assets from the GUID reference graph |
+| `build_size_report` | unity-systems, qa-telemetry, 3D, animation, 2D/UI, audio | latest player build by category / asset (bridge `build-reports/` JSON, else Editor.log "Build Report"), delta vs the previous build of the target, Addressables groups/bundles, optional per-platform import audit (bridge `import_audit`) with estimated savings |
+| `import_fix` | unity-systems, 3D, animation, 2D/UI, audio | applies recommended import settings via the bridge `import_fix` (platform overrides, mipmaps, sRGB, Read/Write, load type, codec, force mono, mesh compression); previous values go to `.gamedev-studio/import-fixes.jsonl` for undo |
+
+The merge queue runs the C# lints on every feature diff (`studio-core::code_health::gate`)
+and logs the findings the branch introduced. `[code_health]` in
+`.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block-high"` | `"off"`,
+`disabled_rules = [...]`, `god_class_lines = 600`, `god_class_methods = 40`,
+`keep_paths = ["Assets/Art/Source/"]` (never reported as unused).
 
 ## Multiplayer & crash tools
 
@@ -123,6 +143,15 @@ gate checks file headers and resolution instead of running a mesh audit.
 | `voice_list` | audio | ElevenLabs `GET /v2/voices` (id, name, labels, preview URL) |
 | `auto_rig` | animation | headless Blender + Rigify: metarig fitted to the mesh bounds → generated rig → automatic weights → clean deform-only armature with Unity Humanoid names (or Rigify `DEF-*` + `<stem>.humanoid.json`), weight coverage + missing humanoid bones reported, `Rigify_<stem>.blend` kept |
 | `retarget` | animation | headless Blender: Mixamo-named (or `boneMap`) source clips → target rig via Copy Rotation/Location constraints after rest-pose alignment, NLA bake, one `SK_<Name>@<Clip>.fbx` per clip in `animations/clips/`, each audited |
+
+## Cutscenes and heatmaps (bridge 0.7.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `cutscene_script` | ideation, animation | list / get / validate / save shot lists in `Design/cutscenes/<name>.toml` (presets wide, medium, close, over-shoulder, dolly-in, orbit, tracking; dialogue line ids + voice clips, animations, triggers, signals, fades, letterbox) — see [cutscenes.md](cutscenes.md) |
+| `cutscene_build` | animation | studio plan → bridge `cutscene_build`: `Assets/_Project/Cutscenes/<name>/<name>.playable` on `Cutscene_<name>` (PlayableDirector) with Cinemachine 3 cameras (plain cameras without it), animation / audio / signal tracks and a letterbox + fade overlay; recorded as bridge-written paths for the merge gate |
+| `cutscene_preview` | animation | Edit Mode scrub → frames → contact sheet in `.gamedev-studio/previews/<idea>/cutscenes/` |
+| `playtest_heatmap` | QA, ideation | `Tests/Replays/*/log.json` positions / telemetry → gaussian heatmap over a `level_topdown_capture` map (stored in `.gamedev-studio/heatmaps/maps/`), hot spots in world coordinates |
 
 Keys are stored in Credential Manager / Keychain (Settings → API keys), injected
 into `codex app-server`'s environment and forwarded to the studio MCP server via
@@ -188,3 +217,36 @@ snapshot step `vN → vN+1` has an `ISaveMigration`, and every snapshot has its
 * "Fork from here" creates a Quick-Edit-style idea whose integration branch starts at that snapshot, and forks the
   Codex conversation through that turn (`thread/fork`, falling back to a fresh thread seeded with a transcript
   summary). Forks and A/B runs are never auto-merged.
+
+## Living design doc & knowledge base
+
+* **Design doc tab** — `Docs/GDD.md` sections get stable ids (`## Combat {#combat}` or `<!-- id: combat -->`;
+  without one the id is the heading's slug — "Pin section ids" writes them). Blueprints list the sections they
+  implement in `gddSections` (the orchestrator sees the section catalogue in its instructions); backlog items can
+  be linked by hand. Merging a feature marks its sections *possibly stale*. "Check consistency" runs one read-only
+  Ideation turn that compares each section with the code, tunables (`Design/balance/*.toml`, `Docs/Balance/*.csv`)
+  and merged features; each mismatch is a finding: **Update doc** (applies its find/replace patch inside that
+  section), **Create backlog task** (queues the code fix, linked to the section) or **Dismiss**. Tables `gdd_links`,
+  `gdd_stale`, `gdd_findings` in `studio.db`.
+* **Decision log** — `Docs/decisions/NNNN-<slug>.md` (context, decision, alternatives, consequences, links,
+  `Source:` key). Written on blueprint approval (chosen approach + the orchestrator's rejected `alternatives`),
+  Tier-1 rejection (the feedback), merge into your branch (status → *Implemented (merged <sha>)*) and
+  "Remember this" (Knowledge tab, or type `remember: …` in the prompt box). Quick edits are not recorded.
+* **Conventions** — every N merges (`[knowledge] distill_every_merges`, default 5) or on demand, the Unity Systems
+  agent proposes a new `Docs/CONVENTIONS.md`; you accept or reject it as a line diff.
+* **Search** — local BM25 (no external service) over decisions, conventions, GDD sections, agent memories, the last
+  300 commits, Tier-2 feedback and C# comments, kept in `.gamedev-studio/knowledge.db` and refreshed per changed
+  source. Every agent session gets the top `inject_k` (4) relevant decisions/conventions appended to its
+  instructions (≤ `inject_max_chars`, 2400) with ids to cite; `knowledge_search {query, k, kinds, full}` searches
+  more. "Ask" answers a "why is X like this?" question in a read-only turn, citing the retrieved ids.
+* Studio-written docs are committed on their own right away (`commit_docs = true`, only those paths), so
+  "Merge into my project" never sees a dirty tree.
+
+## Tweak presets (`Design/tweaks/`)
+
+The Tweak tab saves named snapshots of `[Tweakable]` values as
+`Design/tweaks/<name>.json` (`{version, name, savedMs, values:[{target, field,
+label, value}]}`) — committed with the project so the team can share and A/B
+them. Applying a preset re-clamps every value against today's ranges and
+reports values whose object/field no longer exists.
+

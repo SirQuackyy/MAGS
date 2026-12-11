@@ -1,0 +1,16 @@
+{
+    "name": "Game.Starter.Feel",
+    "rootNamespace": "Game.Starter.Feel",
+    "references": [
+        "Studio.AgentBridge.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -43,6 +43,9 @@ FULL_MANIFEST = [
     "com.unity.render-pipelines.universal",
     "com.unity.nuget.newtonsoft-json",
     "com.unity.ugui",
+    # bridge 0.7.0 cutscenes: STUDIO_HAS_TIMELINE / STUDIO_HAS_CINEMACHINE3 code paths
+    "com.unity.timeline",
+    "com.unity.cinemachine",
 ]
 MINIMAL_MANIFEST = ["com.unity.test-framework", "com.unity.nuget.newtonsoft-json"]
 # Optional integrations compiled in a separate CI step (Unity Recorder → trailer_capture MP4 path).
@@ -390,6 +393,8 @@ def main() -> int:
     ap.add_argument("--csc", type=Path, help="csc.dll (default: from the .NET SDK)")
     ap.add_argument("--package", action="append", default=[], type=Path, help="target package root(s)")
     ap.add_argument("--assets", action="append", default=[], type=Path, help="target Assets-style dir(s) with asmdefs")
+    ap.add_argument("--dep-package", action="append", default=[], type=Path,
+                    help="extra package root(s) available as dependencies but not checked themselves (e.g. a pinned git package)")
     ap.add_argument("--manifest", choices=sorted(MANIFESTS), default="full")
     ap.add_argument("--unity-version", default=None)
     ap.add_argument("--langversion", default="9.0")
@@ -415,8 +420,11 @@ def main() -> int:
     targets = [load_package(p.resolve()) for p in args.package]
     if any(t is None for t in targets):
         print("a --package has no package.json"); return 2
+    deps = [load_package(p.resolve()) for p in args.dep_package]
+    if any(d is None for d in deps):
+        print("a --dep-package has no package.json"); return 2
     manifest = MANIFESTS[args.manifest] + list(args.with_packages)
-    pkgs = idx.closure(manifest, targets)
+    pkgs = idx.closure(manifest, targets + deps)
     versions = {n: p.version for n, p in pkgs.items()}
     versions["Unity"] = uver
     defines = unity_defines(uver, "com.unity.inputsystem" in pkgs)

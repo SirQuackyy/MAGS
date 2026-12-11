@@ -736,6 +736,38 @@ pub static CATALOG: &[Capability] = &[
         tools: &[],
         docs: "https://docs.unity3d.com/Packages/com.unity.netcode.gameobjects@latest",
     },
+    Capability {
+        id: "ink",
+        title: "ink (narrative & dialogue)",
+        summary: "inkle's ink scripting for branching dialogue: .ink scripts, dialogue lints, stable line ids, voice lines and subtitles.",
+        category: "Narrative",
+        experimental: false,
+        recommended: false,
+        roles: &[Role::UiDesign2d, Role::UnitySystems, Role::AudioSound],
+        skills: &["ink-narrative"],
+        options: &[],
+        intents: &["dialogue", "dialog", "conversation", "branching", "story", "narrative", "npc talk", "quest text", "cutscene script", "voice line", "subtitle", ".ink", "ink script"],
+        always: false,
+        rule: "Dialogue and story text → ink scripts under Assets/_Project/Narrative per the `ink-narrative` skill (#speaker / #id tags, dialogue_check clean); runtime code reads them through Ink.Runtime.Story.",
+        tools: &[],
+        docs: "https://github.com/inkle/ink-unity-integration",
+    },
+    Capability {
+        id: "steam",
+        title: "Steamworks (achievements, stats, cloud saves, Workshop)",
+        summary: "Steamworks.NET 2025.165.0 + the `steam` starter kit: Achievements.Unlock / Stats.Add from Design/steam/achievements.toml, Steam Cloud saves, rich presence, Workshop mods (data-only loader). A test backend runs the game without Steam.",
+        category: "Platform",
+        experimental: false,
+        recommended: false,
+        roles: &[Role::UnitySystems, Role::QaTelemetry],
+        skills: &["steamworks-net"],
+        options: &[OptionSpec { key: "app_id", label: "Steam App ID (480 = Spacewar test app)", kind: OptionKind::Int { min: 0, max: 4_294_967_295 }, default: OptionDefault::Int(480) }],
+        intents: &["steam", "steamworks", "achievement", "stats", "cloud save", "rich presence", "workshop", "mod support", "mods", "ugc"],
+        always: false,
+        rule: "Steam features (achievements, stats, cloud saves, rich presence, Workshop/mods) → MUST use the `steamworks-net` skill: the `steam` starter kit API with the generated SteamIds constants, definitions edited with steam_achievements; never call Steamworks.* directly from gameplay code.",
+        tools: &[],
+        docs: "https://steamworks.github.io/",
+    },
 ];
 
 pub fn capability(id: &str) -> Option<&'static Capability> {
@@ -788,6 +820,18 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
             "graphy" => out.push(git("com.tayx.graphy", "https://github.com/Tayx94/graphy.git#v4.0.0", "Graphy 4.0.0, MIT")),
             "addressables" => out.push(reg("com.unity.addressables", "5.0.0", "1.29.0", "Addressables")),
             "netcode" => out.extend(crate::netcode::package_requirements(&s, editor_version, bundled)),
+            // `upm` branch at the 2.0.0 tag (needs Unity 2022.3+); pinned by commit
+            "ink" => out.push(git(
+                "com.inkle.ink-unity-integration",
+                "https://github.com/inkle/ink-unity-integration.git#73cc147969899710843f473fdb06cea0e4d50fed",
+                "ink-unity-integration 2.0.0, MIT",
+            )),
+            // tag 2025.165.0 → commit ea51b029… (pinned by hash: tags can move)
+            "steam" => out.push(git(
+                "com.rlabrecque.steamworks.net",
+                "https://github.com/rlabrecque/Steamworks.NET.git?path=/com.rlabrecque.steamworks.net#ea51b029a5dbcb47a99d3c1fac930b811672ed32",
+                "Steamworks.NET 2025.165.0 (Steamworks SDK wrapper), MIT",
+            )),
             _ => {}
         }
     }

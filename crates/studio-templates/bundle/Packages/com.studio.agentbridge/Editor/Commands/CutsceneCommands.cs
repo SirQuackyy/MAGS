@@ -1,0 +1,923 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+#if STUDIO_HAS_TIMELINE
+using UnityEditor.Events;
+using UnityEngine.Events;
+using UnityEngine.Playables;
+using UnityEngine.Timeline;
+#endif
+#if STUDIO_HAS_TIMELINE && STUDIO_HAS_CINEMACHINE3
+using Unity.Cinemachine;
+using Unity.Cinemachine.TargetTracking;
+#endif
+
+namespace Studio.AgentBridge
+{
+    /// <summary>
+    /// <c>cutscene_build</c> / <c>cutscene_preview</c> (0.7.0): executes a cutscene plan made by the
+    /// studio (<c>studio-core/src/cutscene.rs</c> — every timing and camera decision is in the plan)
+    /// and scrubs the result in Edit Mode for contact sheets.
+    /// </summary>
+    internal static class CutsceneCommands
+    {
+        [CliCommand("cutscene_build",
+            Description = "Build a cutscene from a studio plan: TimelineAsset + PlayableDirector, per-shot (Cinemachine) cameras with key-framed moves, blends, animation/audio/signal tracks, letterbox and fades.")]
+        public static object Build(JObject args)
+        {
+#if STUDIO_HAS_TIMELINE
+            return CutsceneBuilder.Build(args);
+#else
+            throw new CliException("cutscene_build needs the Timeline package (com.unity.timeline 1.5 or newer) — add it with package_add, then retry.");
+#endif
+        }
+
+        [CliCommand("cutscene_preview",
+            Description = "Scrub a built cutscene's PlayableDirector in Edit Mode and render frames to PNGs (restores the scene objects afterwards).")]
+        public static object Preview(JObject args)
+        {
+#if STUDIO_HAS_TIMELINE
+            return CutscenePreview.Run(args);
+#else
+            throw new CliException("cutscene_preview needs the Timeline package (com.unity.timeline 1.5 or newer).");
+#endif
+        }
+    }
+
+#if STUDIO_HAS_TIMELINE
+    internal static class CutsceneBuilder
+    {
+        internal const string CamerasName = "Cameras";
+        internal const string OverlayName = "Overlay";
+        internal const string AudioName = "Audio";
+        internal const string OutputCameraName = "OutputCamera";
+        internal const string RigName = "Rig";
+
+        sealed class ShotObjects
+        {
+            public string Id;
+            public double Start;
+            public double End;
+            public double ClipStart;
+            public GameObject Holder;
+            public Transform Rig;
+            public Component Camera;
+            public AnimationClip Move;
+        }
+
+        sealed class AudioLane
+        {
+            public AudioTrack Track;
+            public double End;
+        }
+
+        static string Req(JObject o, string key)
+        {
+            string s = (string)o[key];
+            if (string.IsNullOrEmpty(s)) throw new CliException("cutscene plan is missing '" + key + "'");
+            return s;
+        }
+
+        static Vector3 Vec3(JToken t)
+        {
+            if (t is JArray a && a.Count == 3) return new Vector3((float)JUtil.Double(a[0], 0), (float)JUtil.Double(a[1], 0), (float)JUtil.Double(a[2], 0));
+            return Vector3.zero;
+        }
+
+        internal static void EnsureFolder(string assetPath)
+        {
+            string[] parts = assetPath.Split('/');
+            string cur = parts[0];
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string next = cur + "/" + parts[i];
+                if (!AssetDatabase.IsValidFolder(next)) AssetDatabase.CreateFolder(cur, parts[i]);
+                cur = next;
+            }
+        }
+
+        /// <summary>The MainCamera-tagged camera in <paramref name="scene"/>, else <c>Camera.main</c>.</summary>
+        internal static Camera FindMainCamera(Scene scene)
+        {
+            foreach (GameObject r in scene.GetRootGameObjects())
+            {
+                foreach (Camera c in r.GetComponentsInChildren<Camera>(true))
+                {
+                    if (c.CompareTag("MainCamera")) return c;
+                }
+            }
+            return Camera.main;
+        }
+
+        static Transform FindOptional(SceneContainer c, string path, string what, JArray warnings)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            GameObject go = c.FindOrNull(path);
+            if (go == null) warnings.Add(what + " '" + path + "' not found in the scene — placed relative to the world origin");
+            return go != null ? go.transform : null;
+        }
+
+        static Quaternion Look(Vector3 dir)
+        {
+            if (dir.sqrMagnitude < 1e-8f) return Quaternion.identity;
+            return Vector3.Cross(dir.normalized, Vector3.up).sqrMagnitude < 1e-8f ? Quaternion.FromToRotation(Vector3.forward, dir) : Quaternion.LookRotation(dir, Vector3.up);
+        }
+
+        static Quaternion Yaw(Transform t) => t != null ? Quaternion.Euler(0f, t.eulerAngles.y, 0f) : Quaternion.identity;
+
+        static void SmoothTangents(AnimationCurve curve)
+        {
+            if (curve.length <= 2) return; // two keys: ease in/out (flat tangents)
+            for (int i = 0; i < curve.length; i++)
+            {
+                AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.ClampedAuto);
+                AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.ClampedAuto);
+            }
+        }
+
+        static void SetCurve(AnimationClip clip, string path, Type type, string prop, IList<float> times, Func<int, float> value)
+        {
+            var curve = new AnimationCurve();
+            for (int i = 0; i < times.Count; i++) curve.AddKey(new Keyframe(times[i], value(i)));
+            SmoothTangents(curve);
+            clip.SetCurve(path, type, prop, curve);
+        }
+
+        public static JObject Build(JObject args)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before building a cutscene");
+            var plan = args["plan"] as JObject;
+            if (plan == null) throw new CliException("missing plan (the studio builds it from Design/cutscenes/<name>.toml)");
+            if (JUtil.Int(plan["version"], 0) != 1) throw new CliException("unsupported cutscene plan version " + plan["version"]);
+            string name = Req(plan, "name");
+            if (PlaytestRecorder.SafeName(name) != name) throw new CliException("invalid cutscene name: " + name);
+            string assetDir = ProjectPaths.NormalizeAssetPath(Req(plan, "assetDir"));
+            string timelinePath = ProjectPaths.NormalizeAssetPath(Req(plan, "timelinePath"));
+            string signalsDir = ProjectPaths.NormalizeAssetPath(Req(plan, "signalsDir"));
+            if (!assetDir.StartsWith("Assets/", StringComparison.Ordinal) ||
+                !timelinePath.StartsWith(assetDir + "/", StringComparison.Ordinal) ||
+                !timelinePath.EndsWith(".playable", StringComparison.Ordinal) ||
+                !signalsDir.StartsWith(assetDir + "/", StringComparison.Ordinal))
+                throw new CliException("cutscene assets must live under Assets/ in the cutscene's folder");
+            string rootName = Req(plan, "rootName");
+            double duration = JUtil.Double(plan["duration"], 0);
+            if (duration <= 0 || duration > 3600) throw new CliException("cutscene duration out of range");
+            if (!(plan["shots"] is JArray shots) || shots.Count == 0) throw new CliException("the plan has no shots");
+
+            string scenePath = CliArgs.Str(args, "scenePath");
+            if (string.IsNullOrEmpty(scenePath)) scenePath = (string)plan["scene"];
+            bool save = CliArgs.Bool(args, "save", true);
+            SceneHandle handle = null;
+            Scene scene;
+            if (!string.IsNullOrEmpty(scenePath))
+            {
+                scenePath = ProjectPaths.NormalizeAssetPath(scenePath);
+                Scene loaded = SceneManager.GetSceneByPath(scenePath);
+                if (!(loaded.IsValid() && loaded.isLoaded)) save = true; // opened only for this build: keep the result
+                handle = SceneHandle.Open(scenePath);
+                scene = handle.Scene;
+            }
+            else
+            {
+                scene = SceneManager.GetActiveScene();
+            }
+            if (!scene.IsValid() || !scene.isLoaded) throw new CliException("no scene is open");
+            try
+            {
+                return BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save);
+            }
+            finally
+            {
+                handle?.Dispose();
+            }
+        }
+
+        static JObject BuildIn(Scene scene, JObject plan, JArray shots, string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save)
+        {
+            var warnings = new JArray();
+            if (plan["warnings"] is JArray pw)
+            {
+                foreach (JToken w in pw) warnings.Add(w);
+            }
+            var assets = new JArray();
+            SceneContainer container = SceneContainer.ForScene(scene);
+
+            // A rebuild replaces the previous one but keeps the signal reactions the developer wired.
+            var kept = new List<KeyValuePair<SignalAsset, UnityEvent>>();
+            GameObject old = container.FindOrNull(rootName);
+            if (old != null)
+            {
+                SignalReceiver oldReceiver = old.GetComponent<SignalReceiver>();
+                if (oldReceiver != null)
+                {
+                    for (int i = 0; i < oldReceiver.Count(); i++)
+                    {
+                        SignalAsset a = oldReceiver.GetSignalAssetAtIndex(i);
+                        UnityEvent r = oldReceiver.GetReactionAtIndex(i);
+                        if (a != null && r != null) kept.Add(new KeyValuePair<SignalAsset, UnityEvent>(a, r));
+                    }
+                }
+                Undo.DestroyObjectImmediate(old);
+            }
+
+            EnsureFolder(assetDir);
+            EnsureFolder(signalsDir);
+            if (AssetDatabase.LoadMainAssetAtPath(timelinePath) != null) AssetDatabase.DeleteAsset(timelinePath);
+            var timeline = ScriptableObject.CreateInstance<TimelineAsset>();
+            AssetDatabase.CreateAsset(timeline, timelinePath);
+            timeline.durationMode = TimelineAsset.DurationMode.FixedLength;
+            timeline.fixedDuration = duration;
+            assets.Add(timelinePath);
+
+            var root = new GameObject(rootName);
+            SceneManager.MoveGameObjectToScene(root, scene);
+            Undo.RegisterCreatedObjectUndo(root, "Build cutscene");
+            var director = root.AddComponent<PlayableDirector>();
+            director.playableAsset = timeline;
+            director.playOnAwake = false;
+            director.extrapolationMode = DirectorWrapMode.None;
+            var receiver = root.AddComponent<SignalReceiver>();
+            var camerasGo = new GameObject(CamerasName);
+            camerasGo.transform.SetParent(root.transform, false);
+
+            Camera main = FindMainCamera(scene);
+            var shotObjs = new List<ShotObjects>();
+            foreach (JToken st in shots)
+            {
+                if (st is JObject shot) shotObjs.Add(CreateShot(shot, camerasGo.transform, container, main, warnings));
+            }
+
+            GroupTrack cams = timeline.CreateTrack<GroupTrack>(null, "Cameras");
+            string cameraMode;
+#if STUDIO_HAS_CINEMACHINE3
+            cameraMode = "cinemachine";
+            // The Cinemachine cameras live in an inactive group that is active only while the
+            // cutscene plays, so they never take over the gameplay camera.
+            camerasGo.SetActive(false);
+            ActivationTrack camsActive = timeline.CreateTrack<ActivationTrack>(cams, "Cameras active");
+            camsActive.postPlaybackState = ActivationTrack.PostPlaybackState.Inactive;
+            TimelineClip ac = camsActive.CreateDefaultClip();
+            ac.start = 0;
+            ac.duration = duration;
+            ac.displayName = "Cutscene";
+            director.SetGenericBinding(camsActive, camerasGo);
+
+            CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
+            if (main == null)
+            {
+                var output = new GameObject(OutputCameraName);
+                output.transform.SetParent(camerasGo.transform, false);
+                Camera oc = output.AddComponent<Camera>();
+                oc.depth = 100;
+                brain = output.AddComponent<CinemachineBrain>();
+                warnings.Add("no MainCamera in the scene: added Cutscene/" + CamerasName + "/" + OutputCameraName + " (active during the cutscene only)");
+            }
+            else if (brain == null)
+            {
+                brain = Undo.AddComponent<CinemachineBrain>(main.gameObject);
+                warnings.Add("added a CinemachineBrain to '" + main.name + "' — it only moves the camera while a Cinemachine camera is live (during the cutscene)");
+            }
+            CinemachineTrack cmTrack = timeline.CreateTrack<CinemachineTrack>(cams, "Shots");
+            director.SetGenericBinding(cmTrack, brain);
+            foreach (ShotObjects so in shotObjs)
+            {
+                TimelineClip tc = cmTrack.CreateClip<CinemachineShot>();
+                tc.start = so.ClipStart;
+                tc.duration = Math.Max(0.05, so.End - so.ClipStart);
+                tc.displayName = so.Id;
+                var shotAsset = (CinemachineShot)tc.asset;
+                shotAsset.DisplayName = so.Id;
+                shotAsset.VirtualCamera.exposedName = GUID.Generate().ToString();
+                director.SetReferenceValue(shotAsset.VirtualCamera.exposedName, so.Camera);
+            }
+#else
+            cameraMode = "cameras";
+            warnings.Add("Cinemachine 3 is not installed: plain cameras with hard cuts (add com.unity.cinemachine 3.x for blends and live look-at)");
+            foreach (ShotObjects so in shotObjs)
+            {
+                ActivationTrack at = timeline.CreateTrack<ActivationTrack>(cams, "Shot " + so.Id);
+                at.postPlaybackState = ActivationTrack.PostPlaybackState.Inactive;
+                TimelineClip tc = at.CreateDefaultClip();
+                tc.start = so.Start;
+                tc.duration = Math.Max(0.05, so.End - so.Start);
+                tc.displayName = so.Id;
+                director.SetGenericBinding(at, so.Holder);
+            }
+#endif
+            // camera moves: curves on the Rig child, so Timeline's root-motion offsets never apply
+            foreach (ShotObjects so in shotObjs)
+            {
+                if (so.Move == null) continue;
+                AssetDatabase.AddObjectToAsset(so.Move, timeline);
+                AnimationTrack mt = timeline.CreateTrack<AnimationTrack>(cams, "Move " + so.Id);
+                TimelineClip tc = mt.CreateClip(so.Move);
+                tc.start = so.ClipStart;
+                tc.duration = Math.Max(0.05, so.End - so.ClipStart);
+                tc.displayName = "move " + so.Id;
+                if (tc.asset is AnimationPlayableAsset apa) apa.removeStartOffset = false;
+                director.SetGenericBinding(mt, so.Holder.GetComponent<Animator>());
+            }
+
+            int animClips = AddAnimations(timeline, director, container, plan["animations"] as JArray, duration, warnings);
+            int audioClips = AddAudio(timeline, director, root, plan["audio"] as JArray, duration, warnings);
+
+            // kept reactions first: they win over auto-wired triggers
+            int keptCount = 0;
+            foreach (KeyValuePair<SignalAsset, UnityEvent> kv in kept)
+            {
+                if (kv.Key != null && receiver.GetReaction(kv.Key) == null)
+                {
+                    receiver.AddReaction(kv.Key, kv.Value);
+                    keptCount++;
+                }
+            }
+            int wired;
+            int signals = AddSignals(timeline, director, receiver, container, plan["signals"] as JArray, signalsDir, assets, warnings, out wired);
+            bool overlay = AddOverlay(timeline, director, root, (float)JUtil.Double(plan["letterbox"], 0), plan["fadeKeys"] as JArray, duration, warnings);
+
+            EditorUtility.SetDirty(timeline);
+            AssetDatabase.SaveAssets();
+            EditorSceneManager.MarkSceneDirty(scene);
+            bool saved = save && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
+            Selection.activeGameObject = root;
+            return new JObject
+            {
+                ["timeline"] = timelinePath,
+                ["root"] = StudioRequests.HierarchyPath(root.transform),
+                ["scene"] = scene.path,
+                ["saved"] = saved,
+                ["cameraMode"] = cameraMode,
+                ["durationS"] = duration,
+                ["shots"] = shotObjs.Count,
+                ["tracks"] = timeline.outputTrackCount,
+                ["animationClips"] = animClips,
+                ["audioClips"] = audioClips,
+                ["signals"] = signals,
+                ["triggersWired"] = wired,
+                ["keptReactions"] = keptCount,
+                ["overlay"] = overlay,
+                ["assets"] = assets,
+                ["warnings"] = warnings,
+                ["next"] = "Check framing with cutscene_preview; play it from code with GetComponent<PlayableDirector>().Play() on " + rootName + ".",
+            };
+        }
+
+        static ShotObjects CreateShot(JObject shot, Transform parent, SceneContainer c, Camera main, JArray warnings)
+        {
+            string id = Req(shot, "id");
+            var cam = shot["camera"] as JObject;
+            if (cam == null) throw new CliException("shot '" + id + "' has no camera");
+            var so = new ShotObjects
+            {
+                Id = id,
+                Start = JUtil.Double(shot["start"], 0),
+                End = JUtil.Double(shot["end"], 0),
+                ClipStart = JUtil.Double(shot["clipStart"], 0),
+            };
+            var holder = new GameObject("Shot_" + id);
+            holder.transform.SetParent(parent, false);
+            holder.AddComponent<Animator>(); // binding for the move track (curves animate the Rig child)
+            var rig = new GameObject(RigName).transform;
+            rig.SetParent(holder.transform, false);
+            so.Holder = holder;
+            so.Rig = rig;
+
+            float fov = Mathf.Clamp((float)JUtil.Double(cam["fov"], 40), 5f, 120f);
+            bool subjectSpace = ((string)cam["space"] ?? "subject") == "subject";
+            Transform subject = FindOptional(c, (string)cam["subject"], "shot " + id + " subject", warnings);
+            Transform lookAt = FindOptional(c, (string)cam["lookAt"], "shot " + id + " look_at", warnings);
+            bool lookForward = JUtil.Bool(cam["lookForward"], false);
+            bool follow = JUtil.Bool(cam["follow"], false) && subject != null;
+            float lookHeight = (float)JUtil.Double(cam["lookHeight"], 1.5);
+            Transform aim = lookForward ? null : (lookAt != null ? lookAt : subject);
+
+            var times = new List<float>();
+            var positions = new List<Vector3>();
+            if (cam["keys"] is JArray keys)
+            {
+                foreach (JToken k in keys)
+                {
+                    Vector3 o = Vec3(k["offset"]);
+                    times.Add((float)JUtil.Double(k["t"], 0));
+                    positions.Add(subjectSpace && subject != null ? subject.position + Yaw(subject) * o : o);
+                }
+            }
+            if (positions.Count == 0)
+            {
+                times.Add(0f);
+                positions.Add(Vector3.zero);
+            }
+            Vector3 AimPoint(int i)
+            {
+                if (lookForward && subject != null) return subject.position + Yaw(subject) * Vector3.forward * 5f + Vector3.up * lookHeight;
+                if (aim != null) return aim.position + Vector3.up * lookHeight;
+                return positions[i] + Vector3.forward;
+            }
+            var rotations = new List<Quaternion>();
+            for (int i = 0; i < positions.Count; i++)
+            {
+                Quaternion q = Look(AimPoint(i) - positions[i]);
+                if (i > 0 && Quaternion.Dot(rotations[i - 1], q) < 0f) q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+                rotations.Add(q);
+            }
+            rig.position = positions[0];
+            rig.rotation = rotations[0];
+
+            bool animatePosition = true;
+            bool animateRotation = true;
+#if STUDIO_HAS_CINEMACHINE3
+            CinemachineCamera vcam = rig.gameObject.AddComponent<CinemachineCamera>();
+            LensSettings lens = vcam.Lens;
+            lens.FieldOfView = fov;
+            if (main != null)
+            {
+                lens.NearClipPlane = main.nearClipPlane;
+                lens.FarClipPlane = main.farClipPlane;
+            }
+            vcam.Lens = lens;
+            if (aim != null)
+            {
+                vcam.LookAt = aim;
+                CinemachineHardLookAt look = rig.gameObject.AddComponent<CinemachineHardLookAt>();
+                look.LookAtOffset = new Vector3(0f, lookHeight, 0f);
+                animateRotation = false; // Cinemachine aims at the (possibly moving) target
+            }
+            if (follow)
+            {
+                vcam.Follow = subject;
+                CinemachineFollow f = rig.gameObject.AddComponent<CinemachineFollow>();
+                f.FollowOffset = cam["keys"] is JArray ks && ks.Count > 0 ? Vec3(ks[0]["offset"]) : new Vector3(0f, 1.8f, -4f);
+                TrackerSettings ts = f.TrackerSettings;
+                ts.BindingMode = BindingMode.LockToTargetWithWorldUp;
+                f.TrackerSettings = ts;
+                animatePosition = false;
+            }
+            so.Camera = vcam;
+#else
+            Camera pc = rig.gameObject.AddComponent<Camera>();
+            if (main != null)
+            {
+                pc.CopyFrom(main);
+                pc.depth = main.depth + 1f;
+                pc.targetTexture = null;
+            }
+            pc.fieldOfView = fov;
+            pc.enabled = true;
+            holder.SetActive(false); // the shot's activation track turns it on at its cut
+            so.Camera = pc;
+#endif
+            if (animatePosition || animateRotation)
+            {
+                var clip = new AnimationClip { name = "Camera_" + id, frameRate = 60f };
+                if (animatePosition)
+                {
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.x", times, i => positions[i].x);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.y", times, i => positions[i].y);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.z", times, i => positions[i].z);
+                }
+                if (animateRotation)
+                {
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalRotation.x", times, i => rotations[i].x);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalRotation.y", times, i => rotations[i].y);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalRotation.z", times, i => rotations[i].z);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalRotation.w", times, i => rotations[i].w);
+                    clip.EnsureQuaternionContinuity();
+                }
+                so.Move = clip;
+            }
+            return so;
+        }
+
+        internal static AnimationClip LoadClip(string path)
+        {
+            int hash = path.IndexOf('#');
+            if (hash < 0) return AssetDatabase.LoadAssetAtPath<AnimationClip>(ProjectPaths.NormalizeAssetPath(path));
+            string file = ProjectPaths.NormalizeAssetPath(path.Substring(0, hash));
+            string clipName = path.Substring(hash + 1);
+            return AssetDatabase.LoadAllAssetsAtPath(file).OfType<AnimationClip>()
+                .FirstOrDefault(x => x.name == clipName && !x.name.StartsWith("__preview__", StringComparison.Ordinal));
+        }
+
+        static string Leaf(string path)
+        {
+            int i = path.LastIndexOf('/');
+            return i >= 0 ? path.Substring(i + 1) : path;
+        }
+
+        static int AddAnimations(TimelineAsset timeline, PlayableDirector director, SceneContainer c, JArray list, double duration, JArray warnings)
+        {
+            if (list == null || list.Count == 0) return 0;
+            GroupTrack group = timeline.CreateTrack<GroupTrack>(null, "Animation");
+            var byTarget = new Dictionary<string, AnimationTrack>();
+            int n = 0;
+            foreach (JToken t in list)
+            {
+                string target = (string)t["target"];
+                string clipPath = (string)t["clip"];
+                double time = JUtil.Double(t["time"], 0);
+                GameObject go = string.IsNullOrEmpty(target) ? null : c.FindOrNull(target);
+                if (go == null)
+                {
+                    warnings.Add("animation target '" + target + "' not found — clip " + clipPath + " skipped");
+                    continue;
+                }
+                AnimationClip clip;
+                try
+                {
+                    clip = LoadClip(clipPath ?? "");
+                }
+                catch (CliException e)
+                {
+                    warnings.Add("animation " + clipPath + ": " + e.Message);
+                    continue;
+                }
+                if (clip == null)
+                {
+                    warnings.Add("animation clip " + clipPath + " not found — skipped");
+                    continue;
+                }
+                Animator animator = go.GetComponent<Animator>();
+                if (animator == null)
+                {
+                    animator = Undo.AddComponent<Animator>(go);
+                    warnings.Add("added an Animator to '" + target + "' for its cutscene animation");
+                }
+                if (!byTarget.TryGetValue(target, out AnimationTrack track))
+                {
+                    track = timeline.CreateTrack<AnimationTrack>(group, Leaf(target));
+                    track.trackOffset = TrackOffset.ApplySceneOffsets; // play where the character stands
+                    director.SetGenericBinding(track, animator);
+                    byTarget[target] = track;
+                }
+                TimelineClip tc = track.CreateClip(clip);
+                tc.start = time;
+                double len = t["duration"] != null && t["duration"].Type != JTokenType.Null ? JUtil.Double(t["duration"], clip.length) : clip.length;
+                tc.duration = Math.Max(0.05, Math.Min(len, duration - time));
+                n++;
+            }
+            return n;
+        }
+
+        static int AddAudio(TimelineAsset timeline, PlayableDirector director, GameObject root, JArray list, double duration, JArray warnings)
+        {
+            if (list == null || list.Count == 0) return 0;
+            GroupTrack group = timeline.CreateTrack<GroupTrack>(null, "Dialogue");
+            var audioRoot = new GameObject(AudioName);
+            audioRoot.transform.SetParent(root.transform, false);
+            var lanes = new List<AudioLane>();
+            int n = 0;
+            foreach (JToken t in list)
+            {
+                string path = (string)t["path"];
+                double time = JUtil.Double(t["time"], 0);
+                AudioClip clip = null;
+                try
+                {
+                    clip = AssetDatabase.LoadAssetAtPath<AudioClip>(ProjectPaths.NormalizeAssetPath(path ?? ""));
+                }
+                catch (CliException)
+                {
+                    clip = null;
+                }
+                if (clip == null)
+                {
+                    warnings.Add("voice clip " + path + " not found — line " + (string)t["line"] + " has no audio");
+                    continue;
+                }
+                AudioLane lane = lanes.FirstOrDefault(l => l.End <= time + 1e-6);
+                if (lane == null)
+                {
+                    var src = new GameObject("Lane" + (lanes.Count + 1)).AddComponent<AudioSource>();
+                    src.transform.SetParent(audioRoot.transform, false);
+                    src.playOnAwake = false;
+                    src.spatialBlend = 0f;
+                    lane = new AudioLane { Track = timeline.CreateTrack<AudioTrack>(group, "Dialogue " + (lanes.Count + 1)) };
+                    director.SetGenericBinding(lane.Track, src);
+                    lanes.Add(lane);
+                }
+                TimelineClip tc = lane.Track.CreateClip(clip);
+                tc.start = time;
+                tc.duration = Math.Max(0.05, Math.Min(clip.length, duration - time));
+                tc.displayName = (string)t["line"] ?? clip.name;
+                lane.End = tc.start + tc.duration;
+                n++;
+            }
+            return n;
+        }
+
+        static string SignalFileName(string name)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (char ch in name)
+            {
+                sb.Append(char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' || ch == '.' ? ch : '_');
+            }
+            string s = sb.ToString().Trim('.');
+            return s.Length == 0 ? "Signal" : s;
+        }
+
+        static int AddSignals(TimelineAsset timeline, PlayableDirector director, SignalReceiver receiver, SceneContainer c, JArray list, string signalsDir, JArray assets, JArray warnings, out int wired)
+        {
+            wired = 0;
+            if (list == null || list.Count == 0) return 0;
+            SignalTrack track = timeline.CreateTrack<SignalTrack>(null, "Signals");
+            director.SetGenericBinding(track, receiver);
+            var cache = new Dictionary<string, SignalAsset>();
+            int n = 0;
+            foreach (JToken t in list)
+            {
+                string name = (string)t["name"];
+                if (string.IsNullOrEmpty(name)) continue;
+                if (!cache.TryGetValue(name, out SignalAsset asset))
+                {
+                    string path = signalsDir + "/" + SignalFileName(name) + ".signal";
+                    asset = AssetDatabase.LoadAssetAtPath<SignalAsset>(path);
+                    if (asset == null)
+                    {
+                        asset = ScriptableObject.CreateInstance<SignalAsset>();
+                        AssetDatabase.CreateAsset(asset, path);
+                    }
+                    cache[name] = asset;
+                    assets.Add(path);
+                }
+                var emitter = track.CreateMarker<SignalEmitter>(JUtil.Double(t["time"], 0));
+                emitter.asset = asset;
+                emitter.retroactive = false;
+                emitter.emitOnce = false;
+                n++;
+                if ((string)t["kind"] == "trigger" && receiver.GetReaction(asset) == null)
+                {
+                    string target = (string)t["target"];
+                    string trigger = (string)t["trigger"];
+                    GameObject go = string.IsNullOrEmpty(target) ? null : c.FindOrNull(target);
+                    Animator animator = go != null ? go.GetComponent<Animator>() : null;
+                    if (animator == null || string.IsNullOrEmpty(trigger))
+                    {
+                        warnings.Add("trigger '" + name + "': no Animator on '" + target + "' — wire the signal in the SignalReceiver yourself");
+                        continue;
+                    }
+                    var reaction = new UnityEvent();
+                    UnityEventTools.AddStringPersistentListener(reaction, animator.SetTrigger, trigger);
+                    receiver.AddReaction(asset, reaction);
+                    wired++;
+                }
+            }
+            return n;
+        }
+
+        static bool AddOverlay(TimelineAsset timeline, PlayableDirector director, GameObject root, float letterbox, JArray fadeKeys, double duration, JArray warnings)
+        {
+            bool fades = fadeKeys != null && fadeKeys.Count > 0;
+            if (letterbox <= 0f && !fades) return false;
+            Type imageType = Type.GetType("UnityEngine.UI.Image, UnityEngine.UI");
+            if (imageType == null)
+            {
+                warnings.Add("letterbox/fades need uGUI (com.unity.ugui) — skipped");
+                return false;
+            }
+            var overlay = new GameObject(OverlayName, typeof(RectTransform));
+            overlay.transform.SetParent(root.transform, false);
+            Canvas canvas = overlay.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 500;
+            overlay.AddComponent<Animator>();
+
+            GameObject Bar(string barName, Vector2 min, Vector2 max)
+            {
+                var go = new GameObject(barName, typeof(RectTransform));
+                go.transform.SetParent(overlay.transform, false);
+                var rt = (RectTransform)go.transform;
+                rt.anchorMin = min;
+                rt.anchorMax = max;
+                rt.offsetMin = Vector2.zero;
+                rt.offsetMax = Vector2.zero;
+                Component img = go.AddComponent(imageType);
+                imageType.GetProperty("color")?.SetValue(img, Color.black);
+                imageType.GetProperty("raycastTarget")?.SetValue(img, false);
+                return go;
+            }
+
+            float f = Mathf.Clamp(letterbox, 0f, 0.25f);
+            if (f > 0f)
+            {
+                Bar("BarTop", new Vector2(0f, 1f - f), Vector2.one);
+                Bar("BarBottom", Vector2.zero, new Vector2(1f, f));
+            }
+            if (fades)
+            {
+                GameObject fade = Bar("Fade", Vector2.zero, Vector2.one);
+                CanvasGroup cg = fade.AddComponent<CanvasGroup>();
+                cg.alpha = 0f;
+                cg.blocksRaycasts = false;
+                cg.interactable = false;
+                var times = new List<float>();
+                var alphas = new List<float>();
+                foreach (JToken k in fadeKeys)
+                {
+                    if (!(k is JArray a) || a.Count != 2) continue;
+                    times.Add((float)JUtil.Double(a[0], 0));
+                    alphas.Add(Mathf.Clamp01((float)JUtil.Double(a[1], 0)));
+                }
+                var clip = new AnimationClip { name = "Fade", frameRate = 60f };
+                var curve = new AnimationCurve();
+                for (int i = 0; i < times.Count; i++) curve.AddKey(new Keyframe(times[i], alphas[i]));
+                for (int i = 0; i < curve.length; i++)
+                {
+                    AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.Linear);
+                    AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.Linear);
+                }
+                clip.SetCurve("Fade", typeof(CanvasGroup), "m_Alpha", curve);
+                AssetDatabase.AddObjectToAsset(clip, timeline);
+                AnimationTrack ft = timeline.CreateTrack<AnimationTrack>(null, "Fade");
+                TimelineClip tc = ft.CreateClip(clip);
+                tc.start = 0;
+                tc.duration = duration;
+                director.SetGenericBinding(ft, overlay.GetComponent<Animator>());
+            }
+            overlay.SetActive(false);
+            ActivationTrack act = timeline.CreateTrack<ActivationTrack>(null, "Overlay");
+            act.postPlaybackState = ActivationTrack.PostPlaybackState.Inactive;
+            TimelineClip ac = act.CreateDefaultClip();
+            ac.start = 0;
+            ac.duration = duration;
+            ac.displayName = f > 0f ? "Letterbox" : "Fades";
+            director.SetGenericBinding(act, overlay);
+            return true;
+        }
+    }
+
+    /// <summary>Edit Mode scrub of a built cutscene; puts every touched object back afterwards.</summary>
+    internal static class CutscenePreview
+    {
+        static int s_frame = 1000000;
+
+        sealed class Snapshot
+        {
+            readonly List<(Transform t, Vector3 p, Quaternion r, Vector3 s)> _transforms = new List<(Transform, Vector3, Quaternion, Vector3)>();
+            readonly List<(GameObject go, bool active)> _active = new List<(GameObject, bool)>();
+            Camera _cam;
+            float _fov, _near, _far, _ortho;
+
+            public static Snapshot Capture(PlayableDirector director, GameObject root, Camera main)
+            {
+                var s = new Snapshot();
+                var seen = new HashSet<Transform>();
+                void AddTree(Transform tr)
+                {
+                    foreach (Transform x in tr.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (seen.Add(x)) s._transforms.Add((x, x.localPosition, x.localRotation, x.localScale));
+                    }
+                }
+                if (director.playableAsset != null)
+                {
+                    foreach (PlayableBinding b in director.playableAsset.outputs)
+                    {
+                        UnityEngine.Object bound = b.sourceObject != null ? director.GetGenericBinding(b.sourceObject) : null;
+                        if (bound is Animator an) AddTree(an.transform);
+                        else if (bound is GameObject go) s._active.Add((go, go.activeSelf));
+                    }
+                }
+                foreach (Transform x in root.GetComponentsInChildren<Transform>(true)) s._active.Add((x.gameObject, x.gameObject.activeSelf));
+                AddTree(root.transform);
+                if (main != null)
+                {
+                    if (seen.Add(main.transform)) s._transforms.Add((main.transform, main.transform.localPosition, main.transform.localRotation, main.transform.localScale));
+                    s._cam = main;
+                    s._fov = main.fieldOfView;
+                    s._near = main.nearClipPlane;
+                    s._far = main.farClipPlane;
+                    s._ortho = main.orthographicSize;
+                }
+                return s;
+            }
+
+            public void Restore()
+            {
+                for (int i = _active.Count - 1; i >= 0; i--)
+                {
+                    if (_active[i].go != null && _active[i].go.activeSelf != _active[i].active) _active[i].go.SetActive(_active[i].active);
+                }
+                foreach ((Transform t, Vector3 p, Quaternion r, Vector3 sc) in _transforms)
+                {
+                    if (t == null) continue;
+                    t.localPosition = p;
+                    t.localRotation = r;
+                    t.localScale = sc;
+                }
+                if (_cam != null)
+                {
+                    _cam.fieldOfView = _fov;
+                    _cam.nearClipPlane = _near;
+                    _cam.farClipPlane = _far;
+                    _cam.orthographicSize = _ortho;
+                }
+            }
+        }
+
+        static Camera ActiveShotCamera(GameObject root)
+        {
+            Camera best = null;
+            foreach (Camera c in root.GetComponentsInChildren<Camera>(false))
+            {
+                if (c.enabled && (best == null || c.depth > best.depth)) best = c;
+            }
+            return best;
+        }
+
+        static string ShotAt(JToken t) => (string)t["shot"] ?? "";
+
+        public static JObject Run(JObject args)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("previews scrub the timeline in Edit Mode — exit Play Mode first");
+            string rootName = CliArgs.RequireStr(args, "root");
+            int width = Math.Max(64, Math.Min(1920, CliArgs.Int(args, "width", 480)));
+            int height = Math.Max(36, Math.Min(1080, CliArgs.Int(args, "height", 270)));
+            if (!(args["times"] is JArray times) || times.Count == 0) throw new CliException("times must be a non-empty array of {t, shot}");
+            string scenePath = CliArgs.Str(args, "scenePath");
+            SceneHandle handle = string.IsNullOrEmpty(scenePath) ? null : SceneHandle.Open(ProjectPaths.NormalizeAssetPath(scenePath));
+            try
+            {
+                Scene scene = handle != null ? handle.Scene : SceneManager.GetActiveScene();
+                GameObject root = SceneContainer.ForScene(scene).FindOrNull(rootName);
+                if (root == null) throw new CliException("'" + rootName + "' not found in " + scene.path + " — build the cutscene first (cutscene_build)");
+                PlayableDirector director = root.GetComponent<PlayableDirector>();
+                if (director == null || director.playableAsset == null) throw new CliException("'" + rootName + "' has no PlayableDirector with a timeline");
+                Camera main = CutsceneBuilder.FindMainCamera(scene);
+                Snapshot snap = Snapshot.Capture(director, root, main);
+#if STUDIO_HAS_CINEMACHINE3
+                CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
+                if (brain == null) brain = root.GetComponentInChildren<CinemachineBrain>(true);
+                CinemachineBrain.UpdateMethods prevUpdate = brain != null ? brain.UpdateMethod : CinemachineBrain.UpdateMethods.SmartUpdate;
+                if (brain != null) brain.UpdateMethod = CinemachineBrain.UpdateMethods.ManualUpdate;
+#endif
+                Directory.CreateDirectory(BridgePaths.Shots);
+                string id = Bridge.CurrentRequestId;
+                if (!BridgeRequest.IsSafeId(id)) id = Guid.NewGuid().ToString("N");
+                var frames = new JArray();
+                try
+                {
+                    director.RebuildGraph();
+                    int i = 0;
+                    foreach (JToken tt in times.Take(64))
+                    {
+                        double t = Math.Max(0, Math.Min(director.duration, JUtil.Double(tt["t"], 0)));
+                        director.time = t;
+                        director.Evaluate();
+                        Camera cam;
+#if STUDIO_HAS_CINEMACHINE3
+                        if (brain != null) brain.ManualUpdate(s_frame++, -1f);
+                        cam = brain != null ? brain.GetComponent<Camera>() : (ActiveShotCamera(root) ?? main);
+#else
+                        cam = ActiveShotCamera(root) ?? main;
+#endif
+                        if (cam == null)
+                        {
+                            frames.Add(new JObject { ["t"] = t, ["shot"] = ShotAt(tt), ["error"] = "no camera to render" });
+                            continue;
+                        }
+                        string path = Path.Combine(BridgePaths.Shots, id + "_" + i.ToString("00") + ".png");
+                        AtomicFile.TryDelete(path);
+                        ScreenshotCommand.RenderToPng(cam, width, height, path);
+                        frames.Add(new JObject
+                        {
+                            ["t"] = Math.Round(t, 3),
+                            ["shot"] = ShotAt(tt),
+                            ["camera"] = cam.name,
+                            ["path"] = Path.GetFullPath(path).Replace('\\', '/'),
+                        });
+                        i++;
+                    }
+                }
+                finally
+                {
+                    director.Stop();
+#if STUDIO_HAS_CINEMACHINE3
+                    if (brain != null) brain.UpdateMethod = prevUpdate;
+#endif
+                    snap.Restore();
+                }
+                return new JObject
+                {
+                    ["root"] = StudioRequests.HierarchyPath(root.transform),
+                    ["durationS"] = director.duration,
+                    ["width"] = width,
+                    ["height"] = height,
+                    ["frames"] = frames,
+                    ["note"] = "camera renders only: screen-space overlay UI (letterbox, fades) is not included",
+                };
+            }
+            finally
+            {
+                handle?.Dispose();
+            }
+        }
+    }
+#endif
+}

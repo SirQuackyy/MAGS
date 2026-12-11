@@ -8,3 +8,6 @@ Thumbs.db
 # Python bytecode (tools/unity-check)
 __pycache__/
 *.pyc
+
+# test fixtures may be log files (Unity Editor.log samples)
+!crates/*/tests/fixtures/**/*.log

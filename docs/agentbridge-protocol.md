@@ -17,6 +17,8 @@ mailbox lives under `Library/`, which Unity never imports and git ignores.
 ├── studio-status.json     # Studio → Unity status snapshot (written by the app)
 ├── recording.json         # Unity-private: armed/active `input_record` playtest (0.5.0)
 ├── ai-session.json        # Unity-private: running AI `play_session` (caps, start scene) (0.6.0)
+├── tweak-session.json     # Unity-private: fields tweaked in Play Mode + pending keep/discard changes (0.7.0)
+├── build-reports/<ts>-<target>.json  # per-asset packed sizes after `build_player` (0.7.0)
 └── shots/<id>.png         # screenshots (`screenshot` command, bug reports)
 ```
 
@@ -97,7 +99,10 @@ so projects can add their own commands.
 | `run_tests` | async | `{mode:"PlayMode"\|"EditMode", filter?, assemblies?:[…]}` | `{passed, failed, skipped, durationS, failures:[{name, message, stack}]}` |
 | `input_replay` | async | `{replayPath, scenePath?, probeObjectPath?, timeScale?=1}` | `{framesSimulated, durationS, samples:[{t, position:[x,y,z], velocity:[x,y,z]}], peakSpeed, avgSpeed}` |
 | `profiler_capture` | async | `{scenePath?, seconds?=5, warmupSeconds?=1}` | `{frames, frameTimeMs:{avg,p50,p95,p99,max}, drawCalls:{avg,max}, setPassCalls:{avg,max}, gcAllocBytesPerFrame:{avg,max}, triangles:{avg,max}}` |
-| `build_player` | async | `{outputPath, target?="windows64"\|"macos"\|"linux64"\|"android"\|"ios"\|"webgl" (default: the Editor's desktop), development?=true, scenes?:[…], android?:{appBundle?=false, keystore?, keyAlias?}}` *(targets beyond windows64/macos and `android` 0.5.0)* — desktop/Android outputs get their extension (`.exe`, `.app`, `.x86_64`, `.apk`/`.aab`) appended when `outputPath` is a folder; `ios` (Mac Editor only: an Xcode project) and `webgl` (index.html + Build/) write into the `outputPath` folder. Fails fast if the target's Build Support module is missing (`BuildPipeline.IsBuildTargetSupported`). Per-build settings are applied and **restored** afterwards so project files are unchanged: WebGL compression `Disabled` for development builds, `Gzip` + decompression fallback for release builds (any static server works); Android `buildAppBundle` and, with `keystore`, a custom keystore whose passwords are read **only** from the environment variables `STUDIO_ANDROID_KEYSTORE_PASS` / `STUDIO_ANDROID_KEYALIAS_PASS` of a batch-mode Editor (the studio never puts them in the mailbox). | `{result:"Succeeded"\|…, totalSizeBytes, durationS, outputPath, target, development, webglCompression?, errors:[…]}` |
+| `build_player` | async | `{outputPath, target?="windows64"\|"macos"\|"linux64"\|"android"\|"ios"\|"webgl" (default: the Editor's desktop), development?=true, scenes?:[…], android?:{appBundle?=false, keystore?, keyAlias?}}` *(targets beyond windows64/macos and `android` 0.5.0)* — desktop/Android outputs get their extension (`.exe`, `.app`, `.x86_64`, `.apk`/`.aab`) appended when `outputPath` is a folder; `ios` (Mac Editor only: an Xcode project) and `webgl` (index.html + Build/) write into the `outputPath` folder. Fails fast if the target's Build Support module is missing (`BuildPipeline.IsBuildTargetSupported`). Per-build settings are applied and **restored** afterwards so project files are unchanged: WebGL compression `Disabled` for development builds, `Gzip` + decompression fallback for release builds (any static server works); Android `buildAppBundle` and, with `keystore`, a custom keystore whose passwords are read **only** from the environment variables `STUDIO_ANDROID_KEYSTORE_PASS` / `STUDIO_ANDROID_KEYALIAS_PASS` of a batch-mode Editor (the studio never puts them in the mailbox). | `{result:"Succeeded"\|…, totalSizeBytes, durationS, outputPath, target, development, webglCompression?, errors:[…], sizeReport?}` — `sizeReport` *(0.7.0)*: `Library/AgentBridge/build-reports/<tsMs>-<target>.json` = `{version:1, target, platform, tsMs, result, totalSize, outputPath, assets:[{path, type, bytes}] (≤5000, largest first), assetsTruncated}` from `BuildReport.packedAssets` (null if it could not be written) |
+| `import_audit` *(0.7.0)* | sync | `{platform?="Standalone"\|"Android"\|"iPhone"\|"WebGL" (studio names standalone/android/ios/webgl also accepted), folders?=["Assets"], paths?:[…], audio?=true, limit?=3000 (≤20000)}` — read-only. Textures (`t:Texture2D`), audio clips and models under `folders` (or exactly `paths`), skipping `Editor/` and `_Unused/` folders | `{platform, textures:[{path, width, height, maxSize, format (override or "Automatic"), autoFormat, compression, overridden, mipmaps, textureType, srgb, npotScale, readable, filterMode, fileBytes}], audio:[{path, length, channels, frequency, loadType, compressionFormat, quality, sampleRateSetting, sampleRate, forceToMono, overridden, fileBytes}], models:[{path, triangles, vertices, meshes, readable, meshCompression, uvChannels, blendShapes, skinned, hasLodGroup, fileBytes}], truncated}` |
+| `import_fix` *(0.7.0)* | sync | `{platform, fixes:[{path:"Assets/…", kind:"texture"\|"audio"\|"model", settings:{…}}] (≤2000), dryRun?=false}` — texture: `maxSize` (power of two 32–16384), `format` (Automatic, ASTC_4x4…12x12, ETC2_RGB4, ETC2_RGBA8, DXT1, DXT5, BC4–BC7, RGBA32, RGB24), `compression`, `overridden` (these go to the platform override), `mipmaps`, `srgb`, `readable`, `textureType` (Default/NormalMap/Sprite), `npotScale`; audio: `loadType`, `compressionFormat` (PCM/Vorbis/ADPCM/AAC), `quality` 0–1, `sampleRateSetting`, `sampleRate`, `overridden:false` (removes the override), `forceToMono`; model: `readable`, `meshCompression`. Applied in one `StartAssetEditing` batch | `{platform, dryRun, applied:[{path, kind, previous:{…same keys…}, applied:{…}}], errors:[{path, error}]}` — `previous` re-applied through `import_fix` restores the old settings (the studio's undo) |
+| `lod_group_create` *(0.7.0)* | sync | `{lods:["Assets/…" LOD0 first, 2–8 models/prefabs], output:"Assets/….prefab", heights?:[0.6, 0.25, 0.06] (strictly decreasing), overwrite?=false}` — instantiates every level under one root with a `LODGroup` and saves it as a prefab | `{prefab, lods:[{height, renderers}]}` |
 | `localization_sync` | sync | `{csvPath, tableCollection, locale?="en"}` | `{added, updated, available:bool}` (`available:false` if `com.unity.localization` is not installed) |
 | `import_staged` | sync | `{from, to}` — both project-relative; `to` must be under `Assets/` | `{imported:[…]}` |
 | `compile` | async | `{timeoutSec?=180}` — `AssetDatabase.Refresh` + `CompilationPipeline.RequestScriptCompilation`; when nothing compiled but the project is broken, one clean-cache recompile collects the errors | `{compiled, succeeded, errors:[{file, line, column, code, message}], warnings:[…same], durationMs}` (`file` project-relative, `/`; `code` e.g. `"CS0103"`) |
@@ -115,10 +120,18 @@ so projects can add their own commands.
 | `starter_scene` *(0.3.0)* | sync | `{kit:"third-person"\|"first-person"\|"top-down-3d"\|"platformer-2d"\|"top-down-2d", scenePath?="Assets/_Project/Scenes/Starter_<Kit>.unity", overwrite?=false, force?=false, addToBuild?=true}` — needs the starter kit installed (types are found by full name at run time); refuses when an open scene is dirty unless `force` | `{scene, kit, player, levelObjects, spawn, notes:[…], next}` |
 | `multiplayer_scene` *(0.6.0)* | sync | `{scenePath?="Assets/_Project/Scenes/Starter_Multiplayer.unity", overwrite?=false, force?=false, addToBuild?=true}` — calls `Game.Starter.Multiplayer.Editor.MultiplayerSceneBuilder.Build` from the `multiplayer` starter kit (found by assembly name at run time; the kit compiles only when `com.unity.netcode.gameobjects` is installed). Creates `Assets/_Project/Prefabs/Network/{NetworkManager.prefab, NetworkPlayer.prefab, NetworkPrefabs.asset}`; Unity Transport listens on **127.0.0.1** (this machine only). `starter_scene {kit:"multiplayer"}` is an alias | `{scene, networkManagerPrefab, playerPrefab, prefabsList, listenAddress:"127.0.0.1", port:7777, notes:[…], next}` |
 | `sprite_slice` *(0.3.0)* | sync | `{path, grid?:{cellWidth, cellHeight, padding?:n\|[x,y], offset?:[x,y], skipEmpty?=true} \| rects?:[{name?, x, y, w, h, pivot?}], origin?="top-left"\|"bottom-left", pivot?=[x,y]\|"center"\|"bottom-center"\|…, namePrefix?, pixelsPerUnit?, filterMode?="point"\|"bilinear"}` — Multiple sprite mode via `ISpriteEditorDataProvider` when `com.unity.2d.sprite` is installed (keeps `spriteID`s of unchanged names), otherwise `TextureImporter.spritesheet` | `{path, sprites, names:[…], skippedEmpty, textureSize:[w,h], api}` |
-| `input_record` *(0.5.0)* | sync, allowed while playing | `{action:"start"\|"stop"\|"status", name?, screenshotEverySec?=5, enterPlayMode?=true (start), exitPlayMode?=false (stop), description?}` — records a human playtest into `Tests/Replays/<name>/` (see "Playtest recordings" below); `start` refuses while an exclusive job runs; `stop` before Play was pressed cancels | start/status: `{available, recording, armed, name, dir, elapsedS, events, errors, shots, isPlaying, last}` · stop: `{name, dir, replayPath, logPath, durationS, events, errors, shots, stopReason, endedUtcMs}` or `{cancelled:true, dir}` |
+| `input_record` *(0.5.0)* | sync, allowed while playing | `{action:"start"\|"stop"\|"status", name?, screenshotEverySec?=5, enterPlayMode?=true (start), exitPlayMode?=false (stop), description?}` — records a human playtest into `Tests/Replays/<name>/` (see "Playtest recordings" below); `start` refuses while an exclusive job runs; `stop` before Play was pressed cancels | start/status: `{available, recording, armed, name, dir, elapsedS, events, errors, shots, tutorialEvents (0.7.0), isPlaying, last}` · stop: `{name, dir, replayPath, logPath, durationS, events, errors, shots, tutorialEvents (0.7.0), stopReason, endedUtcMs}` or `{cancelled:true, dir}` |
 | `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` | export: `{available, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
 | `play_session` *(0.6.0)* | async (start/stop), sync (status), allowed while playing | `{action:"start", name?, scene?, goal?, maxSteps?=120 (≤1000), maxMinutes?=15 (≤60), screenshotEverySec?=5}` \| `{action:"stop", reason?}` \| `{action:"status"}` — AI playtest session: `start` (Edit Mode only; refuses while a recording or exclusive job runs) records the session with the `input_record` recorder and enters Play Mode; `stop` saves the recording, exits Play Mode and restores the play-mode start scene. See "AI playtest sessions" below | start: `{session:{name, phase, recording, steps, maxSteps, remainingS, deadlineUtcMs}, scene, recorder}` · stop: `{stopped, session, recording:<input_record stop result>}` · status: `{available, active, session, last, isPlaying, recorder}` |
 | `play_step` *(0.6.0)* | async, allowed while playing | `{actions?:[{device:"keyboard"\|"mouse"\|"gamepad", control, value?=1 (number, bool or [x,y]), holdFrames?=frames}] (≤32), frames?=30 (1–600), screenshot?=true, state?:[query…] (≤32), playerPath?}` — Play Mode only; counts against the session's step/time caps | `{framesAdvanced, gameTimeS, stepGameTimeS, realTimeS, fps, timeScale, scene, inputsWritten, player:{path, position, active}\|null, state:{query: value\|{error}}, errors:[{level, message, stack}], session, recording, recordingTimeS, screenshot?:{path, width, height, view}, screenshotError?}` |
+| `tweak_list` *(0.7.0)* | sync, allowed while playing | `{filter?, includeAssets?=true, includePrefabs?=false (Edit Mode only), folders?=["Assets"], maxTargets?=300, maxPrefabs?=300}` — `[Tweakable]` fields (see "Live tweaks" below) | `{playing, targets:[{target:{kind:"scene"\|"prefab"\|"asset", path, object, component, index, occurrence}, key, label, type, fields:[{field, label, group, kind:"float"\|"int"\|"bool"\|"enum"\|"color"\|"vector2"\|"vector3"\|"vector4"\|"string", value, min?, max?, step?, enumNames?}]}], truncated, prefabsScanned, skipped:[…], pending, touched}` |
+| `tweak_set` *(0.7.0)* | sync, allowed while playing | `{target (object or key), field, value}` \| `{changes:[{target, field, value}…] (≤200), save?=false}` — only `[Tweakable]` fields; values coerced/clamped/snapped. Play Mode: live, no Undo, recorded for the keep/discard prompt. Edit Mode: Undo + dirty (`save` saves assets and scenes that had no other unsaved edits) | `{playing, applied:[{key, field, value, before}], errors:[{target, field, error}], saved?:{savedScenes, unsavedScenes, savedAssets}, pending, touched}` |
+| `tweak_pending` *(0.7.0)* | sync, allowed while playing | `{}` | `{playing, pending:[{id:"<key>#<field>", target, field, label, kind, value, original, persistable, reason?}], touched, capturedUtcMs}` |
+| `tweak_persist` *(0.7.0)* | sync, Edit Mode only | `{keep?:[id…], discard?:[id…], discardRest?=false, changes?:[{target, field, value}…]}` — keep: write the captured value into the scene/prefab/asset and save; discard: drop (asset/prefab targets revert to `original`); `changes`: persist explicit values | `{kept:[id], discarded:[id], applied:[…], errors:[{id\|target, error}], savedScenes, unsavedScenes, savedAssets, pending}` |
+| `feel_apply` *(0.7.0)* | sync | `{prefabPath \| scenePath, objectPath?="" (prefab root), events?=["hit","jump","land","pickup","death"], intensity?=1 (0–3), presetPath?="Assets/_Project/Settings/Feel/<Object>Feel.asset", writeHooks?=true}` — needs the `feel` starter kit compiled in the project | `{object, presetPath, added:[…], wired:["Health.onDamaged → FeelPlayer.PlayHit"…], unwired:[{event, hint}], hookScript?:{path, class, events, next}, cameraShake?, written:[paths], tweak}` |
+| `cutscene_build` *(0.7.0)* | sync | `{plan:<studio cutscene plan v1>, scenePath?, save?=true}` — Edit Mode only; see "Cutscenes" below. Needs `com.unity.timeline` ≥ 1.5 (Cinemachine 3 optional) | `{timeline, root, scene, saved, cameraMode:"cinemachine"\|"cameras", durationS, shots, tracks, animationClips, audioClips, signals, triggersWired, keptReactions, overlay, assets:[path…], warnings:[…], next}` |
+| `cutscene_preview` *(0.7.0)* | sync | `{root:"Cutscene_<name>", scenePath?, times:[{t, shot}] (≤64), width?=480, height?=270}` — Edit Mode scrub; restores touched objects | `{root, durationS, width, height, frames:[{t, shot, camera, path}\|{t, shot, error}], note}` |
+| `level_topdown_capture` *(0.7.0)* | sync | `{scene?, resolution?=1024 (128–4096, longer side), plane?="auto"\|"xz"\|"xy", bounds?:{min:[a,b], max:[a,b]}}` — `auto` picks `xy` (2D) when most renderers are sprites/tilemaps | `{path, width, height, scene, renderers, plane, transform:{plane, min:[a,b], max:[a,b], width, height}}` — `min`/`max` are the plane coordinates at the image's bottom-left/top-right (xz: X right, Z up; xy: X right, Y up) |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 | `ui_colors_dump` *(0.6.0)* | sync, allowed in Play Mode | `{maxElements?=500}` — visible uGUI `Text`, TextMeshPro (`TMP_Text`, by reflection) and UI Toolkit `TextElement`s of the open scene(s); `fg` = text colour × CanvasGroup alpha / opacity; `bg` = nearest earlier sibling or ancestor non-text `Graphic` whose rect contains the text centre (uGUI) or nearest `resolvedStyle.backgroundColor` (UI Toolkit), else `null` with `bgSource:"scene"`; in Edit Mode runtime-built UI and UI Toolkit layouts may be missing | `{screen:[w,h], isPlaying, elements:[{source:"ugui"\|"tmp"\|"uitk", path, text, fg:"#RRGGBB[AA]", bg\|null, bgSource, fontSize, bold, screenRect:[x,y,w,h]\|null}], notes:[…]}` — `screenRect` in screen pixels, top-left origin (UI Toolkit: panel coordinates scaled by screen/panel size) |
 | `capture_frames` *(0.6.0)* | async, exclusive, allowed in Play Mode | `{count?=45 (2–3600), fps?=15 (1–120), outDir? (inside the project; default Library/AgentBridge/captures/frames-<id>), scenePath? (only when not playing), warmupSec?=1 (0 when already playing)}` — enters Play Mode if needed (and exits afterwards); `Time.captureDeltaTime = 1/fps` while capturing, one `ScreenCapture.CaptureScreenshot` per player frame | `{outDir, pattern:"frame_%05d.png", frames, requested, fps, width, height}` |
@@ -312,9 +325,32 @@ time (first after ≤ 1 s, ≤ 400 shots). Exiting Play Mode or `stop` writes:
 Tests/Replays/<name>/            # name: [A-Za-z0-9_-], default playtest-<yyyyMMdd-HHmmss>; -2, -3… if taken
 ├── replay.json   {version:1, fps, duration, description, recordedWith:"input_record", scene, events:[…]}
 ├── log.json      {version:1, name, scene, startedUtcMs, endedUtcMs, durationS, unityVersion, frames, events,
-│                  truncated, warnings, errors:[{t, level, message, stack}], shots:[{t, file}], replay, stopReason}
+│                  truncated, warnings, errors:[{t, level, message, stack}], shots:[{t, file}],
+│                  tutorial:[{t, e, seq?, id?, i, n?, need?, reason?, sec?}] (0.7.0), replay, stopReason,
+│                  positionEverySec, tracked, positions:[[t,x,y,z]…], telemetry:[{t, name, p:[x,y,z], data}],
+│                  build:{commit, branch, appVersion}}          # tutorial + last five keys: 0.7.0
 └── shots/NNN_<t>s.png
 ```
+
+*(0.7.0)* `Debug.Log` lines starting with `[StudioTutorial] ` (the tutorial
+starter kit's TutorialRunner, Editor + development builds) are not dropped like
+other info logs: their JSON payload goes into `log.json` → `tutorial` (≤ 5000)
+with `t` set to the recording clock. Events: `run_start`, `step_start`,
+`step_progress` (`n`/`need` for action steps), `step_retry` (`reason`),
+`step_complete` / `step_skip` (`sec` = game seconds on the step),
+`run_complete` (`reason`: completed | skipped), `run_abort`. A payload that is
+not JSON is kept as `{t, message}`. `status` and the stop summary report
+`tutorialEvents`. The studio's Tutorial tab builds a per-step funnel from them.
+
+**Heatmap data (0.7.0).** `start` also takes `positionEverySec` (default 0.25,
+0 = off, ≤ 100 000 samples) and `track` (`tag:<Tag>` or a hierarchy path,
+default `tag:Player`; looked up again once a second until it exists). Game
+code reports events with the starter kit's
+`Game.Starter.StudioTelemetry.Event(name, position, data?)` (`Health` reports
+`damage`/`player_damage` and `death`/`player_death`); the recorder subscribes
+to its static `Recorded` event by reflection (no assembly reference; ≤ 20 000
+events). `build` is read from `.git` (`HEAD`, loose refs, `packed-refs`,
+linked worktrees) without running git, plus `Application.version`.
 
 A recompile during play stores the buffers in `<dir>/.partial.json` and resumes
 after the reload; an Editor restart mid-recording saves what was captured
@@ -360,3 +396,106 @@ these two commands in your open Editor:
   The studio additionally caps the agent turn and always sends
   `play_session stop` when the run ends or is cancelled.
 
+## Live tweaks (`tweak_*`, 0.7.0)
+
+* `Studio.Tweaks.TweakableAttribute` lives in the runtime assembly
+  `Studio.AgentBridge.Runtime` (auto-referenced; custom asmdefs add a reference).
+  Only serialized fields (public or `[SerializeField]`) of MonoBehaviours and
+  ScriptableObjects are listed; others appear in `skipped` with the reason.
+* Target keys are `kind|path|object|component|index|occurrence`: `path` is the
+  scene path (scene name for unsaved scenes, `DontDestroyOnLoad`), the prefab or
+  the asset; `object` is the hierarchy path (from the scene root object, or
+  below the prefab root); `occurrence` picks among objects with the same path.
+* Coercion (identical in the studio): numbers snap to `step` (relative to
+  `min`), clamp to `[min, max]` when `max > min`, ints round; vectors clamp per
+  component; colours accept `[r,g,b(,a)]`, `{r,g,b,a}` or `#RRGGBB(AA)` and stay
+  ≥ 0 (HDR allowed); enums take a name (case-insensitive) or an index.
+* Play Mode: the first `tweak_set` of a field stores its original value in
+  `tweak-session.json`. On `ExitingPlayMode` the bridge reads the live value of
+  every touched field and moves it to `pending` (a newer capture of the same
+  field replaces the older one but keeps the first original). The studio shows
+  them and calls `tweak_persist` with the user's choice — the bridge never
+  writes play-mode values into scenes, prefabs or assets on its own. Scene
+  objects spawned at runtime (`(Clone)`), DontDestroyOnLoad objects and objects
+  in never-saved scenes are `persistable: false`.
+* ScriptableObject and prefab assets keep play-mode edits in memory (Unity does
+  not revert them); discarding restores `original` and saves.
+
+## Game feel (`feel_apply`, 0.7.0)
+
+The `feel` starter kit (`Assets/_Project/Scripts/Starter/Feel/`, namespace
+`Game.Starter.Feel`) is looked up by type name, so the bridge has no compile
+dependency on it. `feel_apply` adds FeelPlayer (+ a FeelPreset asset; the
+`intensity` argument sets its master intensity), SquashStretch / ImpactFlash
+for the events that use them, ParticleBurst (assigning
+`Assets/_Project/Art/Materials/Feel/FeelParticles.mat`, created with the
+render pipeline's particle shader) and, for scene targets, a CameraShake on the
+scene's main camera. Wiring:
+
+| event | UnityEvent names matched (case-insensitive, `m_`/`on` stripped) | fallback |
+|---|---|---|
+| hit | `damage`, `hit`, `hurt` (not `heal`/`hitpoint`) | C# event hook |
+| jump | `jump` | FeelMotionEvents on an `IsGrounded` controller, then C# hook |
+| land | `land`, `grounded` | FeelMotionEvents, then C# hook |
+| pickup | `pickup`, `pickedup`, `collect` | C# hook |
+| death | `death`, `died`, `die`, `killed`, `dead` | C# hook |
+
+Listeners are added with `UnityEventTools.AddVoidPersistentListener` (no
+duplicates). Public C# events with non-generic parameter types get a hook
+MonoBehaviour generated in `Assets/_Project/Scripts/Feel/Generated/` that the
+caller adds after the next compile. `written` lists every file created or
+modified so the studio's post-turn sweep keeps them.
+
+
+## Cutscenes (`cutscene_build` / `cutscene_preview`, 0.7.0)
+
+The studio turns `Design/cutscenes/<name>.toml` into a **plan** (studio-core
+`cutscene.rs`: every timing and camera decision is made and unit-tested there);
+the bridge only executes it:
+
+```
+{version:1, name, title, scene?, duration, letterbox, assetDir, timelinePath, signalsDir, rootName,
+ shots:[{id, index, start, end, clipStart, blendIn, description,
+         camera:{preset, fov, space:"subject"|"world", subject?, lookAt?, lookHeight, lookForward, follow,
+                 keys:[{t, offset:[x,y,z]}]}}],          # t from clipStart; offsets in the subject's yaw frame
+ fadeKeys:[[t, alpha]…], audio:[{time, path, line, shot}], animations:[{time, target, clip, duration?, shot}],
+ signals:[{time, name, kind:"line"|"trigger"|"signal", target?, trigger?, shot}], warnings:[…]}
+```
+
+`cutscene_build` (Edit Mode) creates under `Cutscene_<name>` (replacing an
+earlier build):
+
+* a `PlayableDirector` (play on awake off) with the `TimelineAsset` at
+  `timelinePath` (fixed duration) and a `SignalReceiver` — reactions on the old
+  receiver are carried over;
+* `Cameras/Shot_<id>/Rig` per shot. With **Cinemachine 3** the rig is a
+  `CinemachineCamera` (lens FOV, the main camera's clip planes) aiming with
+  `CinemachineHardLookAt` (look-at target + `lookHeight`) or following with
+  `CinemachineFollow` (tracking, `LockToTargetWithWorldUp`); a `CinemachineTrack`
+  bound to the main camera's `CinemachineBrain` (added if missing) holds one
+  `CinemachineShot` per shot from `clipStart` to `end`, so overlapping clips
+  blend. The `Cameras` group is inactive except during the cutscene (an
+  activation track), so the shot cameras never take over gameplay. Without
+  Cinemachine 3 the rigs are plain `Camera`s (main camera settings, depth + 1)
+  switched by one activation track per shot at the cut times (no blends);
+* camera moves as `AnimationClip` sub-assets of the timeline animating
+  `Rig` (position, and rotation when no live look-at) — curves on a child, so
+  Timeline's root-motion offsets never apply;
+* `Animation` tracks per target (`ApplySceneOffsets`), `Dialogue` audio tracks
+  (one `Audio/LaneN` source per overlapping lane), a `Signals` track with
+  `SignalEmitter`s for `signalsDir/<name>.signal` assets (`trigger` signals get
+  an `Animator.SetTrigger(trigger)` reaction when the target has an Animator);
+* `Overlay` (Screen Space Overlay canvas, sorting order 500, uGUI images found by
+  reflection): letterbox bars (`letterbox` = bar height / screen height) and a
+  black `Fade` image whose `CanvasGroup.m_Alpha` follows `fadeKeys`; active only
+  during the cutscene.
+
+Subject offsets are converted to world positions **at build time** — rebuild
+after moving characters (tracking and live look-at still follow them).
+
+`cutscene_preview` snapshots every transform under bound Animators, the root's
+children and the main camera, then for each time sets `director.time`,
+`Evaluate()`s, runs `CinemachineBrain.ManualUpdate` (snapping, no damping) and
+renders the live camera to `Library/AgentBridge/shots/<request>_NN.png`;
+`director.Stop()` and the snapshot restore the scene afterwards. Screen-space
+overlay UI is not part of camera renders.

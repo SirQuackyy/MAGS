@@ -659,6 +659,42 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &["multiplayer"],
     },
+    StarterKit {
+        id: "feel",
+        title: "Game feel (juice)",
+        description: "Trauma-based CameraShake, nested-safe HitStop, spring SquashStretch, ImpactFlash (property blocks), \
+                      ParticleBurst presets, a dependency-free Tween/Ease library, FeelMotionEvents (jump/land from any \
+                      IsGrounded controller) and a FeelPreset asset played by FeelPlayer — every value [Tweakable] in the \
+                      studio's Tweak panel. Apply it to an object with feel_apply.",
+        dir: "Feel",
+        assembly: "Game.Starter.Feel",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "tutorial",
+        title: "Tutorial runner",
+        description: "UI Toolkit tutorial prompts with {Action} placeholders resolved to the player's binding (keyboard or gamepad), \
+                      TutorialStep/TutorialSequence ScriptableObjects (action ×N / marker / signal / timer steps, hints, practice markers), \
+                      first-time-user-experience bootstrap, completion via the save system, and step telemetry for the studio's tutorial funnel. \
+                      The Tutorial tab generates the steps.",
+        dir: "Tutorial",
+        assembly: "Game.Starter.Tutorial",
+        requires: &["core"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "steam",
+        title: "Steamworks (achievements, stats, cloud saves, rich presence, Workshop mods)",
+        description: "SteamManager (init/callbacks/shutdown, Auto/Steam/Fake modes), Achievements.Unlock / Stats.Add with \
+                      threshold auto-unlocks, Steam Cloud sync of the save folder, rich presence, Workshop upload + \
+                      subscribed items, and a data-only ModLoader. Uses Steamworks.NET when the `steam` capability is on; \
+                      otherwise a local test backend logs everything so the game runs without Steam.",
+        dir: "Steam",
+        assembly: "Game.Starter.Steam",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

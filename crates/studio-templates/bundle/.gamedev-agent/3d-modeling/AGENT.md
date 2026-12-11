@@ -124,6 +124,16 @@ report it as a risk instead of submitting.
 Read the reviewer's note and the attached audit metadata, change only what
 was asked, re-export to the same staging path, re-run the gate, resubmit.
 
+## Build size
+
+After your models and textures are imported, `build_size_report {importAudit: true, paths: [<their folder>]}`
+shows per-platform import problems (oversized / uncompressed textures, UI
+mipmaps, sRGB on data maps, PCM or decompressed long clips, stereo SFX, meshes
+without LODs) with estimated savings; apply the safe ones with
+`import_fix {platform, paths, rules}`. Large static `.fbx` meshes get LODs via
+`blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
+LODs (meshoptimizer capability).
+
 ## Final-turn output
 
 ```

@@ -714,6 +714,15 @@ impl Drop for RunGuard {
     }
 }
 
+/// Variations of an AI playtest run (e.g. the tutorial tester's new-player persona).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AiPlaytestOpts {
+    /// Extra prompt section appended to the playtester prompt.
+    pub persona: Option<String>,
+    /// Session / recording name prefix (default `ai`; letters, digits and `-` only).
+    pub name_prefix: Option<String>,
+}
+
 /// Result of [`Studio::ai_playtest`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -736,6 +745,11 @@ impl Studio {
     /// Run an AI playtest in your project's open Editor. `goal`: what to test (e.g. a feature's
     /// blueprint summary); empty = explore the current build.
     pub async fn ai_playtest(self: Arc<Self>, goal: String) -> Result<AiPlaytestOutcome> {
+        self.ai_playtest_opts(goal, AiPlaytestOpts::default()).await
+    }
+
+    /// [`Self::ai_playtest`] with a persona section and/or another session name prefix.
+    pub async fn ai_playtest_opts(self: Arc<Self>, goal: String, opts: AiPlaytestOpts) -> Result<AiPlaytestOutcome> {
         if RUNNING.swap(true, Ordering::SeqCst) {
             bail!("an AI playtest is already running");
         }
@@ -761,7 +775,8 @@ impl Studio {
         }
         let settings = AiPlaytestSettings::load(&root);
         let started = crate::db::now_ms();
-        let name = format!("ai-{}", crate::autopilot::report_file_name(started).trim_end_matches(".md").replace('-', ""));
+        let prefix = opts.name_prefix.as_deref().filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).unwrap_or("ai");
+        let name = format!("{prefix}-{}", crate::autopilot::report_file_name(started).trim_end_matches(".md").replace('-', ""));
         let policy = SessionPolicy::new(&name, &goal, &settings, started);
         policy.save(&root)?;
 
@@ -777,7 +792,11 @@ impl Studio {
             "ai-playtest",
             format!("{name}: the QA agent is playing your open Editor (≤ {} steps, ≤ {} min) — Stop on the Playtests tab ends it", policy.max_steps, settings.max_minutes),
         );
-        let prompt = playtester_prompt(&policy, gdd_excerpt(&root).as_deref());
+        let mut prompt = playtester_prompt(&policy, gdd_excerpt(&root).as_deref());
+        if let Some(p) = opts.persona.as_deref().filter(|p| !p.trim().is_empty()) {
+            prompt.push_str("\n\n");
+            prompt.push_str(p.trim());
+        }
         let turn = self.structured_turn_cancellable(Role::QaTelemetry, "ai-playtest", &prompt, report_schema(), Some(PLAYTESTER_INSTRUCTIONS), rx).await;
         timer.abort();
         let cancelled = CANCEL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|tx| *tx.borrow());

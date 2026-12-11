@@ -53,7 +53,7 @@ jobs:
           python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}
           --dotnet "$(command -v dotnet)" --registry --manifest minimal --out build/min
           --package crates/studio-templates/bundle/Packages/com.studio.agentbridge
-      - name: Compile bridge + starter kits (full manifest — Input System, Localization, URP)
+      - name: Compile bridge + starter kits (full manifest — Input System, Localization, URP, Timeline, Cinemachine)
         run: |
           extra=""
           [ -d crates/studio-templates/starter ] && extra="--assets crates/studio-templates/starter"
@@ -85,6 +85,20 @@ jobs:
             --dotnet "$(command -v dotnet)" --registry --manifest full --out build/netcode \
             --with com.unity.netcode.gameobjects --with com.unity.multiplayer.tools \
             --package crates/studio-templates/bundle/Packages/com.studio.agentbridge --assets crates/studio-templates/starter
+      - name: Fetch Steamworks.NET 2025.165.0 (pinned commit — the `steam` capability's package)
+        if: always()
+        run: |
+          rev=ea51b029a5dbcb47a99d3c1fac930b811672ed32
+          rm -rf build/steamworks && git init -q build/steamworks
+          git -C build/steamworks fetch -q --depth 1 https://github.com/rlabrecque/Steamworks.NET.git "$rev"
+          git -C build/steamworks checkout -q FETCH_HEAD
+          test "$(git -C build/steamworks rev-parse HEAD)" = "$rev"
+      - name: Compile the Steam starter kit with Steamworks.NET (STARTER_STEAMWORKS code paths)
+        run: >
+          python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}
+          --dotnet "$(command -v dotnet)" --registry --manifest full --out build/steam
+          --assets crates/studio-templates/starter/Steam
+          --dep-package build/steamworks/com.rlabrecque.steamworks.net
       - name: Static API check (documented Unity 6000.7 API; #if-gated code is not evaluated, so newest editor only)
         if: always() && matrix.version == '6000.7.0f1'
         run: |
@@ -93,11 +107,11 @@ jobs:
           # Multiplayer Tools (Network Simulator) is not bundled with the Editor: read its sources
           # from the registry (SHA-1 checked; NGO / Transport come from the Editor itself).
           python3 tools/unity-check/fetch_package.py com.unity.multiplayer.tools 2.2.13 build/pkgs
-          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor"
+          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor crates/studio-templates/bundle/Packages/com.studio.agentbridge/Runtime"
           [ -d crates/studio-templates/starter ] && dirs="$dirs crates/studio-templates/starter"
           # Unity Recorder sources fetched by the optional recorder compile (types used under STUDIO_HAS_RECORDER)
           extra_src=""
           for d in build/recorder/pkgs/com.unity.recorder-*/; do if [ -f "$d/package.json" ]; then extra_src="$extra_src --package-src $d"; fi; done
           python3 tools/unity-check/api_check.py --unity unity/Editor/Data --dotnet-ref "$ref" \
             --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml \
-            --package-src build/pkgs/com.unity.multiplayer.tools/package $extra_src $dirs
+            --package-src build/pkgs/com.unity.multiplayer.tools/package --package-src build/steamworks/com.rlabrecque.steamworks.net $extra_src $dirs

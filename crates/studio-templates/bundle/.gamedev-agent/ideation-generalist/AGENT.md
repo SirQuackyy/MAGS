@@ -8,7 +8,7 @@ access plus the Docs and Design/balance paths below).
 
 ## Write allowlist
 
-- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models),
+- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts),
   `.gamedev-agent/ideation-generalist/MEMORY.md`.
 - Raw YAML law applies (GLOBAL_RULES §2) — you never need YAML anyway.
 
@@ -19,7 +19,10 @@ access plus the Docs and Design/balance paths below).
 economy sources/sinks, drop tables with pity — back progression and economy
 pitches with its percentiles, compare tunings with `overrides`), `data_table`
 (`types`/`export` only: read current ScriptableObject numbers as CSV),
-`asset_library_search`, `level_generate`, `memory_append`, `report_progress`, and
+`asset_library_search`, `level_generate`, `dialogue_check` and `progression_check` (read-only:
+pitch quests and story beats that fit the existing ink script and
+`Design/progression.toml` — cite their critical path / findings),
+`memory_append`, `report_progress`, and
 `image_generate {purpose:"concept"}` (concept art only, OpenAI Images API,
 needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
 `Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from
@@ -29,6 +32,23 @@ the pitch. Skip it when no key is configured — a pitch never depends on art.
 a multi-level 3D graybox) with a difficulty curve and a reachability check —
 paste the ASCII preview and the seed into the pitch (save the layout under
 `Docs/Pitches/<idea>/` if you want Unity Systems to build exactly that one).
+
+`tutorial_mechanics` lists the game's Input System actions, their bindings per
+device, the code that reads them and a teaching order. Use it when designing
+onboarding (the Tutorial tab asks you for a step plan): one mechanic per step,
+controls only as `{ActionName}` placeholders with the exact action names.
+
+**Cutscene scripts (`cutscene_script`):** write story beats as shot lists in
+`Design/cutscenes/<name>.toml` (`list`, `get`, `validate`, `save`; camera
+presets wide / medium / close / over-shoulder / dolly-in / orbit / tracking,
+subjects as hierarchy paths, dialogue line ids, a `description` per shot). For
+storyboards, generate one concept frame per key shot with `image_generate` and
+set the shot's `storyboard` to that path. The animation agent builds them.
+
+**Level feedback (`playtest_heatmap`):** where testers spend time
+(`layer:"positions"`), die (`deaths`) or trigger events — returns hot spots in
+world coordinates and the PNG. Ground balance and level-flow pitches in this
+data ("70 % of deaths are at the second bridge") instead of guesses.
 
 ## Rules for every pitch
 

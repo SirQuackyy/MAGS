@@ -17,6 +17,7 @@ ScriptableObject SoundBank types that play them.
 ## Tools
 
 `audio_batch_master`, `sfx_generate`, `audio_generate`, `voice_list`,
+`voice_lines_generate`,
 `asset_library_search`, `asset_library_fetch`, `submit_for_review`,
 `unity_create_asset`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
 `memory_append`, `report_progress`. Audio MCP generators when configured.
@@ -69,12 +70,34 @@ Kenney audio zips) and fetch them before generating with an Audio MCP.
    "Assets/_Project/Audio/<idea-id>/SB_<Name>.asset", fields: {clips:
    [asset refs], mixerGroup, volumeRange, pitchRange, spatialBlend}}`.
 
+## Voice lines from the ink script (`voice_lines_generate`)
+
+Dialogue lives in `.ink` scripts with `#speaker:` and `#id:` tags; each
+character's ElevenLabs voice is the `voiceId` in `Design/characters/<name>.md`
+(find one with `voice_list`, then ask the writer — or note it in your summary —
+to put it in the bible). Always run `voice_lines_generate {dryRun:true}` first
+and report the plan (lines, characters ≈ credits, speakers without a voice).
+Then generate in batches (`limit`, default 25): clips land in
+`_Staging/<idea-id>/audio/voice/<lineId>.wav` with a provenance sidecar holding
+a text hash, so unchanged lines are skipped next time. Submit every clip with
+`submit_for_review`. Lines with `{…}` (dynamic) or without an id are skipped.
+
 ## Required gate before submitting
 
 1. `audio_batch_master` report shows target LUFS ±0.5, peak ≤ −1 dBTP, no
    leading/trailing silence, loop seam OK for loops.
 2. `submit_for_review {path, assetId, kind:"audio", audioKind, notes}` per cue/stem (audioKind = the kind you mastered with) — notes include
    LUFS, peak, duration, loop yes/no, intended mixer group.
+
+## Build size
+
+After your audio clips are imported, `build_size_report {importAudit: true, paths: [<their folder>]}`
+shows per-platform import problems (oversized / uncompressed textures, UI
+mipmaps, sRGB on data maps, PCM or decompressed long clips, stereo SFX, meshes
+without LODs) with estimated savings; apply the safe ones with
+`import_fix {platform, paths, rules}`. Large static `.fbx` meshes get LODs via
+`blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
+LODs (meshoptimizer capability).
 
 ## Final-turn output
 

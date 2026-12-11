@@ -38,8 +38,17 @@ use tokio::sync::{watch, Notify, Semaphore};
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
 mod budget_enforce;
+mod health_gate;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
+/// Living design doc + project knowledge base (Design doc / Knowledge tabs).
+pub mod docs;
+/// Remote runners: builds, tests and agent work over the user's own ssh (see `crate::remote`).
+pub mod runners;
+/// Game jam mode: scope-cut plan, countdown, scope cutter, submission checklist, retrospective.
+pub mod jam;
+/// Unity upgrade assistant + dependency update bot.
+pub mod upgrade;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -71,6 +80,8 @@ pub struct Studio {
     unity_feed: Mutex<UnityFeed>,
     /// Token budget guardrails (see `budget_enforce`).
     pub budget: Arc<crate::budget::BudgetRuntime>,
+    /// Remote runner sessions / in-flight remote ops (see `runners`).
+    pub runners: Arc<runners::RemoteState>,
 }
 
 #[derive(Debug, Default)]
@@ -153,6 +164,7 @@ impl Studio {
             autopilot: Default::default(),
             unity_feed: Default::default(),
             budget: Default::default(),
+            runners: Default::default(),
         });
         studio.start_pollers();
         Ok(studio)
@@ -313,6 +325,7 @@ impl Studio {
         let mut bg = self.background.lock();
         bg.push(tokio::spawn(self.clone().budget_enforcer()));
         bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
+        bg.push(self.docs_poller()); // conventions distillation every N merges
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -644,9 +657,16 @@ impl Studio {
             approval: AskForApproval::OnRequest,
             model: choice.model,
             effort: choice.effort,
-            developer_instructions: crate::capabilities::with_live_rules(
-                &instructions::developer_instructions(cwd, role, idea, extra),
-                &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+            developer_instructions: crate::knowledge::augment(
+                crate::capabilities::with_live_rules(
+                    &instructions::developer_instructions(cwd, role, idea, extra),
+                    &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+                ),
+                &self.paths.root,
+                &self.db,
+                role,
+                idea,
+                task,
             ),
             mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
@@ -665,6 +685,12 @@ impl Studio {
 
     /// Route a prompt (or issue) to the minimal set of agents.
     pub async fn submit(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>) -> Result<Option<String>> {
+        if let Some(r) = self.docs_remember_prefix(&prompt) {
+            return r.map(|_| None); // `remember: …` → decision log, no agents
+        }
+        if let Some(bundle) = crate::deps_update::backlog_marker(&prompt) {
+            return self.start_dependency_bundle(bundle).map(Some);
+        }
         let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
         let c = router::classify_opts(&prompt, &labels, quick_auto);
         self.emit(StudioEvent::Classified { idea: None, prompt: prompt.clone(), classification: c.clone() });
@@ -743,6 +769,9 @@ impl Studio {
     /// Quick Edit: one Unity Systems agent in its own worktree, no Tier-1
     /// blueprint gate; the result is a compile-checked diff you Apply or Discard.
     pub async fn quick_edit(self: Arc<Self>, prompt: String) -> Result<String> {
+        if let Some(r) = self.docs_remember_prefix(&prompt) {
+            return r; // `remember: …` → decision log (returns the ADR id)
+        }
         let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
         self.start_quick_edit(&body, None)
     }
@@ -871,6 +900,7 @@ impl Studio {
                 self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
                 self.toast("Merged into your project", &format!("{title} — Unity re-imports on focus. Undo merge reverts it."));
                 self.github_progress(idea, crate::github_sync::Stage::Merged { commit: commit.clone() });
+                self.docs_on_merge(idea, &title, &commit);
                 (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
             }
             Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
@@ -1330,6 +1360,7 @@ impl Studio {
         self.set_gate(idea, GateState::AwaitingApproval)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.into(), blueprint: Box::new(bp.clone()) });
         self.team_blueprint_ready(idea, &bp);
+        self.docs_blueprint_ready(idea, &bp);
         self.toast("Feature Blueprint ready", &format!("{} — approve, edit constraints, or reject", bp.title));
         Ok(())
     }
@@ -1405,6 +1436,7 @@ impl Studio {
             }
         }
         self.team_on_gate_decision(&idea, &team_decision);
+        self.docs_on_gate_decision(&idea, &team_decision);
         Ok(())
     }
 
@@ -1618,7 +1650,15 @@ impl Studio {
             .find(|t| t.id == task_id)
             .and_then(|t| t.persona.clone())
             .and_then(|id| crate::plugins::find_persona(&self.plugin_personas(), &id).cloned());
-        let session = self.session_for(idea, role, &wt, persona.as_ref()).await?;
+        // "Run on": a remote runner gets the role branch, works there, and the result comes back below.
+        let remote = self.remote_runner_for_task(idea, task_id, role);
+        let session = match &remote {
+            Some(r) => {
+                let rwt = self.remote_sync_up(r, idea, role, &wt).await?;
+                self.remote_session_for(r, idea, role, &rwt).await?
+            }
+            None => self.session_for(idea, role, &wt, persona.as_ref()).await?,
+        };
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
         // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
@@ -1674,6 +1714,9 @@ impl Studio {
         }
         self.db.set_task_thread(idea, task_id, &s.thread_id, Some(&outcome.turn_id))?;
         drop(s);
+        if let Some(r) = &remote {
+            self.remote_sync_down(r, idea, role, &wt, &node.title).await?;
+        }
 
         if role.needs_worktree() {
             // Shell writes never produce fileChange items: sweep the whole worktree too.
@@ -1950,7 +1993,8 @@ impl Studio {
             return;
         }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
-            Ok(r) => {
+            Ok(mut r) => {
+                self.code_health_gate(idea, &base, &mut r);
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",
@@ -2032,6 +2076,9 @@ impl Studio {
     /// One-click playable Windows build (Development Build by default) from an
     /// idea's integration worktree, or from the main project when `idea` is None.
     pub async fn build_player(self: Arc<Self>, idea: Option<String>, development: bool) -> Result<PathBuf> {
+        if let Some(r) = self.build_runner() {
+            return self.remote_build(r, idea, crate::build_targets::BuildTarget::host(), development).await;
+        }
         let cfg = self.config();
         let project = match &idea {
             Some(i) => self.worktrees.ensure_integration(i)?.path,

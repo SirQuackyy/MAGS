@@ -37,7 +37,9 @@ prompt / GitHub·GitLab issue
 Contracts: [`docs/project-layout.md`](docs/project-layout.md) (folders, roles,
 write allowlists, staging) and
 [`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
-mailbox protocol, input-replay format).
+mailbox protocol, input-replay format). Story-heavy games:
+[`docs/narrative.md`](docs/narrative.md) (ink dialogue lints, line ids, voice lines,
+subtitles; the quest & progression soft-lock checker).
 
 ## Install & set up (Windows 10/11 x64 · macOS 12+ · Linux x86_64)
 
@@ -71,6 +73,9 @@ and **New Game Project / Initialize** all happen in-app.
 | **Agent Studio window in Unity** (Window ▸ Studio ▸ Agent Studio) | send prompts / quick edits without leaving Unity, *Fix console errors*, *Explain selection*, right-click *Ask agent* / *Make variant*, **Ctrl+Alt+B bug report** (screenshot + console + note), live studio status |
 | **Playtests → regression tests** (Playtests tab, or *Record playtest* in the Unity Agent Studio window) | records your input, console errors and a screenshot every few seconds into `Tests/Replays/<name>/`; *Make regression test* has QA lock it in (`expect.json` + tests); *Replay all* (on demand or after every merge) files a backlog bug with the error and nearest screenshot for each failure |
 | **Localization autopilot** (Localization tab) | target locales in `project.toml`; *Translate missing strings* exports the Unity string tables, translates with `Docs/GLOSSARY.md`, flags placeholder mismatches and UXML overflow (longest translation per key), queues per-locale *Accept / Reject*; `en-XA` pseudo-locale; CSV export/import for human translators |
+| **Live tweak panel** (Tweak tab) | sliders for every `[Tweakable(min, max, step, "Group")]` field (`using Studio.Tweaks;`) in the open Editor — live in Play Mode (250 ms refresh), Undo in Edit Mode; when Play Mode ends you pick which changes to *Keep* (written into the scene/prefab/asset) — nothing is saved silently; presets in `Design/tweaks/` with an A/B toggle; agents tune too (`tweak_list` / `tweak_set`) |
+| **Game feel** (`feel` starter kit, Tweak tab → Feel) | trauma camera shake, hit-stop, squash & stretch, impact flash, particle bursts, tweens — `feel_apply` adds and wires them to an object's hit/jump/land/pickup/death events; *Polish pass* has Unity Systems add feel to a named feature (diff to review); every value is `[Tweakable]` |
+| **Tutorial generator** (Tutorial tab) | scans Input System actions (assets + code) and the gameplay code that reads them, the Ideation agent drafts one step per mechanic (`{ActionName}` prompts shown as the player's real key/button; action ×N / marker / signal / timer triggers) into `Design/tutorial/plan.json`; *Build* installs the tutorial starter kit (UI Toolkit runner, first-play bootstrap, save-system completion) + generated step assets; *Test with AI* plays it as a brand-new player → per-step funnel (`tutorial.md`), slow/stuck steps land in the backlog; human playtest recordings feed the same funnel |
 | **Starter kits** (Setup tab or New Game Project) | deterministic, tested-pattern C# you own: event channels, save system, audio manager, scene loader, pooling, state machine, health, pause/settings menu, and Third-person / First-person / Platformer 2D / Top-down controllers + a one-click playable scene |
 | **Greybox levels** | `unity_blockout` turns an ASCII grid into a 3D/2D blockout with colliders; Asset Forge → *Level greybox* |
 | **Free assets first** | `asset_library_search/fetch`: Poly Haven + ambientCG (CC0 models, PBR textures, HDRIs) and your own packs / Asset Store cache; license sidecar + `Docs/CREDITS.md` written automatically; textures/HDRIs get the right import preset on accept |

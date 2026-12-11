@@ -13,10 +13,17 @@ mod balance;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod code_health;
 mod crashes;
+mod design_doc;
+mod devices;
+mod cutscenes;
 mod diff_view;
+mod knowledge;
 mod doctor;
 mod forge;
+mod graph_view;
+mod heatmaps;
 mod l10n;
 mod models;
 mod levelgen;
@@ -24,15 +31,24 @@ pub mod palette;
 mod perf;
 mod playtest;
 mod plugins;
+mod narrative;
+mod progression;
 mod settings;
 mod timeline;
+mod tutorial;
 mod setup;
+mod steam;
+mod size_panel;
 mod usage;
 mod updates;
 mod ship;
 mod team;
 mod voice;
 mod store_kit;
+mod runners;
+mod jam;
+mod upgrades;
+mod tweak;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -74,12 +90,24 @@ pub enum Tab {
     Performance,
     Ship,
     Playtests,
+    Heatmaps,
+    Cutscenes,
     Localization,
     Accessibility,
     StoreKit,
     Balance,
     Crashes,
     Levels,
+    DesignDoc,
+    Knowledge,
+    Jam,
+    Upgrades,
+    Tweak,
+    Narrative,
+    Progression,
+    Tutorial,
+    Devices,
+    CodeHealth,
     Lane(Role),
 }
 
@@ -119,12 +147,27 @@ pub struct StudioApp {
     doctor: doctor::DoctorUi,
     usage_ui: usage::UsageUi,
     perf_ui: perf::PerfUi,
+    code_health: code_health::HealthUi,
+    size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
+    heatmap_ui: heatmaps::HeatmapUi,
+    cutscene_ui: cutscenes::CutsceneUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
+    tutorial_ui: tutorial::TutorialUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
+    design_doc_ui: design_doc::DesignDocUi,
+    knowledge_ui: knowledge::KnowledgeUi,
+    runners_ui: runners::RunnersUi,
+    jam_ui: jam::JamUi,
+    upgrades_ui: upgrades::UpgradesUi,
+    tweak_ui: tweak::TweakUi,
+    narrative_ui: narrative::NarrativeUi,
+    progression_ui: progression::ProgressionUi,
+    devices: devices::DevicesUi,
+    steam: steam::SteamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -198,6 +241,12 @@ impl StudioApp {
         let ship = ship::ShipUi::new(cx);
         let team = team::TeamUi::new(cx);
         let balance = balance::BalanceUi::new(cx);
+        let runners_ui = runners::RunnersUi::new(cx);
+        let jam_ui = jam::JamUi::new(cx);
+        let upgrades_ui = upgrades::UpgradesUi::new(cx);
+        let tweak_ui = tweak::TweakUi::new(cx);
+        let devices = devices::DevicesUi::new(cx);
+        let steam = steam::SteamUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -364,12 +413,27 @@ impl StudioApp {
             doctor: Default::default(),
             usage_ui: Default::default(),
             perf_ui: Default::default(),
+            code_health: Default::default(),
+            size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
+            heatmap_ui: Default::default(),
+            cutscene_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
+            tutorial_ui: Default::default(),
             budget_ui,
             team,
+            design_doc_ui: Default::default(),
+            knowledge_ui: Default::default(),
+            runners_ui,
+            jam_ui,
+            upgrades_ui,
+            tweak_ui,
+            narrative_ui: Default::default(),
+            progression_ui: Default::default(),
+            devices,
+            steam,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1038,10 +1102,22 @@ impl StudioApp {
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
+            .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
+            .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
+            .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
+            .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
+            .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
+            .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
+            .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
+            .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
+            .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
+            .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
+            .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
@@ -1062,11 +1138,23 @@ impl StudioApp {
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
+            Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
+            Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
+            Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),
+            Tab::DesignDoc => self.design_doc_tab(cx).into_any_element(),
+            Tab::Knowledge => self.knowledge_tab(cx).into_any_element(),
+            Tab::Jam => self.jam_tab(cx).into_any_element(),
+            Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
+            Tab::Tweak => self.tweak_tab(cx).into_any_element(),
+            Tab::Narrative => self.narrative_tab(cx).into_any_element(),
+            Tab::Progression => self.progression_tab(cx).into_any_element(),
+            Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
+            Tab::Devices => self.devices_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1696,6 +1784,7 @@ impl Render for StudioApp {
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         let budget_banner = self.budget_banner(cx);
         let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
+        let jam_banner = self.jam_banner(cx);
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1736,6 +1825,7 @@ impl Render for StudioApp {
             .font_family(UI)
             .child(top)
             .children(budget_banner)
+            .children(jam_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)

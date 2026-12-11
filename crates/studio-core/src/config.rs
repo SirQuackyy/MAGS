@@ -144,6 +144,8 @@ pub struct StudioConfig {
     /// Plugins this machine agreed to run code for: plugin name → the content hash that was
     /// reviewed. A changed plugin (different hash) must be approved again.
     pub plugin_consent: BTreeMap<String, String>,
+    /// Remote build/agent runners reached over the user's own OpenSSH (see `remote`).
+    pub runners: crate::remote::RunnersConfig,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -283,6 +285,7 @@ impl StudioConfig {
         }
         self.budget.validate()?;
         self.voice.validate()?;
+        self.runners.validate()?;
         Ok(())
     }
 

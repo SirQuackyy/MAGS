@@ -19,6 +19,11 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
+//! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
+//! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
+//! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
+//! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -31,44 +36,60 @@ pub mod budget;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
+pub mod code_health;
 pub mod codex;
 pub mod config;
 pub mod crashes;
 pub mod context;
+pub mod cutscene;
 pub mod dag;
 pub mod db;
+pub mod deps_update;
+pub mod devices;
 pub mod doctor;
 pub mod engine;
 pub mod events;
 pub mod forge;
+pub mod gdd;
 pub mod gitops;
 pub mod github_sync;
 pub mod guard;
 pub mod health;
+pub mod heatmap;
 pub mod index;
 pub mod instructions;
+pub mod knowledge;
+pub mod jam;
 pub mod l10n;
 pub mod models;
 pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
+pub mod narrative;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
 pub mod publish;
+pub mod remote;
 pub mod playtest;
 pub mod plugins;
+pub mod progression;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod steam;
+pub mod size_audit;
 pub mod team_review;
 pub mod shader;
 pub mod router;
 pub mod timeline;
+pub mod tweak;
+pub mod tutorial;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
+pub mod upgrade;
 pub mod usage;
 pub mod voice;
 pub mod watchdog;

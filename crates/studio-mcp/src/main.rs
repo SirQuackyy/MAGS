@@ -12,11 +12,18 @@ mod gate;
 mod gen;
 mod plugin_tools;
 mod netcode_crash;
+mod knowledge;
+mod narrative_tools;
+mod health;
 mod tools;
 mod accessibility;
+mod tutorial_tools;
 mod unity_extra;
 mod unity_ai_play;
+mod unity_cinematics;
 mod unity_playtest;
+mod unity_tweak;
+mod steam;
 
 use anyhow::Result;
 use clap::Parser;

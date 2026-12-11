@@ -471,6 +471,8 @@ pub fn regression_blueprint(p: &Playtest, shots: &[PathBuf]) -> FeatureBlueprint
         scope: ScopeEstimate { scripts: 1, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
         critique: vec![],
         constraints: vec!["Regression test only: expect.json + tests, no game-code changes".into()],
+        gdd_sections: vec![],
+        alternatives: vec![],
     }
 }
 

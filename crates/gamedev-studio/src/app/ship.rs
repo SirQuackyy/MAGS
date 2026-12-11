@@ -179,7 +179,7 @@ impl StudioApp {
         }
     }
 
-    fn ship_signing(&self) -> studio_core::engine::ship::AndroidSigning {
+    pub(super) fn ship_signing(&self) -> studio_core::engine::ship::AndroidSigning {
         let get = |n: &str| self.backend.vault.get(n).ok().flatten().map(|v| Secret::new(v.expose())).unwrap_or_default();
         studio_core::engine::ship::AndroidSigning { keystore_pass: get("ANDROID_KEYSTORE_PASS"), keyalias_pass: get("ANDROID_KEYALIAS_PASS") }
     }
@@ -599,11 +599,12 @@ impl StudioApp {
             }))
             .child(self.team_settings_box(cx));
 
+        let steam_box = self.steam_panel(cx);
         div()
             .flex()
             .flex_col()
             .gap_2()
             .when(!has_project, |d| d.child(div().text_sm().text_color(rgb(WARN)).child("Open a project first (Setup tab).")))
-            .when(has_project, |d| d.child(build_box).child(publish_box).child(github_box))
+            .when(has_project, |d| d.child(build_box).child(publish_box).child(github_box).child(steam_box))
     }
 }

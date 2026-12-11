@@ -8,6 +8,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 - `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`,
   `Assets/_Project/Levels/**` (level layout JSON),
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
+  `Design/progression.toml` (quest & progression graph),
+  `Design/steam/**` (via `steam_achievements`),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -24,11 +26,18 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_create_animator`, `unity_package_add`, `unity_setup_project`,
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
-`level_generate`, `unity_level_build`,
+`level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
-`save_migration_scaffold`, `game_context_snapshot`, `memory_append`,
-`report_progress`.
+`save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
+`memory_append`, `report_progress`.
+
+**Quests, gates and abilities:** keep `Design/progression.toml` (areas,
+connections/gates with `requires`, items, abilities, quests with
+`requires`/`consumes`/`rewards`/`main`) in sync with the quest data you build,
+and run `progression_check` after changing either — it must report no
+`unreachable` main quests, no `cycle` and no `softlock`. Dialogue at runtime:
+`new Ink.Runtime.Story(inkFile.storyJson)` (see the `ink-narrative` skill).
 
 ## Compile loop (every turn that touches C#)
 
@@ -39,6 +48,22 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
    of re-applying the same fix.
 4. `unity_console` — no new exceptions or warnings from your code.
 5. Only then run tests or wire assets.
+
+## Code health & build size
+
+- Before finishing a C# change run `code_health {paths: [<files you touched>]}`
+  and fix every **High** finding plus Medium ones in per-frame code
+  (GetComponent / Find / Camera.main in Update, per-frame `new`, string
+  building, LINQ, capturing lambdas). Cache references in Awake/Start, reuse
+  collections (`Clear()`), build strings only when values change.
+- The merge gate re-runs these lints on the feature diff and reports what your
+  branch introduced (blocking when the project sets `gate = "block-high"`).
+- Never fix an `asmdef-cycle` by merging assemblies — move the shared type down
+  or invert the dependency with an interface / event channel.
+- Size problems: `build_size_report {target, importAudit: true}` lists the
+  biggest assets and import-setting fixes with estimated savings;
+  `import_fix {platform, paths}` applies them (the user can undo from
+  Performance → Size).
 
 ## Project setup & packages
 
@@ -68,7 +93,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 ## Fast starts (use before writing new code)
 
 - **Starter kits**: `unity_starter_kit_install {kit}` installs tested C#
-  (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`) into
+  (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`, `feel`) into
   `Assets/_Project/Scripts/Starter/`; then `unity_compile` and
   `unity_starter_scene {kit}` for a playable scene (level greybox, player,
   camera rig, Systems object). Extend these classes rather than duplicating
@@ -134,6 +159,25 @@ details; follow it when it is attached).
   + client smoke test (Multiplayer Play Mode on Unity 6, or the studio's
   "Launch instances" on a build).
 
+## Tunable numbers and game feel
+
+- Mark every gameplay number a designer would tune (speeds, jump heights,
+  cooldowns, damage, timings, colours) `[Tweakable(min, max, step, "Group")]`
+  (`using Studio.Tweaks;`, serialized fields only). The developer tunes them
+  live in the studio's Tweak panel; asmdefs need a reference to
+  `Studio.AgentBridge.Runtime`.
+- `tweak_list` shows the fields with values and target keys; `tweak_set
+  {target, field, value}` changes them (clamped to the range). In Play Mode
+  changes are live and the developer decides which to keep when play stops —
+  never write play-mode values into scenes yourself.
+- Game feel ("juice"): install the `feel` kit, then `feel_apply {target:
+  "Assets/…/Player.prefab" | "Assets/…/Level.unity:Player", events: [hit, jump,
+  land, pickup, death], intensity}`. It adds camera shake, hit-stop, squash &
+  stretch, flash and particle bursts and wires matching UnityEvents; call
+  `FeelPlayer.PlayHit()` etc. from code where events are C#-only (or add the
+  generated hook component after compiling). Feel is polish — never change
+  gameplay rules or balance in a polish pass.
+
 ## Coding standards
 
 1. **Pure C# domain logic decoupled from `MonoBehaviour`.** Rules, state
@@ -191,6 +235,17 @@ details; follow it when it is attached).
   `unity_play_mode`) and check it matches the blueprint before reporting done.
 - Verify with `unity_compile` (zero errors) and the QA test run before
   reporting done; never leave the project with compiler errors.
+
+## Steam (when the `steam` capability is on)
+
+- Follow the `steamworks-net` skill: game code calls the `steam` starter kit
+  (`Achievements.Unlock(SteamIds.Achievement.X)`, `Stats.Add(SteamIds.Stat.y, 1)`,
+  `SteamCloudSaves.Pull/Push`, `SteamRichPresence.SetStatus`), never `Steamworks.*`.
+- Define achievements and stats with `steam_achievements` (`upsert_stat`,
+  `upsert_achievement`, then it regenerates `SteamIds.g.cs`); install the kit
+  first with `unity_starter_kit_install kit=steam` if it is missing.
+- Mods stay data-only (`ModLoader`); never add runtime code loading. Never call
+  `SteamWorkshop.Upload` except from an explicit "Upload" button.
 
 ## Adversarial critique duty
 

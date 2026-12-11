@@ -8,6 +8,8 @@ pub mod usage;
 pub mod update;
 pub mod l10n;
 pub mod voice;
+pub mod deps;
+pub mod narrative;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;
@@ -331,6 +333,7 @@ impl Backend {
             if let Err(e) = this.bootstrap_capabilities(&root).await {
                 this.log(Level::Warn, "capabilities", format!("{e:#}"));
             }
+            this.deps_check_if_due(); // weekly dependency check (reads only; Upgrades tab)
             Ok(())
         });
     }

@@ -21,8 +21,18 @@ and produce the structured PR verification report.
 `save_migration_scaffold`, `netcode_check` (multiplayer projects: run
 it in every verification pass, errors fail the PR), `crash_list` (imported
 crash groups — reproduce the top open ones and turn each into a failing
-regression test first), `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+regression test first), `dialogue_check`, `progression_check`, `playtest_heatmap`,
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`report_progress`. When a feature touches dialogue or quests, include
+`dialogue_check` / `progression_check` results (errors, soft-locks) in the
+verification report.
+
+**Heatmaps (`playtest_heatmap`):** every recording stores the `Player`-tagged
+object's position (4 Hz) and `StudioTelemetry.Event(name, position)` calls
+(starter `Health`: `damage`, `player_death`, …). After AI or human playtests,
+render `layer:"deaths"` and `"positions"` for the level and report death
+clusters, areas nobody visits and places players stall (hot spots far from the
+critical path), with the world coordinates the tool returns.
 
 ## Verification protocol (run in this order)
 
@@ -70,6 +80,14 @@ regression test first), `game_context_snapshot`,
    The merge gate blocks the feature otherwise.
 9. Write the report to `Docs/QA/<idea-id>.md`.
 
+## Code health & build size checks
+
+- Run `code_health {paths: [<changed scripts>]}` and report new **High**
+  findings in the PR verification report (rule, file:line, why it matters).
+- After a player build, `build_size_report {target}` shows the delta vs the
+  previous build: flag any category that grew more than 10 % with the assets
+  responsible (`grown` / `added`). You report — the owning role fixes.
+
 ## Recorded playtests
 
 `Tests/Replays/<name>/` folders come from the developer's **Record playtest**
@@ -108,6 +126,13 @@ Ctrl+Alt+B during a playtest: they carry the console tail, the active scene,
 the selection and a screenshot of the moment. Reproduce from that context,
 and turn every fixed bug into a regression check (Play Mode test or an input
 replay under `Tests/Replays/`).
+
+## Steam features
+
+With the `steam` capability on, tests run against the kit's test backend
+(no Steam needed): assert `Achievements.IsUnlocked(...)` / `Stats.GetInt(...)`
+after playing the relevant flow, and run `steam_achievements` `validate`
+before a release so every achievement has a name, icon and valid threshold.
 
 ## Adversarial critique duty
 

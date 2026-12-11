@@ -20,6 +20,8 @@
 //! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
 //! | [`a11y`], [`a11y_audit`] | `accessibility_audit` (CVD simulation, WCAG contrast, flashes, input/subtitle checks) |
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
+//! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
+//! | [`contact_sheet`] | `cutscene_preview` contact sheets |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -27,7 +29,9 @@ pub mod a11y;
 pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
+pub mod contact_sheet;
 pub mod genapi;
+pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;
 pub mod library;
@@ -43,6 +47,7 @@ pub mod tile;
 pub mod trailer;
 pub mod uxml;
 pub mod voice;
+pub mod voice_batch;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).
 pub(crate) fn rel_path(root: &std::path::Path, p: &std::path::Path) -> String {
