@@ -102,6 +102,7 @@ impl StudioApp {
         let budgets = self.budget_section(cx);
         let plugins = self.plugins_section(cx);
         let voice = self.voice_settings_section(cx);
+        let runners = self.runners_section(cx);
         let effort_opts = ["default", "low", "medium", "high"];
         let mut efforts = vec![];
         for e in effort_opts {
@@ -154,6 +155,7 @@ impl StudioApp {
             .child(self.settings.lib_folders.clone())
             .child(div().flex().items_center().gap_1().child(self.settings.lib_mb.clone()).child(div().text_xs().text_color(rgb(MUTED)).child("default resolution")).children(resolutions))
             .child(div().flex().flex_col().gap_1().children(lib_toggles))
+            .child(runners)
             .child(updates)
             .child(primary("s-save", "Save settings", OK).on_click(cx.listener(|this, _, _, cx| {
                 let mut c = this.settings.draft.clone();

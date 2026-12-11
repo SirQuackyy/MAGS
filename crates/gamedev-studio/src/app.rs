@@ -35,6 +35,8 @@ mod ship;
 mod team;
 mod voice;
 mod store_kit;
+mod runners;
+mod jam;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -84,6 +86,7 @@ pub enum Tab {
     Levels,
     DesignDoc,
     Knowledge,
+    Jam,
     Lane(Role),
 }
 
@@ -131,6 +134,8 @@ pub struct StudioApp {
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
     knowledge_ui: knowledge::KnowledgeUi,
+    runners_ui: runners::RunnersUi,
+    jam_ui: jam::JamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -204,6 +209,8 @@ impl StudioApp {
         let ship = ship::ShipUi::new(cx);
         let team = team::TeamUi::new(cx);
         let balance = balance::BalanceUi::new(cx);
+        let runners_ui = runners::RunnersUi::new(cx);
+        let jam_ui = jam::JamUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -378,6 +385,8 @@ impl StudioApp {
             team,
             design_doc_ui: Default::default(),
             knowledge_ui: Default::default(),
+            runners_ui,
+            jam_ui,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -1049,6 +1058,7 @@ impl StudioApp {
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
+            .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
@@ -1079,6 +1089,7 @@ impl StudioApp {
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),
             Tab::DesignDoc => self.design_doc_tab(cx).into_any_element(),
             Tab::Knowledge => self.knowledge_tab(cx).into_any_element(),
+            Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1708,6 +1719,7 @@ impl Render for StudioApp {
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         let budget_banner = self.budget_banner(cx);
         let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
+        let jam_banner = self.jam_banner(cx);
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1748,6 +1760,7 @@ impl Render for StudioApp {
             .font_family(UI)
             .child(top)
             .children(budget_banner)
+            .children(jam_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)

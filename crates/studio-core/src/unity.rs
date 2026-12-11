@@ -132,7 +132,7 @@ impl UnityBridge {
         self.project.join("Packages/com.studio.agentbridge/package.json").is_file()
     }
 
-    fn request_json(id: &str, command: &str, args: &Value, opts: &CallOptions) -> Value {
+    pub(crate) fn request_json(id: &str, command: &str, args: &Value, opts: &CallOptions) -> Value {
         json!({
             "protocol": PROTOCOL,
             "id": id,

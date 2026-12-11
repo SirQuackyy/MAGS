@@ -64,6 +64,13 @@ impl Studio {
     /// Build a player for `target` from an idea's integration worktree (or the main project).
     /// Android signing passwords (when a keystore is configured) go only to a batch-mode Unity.
     pub async fn build_for_target(self: Arc<Self>, idea: Option<String>, target: BuildTarget, development: bool, signing: Option<AndroidSigning>) -> Result<PathBuf> {
+        if let Some(r) = self.build_runner() {
+            if target == BuildTarget::Android && !self.ship_settings().build.android.keystore.trim().is_empty() {
+                bail!("signed Android builds run on this machine only (keystore passwords never leave it) — clear Settings → Runners → builds, or build unsigned");
+            }
+            self.set_last_build_target(target);
+            return self.remote_build(r, idea, target, development).await;
+        }
         if let Some(why) = target.host_restriction(cfg!(target_os = "macos")) {
             bail!("{why}");
         }
