@@ -15,6 +15,7 @@ mailbox lives under `Library/`, which Unity never imports and git ignores.
 │                          # survive domain reloads (play-mode entry, recompiles)
 ├── requests/<id>.json     # Unity → Studio requests (Agent Studio window, menus, bug reports)
 ├── studio-status.json     # Studio → Unity status snapshot (written by the app)
+├── recording.json         # Unity-private: armed/active `input_record` playtest (0.5.0)
 └── shots/<id>.png         # screenshots (`screenshot` command, bug reports)
 ```
 
@@ -112,6 +113,8 @@ so projects can add their own commands.
 | `blockout` *(0.3.0)* | sync | `{grid:[row…], legend?:{char: floor\|wall\|platform\|spawn\|pickup\|enemy\|goal\|hazard\|empty}, mode?="3d"\|"2d", cellSize?=2, wallHeight?=3, platformHeight?=1, name?="Blockout", parent?, replace?=true, save?=true, origin?:[x,y,z], materialColors?:{type:"#RRGGBB"}}` — default legend `#` wall, `.`/`_` floor, `=` platform, `S` spawn (tag Respawn), `P`/`C` pickup (trigger), `E` enemy, `G`/`X` goal (tag Finish, trigger), `H`/`^`/`~` hazard (trigger volume), space empty. Row 0 is the far (3D) / top (2D) edge; equal tiles in a row merge into one object. 3D uses primitives + colliders + `Assets/_Project/Art/Materials/Blockout/Blockout_<Type>.mat`; 2D uses `BlockoutSquare.png` sprites + `BoxCollider2D`, `=` gets a one-way `PlatformEffector2D`. Undoable | `{root, mode, rows, objects, counts:{type:n}, spawn:[x,y,z]\|null, bounds:[x,y,z], scene, saved}` |
 | `starter_scene` *(0.3.0)* | sync | `{kit:"third-person"\|"first-person"\|"top-down-3d"\|"platformer-2d"\|"top-down-2d", scenePath?="Assets/_Project/Scenes/Starter_<Kit>.unity", overwrite?=false, force?=false, addToBuild?=true}` — needs the starter kit installed (types are found by full name at run time); refuses when an open scene is dirty unless `force` | `{scene, kit, player, levelObjects, spawn, notes:[…], next}` |
 | `sprite_slice` *(0.3.0)* | sync | `{path, grid?:{cellWidth, cellHeight, padding?:n\|[x,y], offset?:[x,y], skipEmpty?=true} \| rects?:[{name?, x, y, w, h, pivot?}], origin?="top-left"\|"bottom-left", pivot?=[x,y]\|"center"\|"bottom-center"\|…, namePrefix?, pixelsPerUnit?, filterMode?="point"\|"bilinear"}` — Multiple sprite mode via `ISpriteEditorDataProvider` when `com.unity.2d.sprite` is installed (keeps `spriteID`s of unchanged names), otherwise `TextureImporter.spritesheet` | `{path, sprites, names:[…], skippedEmpty, textureSize:[w,h], api}` |
+| `input_record` *(0.5.0)* | sync, allowed while playing | `{action:"start"\|"stop"\|"status", name?, screenshotEverySec?=5, enterPlayMode?=true (start), exitPlayMode?=false (stop), description?}` — records a human playtest into `Tests/Replays/<name>/` (see "Playtest recordings" below); `start` refuses while an exclusive job runs; `stop` before Play was pressed cancels | start/status: `{available, recording, armed, name, dir, elapsedS, events, errors, shots, isPlaying, last}` · stop: `{name, dir, replayPath, logPath, durationS, events, errors, shots, stopReason, endedUtcMs}` or `{cancelled:true, dir}` |
+| `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` | export: `{available, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 
 ### `prefab_wire` operations
@@ -268,3 +271,47 @@ Sampling: once per player frame the bridge reads the world position of
 (velocity is the finite difference to the previous sample, capped at 4000
 samples). The result also contains `eventsApplied` and `probe` (resolved path
 or null) in addition to the fields listed in the commands table.
+
+## Playtest recordings (`input_record`, 0.5.0)
+
+`input_record start` (also **Record playtest** in Window › Studio › Agent Studio)
+writes `Library/AgentBridge/recording.json` and enters Play Mode; the recorder
+survives the domain reload and hooks in on `EnteredPlayMode`. After every player
+input update (`InputSystem.onAfterUpdate` with `InputState.currentUpdateType`
+Dynamic, Fixed or Manual) it compares the Keyboard (`allKeys`), Mouse
+(buttons, `position`, `delta`, `scroll`) and Gamepad (face/shoulder/stick
+buttons, `start`/`select`, `dpad/up|down|left|right`, triggers, sticks) controls
+of `*.current` with their previous values and emits replay events on change —
+so the file holds exactly what the game saw:
+
+* buttons/keys: `1` / `0`; triggers: float (3 decimals, ≥ 0.01 change);
+  sticks: `[x, y]` (3 decimals, ≥ 0.01 change); mouse `position`: `[x, y]`
+  (whole pixels); `delta` / `scroll`: one-shot `[x, y]` per update when non-zero;
+* `t` = `Time.time` − time at the first sampled update (game time, the clock
+  `input_replay` uses; pausing with `timeScale = 0` collapses the pause);
+* capped at 200 000 events (`truncated` in `log.json`).
+
+`Application.logMessageReceived` errors, exceptions and asserts (≤ 500) are
+stamped with the same clock; warnings are counted. A Game-view screenshot
+(`ScreenCapture.CaptureScreenshot`) is taken every `screenshotEverySec` of game
+time (first after ≤ 1 s, ≤ 400 shots). Exiting Play Mode or `stop` writes:
+
+```
+Tests/Replays/<name>/            # name: [A-Za-z0-9_-], default playtest-<yyyyMMdd-HHmmss>; -2, -3… if taken
+├── replay.json   {version:1, fps, duration, description, recordedWith:"input_record", scene, events:[…]}
+├── log.json      {version:1, name, scene, startedUtcMs, endedUtcMs, durationS, unityVersion, frames, events,
+│                  truncated, warnings, errors:[{t, level, message, stack}], shots:[{t, file}], replay, stopReason}
+└── shots/NNN_<t>s.png
+```
+
+A recompile during play stores the buffers in `<dir>/.partial.json` and resumes
+after the reload; an Editor restart mid-recording saves what was captured
+(`stopReason: "editor reloaded"`).
+
+The studio adds an optional `expect.json` (written by the QA agent) that its
+"Replay all playtests" job checks after `input_replay`:
+`{version:1, scenePath?, probeObjectPath?, timeScale?, maxConsoleErrors=0,
+forbiddenErrors:[substring…], peakSpeed?:{min?, max?}, avgSpeed?:{min?, max?},
+finalPosition?:{value:[x,y,z], tolerance}, notes}` — console entries come from
+`console {sinceUtcMs: <replay start>, minLevel:"error"}`. Hand-written replays
+(`Tests/Replays/<name>.json`) use `Tests/Replays/<name>.expect.json`.

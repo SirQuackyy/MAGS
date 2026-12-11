@@ -103,6 +103,24 @@ pub fn save_point(root: &Path, message: &str) -> Result<Option<String>> {
     Ok(Some(head(root)?))
 }
 
+/// Commit only `paths` (project-relative; other staged or modified files are left alone).
+/// `None` when they had no changes.
+pub fn commit_paths(root: &Path, paths: &[&str], message: &str) -> Result<Option<String>> {
+    let mut add = vec!["add", "-A", "--"];
+    add.extend_from_slice(paths);
+    git(root, &add)?;
+    let mut diff = vec!["diff", "--cached", "--name-only", "--"];
+    diff.extend_from_slice(paths);
+    if git(root, &diff)?.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut args = identity_args(root);
+    args.extend(["commit", "-q", "-m", message, "--"]);
+    args.extend_from_slice(paths);
+    git(root, &args)?;
+    Ok(Some(head(root)?))
+}
+
 fn refuse_dirty(root: &Path, what: &str) -> Result<()> {
     let dirty = tracked_changes(root)?;
     if !dirty.is_empty() {

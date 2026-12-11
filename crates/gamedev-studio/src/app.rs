@@ -12,8 +12,10 @@ mod capabilities;
 mod diff_view;
 mod doctor;
 mod forge;
+mod l10n;
 pub mod palette;
 mod perf;
+mod playtest;
 mod settings;
 mod setup;
 mod usage;
@@ -59,6 +61,8 @@ pub enum Tab {
     Usage,
     Performance,
     Ship,
+    Playtests,
+    Localization,
     Lane(Role),
 }
 
@@ -99,6 +103,8 @@ pub struct StudioApp {
     usage_ui: usage::UsageUi,
     perf_ui: perf::PerfUi,
     ship: ship::ShipUi,
+    playtest_ui: playtest::PlaytestUi,
+    l10n_ui: l10n::L10nUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -238,8 +244,13 @@ impl StudioApp {
                 }
                 if this
                     .update(cx, |app, cx| {
+                        let mut merged = false;
                         for e in batch {
+                            merged |= playtest::is_main_merge(&e);
                             app.model.apply(e);
+                        }
+                        if merged {
+                            app.playtests_after_merge(cx);
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
@@ -314,6 +325,8 @@ impl StudioApp {
             usage_ui: Default::default(),
             perf_ui: Default::default(),
             ship,
+            playtest_ui: Default::default(),
+            l10n_ui: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -969,6 +982,8 @@ impl StudioApp {
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
+            .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
+            .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
@@ -986,6 +1001,8 @@ impl StudioApp {
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => self.usage_tab(cx).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
+            Tab::Playtests => self.playtest_tab(cx).into_any_element(),
+            Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()

@@ -214,7 +214,7 @@ impl Studio {
         *self.secret_env.lock() = env;
     }
 
-    fn emit(&self, e: StudioEvent) {
+    pub(crate) fn emit(&self, e: StudioEvent) {
         let feed = match &e {
             StudioEvent::Log { ts, level, source, message } if *level != Level::Debug && source != "unity" => {
                 Some((*ts, format!("{level:?}").to_ascii_lowercase(), format!("{source}: {message}")))
@@ -292,11 +292,11 @@ impl Studio {
         Ok(())
     }
 
-    fn log(&self, level: Level, source: &str, msg: impl Into<String>) {
+    pub(crate) fn log(&self, level: Level, source: &str, msg: impl Into<String>) {
         self.emit(StudioEvent::log(level, source, msg));
     }
 
-    fn toast(&self, title: &str, body: &str) {
+    pub(crate) fn toast(&self, title: &str, body: &str) {
         if self.cfg.read().harness.notifications {
             crate::notify::toast(title, body);
         }
@@ -737,6 +737,13 @@ impl Studio {
         if prompt.trim().is_empty() {
             bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
         }
+        self.start_quick_task(blueprint::quick_edit_blueprint(prompt), prompt, source)
+    }
+
+    /// Start a one-task blueprint on the Quick Edit fast path (no Tier-1 gate; the result is a
+    /// diff you Apply or Discard). Used by Quick Edit and by side jobs such as playtest
+    /// regression tests (a QA & Telemetry task). Must run inside the tokio runtime.
+    pub fn start_quick_task(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>) -> Result<String> {
         if !crate::bootstrap::bundle_committed(&self.paths.root) {
             bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
         }
@@ -744,7 +751,7 @@ impl Studio {
         if dirty > 0 {
             self.log(Level::Warn, "quick-edit", format!("{dirty} uncommitted change(s) are NOT visible to the agent (it works from your last commit) — use Save point first if the tweak depends on them"));
         }
-        let bp = blueprint::quick_edit_blueprint(prompt);
+        let who = bp.tasks.first().map(|t| t.role.display_name()).unwrap_or("Unity Systems");
         let idea = self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?;
         self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
@@ -755,7 +762,7 @@ impl Studio {
         self.set_gate(&idea, GateState::Approved)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.clone(), blueprint: Box::new(bp) });
         self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
-        self.log(Level::Info, "quick-edit", format!("{idea}: Unity Systems is on it (no blueprint gate)"));
+        self.log(Level::Info, "quick-edit", format!("{idea}: {who} is on it (no blueprint gate)"));
         tokio::spawn(self.clone().execute(idea.clone()));
         Ok(idea)
     }
@@ -947,6 +954,20 @@ impl Studio {
         self.log(Level::Info, "backlog", format!("{} backlog proposal(s) from Docs/GDD.md — tick the ones to queue", items.len()));
         self.emit(StudioEvent::BacklogProposals { items: items.clone() });
         Ok(items)
+    }
+
+    /// Structured one-shot turns with a fresh read-only `role` session in the project root
+    /// (side jobs such as the localization autopilot). Returns each turn's JSON.
+    pub async fn structured_turns(&self, role: Role, label: &str, prompts: &[String], schema: Value) -> Result<Vec<Value>> {
+        let spec = self.spec(role, None, Some(label), &self.paths.root, SandboxMode::ReadOnly, None);
+        let mut session = self.new_session(spec).await?;
+        let ctl = self.ctl(self.sink(role, None, Some(label.into())));
+        let mut out = Vec::with_capacity(prompts.len());
+        for p in prompts {
+            let o = session.drive(p, Some(schema.clone()), &ctl).await?;
+            out.push(blueprint::extract_json(&o.final_message).with_context(|| format!("the {} agent did not return JSON", role.display_name()))?);
+        }
+        Ok(out)
     }
 
     /// Write `Docs/Reports/<YYYY-MM-DD-HHMM>.md` for the window since `since_ms`.

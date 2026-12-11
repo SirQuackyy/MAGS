@@ -19,6 +19,23 @@ All notable changes to this package are documented here. The format follows
   `STUDIO_ANDROID_KEYALIAS_PASS` in a batch-mode Editor's environment and the
   previous keystore settings are restored afterwards.
 - Result carries `target` and `webglCompression`.
+- `input_record` command (`start` / `stop` / `status`): records a human playtest
+  into `Tests/Replays/<name>/` — `replay.json` in the input replay format v1
+  (Keyboard, Mouse and Gamepad as the player loop sees them, sampled after every
+  player input update and stamped with game time, so `input_replay` plays it
+  back), `log.json` (console errors / exceptions / asserts with timestamps,
+  warning count, screenshot list, duration, scene) and `shots/*.png` (Game view
+  every `screenshotEverySec`, default 5 s). A recording armed in Edit Mode
+  survives the domain reload of entering Play Mode and is saved when Play Mode
+  ends; a recompile during play keeps the buffers.
+- **Record playtest / Stop recording** button in the Agent Studio window.
+- `localization_tables` command: `export` returns every String Table Collection
+  with each locale's value per key (and smart-string flags); `import` writes
+  translations back, creating missing locales and tables (smart flags are
+  carried over to new entries).
+
+### Fixed
+- `Bridge.Version` fallback constant now matches the package version.
 
 ## [0.4.0] - 2026-12-11
 

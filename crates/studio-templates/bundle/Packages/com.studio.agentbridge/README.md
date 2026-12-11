@@ -16,8 +16,8 @@ wire contract is in `docs/agentbridge-protocol.md` of the studio repository.
 * Unity 2022.3 LTS or Unity 6 (6000.x).
 * `com.unity.nuget.newtonsoft-json` and `com.unity.test-framework`
   (pulled in automatically as dependencies).
-* Optional: `com.unity.inputsystem` ≥ 1.1 for `input_replay` (and the input
-  part of `setup_project`); `com.unity.localization` for `localization_sync`;
+* Optional: `com.unity.inputsystem` ≥ 1.1 for `input_replay` / `input_record` (and the input
+  part of `setup_project`); `com.unity.localization` for `localization_sync` / `localization_tables`;
   `com.unity.render-pipelines.universal` ≥ 12 for the URP part of `setup_project`. The bridge compiles without
   them (`versionDefines` in the asmdef) and reports the command as unavailable.
 
@@ -54,6 +54,8 @@ General > Interaction Mode = No Throttling** for millisecond round trips.
 | `localization_sync` | sync | add/update string-table entries from a `Key,English(en)` CSV |
 | `run_tests` | async | Unity Test Framework EditMode / PlayMode run |
 | `input_replay` | async | enter play mode, replay a JSON input recording, sample a probe's motion |
+| `input_record` | sync | record a playtest (input, console errors, screenshots) into `Tests/Replays/<name>/` |
+| `localization_tables` | sync | export every string table (all locales) as JSON / import translations |
 | `profiler_capture` | async | enter play mode, record frame time / draw calls / SetPass / GC alloc / triangles |
 | `build_player` | async | player build for `windows64`, `macos`, `linux64`, `android` (.apk/.aab, optional keystore), `ios` (Xcode project, Mac only) or `webgl` (static-server friendly compression); Development by default |
 | `compile` | async | refresh + recompile; structured compiler errors/warnings |

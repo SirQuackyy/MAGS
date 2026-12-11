@@ -6,6 +6,7 @@ pub mod caps;
 pub mod doctor;
 pub mod usage;
 pub mod update;
+pub mod l10n;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;
