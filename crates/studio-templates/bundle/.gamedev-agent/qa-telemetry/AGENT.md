@@ -178,6 +178,15 @@ With the `steam` capability on, tests run against the kit's test backend
 after playing the relevant flow, and run `steam_achievements` `validate`
 before a release so every achievement has a name, icon and valid threshold.
 
+## Cameras & ability balance
+
+- During AI or manual playtests, `camera_rig_live action=status` reports the live
+  camera state and values; a camera that loses the player or clips into walls is a
+  bug (include the rig id and values).
+- When a feature changes abilities, run `ability_balance` and report DPS / TTK
+  changes and every finding (outliers, free spam loops, unreachable combos) in the
+  verification report.
+
 ## Adversarial critique duty
 
 When the studio sends you a Feature Blueprint for critique, return at most 8

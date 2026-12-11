@@ -70,6 +70,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::balance_tools::list(role));
     v.extend(crate::netcode_crash::list(role));
     v.extend(crate::design_tools::list(role));
+    v.extend(crate::gameplay_design::list(role));
     v.extend(crate::knowledge::list(role));
     v.extend(crate::narrative_tools::list(role));
     v.extend(crate::music_tools::list(role));
@@ -529,6 +530,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         }
         other if crate::gen::handles(other) => crate::gen::dispatch(ctx, other, a).await,
         other if crate::design_tools::handles(other) => crate::design_tools::run(ctx, other, a).await,
+        other if crate::gameplay_design::handles(other) => crate::gameplay_design::run(ctx, other, a).await,
         other if crate::knowledge::handles(other) => crate::knowledge::dispatch(ctx, other, a).await,
         other if crate::narrative_tools::handles(other) => crate::narrative_tools::dispatch(ctx, other, a).await,
         other if crate::music_tools::handles(other) => crate::music_tools::dispatch(ctx, other, a).await,
@@ -642,6 +644,7 @@ mod tests {
                         || crate::balance_tools::names().any(|n| n == *t)
                         || crate::netcode_crash::names().any(|n| n == *t)
                         || crate::design_tools::names().any(|n| n == *t)
+                        || crate::gameplay_design::names().any(|n| n == *t)
                         || crate::narrative_tools::names().any(|n| n == *t)
                         || crate::health::names().any(|n| n == *t)
                         || crate::license_tools::names().any(|n| n == *t)

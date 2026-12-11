@@ -11,7 +11,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
   `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports), `Design/ai/**` (enemy
-  behaviour trees), `Design/feel/**` (feel profiles), `Design/ui/**`, `Assets/_Project/UI/Flow/**` (UI flow), `Design/levels/**` (level sketches) `Design/items/**` (items, recipes, loot tables, vendors), `items_build`, `Assets/_Project/Data/Items/**`
+  behaviour trees), `Design/feel/**` (feel profiles), `Design/ui/**`, `Assets/_Project/UI/Flow/**` (UI flow), `Design/levels/**` (level sketches) `Design/items/**` (items, recipes, loot tables, vendors), `items_build`, `Assets/_Project/Data/Items/**` `Design/cameras/**` (camera rigs), `Design/abilities/**` (abilities & weapons), `camera_rig_build`, `ability_build`
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -93,6 +93,25 @@ and run `progression_check` after changing either — it must report no
   non-commercial (CC-BY-NC) asset in a commercial game; if a license is
   unknown, say so in your summary instead of guessing. Fonts need their
   license file (e.g. `OFL.txt`) next to them.
+
+## Cameras & abilities (designer data → Unity)
+
+- **Cameras:** one camera set per gameplay context in `Design/cameras/<set>.toml`
+  (`camera_rig action=presets` / `from_preset` to start; `get` shows the plan and
+  diagram numbers). Each `[[rig]]` is a state (explore, combat, aim, boss …);
+  `[[transition]]`s set blends. Build with `camera_rig_build`, check framing with
+  `camera_rig_preview`, tune in Play Mode with `camera_rig_live set` and keep good
+  values with `camera_rig action=keep_live`. Gameplay switches states with
+  `StudioCameraDirector.Main.SetState("combat")` (`Game.Starter.Cameras`); never add
+  your own camera follow scripts next to a built rig.
+- **Abilities:** `Design/abilities/<set>.toml` (`ability_design action=template`).
+  Run `ability_balance` before and after changing numbers (DPS, time-to-kill per
+  archetype, findings must be empty or explained), then `ability_build` (writes the
+  ScriptableObjects for the abilities kit). Runtime code uses
+  `AbilityRunner.TryActivate("<id>")`, `ResourcePool`, `StatBlock`,
+  `StatusEffectController` and `DamageReceiver` (+ the core kit's `Health`); wire
+  feel with `feel_apply` to the runner's `onActivate` / `onHit` events and VFX/SFX
+  to its `Hook` event.
 
 ## Code health & build size
 

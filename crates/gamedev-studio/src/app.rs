@@ -59,6 +59,8 @@ mod settings;
 mod soak;
 mod timeline;
 mod tutorial;
+mod cameras;
+mod abilities;
 mod setup;
 mod steam;
 mod size_panel;
@@ -146,6 +148,8 @@ pub enum Tab {
     Items,
     Progression,
     Tutorial,
+    Cameras,
+    Abilities,
     Devices,
     CodeHealth,
     Devlog,
@@ -214,6 +218,8 @@ pub struct StudioApp {
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     tutorial_ui: tutorial::TutorialUi,
+    cameras_ui: cameras::CamerasUi,
+    abilities_ui: abilities::AbilitiesUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
@@ -524,6 +530,8 @@ impl StudioApp {
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             tutorial_ui: Default::default(),
+            cameras_ui: Default::default(),
+            abilities_ui: Default::default(),
             budget_ui,
             team,
             design_doc_ui: Default::default(),
@@ -1244,6 +1252,8 @@ impl StudioApp {
             .child(tab_btn("t-it", "Items".into(), Tab::Items, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
+            .child(tab_btn("t-cam", "Cameras".into(), Tab::Cameras, self.tab))
+            .child(tab_btn("t-abl", "Abilities".into(), Tab::Abilities, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
             .child(tab_btn("t-dl", "Devlog".into(), Tab::Devlog, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
@@ -1311,6 +1321,8 @@ impl StudioApp {
             Tab::Items => self.items_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
+            Tab::Cameras => self.cameras_tab(cx).into_any_element(),
+            Tab::Abilities => self.abilities_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),

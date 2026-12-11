@@ -150,6 +150,10 @@ so projects can add their own commands.
 | `material_pbr_create` *(0.9.0)* | sync | `{path:"Assets/….mat", textures:{baseMap, normalMap?, metallicMap? (R metallic, A smoothness), occlusionMap?, heightMap?}, tiling?:[x,y], metallic?=0, smoothness?=1 (scale of the map's alpha), shader?, overwrite?=true, configureImporters?=true, useHeight?=false, parallax?=0.02}` — importers first (normal-map type, sRGB off for data maps, repeat wrap), then the `create_material` path | `{path, guid, shader, applied, warnings, importersConfigured:[paths]}` |
 | `material_list` *(0.9.0)* | sync | `{folder?="Assets", limit?=1000 (≤5000), thumbnails?=false, thumbnailLimit?=200}` | `{materials:[{path, guid, name, shader, textures:{<prop>:{path, guid}}, thumbnail?}], total, thumbnailsPending}` — thumbnails are cached in `Library/AgentBridge/thumbs/<guid>.png` |
 | `material_apply` *(0.9.0)* | sync | `{material:"Assets/….mat", targets?:[hierarchy path…] \| selection:true, slot?}` — one Undo group, scenes marked dirty | `{material, applied:[names], skipped:[…]}` |
+| `camera_rig_build` *(0.9.0)* | sync | `{plan:<studio camera-rig plan v1>, scenePath?, save?=true}` — Edit Mode only; see "Camera rigs" below. Needs the `cameras` starter kit compiled (kit types are resolved by name); Cinemachine 3 or 2.x optional | `{root, scene, backend:"cinemachine3"\|"cinemachine2"\|"fallback", camera, startState, rigs:[{id, object, kind, components:[…], follow}], warnings:[…], saved, usage}` |
+| `camera_rig_live` *(0.9.0)* | sync, allowed while playing | `{action:"status"\|"set"\|"state", root:"CameraRig_<set>", rig?:"Rig_<id>", field?:"fov"\|"orthoSize"\|"distance"\|"damping"\|"aimDamping"\|"shoulderOffset"\|"cameraSide"\|"deadZone"\|"softZone"\|"lookAhead"\|"framingSize"\|"noiseAmplitude", value?, state?}` — `set` updates the rig's `StudioCameraRig` and re-applies its Cinemachine components; `state` (Play Mode) calls `StudioCameraDirector.SetState` | `{root, playing, backend, state, rigs:[{rig, id, kind, active, fov, orthoSize, distance, damping:[x,y,z], aimDamping:[h,v], shoulderOffset:[x,y,z], cameraSide, deadZone:[w,h], softZone:[w,h], lookAhead, framingSize, noiseAmplitude}]}` |
+| `camera_rig_preview` *(0.9.0)* | sync | `{root:"CameraRig_<set>", rig?:"Rig_<id>", width?=480, height?=270}` — Edit Mode; activates each rig in turn, poses the main camera (Cinemachine brain manual update or the fallback rig's `DesiredPose`), renders, restores | `{root, backend, width, height, frames:[{rig, id, path}]}` |
+| `ability_build` *(0.9.0)* | sync, exclusive | `{set, database, paths:["Assets/_Project/Abilities/<set>/…asset"], kitDir}` — the studio writes the assets as YAML; this imports them, links `spawnPrefab` from `spawnPrefabPath` and checks each loads as its `Game.Starter.Abilities` type (needs the `abilities` kit compiled) | `{set, imported, loaded, prefabsLinked:[…], problems:[…], ok}` |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 | `ui_colors_dump` *(0.6.0)* | sync, allowed in Play Mode | `{maxElements?=500}` — visible uGUI `Text`, TextMeshPro (`TMP_Text`, by reflection) and UI Toolkit `TextElement`s of the open scene(s); `fg` = text colour × CanvasGroup alpha / opacity; `bg` = nearest earlier sibling or ancestor non-text `Graphic` whose rect contains the text centre (uGUI) or nearest `resolvedStyle.backgroundColor` (UI Toolkit), else `null` with `bgSource:"scene"`; in Edit Mode runtime-built UI and UI Toolkit layouts may be missing | `{screen:[w,h], isPlaying, elements:[{source:"ugui"\|"tmp"\|"uitk", path, text, fg:"#RRGGBB[AA]", bg\|null, bgSource, fontSize, bold, screenRect:[x,y,w,h]\|null}], notes:[…]}` — `screenRect` in screen pixels, top-left origin (UI Toolkit: panel coordinates scaled by screen/panel size) |
 | `capture_frames` *(0.6.0)* | async, exclusive, allowed in Play Mode | `{count?=45 (2–3600), fps?=15 (1–120), outDir? (inside the project; default Library/AgentBridge/captures/frames-<id>), scenePath? (only when not playing), warmupSec?=1 (0 when already playing)}` — enters Play Mode if needed (and exits afterwards); `Time.captureDeltaTime = 1/fps` while capturing, one `ScreenCapture.CaptureScreenshot` per player frame | `{outDir, pattern:"frame_%05d.png", frames, requested, fps, width, height}` |
@@ -689,3 +693,38 @@ docs/enemy-ai.md). The bridge never parses tree sources itself — it only overw
 asset's serialized fields with the compiled JSON. The live debugger is pull-based: the studio
 polls `ai_debug watch` (about every 250 ms) with the cursor it got last time; the runtime only
 records snapshots for watched agents, so unwatched enemies cost nothing.
+## Camera rigs (`camera_rig_*`, 0.9.0)
+
+The studio turns `Design/cameras/<set>.toml` into a **plan** (`studio-core/src/camera_rig.rs`:
+kind defaults, fixed-angle offsets from pitch/yaw, components per backend, expanded blend table);
+the bridge only executes it. `camera_rig_build` replaces any earlier `CameraRig_<set>` and creates:
+
+* `Rig_<id>` per rig with the cameras kit's `StudioCameraRig` (every resolved value, JsonUtility
+  field names = the plan's `settings` keys; `follow` / `lookAt` / `targets` resolved from hierarchy
+  paths). Only the start state's rig object is active.
+* With Cinemachine 3: a `CinemachineCamera` (priority from the plan, lens FOV / orthographic size)
+  plus per kind — third-person/aim `CinemachineThirdPersonFollow` (shoulder offset, arm, side
+  0..1 from the studio's −1..1, distance, damping, `AvoidObstacles` set by property name because it
+  only exists with the physics module), third-person `orbit` `CinemachineOrbitalFollow` +
+  `CinemachineRotationComposer` + `CinemachineInputAxisController`, first-person
+  `CinemachineHardLockToTarget` + `CinemachinePanTilt` + input controller, top-down/isometric
+  `CinemachineFollow` (world-space offset, fixed rotation), side-scroller
+  `CinemachinePositionComposer` (dead zone, hard limits = soft zone, look-ahead; the studio's
+  screen position is measured from the bottom-left, Cinemachine's from the centre with +y down)
+  and, with bounds, `CinemachineConfiner2D` on a trigger `BoxCollider2D` child, lock-on
+  `CinemachineFollow` + `CinemachineRotationComposer` looking at a `CinemachineTargetGroup` child +
+  `CinemachineGroupFraming`; noise → `CinemachineBasicMultiChannelPerlin` with the package's
+  `Handheld_normal_mild` / `_strong` profiles. The main camera gets a `CinemachineBrain` whose
+  default blend and custom blends asset (`Assets/_Project/Cameras/<set>_Blends.asset`, between the
+  `Rig_<id>` object names) come from the plan.
+* With Cinemachine 2.x (`STUDIO_HAS_CINEMACHINE2`): the same with `CinemachineVirtualCamera` and its
+  pipeline components (`Cinemachine3rdPersonFollow`, `CinemachineTransposer`,
+  `CinemachineFramingTransposer`, `CinemachineGroupComposer`, `CinemachinePOV`); orbit falls back
+  to a shoulder camera.
+* Without Cinemachine the rigs compute their pose (`StudioCameraRig.DesiredPose`) and the
+  director moves the main camera with the same blend table and per-axis damping.
+* `StudioCameraDirector` on the root: `startState`, `cinemachineDriven`, default blend and the
+  blend table (rig ids, `*` wildcards), `targetCamera`. `SetState(id)` activates exactly one rig;
+  cinematic rigs play `Cutscene_<name>`'s `PlayableDirector` and return to `returnTo` when it stops.
+* `shake = "feel"`: the feel kit's `CameraShake` on the main camera (it runs after the brain).
+

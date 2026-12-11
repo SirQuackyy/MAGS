@@ -12,6 +12,7 @@ mod blender_batch;
 mod design_tools;
 mod env_tools;
 mod flow_sketch;
+mod gameplay_design;
 mod gate;
 mod gen;
 mod plugin_tools;
