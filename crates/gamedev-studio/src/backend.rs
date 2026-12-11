@@ -11,6 +11,7 @@ pub mod voice;
 pub mod deps;
 pub mod narrative;
 pub mod music;
+pub mod voice_dub;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;

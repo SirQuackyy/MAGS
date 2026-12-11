@@ -1,0 +1,22 @@
+{
+    "name": "Game.Starter.LipSync",
+    "rootNamespace": "Game.Starter.LipSync",
+    "references": [
+        "Unity.Localization"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.localization",
+            "expression": "1.4.0",
+            "define": "STARTER_LIPSYNC_LOCALIZATION"
+        }
+    ],
+    "noEngineReferences": false
+}

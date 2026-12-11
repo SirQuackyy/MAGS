@@ -752,6 +752,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &[],
     },
+    StarterKit {
+        id: "lipsync",
+        title: "Lip-sync & voice playback",
+        description: "LipSyncPlayer drives a face's blendshapes from the studio's <lineId>.visemes.json tracks in sync with the \
+                      AudioSource (timeSamples / PlayScheduled on dspTime, co-articulation blend), VisemeMap (viseme → blendshapes; \
+                      the studio auto-detects Oculus viseme_*, ARKit and VRM/VRoid names), FaceIdle blinks, VoiceLibrary + VoiceLocale \
+                      (line id → clip for the active locale, Unity Localization's VoiceLines Asset Table when installed).",
+        dir: "LipSync",
+        assembly: "Game.Starter.LipSync",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

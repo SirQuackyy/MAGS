@@ -1,0 +1,423 @@
+//! Localization tab → VOICE DUBBING: every voiced line × target locale with status chips
+//! (missing / needs translation / no source clip / needs review / ready / too long / stale /
+//! failed), a method switch (translated text → character voice, or dub the source recording),
+//! "Plan dubs…" with a cost preview and explicit confirmation, a review queue with A/B
+//! playback against the source line and Accept / Reject per line or locale, and "Update voice
+//! library" (bridge → the lipsync kit's VoiceLibrary + the VoiceLines Asset Table).
+//! Agents do the same through `voice_dub` / `voice_dub_status`.
+
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*};
+use gpui::{div, prelude::*, rgb, Context, SharedString};
+use std::collections::BTreeMap;
+use studio_core::dubbing::{self, CellStatus, DubFilter, DubMethod, DubPending, DubPlan, DubSettings, Matrix, Translations};
+use studio_core::events::Level;
+
+#[derive(Default)]
+pub struct DubUi {
+    loaded_ms: i64,
+    loading: bool,
+    translations: Option<Translations>,
+    translations_note: Option<String>,
+    matrix: Option<Matrix>,
+    settings: DubSettings,
+    pending: DubPending,
+    plan: Option<DubPlan>,
+    running: bool,
+    status: Option<String>,
+    player: Option<studio_media::player::AudioPlayer>,
+    playing: Option<String>,
+    show_all: bool,
+}
+
+pub fn status_color(s: CellStatus) -> u32 {
+    match s {
+        CellStatus::Ready => OK,
+        CellStatus::NeedsReview => ACCENT,
+        CellStatus::TooLong | CellStatus::Stale => WARN,
+        CellStatus::Failed => ERR,
+        CellStatus::Missing => 0x6b7280,
+        CellStatus::NeedsTranslation | CellStatus::NoSourceClip => 0x4b5263,
+    }
+}
+
+/// Short chip text per status.
+pub fn status_short(s: CellStatus) -> &'static str {
+    match s {
+        CellStatus::Ready => "ready",
+        CellStatus::NeedsReview => "review",
+        CellStatus::TooLong => "long",
+        CellStatus::Stale => "stale",
+        CellStatus::Failed => "failed",
+        CellStatus::Missing => "—",
+        CellStatus::NeedsTranslation => "no text",
+        CellStatus::NoSourceClip => "no clip",
+    }
+}
+
+impl StudioApp {
+    fn dub_refresh(&mut self, force: bool, cx: &mut Context<Self>) {
+        let now = studio_core::db::now_ms();
+        if self.dub_ui.loading || (!force && now - self.dub_ui.loaded_ms < 5000) {
+            return;
+        }
+        let Some(s) = self.backend.studio() else { return };
+        self.dub_ui.loaded_ms = now;
+        self.dub_ui.loading = true;
+        let root = s.paths.root.clone();
+        let cached = if force { None } else { self.dub_ui.translations.clone() };
+        self.run_bg(
+            "dubbing",
+            async move {
+                let (tr, note) = match cached {
+                    Some(t) => (t, None),
+                    None => match s.dub_translations().await {
+                        Ok(t) => (t, None),
+                        Err(e) => (BTreeMap::new(), Some(format!("translations unavailable: {e:#}"))),
+                    },
+                };
+                let tr2 = tr.clone();
+                let (m, settings, pending) = tokio::task::spawn_blocking(move || {
+                    let snap = dubbing::Snapshot::load(&root);
+                    let none = dubbing::empty_durations();
+                    let m = dubbing::matrix(&snap.inputs(&tr2, &none));
+                    (m, snap.settings.clone(), snap.pending.clone())
+                })
+                .await?;
+                Ok((tr, note, m, settings, pending))
+            },
+            cx,
+            |app, (tr, note, m, settings, pending): (Translations, Option<String>, Matrix, DubSettings, DubPending)| {
+                app.dub_ui.loading = false;
+                if note.is_some() || app.dub_ui.translations.is_none() {
+                    app.dub_ui.translations_note = note;
+                }
+                app.dub_ui.translations = Some(tr);
+                app.dub_ui.matrix = Some(m);
+                app.dub_ui.settings = settings;
+                app.dub_ui.pending = pending;
+            },
+        );
+    }
+
+    fn dub_play(&mut self, rel: &str) {
+        let Some(s) = self.backend.studio() else { return };
+        if self.dub_ui.player.is_none() {
+            match studio_media::player::AudioPlayer::new() {
+                Ok(p) => self.dub_ui.player = Some(p),
+                Err(e) => {
+                    self.dub_ui.status = Some(format!("playback unavailable: {e:#}"));
+                    return;
+                }
+            }
+        }
+        if let Some(p) = self.dub_ui.player.as_mut() {
+            match p.play(&s.paths.root.join(rel), false) {
+                Ok(()) => self.dub_ui.playing = Some(rel.to_owned()),
+                Err(e) => self.dub_ui.status = Some(format!("{e:#}")),
+            }
+        }
+    }
+
+    fn dub_set_method(&mut self, m: DubMethod, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let mut st = DubSettings::load(&s.paths.root);
+        st.method = m;
+        match st.save(&s.paths.root) {
+            Ok(()) => {
+                self.dub_ui.settings = st;
+                self.dub_ui.plan = None;
+            }
+            Err(e) => self.backend.log(Level::Error, "dubbing", format!("{e:#}")),
+        }
+        self.dub_refresh(true, cx);
+    }
+
+    fn dub_decide(&mut self, line: Option<String>, locale: String, accept: bool) {
+        let Some(s) = self.backend.studio() else { return };
+        let root = s.paths.root.clone();
+        let mut pending = DubPending::load(&root);
+        let r = match &line {
+            Some(id) if accept => dubbing::accept(&root, &mut pending, id, &locale).map(|p| format!("accepted → {p}")),
+            Some(id) => dubbing::reject(&root, &mut pending, id, &locale).map(|_| format!("{id} / {locale} rejected")),
+            None => dubbing::decide_locale(&root, &mut pending, &locale, accept).map(|n| format!("{locale}: {n} dub(s) {}", if accept { "accepted" } else { "rejected" })),
+        };
+        let _ = pending.save(&root);
+        match r {
+            Ok(msg) => {
+                self.backend.log(Level::Info, "dubbing", msg.clone());
+                self.dub_ui.status = Some(msg);
+            }
+            Err(e) => self.dub_ui.status = Some(format!("{e:#}")),
+        }
+        self.dub_ui.pending = pending;
+        self.dub_ui.loaded_ms = 0;
+    }
+
+    pub(super) fn dubbing_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_project = self.backend.studio().is_some();
+        if has_project {
+            self.dub_refresh(false, cx);
+        }
+        let ui = &self.dub_ui;
+        let mut root = div().flex().flex_col().gap_2().child(section("VOICE DUBBING — voiced lines in every target locale (ElevenLabs)"));
+        if !has_project {
+            return root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project first."));
+        }
+        let method = ui.settings.method;
+        root = root.child(
+            div()
+                .flex()
+                .gap_1()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Method:"))
+                .child(button("dub-m-tts", DubMethod::Tts.label(), if method == DubMethod::Tts { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+                    this.dub_set_method(DubMethod::Tts, cx);
+                    cx.notify();
+                })))
+                .child(button("dub-m-dub", DubMethod::Dub.label(), if method == DubMethod::Dub { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+                    this.dub_set_method(DubMethod::Dub, cx);
+                    cx.notify();
+                }))),
+        );
+        root = root.child(div().text_xs().text_color(rgb(MUTED)).child(match method {
+            DubMethod::Tts => format!("Speaks each line's translation from the Dialogue table in the character's voice · billed per character · exact lip-sync · flags dubs > {}% longer than the source", ui.settings.max_growth_pct),
+            DubMethod::Dub => format!("Sends the source recording to ElevenLabs Dubbing (keeps the performance, no translation needed) · billed per minute of audio · flags dubs > {}% longer", ui.settings.max_growth_pct),
+        }));
+        if let Some(n) = &ui.translations_note {
+            root = root.child(div().text_xs().text_color(rgb(WARN)).child(n.clone()));
+        }
+        // counts
+        if let Some(m) = &ui.matrix {
+            root = root.child(div().flex().flex_wrap().gap_1().children(m.counts.iter().map(|(s, n)| chip(format!("{} {}", n, s.label()), status_color(*s)))));
+            if m.locales.is_empty() {
+                root = root.child(div().text_xs().text_color(rgb(MUTED)).child("No target locales yet — add them in LOCALES above."));
+            }
+        }
+        root = root.child(
+            div()
+                .flex()
+                .gap_1()
+                .flex_wrap()
+                .child(primary("dub-plan", if ui.running { "Dubbing…" } else { "Plan dubs…" }, if ui.running { MUTED } else { OK }).on_click(cx.listener(|this, _, _, cx| {
+                    let (Some(s), false) = (this.backend.studio(), this.dub_ui.running) else { return };
+                    let root = s.paths.root.clone();
+                    let tr = this.dub_ui.translations.clone().unwrap_or_default();
+                    this.run_bg("dubbing", async move {
+                        Ok(tokio::task::spawn_blocking(move || {
+                            let snap = dubbing::Snapshot::load(&root);
+                            let durs = crate::backend::voice_dub::source_durations(&root, &snap);
+                            dubbing::plan(&snap.inputs(&tr, &durs), &DubFilter::default())
+                        }).await?)
+                    }, cx, |app, p: DubPlan| {
+                        if p.jobs.is_empty() {
+                            app.dub_ui.status = Some(dubbing::estimate(&p));
+                            app.dub_ui.plan = None;
+                        } else {
+                            app.dub_ui.plan = Some(p);
+                        }
+                    });
+                    cx.notify();
+                })))
+                .when(ui.running, |d| d.child(button("dub-stop", "Stop after this line", ERR).on_click(cx.listener(|_, _, _, cx| {
+                    crate::backend::voice_dub::cancel();
+                    cx.notify();
+                }))))
+                .child(button("dub-lib", "Update voice library in Unity", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(s) = this.backend.studio() {
+                        this.run_bg("dubbing", async move { s.voice_library_build(true).await }, cx, |app, r: serde_json::Value| {
+                            app.dub_ui.status = Some(format!("VoiceLibrary: {} clip(s), locales {}{}", r["clips"], r["locales"], r["assetTableError"].as_str().map(|e| format!(" · Asset Table: {e}")).unwrap_or_default()));
+                        });
+                    }
+                    cx.notify();
+                })))
+                .child(button("dub-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.dub_refresh(true, cx);
+                    cx.notify();
+                }))),
+        );
+        if let Some(p) = ui.plan.clone() {
+            let n = p.jobs.len();
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(PANEL2))
+                    .border_1()
+                    .border_color(rgb(WARN))
+                    .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Generate {n} dubbed clip(s) with ElevenLabs?")))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(dubbing::estimate(&p)))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Clips are staged in {} and wait for your review below · ELEVENLABS_API_KEY from Settings → API keys", dubbing::STAGE_DIR)))
+                    .children(p.jobs.iter().take(8).map(|j| div().text_xs().text_color(rgb(MUTED)).truncate().child(format!("{} · {} · {}: {}", j.line_id, j.locale, j.speaker, j.text))))
+                    .when(n > 8, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("… and {} more", n - 8))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(primary("dub-go", format!("Generate {n} clip(s)"), OK).on_click(cx.listener(|this, _, _, cx| {
+                                let (Some(s), Some(p)) = (this.backend.studio(), this.dub_ui.plan.take()) else { return };
+                                this.dub_ui.running = true;
+                                let fut = this.backend.run_dubs(s.paths.root.clone(), p);
+                                this.run_bg("dubbing", fut, cx, |app, r: crate::backend::voice_dub::DubRun| {
+                                    app.dub_ui.running = false;
+                                    app.dub_ui.loaded_ms = 0;
+                                    let msg = format!(
+                                        "{} dub(s) ready for review{}{}{}",
+                                        r.generated.len(),
+                                        if r.flagged > 0 { format!(", {} flagged too long/short", r.flagged) } else { String::new() },
+                                        if r.failed.is_empty() { String::new() } else { format!("; {} failed: {}", r.failed.len(), r.failed[0].2) },
+                                        if r.cancelled { " (stopped)" } else { "" }
+                                    );
+                                    app.backend.log(if r.failed.is_empty() { Level::Info } else { Level::Warn }, "dubbing", msg.clone());
+                                    app.dub_ui.status = Some(msg);
+                                });
+                                cx.notify();
+                            })))
+                            .child(button("dub-cancel", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                this.dub_ui.plan = None;
+                                cx.notify();
+                            }))),
+                    ),
+            );
+        }
+        if let Some(st) = &ui.status {
+            root = root.child(div().text_xs().text_color(rgb(ACCENT)).child(st.clone()));
+        }
+
+        // ---- review queue
+        let pending = ui.pending.clone();
+        root = root.child(div().text_xs().text_color(rgb(MUTED)).mt_1().child(format!("REVIEW — {} dub(s) waiting (play the source and the dub, then Accept or Reject)", pending.items.len())));
+        for (loc, n) in pending.by_locale() {
+            let (l1, l2) = (loc.clone(), loc.clone());
+            root = root.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .child(div().text_xs().text_color(rgb(TEXT)).w(gpui::px(70.)).child(format!("{loc} ({n})")))
+                    .child(button(SharedString::from(format!("dub-acc-all-{loc}")), "Accept all", OK).on_click(cx.listener(move |this, _, _, cx| {
+                        this.dub_decide(None, l1.clone(), true);
+                        cx.notify();
+                    })))
+                    .child(button(SharedString::from(format!("dub-rej-all-{loc}")), "Reject all", ERR).on_click(cx.listener(move |this, _, _, cx| {
+                        this.dub_decide(None, l2.clone(), false);
+                        cx.notify();
+                    }))),
+            );
+        }
+        let playing = ui.playing.clone();
+        for (i, it) in pending.items.iter().take(40).enumerate() {
+            let flagged = !it.flags.is_empty();
+            let (src, dub, id_a, loc_a, id_r, loc_r) = (it.source_clip.clone(), it.staged.clone(), it.line_id.clone(), it.locale.clone(), it.line_id.clone(), it.locale.clone());
+            let ratio = it.ratio.map(|r| format!("{:+.0}%", (r - 1.0) * 100.0)).unwrap_or_default();
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(PANEL2))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(chip(it.locale.clone(), ACCENT))
+                            .child(div().text_xs().font_family(MONO).text_color(rgb(MUTED)).child(it.line_id.clone()))
+                            .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{}: {}", it.speaker, it.text)))
+                            .child(chip(format!("{:.1}s vs {:.1}s {}", it.duration_s, it.source_duration_s, ratio), if flagged { WARN } else { MUTED })),
+                    )
+                    .when(flagged, |d| d.child(div().text_xs().text_color(rgb(WARN)).child(it.flags.join(" · "))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(button(SharedString::from(format!("dub-a-{i}")), if playing.as_deref() == Some(src.as_str()) { "▶ source…" } else { "▶ Source" }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                                this.dub_play(&src);
+                                cx.notify();
+                            })))
+                            .child(button(SharedString::from(format!("dub-b-{i}")), if playing.as_deref() == Some(dub.as_str()) { "▶ dub…" } else { "▶ Dub" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                                this.dub_play(&dub);
+                                cx.notify();
+                            })))
+                            .child(primary(SharedString::from(format!("dub-acc-{i}")), "Accept", OK).on_click(cx.listener(move |this, _, _, cx| {
+                                this.dub_decide(Some(id_a.clone()), loc_a.clone(), true);
+                                cx.notify();
+                            })))
+                            .child(button(SharedString::from(format!("dub-rej-{i}")), "Reject", ERR).on_click(cx.listener(move |this, _, _, cx| {
+                                this.dub_decide(Some(id_r.clone()), loc_r.clone(), false);
+                                cx.notify();
+                            }))),
+                    ),
+            );
+        }
+
+        // ---- matrix
+        if let Some(m) = ui.matrix.clone() {
+            let show_all = ui.show_all;
+            let rows: Vec<_> = m.rows.iter().take(if show_all { 400 } else { 40 }).cloned().collect();
+            root = root.child(div().text_xs().text_color(rgb(MUTED)).mt_1().child(format!("LINES × LOCALES — {} line(s){}", m.rows.len(), if m.rows.len() > rows.len() { format!(", showing {}", rows.len()) } else { String::new() })));
+            root = root.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(div().w(gpui::px(220.)).text_xs().text_color(rgb(MUTED)).child("line"))
+                    .children(m.locales.iter().map(|l| div().w(gpui::px(64.)).text_xs().text_color(rgb(MUTED)).child(l.clone()))),
+            );
+            for (ri, r) in rows.iter().enumerate() {
+                let mut row = div().flex().gap_1().items_center().child(div().w(gpui::px(220.)).text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} · {}: {}", r.line_id, r.speaker, r.text)));
+                for (ci, c) in r.cells.iter().enumerate() {
+                    let path = c.path.clone();
+                    let note = c.note.clone();
+                    let mut cell = div()
+                        .id(SharedString::from(format!("dub-c-{ri}-{ci}")))
+                        .w(gpui::px(64.))
+                        .px_1()
+                        .rounded_md()
+                        .bg(rgb(status_color(c.status)))
+                        .text_xs()
+                        .text_color(rgb(BG))
+                        .child(status_short(c.status));
+                    if let Some(p) = path {
+                        cell = cell.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            this.dub_play(&p);
+                            if let Some(n) = &note {
+                                this.dub_ui.status = Some(n.clone());
+                            }
+                            cx.notify();
+                        }));
+                    }
+                    row = row.child(cell);
+                }
+                root = root.child(row);
+            }
+            if m.rows.len() > 40 {
+                root = root.child(button("dub-more", if show_all { "Show fewer" } else { "Show all lines" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.dub_ui.show_all = !this.dub_ui.show_all;
+                    cx.notify();
+                })));
+            }
+        } else {
+            root = root.child(div().text_xs().text_color(rgb(MUTED)).child("Loading voice lines…"));
+        }
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_status_has_a_chip() {
+        for s in [CellStatus::Missing, CellStatus::NeedsTranslation, CellStatus::NoSourceClip, CellStatus::NeedsReview, CellStatus::Ready, CellStatus::TooLong, CellStatus::Stale, CellStatus::Failed] {
+            assert!(!status_short(s).is_empty());
+            assert_ne!(status_color(s), 0);
+        }
+        assert_eq!(status_color(CellStatus::Ready), OK);
+    }
+}

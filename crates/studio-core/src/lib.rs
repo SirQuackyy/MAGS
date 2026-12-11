@@ -76,6 +76,8 @@ pub mod jam;
 pub mod l10n;
 pub mod local_models;
 pub mod editor_chat;
+pub mod dubbing;
+pub mod lipsync;
 pub mod models;
 pub mod netcode;
 pub mod netcode_check;

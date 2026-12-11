@@ -162,6 +162,58 @@ impl ApiClient {
     }
 }
 
+impl ApiClient {
+    /// POST `multipart/form-data` (ElevenLabs dubbing / forced alignment). `fields` are plain
+    /// text parts; `files` are `(field, file name, content type, bytes)`.
+    pub fn post_multipart(&self, url: &str, auth: &Auth, fields: &[(&str, String)], files: &[(&str, &str, &str, &[u8])], accept: &str) -> Result<ApiResponse> {
+        check_api_url(url)?;
+        let (content_type, body) = multipart_body(fields, files)?;
+        let rb = Self::with_auth(self.agent.post(url), auth).header("Accept", accept).header("Content-Type", content_type);
+        let resp = rb.send(&body[..]).map_err(|e| anyhow!("POST {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
+        self.finish(&strip_query(url), auth, resp)
+    }
+
+    /// GET a binary resource (e.g. a dubbed audio file) with an explicit `Accept`.
+    pub fn get_bytes(&self, url: &str, auth: &Auth, accept: &str) -> Result<ApiResponse> {
+        check_api_url(url)?;
+        let rb = Self::with_auth(self.agent.get(url), auth).header("Accept", accept);
+        let resp = rb.call().map_err(|e| anyhow!("GET {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
+        self.finish(&strip_query(url), auth, resp)
+    }
+}
+
+/// `(content type with boundary, body)`. Field names / file names may not contain quotes or
+/// line breaks (they are written into part headers).
+pub fn multipart_body(fields: &[(&str, String)], files: &[(&str, &str, &str, &[u8])]) -> Result<(String, Vec<u8>)> {
+    let safe = |s: &str| !s.is_empty() && !s.contains(['"', '\r', '\n', '\\']);
+    let boundary = format!("----gamedev-studio-{:016x}", {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::time::SystemTime::now().hash(&mut h);
+        files.iter().map(|f| f.3.len()).sum::<usize>().hash(&mut h);
+        h.finish()
+    });
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        if !safe(name) {
+            bail!("bad multipart field name `{name}`");
+        }
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes());
+        body.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    }
+    for (name, file_name, ct, bytes) in files {
+        if !safe(name) || !safe(file_name) || !safe(ct) {
+            bail!("bad multipart file part `{name}` / `{file_name}`");
+        }
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file_name}\"\r\nContent-Type: {ct}\r\n\r\n").as_bytes());
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Ok((format!("multipart/form-data; boundary={boundary}"), body))
+}
+
 fn strip_query(url: &str) -> String {
     url.split('?').next().unwrap_or(url).to_owned()
 }
@@ -244,6 +296,18 @@ mod tests {
         let m = error_message("ElevenLabs", &el422, "k");
         assert!(m.contains("body.music_length_ms: Input should be greater than or equal to 3000"), "{m}");
         assert!(error_message("X", &resp(500, "<html>oops</html>"), "k").contains("oops"));
+    }
+
+    #[test]
+    fn multipart_parts_and_header_safety() {
+        let (ct, body) = multipart_body(&[("target_lang", "fr".into())], &[("file", "k_1.wav", "audio/wav", b"RIFFxx")]).unwrap();
+        let boundary = ct.strip_prefix("multipart/form-data; boundary=").unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"target_lang\"\r\n\r\nfr\r\n")), "{text}");
+        assert!(text.contains("name=\"file\"; filename=\"k_1.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFFxx\r\n"));
+        assert!(text.ends_with(&format!("--{boundary}--\r\n")));
+        assert!(multipart_body(&[("a\"b", "x".into())], &[]).is_err());
+        assert!(multipart_body(&[], &[("file", "x\r\nEvil: 1", "audio/wav", b"")]).is_err());
     }
 
     #[test]

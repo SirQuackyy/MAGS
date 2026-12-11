@@ -18,6 +18,7 @@ mod knowledge;
 mod narrative_tools;
 mod qa_regress;
 mod music_tools;
+mod voice_tools;
 mod health;
 mod license_tools;
 mod ai_feel_tools;

@@ -141,7 +141,7 @@ impl Role {
                 "Design/difficulty/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
                 "_Staging/{idea}/ui/**",
@@ -154,7 +154,7 @@ impl Role {
                 "Design/steam/icons/**",
                 "Design/vfx/**",
             ],
-            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**"],
+            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Tests/Golden/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
@@ -163,7 +163,7 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status"],
             Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
@@ -290,6 +290,9 @@ impl Role {
                 "animator_build",
                 "animator_inspect",
                 "rig_setup",
+                "lipsync_generate",
+                "lipsync_map",
+                "lipsync_bake",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -335,6 +338,11 @@ impl Role {
                 "music_analyze",
                 "music_fix",
                 "music_build",
+                "lipsync_generate",
+                "lipsync_map",
+                "lipsync_bake",
+                "voice_dub",
+                "voice_dub_status",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -379,6 +387,7 @@ impl Role {
                 "difficulty_profile",
                 "difficulty_simulate",
                 "difficulty_fit",
+                "voice_dub_status",
             ],
         }
     }
