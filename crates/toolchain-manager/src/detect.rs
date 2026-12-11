@@ -228,7 +228,14 @@ impl ScanEnv {
                     applications.push(h.join("Applications"));
                 }
             }
-            Platform::Linux => {}
+            Platform::Linux => {
+                if let Some(h) = &home {
+                    extra_dirs.push(h.join(".cargo").join("bin"));
+                    extra_dirs.push(h.join(".local").join("bin"));
+                    // AppImages (Unity Hub, Blender, Aseprite…) conventionally live here.
+                    applications.push(h.join("Applications"));
+                }
+            }
         }
         let user_profile = if platform.is_windows() { var("USERPROFILE") } else { home.clone() };
         let codex_home = var("CODEX_HOME").or_else(|| user_profile.as_ref().map(|h| h.join(".codex")));
@@ -239,7 +246,8 @@ impl ScanEnv {
             app_data: match platform {
                 Platform::Windows => var("APPDATA"),
                 Platform::MacOS => home.as_ref().map(|h| crate::mac_app_support(h)),
-                Platform::Linux => None,
+                // ~/.config: UnityHub/secondaryInstallPath.json, blender/<version>/…
+                Platform::Linux => var("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| h.join(".config"))),
             },
             local_app_data: if platform.is_windows() { var("LOCALAPPDATA") } else { None },
             config_dir: crate::studio_config_dir(),
@@ -646,8 +654,17 @@ fn find_unity_hub(cfg: &ToolchainConfig, env: &ScanEnv) -> Option<PathBuf> {
     match env.platform {
         Platform::Windows => env.program_files.iter().map(|pf| pf.join("Unity Hub").join("Unity Hub.exe")).find(|p| p.is_file()),
         Platform::MacOS => env.applications.iter().map(|a| mac_unity_hub_exe(a)).find(|p| p.is_file()),
-        Platform::Linux => None,
+        Platform::Linux => linux_unity_hub_candidates(&env.applications).into_iter().find(|p| p.is_file()),
     }
+}
+
+/// Unity Hub on Linux: the AppImage (`~/Applications/Unity Hub.AppImage`) or the deb/rpm
+/// install (`/opt/unityhub/unityhub`, linked as `/usr/bin/unityhub`).
+pub(crate) fn linux_unity_hub_candidates(applications: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = applications.iter().flat_map(|a| [a.join("Unity Hub.AppImage"), a.join("UnityHub.AppImage")]).collect();
+    out.push(PathBuf::from("/opt/unityhub/unityhub"));
+    out.push(PathBuf::from("/usr/bin/unityhub"));
+    out
 }
 
 /// `<Applications>/Unity Hub.app/Contents/MacOS/Unity Hub`.
@@ -674,7 +691,8 @@ fn find_unity_editors(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<UnityEditor> 
     let mut roots: Vec<PathBuf> = match env.platform {
         Platform::Windows => env.program_files.iter().map(|pf| pf.join("Unity").join("Hub").join("Editor")).collect(),
         Platform::MacOS => env.applications.iter().map(|a| a.join("Unity").join("Hub").join("Editor")).collect(),
-        Platform::Linux => return out,
+        // Hub default on Linux: ~/Unity/Hub/Editor/<version>/Editor/Unity
+        Platform::Linux => env.user_profile.iter().map(|h| h.join("Unity").join("Hub").join("Editor")).collect(),
     };
     if let Some(app_data) = &env.app_data {
         let secondary = app_data.join("UnityHub").join("secondaryInstallPath.json");
@@ -690,7 +708,11 @@ fn find_unity_editors(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<UnityEditor> 
     for root in roots {
         let Ok(rd) = std::fs::read_dir(&root) else { continue };
         for entry in rd.flatten() {
-            let exe = if env.platform.is_macos() { mac_editor_exe(&entry.path()) } else { entry.path().join("Editor").join("Unity.exe") };
+            let exe = match env.platform {
+                Platform::MacOS => mac_editor_exe(&entry.path()),
+                Platform::Linux => entry.path().join("Editor").join("Unity"),
+                Platform::Windows => entry.path().join("Editor").join("Unity.exe"),
+            };
             if exe.is_file() {
                 let version = entry.file_name().to_string_lossy().into_owned();
                 if !out.iter().any(|e: &UnityEditor| e.path == exe) {
@@ -783,7 +805,8 @@ pub(crate) fn blender_user_config_base(env: &ScanEnv) -> Option<PathBuf> {
     let app_data = env.app_data.as_ref()?;
     Some(match env.platform {
         Platform::MacOS => app_data.join("Blender"),
-        _ => app_data.join("Blender Foundation").join("Blender"),
+        Platform::Linux => app_data.join("blender"),
+        Platform::Windows => app_data.join("Blender Foundation").join("Blender"),
     })
 }
 
@@ -946,5 +969,32 @@ mod tests {
         let mut v = vec!["2022.3.10f1", "6000.0.32f1", "6000.0.9f1"];
         v.sort_by_key(|a| std::cmp::Reverse(version_key(a)));
         assert_eq!(v, vec!["6000.0.32f1", "6000.0.9f1", "2022.3.10f1"]);
+    }
+
+    #[test]
+    fn linux_unity_hub_and_editors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home/dev");
+        let mut env = mac_test_env(tmp.path());
+        env.platform = Platform::Linux;
+        env.user_profile = Some(home.clone());
+        env.app_data = Some(home.join(".config"));
+        env.applications = vec![home.join("Applications")];
+        let cfg = ToolchainConfig::default();
+        let hub = home.join("Applications").join("Unity Hub.AppImage");
+        std::fs::create_dir_all(hub.parent().unwrap()).unwrap();
+        std::fs::write(&hub, b"").unwrap();
+        assert_eq!(find_unity_hub(&cfg, &env), Some(hub));
+        for v in ["2022.3.40f1", "6000.0.32f1"] {
+            let exe = home.join("Unity/Hub/Editor").join(v).join("Editor/Unity");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"").unwrap();
+        }
+        std::fs::create_dir_all(home.join("Unity/Hub/Editor/empty/Editor")).unwrap();
+        let eds = find_unity_editors(&cfg, &env);
+        assert_eq!(eds.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["6000.0.32f1", "2022.3.40f1"]);
+        assert!(eds[0].path.ends_with("6000.0.32f1/Editor/Unity"));
+        assert_eq!(blender_user_config_base(&env), Some(home.join(".config/blender")));
+        assert!(linux_unity_hub_candidates(&[]).contains(&PathBuf::from("/opt/unityhub/unityhub")));
     }
 }

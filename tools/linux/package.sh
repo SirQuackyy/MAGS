@@ -1,0 +1,18 @@
+#!/bin/bash
+# Package the Linux build as gamedev-studio-linux-x64.tar.gz: the two binaries, a .desktop
+# entry, install.sh (= tools/install-linux.sh, installs the prebuilt binaries) and the docs.
+#   tools/linux/package.sh <dir with gamedev-studio + gamedev-studio-mcp> <output dir>
+# The top folder is gamedev-studio-linux-x64/ (the in-app updater expects that layout).
+set -euo pipefail
+BIN="${1:?bin dir}"
+OUT="${2:?output dir}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+NAME=gamedev-studio-linux-x64
+STAGE="$OUT/$NAME"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+install -m 0755 "$BIN/gamedev-studio" "$BIN/gamedev-studio-mcp" "$STAGE/"
+install -m 0644 "$ROOT/tools/linux/gamedev-studio.desktop" "$ROOT/README.md" "$ROOT/docs/SETUP.md" "$STAGE/"
+install -m 0755 "$ROOT/tools/install-linux.sh" "$STAGE/install.sh"
+tar -C "$OUT" --owner=0 --group=0 --numeric-owner -czf "$OUT/$NAME.tar.gz" "$NAME"
+echo "$OUT/$NAME.tar.gz"
