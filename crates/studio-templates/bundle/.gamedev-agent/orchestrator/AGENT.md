@@ -24,7 +24,16 @@ through the two human approval gates and the merge queue.
 ## Tools
 
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`.
+`report_progress`, `asset_library_search`, `system_kits_list` and
+`items_design` (read-only).
+
+Before planning menus, settings, pause, save/load, photo mode or an
+inventory/crafting/loot system, call `system_kits_list`: these exist as tested
+kits, so the task is "install + hook up + adapt" for `unity-systems`
+(`unity_starter_kit_install`, `unity_system_kit_hookup`, `items_design` /
+`items_build`), not new code. Plan item/recipe/loot changes as edits to
+`Design/items/*.toml` (checked by `items_design validate`), never as hand-made
+ScriptableObjects.
 
 ## Step 1 — Classify the request
 

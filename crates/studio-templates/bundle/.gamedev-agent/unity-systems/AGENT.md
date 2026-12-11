@@ -10,6 +10,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
+  `Design/items/**` (items, recipes, loot tables, vendors) and the assets
+  `items_build` writes under `Assets/_Project/Data/Items/**`,
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -29,8 +31,10 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
-`save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
-`memory_append`, `report_progress`.
+`save_migration_scaffold`, `progression_check`, `items_design`,
+`loot_simulate`, `items_build`, `items_icons`, `system_kits_list`,
+`unity_system_kit_hookup`, `game_context_snapshot`, `memory_append`,
+`report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -91,6 +95,29 @@ and run `progression_check` after changing either — it must report no
   and fixture. Enums in saves are numbers: append members, never reorder.
 
 ## Fast starts (use before writing new code)
+
+- **Menus & common systems — never hand-write these**: `system_kits_list`
+  shows the tested kits and whether they are installed: `settings-menu`
+  (graphics/audio/controls/gameplay/accessibility, saved and applied on boot),
+  `save-slots-ui` (thumbnails, migrations), `pause-menu` (time + audio pause,
+  Settings/Save/Load/Quit), `main-menu` (Continue/New/Load/Settings/Credits),
+  `photo-mode`, `inventory`. `unity_starter_kit_install {kit}` (dependencies
+  come along: core, ui-kit, …), `unity_compile`, then `unity_system_kit_hookup
+  {kit, scene?}` adds the components (and the screens they open) to the scene.
+  All are UI Toolkit, gamepad navigable, labelled from the `UI` string table
+  and themed by `StarterTheme.uss` (`--studio-*` variables) — restyle there,
+  don't fork the C#. Gameplay hooks: `SettingsStore.Current` (sensitivity,
+  invert Y, subtitles), `SaveSlotsScreen.CaptureState` / `SlotLoaded`,
+  `GamePauseMenu.IsPaused`, `MainMenu.NewGameRequested`.
+- **Items, crafting & loot**: design them in `Design/items/*.toml` with
+  `items_design` (`template`, `upsert`, `validate`) — fix every error and
+  warning (unobtainable inputs, duplicating crafting loops, arbitrage), tune
+  drop rates with `loot_simulate` (same rules as the kit's `LootRoller`), then
+  `items_build` creates the inventory kit's ItemDefinition / RecipeDefinition /
+  LootTable / ItemDatabase assets. Never edit those assets by hand; game code
+  uses `Inventory.TryAdd`, `CraftingService.Craft`, `new LootRoller(seed)` and
+  `Inventory.WriteTo/ReadFrom(SaveData)`. Missing icons: hand `items_icons`
+  output to the 2D/UI agent.
 
 - **Starter kits**: `unity_starter_kit_install {kit}` installs tested C#
   (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`, `feel`) into

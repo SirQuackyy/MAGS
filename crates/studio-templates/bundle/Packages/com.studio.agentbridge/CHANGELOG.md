@@ -3,6 +3,20 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- `items_build` command: builds the studio's items plan (from `Design/items/*.toml`)
+  into the inventory starter kit's `ItemDefinition`, `RecipeDefinition`, `LootTable`
+  and `ItemDatabase` assets through SerializedObject — two passes so references
+  resolve, existing assets updated in place (GUIDs kept), assets no longer in the plan
+  reported as `orphans` (never deleted), icons loaded as Sprites (textures switched to
+  Sprite import when `fixIconImport`), `dryRun` lists what would be created.
+- `system_kit_hookup` command: adds a system kit's components (settings menu, save
+  slots, pause menu, main menu, photo mode, inventory) to the open scene — on a
+  `Systems` GameObject or the `Player`-tagged object — plus companion screens the kit
+  opens when the scene has none. Undo-recorded; saves the scene when it has a path.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

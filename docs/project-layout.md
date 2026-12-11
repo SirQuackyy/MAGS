@@ -23,6 +23,7 @@ and the Unity bridge. Change it here first.
 ├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
 ├── Design/characters/<name>.md    # character bibles (voice, vocabulary, goals, ElevenLabs voiceId)
 ├── Design/progression.toml        # quest & progression graph (progression_check)
+├── Design/items/*.toml            # items, recipes, loot tables, vendors (items_design / Items tab → items_build)
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -30,6 +31,9 @@ and the Unity bridge. Change it here first.
 │   ├── Tests/PlayMode/            # UTF Play Mode tests (.asmdef)
 │   ├── Tests/EditMode/
 │   ├── Art/Models/  Art/Animations/  Art/Sprites/  Audio/  UI/  Data/  Localization/ (extracted string tables, CSV)
+│   ├── Data/Items/                # items_build output: Items/ Recipes/ Loot/ + Resources/ItemDatabase.asset (inventory kit)
+│   ├── Art/Icons/Items/<id>.png   # item icons (found by id)
+│   ├── Scripts/Starter/<Kit>/     # starter kits incl. the system kits (UIKit, SettingsMenu, SaveSlots, GamePause, MainMenu, PhotoMode, Inventory)
 │   ├── Narrative/                 # ink scripts (main.ink + one .ink per scene; #speaker / #id line tags)
 │   ├── Audio/Voice/<lineId>.wav   # voice clips made by the studio's "Generate voices" (agents' clips: Audio/<idea-id>/voice/)
 │   └── Prefabs/  Scenes/
@@ -52,14 +56,14 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 
 | role dir | writes | primary MCP tools |
 |---|---|---|
-| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
+| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, items_design (read), system_kits_list |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap, items_design (read), loot_simulate, system_kits_list |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/items/**`, `Assets/_Project/Data/Items/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, items_design, loot_simulate, items_build, items_icons, system_kits_list, unity_system_kit_hookup |
 | `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
 | `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
-| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
+| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, items_design (read), items_icons, system_kits_list |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap, items_design (validate), loot_simulate |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
@@ -176,6 +180,20 @@ shipped), a feature that changes the save type (or a type it contains) is blocke
 unless the latest snapshot matches the code (static read, same fingerprint), every
 snapshot step `vN → vN+1` has an `ISaveMigration`, and every snapshot has its
 `save_v<N>.json` fixture.
+
+## Items, crafting & system kits
+
+| tool | roles | what it does |
+|---|---|---|
+| `items_design` | unity-systems (all actions), ideation / 2D-UI / QA / orchestrator (get, validate) | `Design/items/*.toml` (items, recipes, loot tables, vendors — docs/items.md): `get`, `validate` (unobtainable recipe inputs, item-duplicating crafting loops, buy-craft-sell arbitrage, never-obtainable items, nested loot cycles, pity rarities nothing drops, stack/weight mistakes), `template`, `set` (whole file, parsed before writing), `upsert` (one entry) |
+| `loot_simulate` | unity-systems, ideation, QA | seeded loot simulation with the inventory kit's `LootRoller` rules: per drop the average per kill, chance per kill, kills to first (p10…p90), share of players who never got one; rarity shares, empty kills, pity triggers, value per kill |
+| `items_build` | unity-systems | builds the TOML into `ItemDefinition` / `RecipeDefinition` / `LootTable` / `ItemDatabase` assets via the bridge (`items_build`); refuses on validation errors; created/updated paths recorded for the sweep/merge gate |
+| `items_icons` | unity-systems, 2D-UI | items without an icon + a ready `image_generate` prompt (one `<item id>.png` each) |
+| `system_kits_list` | unity-systems, ideation, 2D-UI, orchestrator | the common systems kits (ui-kit, settings-menu, save-slots-ui, pause-menu, main-menu, photo-mode, inventory): what each provides, dependencies, components the hookup adds, string-key prefix, gameplay API, installed? |
+| `unity_system_kit_hookup` | unity-systems | bridge `system_kit_hookup`: adds an installed kit's components to the open scene (`Systems` object or the Player) plus the screens it opens |
+
+The Items tab runs the same check, graph, simulator (with live weight edits) and
+build; Setup → Starter kits has **Add to scene** next to each system kit.
 
 ## Staging kind → destination on accept
 

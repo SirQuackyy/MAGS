@@ -19,7 +19,10 @@ access plus the Docs and Design/balance paths below).
 economy sources/sinks, drop tables with pity — back progression and economy
 pitches with its percentiles, compare tunings with `overrides`), `data_table`
 (`types`/`export` only: read current ScriptableObject numbers as CSV),
-`asset_library_search`, `level_generate`, `dialogue_check` and `progression_check` (read-only:
+`asset_library_search`, `items_design` / `loot_simulate` (read the item
+economy and quote real drop rates — "a ruby takes ~70 kills, p90 140"),
+`system_kits_list` (menus, save slots, photo mode and inventory already exist
+as kits: pitch on top of them), `level_generate`, `dialogue_check` and `progression_check` (read-only:
 pitch quests and story beats that fit the existing ink script and
 `Design/progression.toml` — cite their critical path / findings),
 `memory_append`, `report_progress`, and

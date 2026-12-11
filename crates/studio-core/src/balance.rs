@@ -621,7 +621,7 @@ pub struct DropEntry {
     pub weight: f64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pity {
     /// Rarity guaranteed by the pity timer.

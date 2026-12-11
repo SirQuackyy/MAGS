@@ -695,6 +695,80 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "ui-kit",
+        title: "UI kit (theme + screen helpers)",
+        description: "Shared by the system kits: StarterTheme.uss (every colour/size as a --studio-* variable — restyle all menus at once), \
+                      ScreenHost (UIDocument + shared PanelSettings that follow the text-size setting, gamepad focus, EventSystem), \
+                      UiText (UI string table lookups), UiStack (back/cancel between screens) and AccessibilityOptions.",
+        dir: "UIKit",
+        assembly: "Game.Starter.UIKit",
+        requires: &["core"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "settings-menu",
+        title: "Settings menu",
+        description: "UI Toolkit settings with Graphics (resolution, window mode, v-sync, quality, FPS cap, URP render scale), Audio \
+                      (AudioManager + optional AudioMixer), Controls (accessibility kit rebinding), Gameplay (language, subtitles, \
+                      camera sensitivity, invert Y) and Accessibility (text size, colour-blind mode, reduce flashing, screen shake, \
+                      hold-to-toggle) tabs; saved via SaveSystem and applied on boot. Gamepad navigable, localization-ready.",
+        dir: "SettingsMenu",
+        assembly: "Game.Starter.Settings",
+        requires: &["core", "ui-kit", "accessibility"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "save-slots-ui",
+        title: "Save slots screen",
+        description: "Slot cards with thumbnail, date, play time and scene; save / load / delete with confirmation over the core \
+                      SaveService (migrations, backup recovery). Your game plugs in CaptureState and SlotLoaded.",
+        dir: "SaveSlots",
+        assembly: "Game.Starter.SaveSlots",
+        requires: &["core", "ui-kit"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "pause-menu",
+        title: "Pause menu",
+        description: "Resume / Settings / Save / Load / Main menu / Quit with gamepad focus; pauses time and audio, frees the cursor, \
+                      captures the save thumbnail before it opens. Replaces the core kit's simple PauseMenu.",
+        dir: "GamePause",
+        assembly: "Game.Starter.Pause",
+        requires: &["core", "ui-kit", "settings-menu", "save-slots-ui"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "main-menu",
+        title: "Main menu",
+        description: "Title screen: Continue (newest save), New game, Load, Settings, Credits (scene, handler or Resources/Credits \
+                      text from the licence audit), Quit — gamepad navigable, localization-ready.",
+        dir: "MainMenu",
+        assembly: "Game.Starter.MainMenu",
+        requires: &["core", "ui-kit", "settings-menu", "save-slots-ui"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "photo-mode",
+        title: "Photo mode",
+        description: "Freeze time, free camera with collision and a leash, FOV, depth of field / exposure / colour filters (URP), \
+                      frames, hide UI and timestamped screenshots; keyboard, mouse and gamepad.",
+        dir: "PhotoMode",
+        assembly: "Game.Starter.PhotoMode",
+        requires: &["core", "ui-kit", "settings-menu"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "inventory",
+        title: "Inventory, crafting & loot",
+        description: "ItemDefinition / RecipeDefinition / LootTable / ItemDatabase assets (built from Design/items by the Items tab), \
+                      slot Inventory with stacking and weight, Equipment, all-or-nothing CraftingService, a seeded LootRoller with the \
+                      studio simulator's rules, and a themed inventory + crafting screen with drag & drop and gamepad select-and-place.",
+        dir: "Inventory",
+        assembly: "Game.Starter.Inventory",
+        requires: &["core", "ui-kit"],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.
@@ -1050,6 +1124,75 @@ mod tests {
         assert_eq!(fs::read_to_string(&edited).unwrap(), "// mine");
         assert_eq!(again.unchanged.len() + 1, r.written.len());
         assert!(install_starter_kit(root, "bogus").is_err());
+    }
+
+    /// The common-systems kits (settings, save slots, pause, main menu, photo mode, inventory)
+    /// install with their whole dependency chain, core first.
+    #[test]
+    fn system_kits_resolve_dependencies() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir_all(t.path().join("Assets")).unwrap();
+        let r = install_starter_kit(t.path(), "pause-menu").unwrap();
+        assert_eq!(r.kits, vec!["core", "ui-kit", "accessibility", "settings-menu", "save-slots-ui", "pause-menu"]);
+        assert!(r.written.contains(&"Assets/_Project/Scripts/Starter/UIKit/Resources/StarterTheme.uss".to_string()));
+        assert!(r.written.contains(&"Assets/_Project/Scripts/Starter/GamePause/GamePauseMenu.cs".to_string()));
+        let m = install_starter_kit(t.path(), "main-menu").unwrap();
+        assert_eq!(m.kits.last().map(String::as_str), Some("main-menu"));
+        assert!(m.written.iter().all(|p| p.contains("/MainMenu/")), "shared kits already installed: {:?}", m.written);
+        let inv = install_starter_kit(t.path(), "inventory").unwrap();
+        assert_eq!(inv.kits, vec!["core", "ui-kit", "inventory"]);
+        // Resources names are global in Unity: every kit's sheet name must be unique
+        let mut seen = std::collections::BTreeSet::new();
+        for k in starter_kits() {
+            for (p, _) in k.files() {
+                if p.contains("Resources/") {
+                    let name = p.rsplit('/').next().unwrap().to_string();
+                    assert!(seen.insert(name.clone()), "duplicate Resources file name {name} ({})", k.id);
+                }
+            }
+        }
+    }
+
+    /// System-kit style sheets take every colour from the shared --studio-* theme variables, so
+    /// recolouring StarterTheme.uss (or the style bible) restyles all of them.
+    #[test]
+    fn system_kit_styles_use_theme_variables() {
+        let theme_file = starter_kit("ui-kit").unwrap().files().into_iter().find(|(p, _)| p.ends_with("StarterTheme.uss")).unwrap();
+        let theme = String::from_utf8(theme_file.1.to_vec()).unwrap();
+        let declared: std::collections::BTreeSet<String> = theme
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("--").and_then(|r| r.split(':').next()).map(|n| format!("--{}", n.trim())))
+            .collect();
+        assert!(declared.len() >= 15, "{declared:?}");
+        for id in ["ui-kit", "settings-menu", "save-slots-ui", "pause-menu", "main-menu", "photo-mode", "inventory"] {
+            let k = starter_kit(id).unwrap();
+            let sheets: Vec<(String, String)> =
+                k.files().into_iter().filter(|(p, _)| p.ends_with(".uss")).map(|(p, c)| (p, String::from_utf8(c.to_vec()).unwrap())).collect();
+            assert!(!sheets.is_empty(), "{id} has a style sheet");
+            for (path, css) in sheets {
+                let mut uses = 0;
+                for (n, line) in css.lines().enumerate() {
+                    let l = line.trim();
+                    if l.starts_with("--") || l.starts_with("/*") || l.starts_with('*') {
+                        continue; // variable declarations (theme) and comments
+                    }
+                    if let Some((prop, value)) = l.split_once(':') {
+                        if prop.trim().contains("color") {
+                            assert!(value.contains("var(--studio-") || value.contains("initial"), "{id} {path}:{}: `{l}` must use a --studio-* colour", n + 1);
+                        }
+                        assert!(!value.contains('#') && !value.contains("rgb"), "{id} {path}:{}: literal colour in `{l}`", n + 1);
+                    }
+                    let mut rest = l;
+                    while let Some(i) = rest.find("var(") {
+                        let name: String = rest[i + 4..].chars().take_while(|c| *c != ')').collect();
+                        assert!(declared.contains(name.trim()), "{id} {path}:{}: unknown variable {name}", n + 1);
+                        uses += 1;
+                        rest = &rest[i + 4..];
+                    }
+                }
+                assert!(uses > 0, "{id} {path} uses the theme variables");
+            }
+        }
     }
 
     /// Every bundled C# file (bridge + starter kits) must parse with tree-sitter-c-sharp —

@@ -25,7 +25,12 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `image_generate`, `texture_tileable`, `accessibility_audit`, `shader_create`,
 `shader_check`, `shader_preview`, `dialogue_check`, `dialogue_lines`,
 `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`, `tutorial_mechanics`
+`gdd_and_symbol_indexer`, `memory_append`, `report_progress`, `items_icons`
+(which items still need an inventory icon + a ready image_generate prompt;
+name files `<item id>.png`), `items_design` (read item names/rarities),
+`system_kits_list` (the menus' theme is `StarterTheme.uss` — restyle its
+`--studio-*` variables to match the style bible instead of new USS),
+`tutorial_mechanics`
 (Input System actions + the code that reads them, in teaching order — use the
 exact action names as `{ActionName}` placeholders in tutorial/onboarding text).
 

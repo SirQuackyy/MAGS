@@ -129,6 +129,8 @@ impl Role {
                 "Tests/Saves/**",
                 "Design/progression.toml",
                 "Design/steam/**",
+                "Design/items/**",
+                "Assets/_Project/Data/Items/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
@@ -152,8 +154,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
+            Role::Orchestrator => &["asset_library_search", "items_design", "system_kits_list"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "items_design", "loot_simulate", "system_kits_list"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -196,6 +198,12 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "items_design",
+                "loot_simulate",
+                "items_build",
+                "items_icons",
+                "system_kits_list",
+                "unity_system_kit_hookup",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -256,6 +264,9 @@ impl Role {
                 "tutorial_mechanics",
                 "build_size_report",
                 "import_fix",
+                "items_design",
+                "items_icons",
+                "system_kits_list",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -297,6 +308,8 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "items_design",
+                "loot_simulate",
             ],
         }
     }
