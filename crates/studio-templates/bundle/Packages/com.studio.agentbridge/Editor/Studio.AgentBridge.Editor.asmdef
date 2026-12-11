@@ -2,6 +2,7 @@
     "name": "Studio.AgentBridge.Editor",
     "rootNamespace": "Studio.AgentBridge",
     "references": [
+        "Studio.AgentBridge.Runtime",
         "UnityEditor.TestRunner",
         "UnityEngine.TestRunner",
         "Unity.InputSystem",

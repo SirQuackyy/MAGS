@@ -3,6 +3,41 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-11
+
+### Added
+- Runtime assembly `Studio.AgentBridge.Runtime` (auto-referenced, no UnityEditor
+  dependency) with `Studio.Tweaks.TweakableAttribute`:
+  `[Tweakable(min, max, step, "Group", Label = "…")]` on serialized fields of
+  MonoBehaviours and ScriptableObjects (float, int, bool, enum, Color,
+  Vector2/3/4, string).
+- `tweak_list` (allowed while playing): every `[Tweakable]` field with its value,
+  range, step, group and a stable target key — live objects in loaded scenes
+  (plus DontDestroyOnLoad) in Play Mode; open scenes, ScriptableObject assets and
+  optionally prefabs in Edit Mode.
+- `tweak_set` (allowed while playing): `{target, field, value}` or
+  `{changes:[…]}` (≤ 200). Values are coerced, clamped to the range and snapped
+  to the step. Play Mode: applied live without Undo; the first change of each
+  field records its original value. Edit Mode: SerializedObject + Undo, scene or
+  asset marked dirty (`save: true` saves).
+- Play-mode capture: when Play Mode ends, the current values of every field
+  touched while playing become *pending* changes
+  (`Library/AgentBridge/tweak-session.json`); runtime-spawned (`(Clone)`),
+  DontDestroyOnLoad and unsaved-scene objects are flagged as not persistable.
+- `tweak_pending` and `tweak_persist` (Edit Mode only): keep pending changes by
+  id (written into the scene/prefab/ScriptableObject and saved — scenes that had
+  other unsaved edits are only marked dirty) and discard the rest (asset/prefab
+  values revert to their pre-play value). Nothing is persisted without the
+  studio asking.
+- `feel_apply`: adds the `feel` starter kit's components (FeelPlayer + a
+  FeelPreset asset, SquashStretch, ImpactFlash, ParticleBurst with a
+  pipeline-matching particle material, CameraShake on the scene camera) to a
+  prefab or scene object and wires matching UnityEvents
+  (onDamaged/onHit, onJump, onLand/onGrounded, onPickup/onCollect,
+  onDied/onDeath) as persistent listeners; jump/land on `IsGrounded`
+  controllers get FeelMotionEvents; C# events get a generated hook script under
+  `Assets/_Project/Scripts/Feel/Generated/`. Returns every file it wrote.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

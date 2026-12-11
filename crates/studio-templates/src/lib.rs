@@ -616,6 +616,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &["top-down-2d", "top-down-3d"],
     },
+    StarterKit {
+        id: "feel",
+        title: "Game feel (juice)",
+        description: "Trauma-based CameraShake, nested-safe HitStop, spring SquashStretch, ImpactFlash (property blocks), \
+                      ParticleBurst presets, a dependency-free Tween/Ease library, FeelMotionEvents (jump/land from any \
+                      IsGrounded controller) and a FeelPreset asset played by FeelPlayer — every value [Tweakable] in the \
+                      studio's Tweak panel. Apply it to an object with feel_apply.",
+        dir: "Feel",
+        assembly: "Game.Starter.Feel",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

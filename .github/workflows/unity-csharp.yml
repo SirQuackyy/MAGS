@@ -65,7 +65,7 @@ jobs:
         run: |
           ref=$(ls -d "$DOTNET_ROOT"/packs/Microsoft.NETCore.App.Ref/*/ref/net8.0 | tail -1)
           mkdir -p build/docs && tar -xzf unity/Editor/Data/Resources/PackageManager/Editor/com.unity.nuget.newtonsoft-json-*.tgz -C build/docs package/Runtime/Newtonsoft.Json.xml || true
-          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor"
+          dirs="crates/studio-templates/bundle/Packages/com.studio.agentbridge/Editor crates/studio-templates/bundle/Packages/com.studio.agentbridge/Runtime"
           [ -d crates/studio-templates/starter ] && dirs="$dirs crates/studio-templates/starter"
           python3 tools/unity-check/api_check.py --unity unity/Editor/Data --dotnet-ref "$ref" \
             --extra-xml build/docs/package/Runtime/Newtonsoft.Json.xml $dirs
