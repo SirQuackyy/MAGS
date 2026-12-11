@@ -217,7 +217,12 @@ namespace Studio.AgentBridge
                     job.State["startedUtcMs"] = Bridge.UtcNowMs();
                     job.Phase = "importing";
                     job.Save(); // scripts in the package trigger a domain reload
+#if UNITY_6000_7_OR_NEWER
+                    // AssetDatabase.ImportPackage is obsolete from 6000.7
+                    UnityEditor.AssetPackage.Package.Import((string)job.State["path"], false);
+#else
                     AssetDatabase.ImportPackage((string)job.State["path"], false);
+#endif
                     return;
 
                 case "importing":
