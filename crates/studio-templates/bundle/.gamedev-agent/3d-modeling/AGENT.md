@@ -20,7 +20,7 @@ into `_Staging/<idea-id>/models/` for human review.
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
 `shader_check`, `shader_preview`, `lighting_presets`, `lighting_apply`,
 `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`,
-`terrain_build`, `prop_scatter`,
+`terrain_build`, `prop_scatter`, `perf_audit`, `perf_fix`, `perf_verify`
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `vfx_presets`, `vfx_build`, `vfx_preview`,
 `report_progress`. External generators when configured: Sculta

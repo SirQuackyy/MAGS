@@ -93,6 +93,31 @@ and run `progression_check` after changing either — it must report no
   biggest assets and import-setting fixes with estimated savings;
   `import_fix {platform, paths}` applies them (the user can undo from
   Performance → Size).
+- Frame-rate work: `perf_audit {captureSeconds: 5}` ranks the open scene's
+  problems by estimated ms (static batching, GPU instancing, duplicate
+  materials, SRP Batcher-breaking shaders, missing LODs, tiny shadow casters,
+  realtime lights, colliders, Instantiate/Destroy churn, per-frame lookups,
+  GC pressure, physics cost, Update() counts). Use `perf_verify {findings}` for
+  editor fixes — it keeps only fixes a capture shows help and reverts the rest;
+  for code findings edit the listed locations yourself (pooling with
+  `Game.Starter.PrefabPool<T>` / `UnityEngine.Pool.ObjectPool<T>`, cached
+  references, reused buffers), then `unity_compile`. `perf_fix {revert:"last"}`
+  undoes the newest batch.
+
+## Dynamic difficulty
+
+- `unity_starter_kit_install kit=difficulty` adds `DifficultyDirector`
+  (`Game.Starter.Difficulty`): read level-driven values with
+  `DifficultyDirector.Get("enemy_health")` (multipliers — never hard-code
+  difficulty), report `ReportDeath()` / `ReportDamage(amount)` /
+  `ReportCheckpoint()` / `ReportShot(hit)` from gameplay, and put
+  `PlayerHealthSignals` on the player (core kit `Health`). Expose the
+  player-facing mode (`Adaptive` / `Fixed` = no DDA / `Assist`) in the settings
+  menu via `DifficultyDirector.Instance.Mode`.
+- Profiles live in `Design/difficulty/<name>.toml`: `difficulty_profile`
+  (get / new / set / apply — apply writes the DifficultyProfile asset),
+  `difficulty_simulate` and `difficulty_fit` check a tuning against the
+  recorded playtests before you change the game.
 
 ## Project setup & packages
 

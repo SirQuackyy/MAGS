@@ -3,6 +3,30 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- `perf_scene_audit` command (Perf fixer facts): every enabled renderer of the open
+  scene(s) or `scenePath` — GlobalObjectId, hierarchy path, mesh + triangle count,
+  materials, Batching Static flag, whether something probably moves it (Rigidbody,
+  Animator, NavMeshAgent, PlayableDirector or a project script on it or a parent),
+  shadow casting, bounds size, LODGroup — plus materials (shader, project shader
+  path, GPU instancing, a property/keyword signature for duplicate detection, user
+  count), lights (realtime/mixed/baked, shadows) and rigidbodies (colliders,
+  non-convex mesh colliders), the render pipeline and SRP Batcher state.
+- `perf_capture_detail` command: Play Mode capture like `profiler_capture` with
+  render thread time, batches, SetPass / draw calls, triangles, GC alloc, physics,
+  animation and script (Update/FixedUpdate/LateUpdate) time from the profiler
+  counters/markers available in this Editor (`markers` lists them), plus the
+  active MonoBehaviour types that implement Update() with instance counts.
+- `perf_fix` command: Undo-able Editor fixes addressed by GlobalObjectId —
+  `static_batching`, `enable_instancing` (material paths), `shadows_off`,
+  `convex_colliders` — that save the touched scenes/materials and return every
+  previous value; `{revert: [items]}` restores them (`dryRun` validates targets).
+- `difficulty_profile_apply` command: creates/updates the `difficulty` starter
+  kit's DifficultyProfile asset from a studio difficulty profile (fields set via
+  SerializedObject; parameter curves as Vector2 points).
+
 ## [0.8.0] - 2026-12-11
 
 ### Added

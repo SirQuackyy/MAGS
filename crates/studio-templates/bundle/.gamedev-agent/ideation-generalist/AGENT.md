@@ -19,6 +19,9 @@ access plus the Docs and Design/balance paths below).
 economy sources/sinks, drop tables with pity — back progression and economy
 pitches with its percentiles, compare tunings with `overrides`), `data_table`
 (`types`/`export` only: read current ScriptableObject numbers as CSV),
+`difficulty_profile` / `difficulty_simulate` / `difficulty_fit` (dynamic
+difficulty targets in Design/difficulty/ — pitch a target experience and
+back it with the simulation on recorded playtests),
 `asset_library_search`, `level_generate`, `dialogue_check` and `progression_check` (read-only:
 pitch quests and story beats that fit the existing ink script and
 `Design/progression.toml` — cite their critical path / findings),

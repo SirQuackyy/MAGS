@@ -16,7 +16,7 @@ and produce the structured PR verification report.
 ## Tools
 
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
-`unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
+`perf_audit` (read-only: rank the open scene's performance problems — report them, don't fix), `difficulty_simulate` / `difficulty_fit` (does the dynamic difficulty keep recorded sessions in the target band?), `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
 `localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `save_schema_snapshot`,
 `save_migration_scaffold`, `netcode_check` (multiplayer projects: run

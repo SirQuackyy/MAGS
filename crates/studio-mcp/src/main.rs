@@ -22,6 +22,8 @@ mod health;
 mod license_tools;
 mod ai_feel_tools;
 mod guardrail_tools;
+mod perf_tools;
+mod difficulty_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;

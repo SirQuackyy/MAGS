@@ -120,7 +120,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**", "Design/difficulty/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Levels/**",
@@ -138,6 +138,7 @@ impl Role {
                 "Design/feel/**",
                 "Assets/_Project/AI/**",
                 "Assets/_Project/Settings/Feel/**",
+                "Design/difficulty/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**"],
@@ -162,8 +163,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -230,6 +231,12 @@ impl Role {
                 "coverage_map",
                 "coverage_gaps",
                 "tests_generate",
+                "perf_audit",
+                "perf_fix",
+                "perf_verify",
+                "difficulty_profile",
+                "difficulty_simulate",
+                "difficulty_fit",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -257,6 +264,9 @@ impl Role {
                 "terrain_generate",
                 "terrain_build",
                 "prop_scatter",
+                "perf_audit",
+                "perf_fix",
+                "perf_verify",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -365,6 +375,10 @@ impl Role {
                 "coverage_map",
                 "coverage_gaps",
                 "tests_generate",
+                "perf_audit",
+                "difficulty_profile",
+                "difficulty_simulate",
+                "difficulty_fit",
             ],
         }
     }
