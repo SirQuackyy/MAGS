@@ -120,7 +120,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**", "Design/difficulty/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**", "Design/difficulty/**", "Design/levels/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Levels/**",
@@ -139,6 +139,10 @@ impl Role {
                 "Assets/_Project/AI/**",
                 "Assets/_Project/Settings/Feel/**",
                 "Design/difficulty/**",
+                // UI flow designer (generated screens) + hand-drawn level sketches
+                "Design/ui/**",
+                "Assets/_Project/UI/Flow/**",
+                "Design/levels/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
@@ -153,6 +157,9 @@ impl Role {
                 "Design/characters/**",
                 "Design/steam/icons/**",
                 "Design/vfx/**",
+                // UI flow designer: the flow + generated UXML/USS (controllers are Unity Systems')
+                "Design/ui/**",
+                "Assets/_Project/UI/Flow/**",
             ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Tests/Golden/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
@@ -163,8 +170,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -237,6 +244,9 @@ impl Role {
                 "difficulty_profile",
                 "difficulty_simulate",
                 "difficulty_fit",
+                "ui_flow",
+                "ui_screen_generate",
+                "level_sketch",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -272,6 +282,7 @@ impl Role {
                 "material_generate",
                 "material_from_textures",
                 "material_library",
+                "level_sketch",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -330,6 +341,8 @@ impl Role {
                 "material_generate",
                 "material_from_textures",
                 "material_library",
+                "ui_flow",
+                "ui_screen_generate",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",

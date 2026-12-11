@@ -158,6 +158,22 @@ All notable changes to this package are documented here. The format follows
   still rendering previews).
 - `material_apply`: assign a material to the renderers of hierarchy paths or
   the current Selection (all slots or `slot`), one Undo group.
+- `ui_flow_build` command: imports the UI flow the studio generated
+  (`Assets/_Project/UI/Flow/UIFlowConfig.asset`, the screens' UXML/USS,
+  `flow.json`), reports screens whose UXML is missing, and with
+  `addToScene: true` adds or updates a "UI Flow" GameObject (UIDocument +
+  the `ui-flow` starter kit's UIFlowRouter pointing at the config; an existing
+  PanelSettings, or a new 1920×1080 scale-with-screen-size one). The kit is
+  reached by type name, so the bridge compiles without it. Returns
+  `pending: true` while Unity is still compiling.
+- `level_build`: `D` door cells (floor + a lintel above head height across the
+  passage, or `tileMap.door` prefabs) and `~` water cells (a sunken trigger
+  volume — not on the NavMesh; a solid `Water` tilemap in 2D) for hand-drawn
+  level sketches.
+
+### Changed
+- `level_build`: `~` is water now (it was an alias for hazard); use `^` or `H`
+  for hazards.
 
 ## [0.7.0] - 2026-12-11
 

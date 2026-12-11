@@ -60,6 +60,8 @@ pub mod upgrade;
 pub mod scene_merge;
 /// Devlog drafts from what happened in the project.
 pub mod devlog;
+/// UI flow designer (image → wireframe proposal) and sketch-to-level (cleanup, decorate task).
+pub mod ui_flow;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;

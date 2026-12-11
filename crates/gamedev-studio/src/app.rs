@@ -44,6 +44,8 @@ mod lighting;
 mod terrain;
 mod enemy_ai;
 mod feel_tuner;
+mod sketch;
+mod ui_flow;
 pub mod palette;
 mod perf;
 mod playtest;
@@ -130,6 +132,8 @@ pub enum Tab {
     EnemyAi,
     FeelTuner,
     Materials,
+    SketchLevel,
+    UiFlow,
     DesignDoc,
     Knowledge,
     Chat,
@@ -257,6 +261,10 @@ pub struct StudioApp {
     img3d: img3d::Img3dUi,
     /// Materials tab (PBR generator + library).
     materials: materials::MaterialsUi,
+    /// Sketch level tab (paint / import a level, validate, build, decorate).
+    sketch: sketch::SketchUi,
+    /// UI flow tab (screen graph, wireframes, generated UI Toolkit screens).
+    ui_flow: ui_flow::UiFlowUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -548,6 +556,8 @@ impl StudioApp {
             feel_ui: feel_tuner::FeelTunerUi::new(cx),
             img3d: Default::default(),
             materials: materials::MaterialsUi::new(cx),
+            sketch: sketch::SketchUi::new(cx),
+            ui_flow: ui_flow::UiFlowUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1201,6 +1211,8 @@ impl StudioApp {
             .child(tab_btn("t-eai", "Enemy AI".into(), Tab::EnemyAi, self.tab))
             .child(tab_btn("t-ft", "Feel tuner".into(), Tab::FeelTuner, self.tab))
             .child(tab_btn("t-mat", "Materials".into(), Tab::Materials, self.tab))
+            .child(tab_btn("t-skl", "Sketch level".into(), Tab::SketchLevel, self.tab))
+            .child(tab_btn("t-uf", "UI flow".into(), Tab::UiFlow, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -1261,6 +1273,8 @@ impl StudioApp {
             Tab::EnemyAi => self.enemy_ai_tab(cx).into_any_element(),
             Tab::FeelTuner => self.feel_tuner_tab(cx).into_any_element(),
             Tab::Materials => self.materials_tab(cx).into_any_element(),
+            Tab::SketchLevel => self.sketch_tab(cx).into_any_element(),
+            Tab::UiFlow => self.ui_flow_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),

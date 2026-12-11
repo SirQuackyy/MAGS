@@ -84,6 +84,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::perf_tools::list(role));
     v.extend(crate::difficulty_tools::list(role));
     v.extend(crate::asset3d::list(role));
+    v.extend(crate::flow_sketch::list(role));
     v
 }
 
@@ -541,6 +542,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::perf_tools::handles(other) => crate::perf_tools::dispatch(ctx, other, a).await,
         other if crate::difficulty_tools::handles(other) => crate::difficulty_tools::dispatch(ctx, other, a).await,
         other if crate::asset3d::handles(other) => crate::asset3d::dispatch(ctx, other, a).await,
+        other if crate::flow_sketch::handles(other) => crate::flow_sketch::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -650,7 +652,8 @@ mod tests {
                         || crate::perf_tools::names().any(|n| n == *t)
                         || crate::difficulty_tools::names().any(|n| n == *t)
                         || crate::voice_tools::names().any(|n| n == *t)
-                        || crate::asset3d::names().any(|n| n == *t),
+                        || crate::asset3d::names().any(|n| n == *t)
+                        || crate::flow_sketch::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

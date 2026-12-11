@@ -108,6 +108,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Terrain), "Go to Terrain — heightmaps, erosion, biomes, scatter, build in Unity", ""),
         e(Cmd::Tab(Tab::Materials), "Go to Materials — PBR material generator + material library", ""),
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge — Image → 3D model (Tripo) and its job list", ""),
+        e(Cmd::Tab(Tab::SketchLevel), "Go to Sketch level — paint or import a hand-drawn level, validate, build, decorate", ""),
+        e(Cmd::Tab(Tab::UiFlow), "Go to UI flow — screen graph, wireframes, generate UI Toolkit screens", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Architecture), "Go to Architecture — layer rules, guardrail violations", ""),

@@ -159,6 +159,7 @@ namespace Studio.AgentBridge
                 { "floor", Hex("#8F9399") }, { "wall", Hex("#5A6270") }, { "platform", Hex("#B48A4F") },
                 { "spawn", Hex("#3CB371") }, { "pickup", Hex("#F2C230") }, { "enemy", Hex("#D9534F") },
                 { "goal", Hex("#4A90E2") }, { "hazard", Hex("#E8590C") },
+                { "door", Hex("#A0522D") }, { "water", Hex("#3B7DD8") },
             };
         }
 

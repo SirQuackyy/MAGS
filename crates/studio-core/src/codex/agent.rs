@@ -250,6 +250,8 @@ pub struct AgentSession {
     pending_skills: Vec<(String, std::path::PathBuf)>,
     /// Skills this thread has already loaded.
     sent_skills: Vec<(String, std::path::PathBuf)>,
+    /// Local images (absolute paths) attached to the next turn as `localImage` inputs.
+    pending_images: Vec<std::path::PathBuf>,
 }
 
 impl AgentSession {
@@ -260,6 +262,11 @@ impl AgentSession {
                 self.pending_skills.push((name, path));
             }
         }
+    }
+
+    /// Attach local images (absolute paths) to the next turn (the model sees them).
+    pub fn attach_images(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.pending_images.extend(paths);
     }
 
     pub fn loaded_skills(&self) -> Vec<String> {
@@ -287,7 +294,7 @@ impl AgentSession {
     fn attach(server: Arc<CodexAppServer>, thread_id: String, spec: AgentSpec) -> Self {
         let rx = server.subscribe_thread(&thread_id);
         let guard = WriteGuard::new(spec.role, spec.idea.as_deref());
-        Self { server, thread_id, spec, guard, rx, compactions: 0, last_usage: None, turns: vec![], pending_skills: vec![], sent_skills: vec![] }
+        Self { server, thread_id, spec, guard, rx, compactions: 0, last_usage: None, turns: vec![], pending_skills: vec![], sent_skills: vec![], pending_images: vec![] }
     }
 
     pub fn server(&self) -> &Arc<CodexAppServer> {
@@ -301,6 +308,9 @@ impl AgentSession {
         for (name, path) in std::mem::take(&mut self.pending_skills) {
             input.push(UserInput::Skill { name: name.clone(), path: path.clone() });
             self.sent_skills.push((name, path));
+        }
+        for path in std::mem::take(&mut self.pending_images) {
+            input.push(UserInput::LocalImage { path });
         }
         let params = TurnStartParams {
             thread_id: self.thread_id.clone(),

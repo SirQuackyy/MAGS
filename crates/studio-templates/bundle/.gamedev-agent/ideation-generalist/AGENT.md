@@ -8,7 +8,7 @@ access plus the Docs and Design/balance paths below).
 
 ## Write allowlist
 
-- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts),
+- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts), `Design/levels/**` (level sketches),
   `.gamedev-agent/ideation-generalist/MEMORY.md`.
 - Raw YAML law applies (GLOBAL_RULES §2) — you never need YAML anyway.
 
@@ -61,6 +61,12 @@ data ("70 % of deaths are at the second bridge") instead of guesses.
 **Materials (`material_library`, read-only):** list / search the project's
 materials, studio-generated sets and CC0 matches (`includeLibrary:true`)
 before pitching new surfaces — reuse an existing look where it fits.
+
+**UI flow & level sketches:** `ui_flow {action:"get"}` (read-only) shows the
+game's screens and how players move between them — pitches that add screens
+name where they hang off the flow. `level_sketch` drafts a level layout by
+hand (`new`, `paint` ops, `export` for the reachability check) when a pitch
+needs a specific level rather than a generated one.
 
 ## Rules for every pitch
 

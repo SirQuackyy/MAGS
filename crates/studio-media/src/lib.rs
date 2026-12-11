@@ -29,6 +29,7 @@
 //! | [`lipsync`], [`dubbing`] | `lipsync_generate` viseme tracks; `voice_dub` (ElevenLabs dubbing / timestamped TTS, forced alignment) |
 //! | [`tripo`] | `model_from_image` (Tripo 3D image → model API v3: upload, task, poll, signed download) |
 //! | [`pbr`] | `material_generate` / `material_from_textures` (albedo → height/normal/roughness/AO/metallic, URP packing) |
+//! | [`color_cluster`] | `level_sketch` image import (cell colours → k-means palette) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -36,6 +37,7 @@ pub mod a11y;
 pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
+pub mod color_cluster;
 pub mod contact_sheet;
 pub mod exposure;
 pub mod dubbing;
