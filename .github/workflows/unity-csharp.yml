@@ -4,7 +4,7 @@ name: unity-csharp
 # managed assemblies — no Unity license needed. See tools/unity-check/.
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
     paths: ['crates/studio-templates/**', 'tools/unity-check/**', '.github/workflows/unity-csharp.yml']
   pull_request:
     paths: ['crates/studio-templates/**', 'tools/unity-check/**', '.github/workflows/unity-csharp.yml']
