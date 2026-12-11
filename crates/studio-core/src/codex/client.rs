@@ -49,6 +49,10 @@ pub struct SpawnOptions {
     pub config_overrides: Vec<(String, String)>,
     pub env: Vec<(String, String)>,
     pub request_timeout: Duration,
+    /// Start the app-server through another program instead of `codex app-server` — a remote
+    /// runner's `ssh -T … host <codex app-server>` (JSON-RPC over that session's stdio;
+    /// `config_overrides` are then part of the remote command, see `crate::remote`).
+    pub launcher: Option<(PathBuf, Vec<String>)>,
 }
 
 impl SpawnOptions {
@@ -59,6 +63,7 @@ impl SpawnOptions {
             config_overrides: vec![],
             env: vec![],
             request_timeout: Duration::from_secs(120),
+            launcher: None,
         }
     }
 }
@@ -82,14 +87,24 @@ impl CodexAppServer {
     /// `initialize` handshake. Auth comes from the user's existing
     /// `codex login` (ChatGPT subscription) — no API keys are handled here.
     pub async fn spawn(opts: SpawnOptions) -> Result<Arc<Self>> {
-        let program = studio_proc::Tool::Codex
-            .resolve(opts.codex_path.as_deref())
-            .ok_or_else(|| anyhow!("codex executable not found; install the Codex CLI and run `codex login`"))?;
-        let mut cmd = studio_proc::tokio_command(&program);
-        cmd.arg("app-server");
-        for (k, v) in &opts.config_overrides {
-            cmd.arg("-c").arg(format!("{k}={v}"));
-        }
+        let (program, mut cmd) = match &opts.launcher {
+            Some((prog, args)) => {
+                let mut cmd = studio_proc::tokio_command(prog);
+                cmd.args(args);
+                (prog.clone(), cmd)
+            }
+            None => {
+                let program = studio_proc::Tool::Codex
+                    .resolve(opts.codex_path.as_deref())
+                    .ok_or_else(|| anyhow!("codex executable not found; install the Codex CLI and run `codex login`"))?;
+                let mut cmd = studio_proc::tokio_command(&program);
+                cmd.arg("app-server");
+                for (k, v) in &opts.config_overrides {
+                    cmd.arg("-c").arg(format!("{k}={v}"));
+                }
+                (program, cmd)
+            }
+        };
         cmd.current_dir(&opts.cwd)
             .envs(opts.env.iter().cloned())
             .stdin(std::process::Stdio::piped())

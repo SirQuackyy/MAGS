@@ -40,6 +40,10 @@ pub mod ship;
 mod budget_enforce;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
+/// Remote runners: builds, tests and agent work over the user's own ssh (see `crate::remote`).
+pub mod runners;
+/// Game jam mode: scope-cut plan, countdown, scope cutter, submission checklist, retrospective.
+pub mod jam;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -71,6 +75,8 @@ pub struct Studio {
     unity_feed: Mutex<UnityFeed>,
     /// Token budget guardrails (see `budget_enforce`).
     pub budget: Arc<crate::budget::BudgetRuntime>,
+    /// Remote runner sessions / in-flight remote ops (see `runners`).
+    pub runners: Arc<runners::RemoteState>,
 }
 
 #[derive(Debug, Default)]
@@ -153,6 +159,7 @@ impl Studio {
             autopilot: Default::default(),
             unity_feed: Default::default(),
             budget: Default::default(),
+            runners: Default::default(),
         });
         studio.start_pollers();
         Ok(studio)
@@ -1601,7 +1608,15 @@ impl Studio {
             }
         }
 
-        let session = self.session_for(idea, role, &wt).await?;
+        // "Run on": a remote runner gets the role branch, works there, and the result comes back below.
+        let remote = self.remote_runner_for_task(idea, task_id, role);
+        let session = match &remote {
+            Some(r) => {
+                let rwt = self.remote_sync_up(r, idea, role, &wt).await?;
+                self.remote_session_for(r, idea, role, &rwt).await?
+            }
+            None => self.session_for(idea, role, &wt).await?,
+        };
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
         // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
@@ -1652,6 +1667,9 @@ impl Studio {
         }
         self.db.set_task_thread(idea, task_id, &s.thread_id, Some(&outcome.turn_id))?;
         drop(s);
+        if let Some(r) = &remote {
+            self.remote_sync_down(r, idea, role, &wt, &node.title).await?;
+        }
 
         if role.needs_worktree() {
             // Shell writes never produce fileChange items: sweep the whole worktree too.
@@ -2003,6 +2021,9 @@ impl Studio {
     /// One-click playable Windows build (Development Build by default) from an
     /// idea's integration worktree, or from the main project when `idea` is None.
     pub async fn build_player(self: Arc<Self>, idea: Option<String>, development: bool) -> Result<PathBuf> {
+        if let Some(r) = self.build_runner() {
+            return self.remote_build(r, idea, crate::build_targets::BuildTarget::host(), development).await;
+        }
         let cfg = self.config();
         let project = match &idea {
             Some(i) => self.worktrees.ensure_integration(i)?.path,

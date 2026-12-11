@@ -139,6 +139,8 @@ pub struct StudioConfig {
     pub updates: UpdatesConfig,
     /// Token budget caps (per feature / day / autopilot run, rate-limit threshold).
     pub budget: crate::budget::BudgetConfig,
+    /// Remote build/agent runners reached over the user's own OpenSSH (see `remote`).
+    pub runners: crate::remote::RunnersConfig,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -277,6 +279,7 @@ impl StudioConfig {
             bail!("updates.repo must look like owner/name (got `{}`)", self.updates.repo);
         }
         self.budget.validate()?;
+        self.runners.validate()?;
         Ok(())
     }
 
