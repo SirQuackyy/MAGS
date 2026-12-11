@@ -196,6 +196,7 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "license_audit",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -297,6 +298,7 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "playtest_heatmap",
+                "license_audit",
             ],
         }
     }

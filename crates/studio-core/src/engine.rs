@@ -39,6 +39,9 @@ use tokio::sync::{watch, Notify, Semaphore};
 pub mod ship;
 mod budget_enforce;
 mod health_gate;
+/// Game CI panel: GameCI workflow generation, secret names, run status (via the user's `gh`).
+pub mod game_ci;
+mod licenses;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
 /// Living design doc + project knowledge base (Design doc / Knowledge tabs).
@@ -1995,6 +1998,7 @@ impl Studio {
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(mut r) => {
                 self.code_health_gate(idea, &base, &mut r);
+                self.license_gate(idea, &base);
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",

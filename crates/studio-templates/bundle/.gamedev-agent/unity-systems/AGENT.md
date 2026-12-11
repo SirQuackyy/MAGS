@@ -49,6 +49,14 @@ and run `progression_check` after changing either — it must report no
 4. `unity_console` — no new exceptions or warnings from your code.
 5. Only then run tests or wire assets.
 
+## Licenses
+
+- After adding a package (manifest.json / NuGet), a font or an imported asset
+  pack, run `license_audit {problemsOnly: true}`. Never ship GPL/AGPL code or a
+  non-commercial (CC-BY-NC) asset in a commercial game; if a license is
+  unknown, say so in your summary instead of guessing. Fonts need their
+  license file (e.g. `OFL.txt`) next to them.
+
 ## Code health & build size
 
 - Before finishing a C# change run `code_health {paths: [<files you touched>]}`

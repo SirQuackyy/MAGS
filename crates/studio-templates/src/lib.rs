@@ -695,6 +695,17 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "credits",
+        title: "Credits screen",
+        description: "UI Toolkit credits screen that reads the studio-generated Resources/Credits/credits.json (Licenses tab → \
+                      Write credits): third-party software, art & audio, fonts and generated content with their licenses, \
+                      clickable links and optional auto-scroll. Open it from your menu with CreditsScreen.SetOpen(true).",
+        dir: "Credits",
+        assembly: "Game.Starter.Credits",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

@@ -32,6 +32,11 @@ const STEAMCMD_WINDOWS: (&str, &str) = ("https://steamcdn-a.akamaihd.net/client/
 const STEAMCMD_MACOS: (&str, &str) = ("https://steamcdn-a.akamaihd.net/client/installer/steamcmd_osx.tar.gz", "8ecc17c8988e5acadcc78e631c48490f76150f2dfaa6cf8d7b4b67b097bd753b");
 const STEAMCMD_LINUX: (&str, &str) = ("https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz", "cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c");
 
+/// SHA-256 of the pinned butler archive for a channel (`linux-amd64` is what CI downloads).
+pub fn butler_archive_sha256(channel: &str) -> Option<&'static str> {
+    BUTLER.iter().find(|(c, ..)| *c == channel).map(|(_, sha, _)| *sha)
+}
+
 pub fn butler_channel(platform: Platform, arm64: bool) -> &'static str {
     match platform {
         Platform::Windows => "windows-amd64",
