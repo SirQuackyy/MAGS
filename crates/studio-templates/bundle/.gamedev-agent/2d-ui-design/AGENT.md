@@ -21,7 +21,9 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `localization_string_extractor`, `unity_localization_tables` (export / import string tables), `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
 `image_generate`, `texture_tileable`, `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+`gdd_and_symbol_indexer`, `memory_append`, `report_progress`, `tutorial_mechanics`
+(Input System actions + the code that reads them, in teaching order — use the
+exact action names as `{ActionName}` placeholders in tutorial/onboarding text).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**

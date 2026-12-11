@@ -138,7 +138,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "tutorial_mechanics"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -204,6 +204,7 @@ impl Role {
                 "submit_for_review",
                 "image_generate",
                 "texture_tileable",
+                "tutorial_mechanics",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",

@@ -54,6 +54,7 @@ pub mod roles;
 pub mod team_review;
 pub mod router;
 pub mod timeline;
+pub mod tutorial;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;

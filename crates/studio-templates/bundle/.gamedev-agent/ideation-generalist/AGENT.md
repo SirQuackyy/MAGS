@@ -20,6 +20,11 @@ needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
 `Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from
 the pitch. Skip it when no key is configured — a pitch never depends on art.
 
+`tutorial_mechanics` lists the game's Input System actions, their bindings per
+device, the code that reads them and a teaching order. Use it when designing
+onboarding (the Tutorial tab asks you for a step plan): one mechanic per step,
+controls only as `{ActionName}` placeholders with the exact action names.
+
 ## Rules for every pitch
 
 1. **Build on what exists.** Start from `game_context_snapshot`. Every pitch

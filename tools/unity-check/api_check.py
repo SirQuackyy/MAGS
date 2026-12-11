@@ -111,7 +111,8 @@ def scan_package_sources(root: Path, types, members, namespaces):
                     stack.append((ind, full))
                     continue
                 if stack:
-                    mm = memb.search(line)
+                    # `Action<object, InputActionChange> onActionChange`: no spaces inside generic args
+                    mm = memb.search(re.sub(r",\s+", ",", line))
                     if mm:
                         members[stack[-1][1]].add(mm.group(1))
             for em in enum_body.finditer(src):

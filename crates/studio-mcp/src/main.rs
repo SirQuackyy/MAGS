@@ -10,6 +10,7 @@ mod gate;
 mod gen;
 mod plugin_tools;
 mod tools;
+mod tutorial_tools;
 mod unity_extra;
 mod unity_ai_play;
 mod unity_playtest;

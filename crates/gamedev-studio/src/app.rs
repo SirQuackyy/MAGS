@@ -22,6 +22,7 @@ mod playtest;
 mod plugins;
 mod settings;
 mod timeline;
+mod tutorial;
 mod setup;
 mod usage;
 mod updates;
@@ -70,6 +71,7 @@ pub enum Tab {
     Ship,
     Playtests,
     Localization,
+    Tutorial,
     Lane(Role),
 }
 
@@ -113,6 +115,7 @@ pub struct StudioApp {
     playtest_ui: playtest::PlaytestUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
+    tutorial_ui: tutorial::TutorialUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
@@ -349,6 +352,7 @@ impl StudioApp {
             playtest_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
+            tutorial_ui: Default::default(),
             budget_ui,
             team,
             setup_steps: vec![],
@@ -1014,6 +1018,7 @@ impl StudioApp {
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
+            .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
@@ -1033,6 +1038,7 @@ impl StudioApp {
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
