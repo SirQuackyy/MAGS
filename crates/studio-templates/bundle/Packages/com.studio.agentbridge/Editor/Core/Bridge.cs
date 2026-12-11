@@ -26,7 +26,7 @@ namespace Studio.AgentBridge
         public const int DefaultTimeoutMs = 30000;
 
         /// <summary>Keep in sync with package.json "version" (used when PackageInfo is unavailable).</summary>
-        public const string Version = "0.5.0";
+        public const string Version = "0.6.0";
 
         const double HeartbeatIntervalSec = 1.0;
         const double InboxScanIntervalSec = 0.01;

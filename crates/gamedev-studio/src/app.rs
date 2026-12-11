@@ -4,6 +4,7 @@
 //! Right: verification inspector (Tier-1 blueprint gate, Tier-2 review queue,
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
+mod ai_playtest;
 mod backlog;
 mod budget;
 
@@ -108,6 +109,7 @@ pub struct StudioApp {
     perf_ui: perf::PerfUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
+    ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
@@ -340,6 +342,7 @@ impl StudioApp {
             perf_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
+            ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             budget_ui,
             team,
@@ -1149,6 +1152,7 @@ impl StudioApp {
                                 .flex_wrap()
                                 .gap_2()
                                 .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
+                                .when(merged_commit.is_some(), |d| d.child(ai_playtest::feature_button(cx)))
                                 .when(merged_commit.is_none(), |d| {
                                     d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {

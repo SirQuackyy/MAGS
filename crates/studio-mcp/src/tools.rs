@@ -78,6 +78,21 @@ fn ok(v: Value) -> Value {
     r
 }
 
+/// Attach image blocks. Codex (0.177) sends the model only `structuredContent` (as text) when it
+/// is present and drops image blocks, so it is removed whenever an image is attached — the
+/// text block already carries the same JSON.
+fn with_images(r: &mut Value, images: Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    if let Some(o) = r.as_object_mut() {
+        o.remove("structuredContent");
+    }
+    if let Some(c) = r["content"].as_array_mut() {
+        c.extend(images);
+    }
+}
+
 fn err(msg: String) -> Value {
     json!({"content": [{"type": "text", "text": msg}], "isError": true})
 }
@@ -90,20 +105,27 @@ pub async fn call(ctx: Arc<Ctx>, name: &str, args: Value) -> Value {
     if !ctx.role.may_call(name) {
         return err(format!("tool `{name}` is not available to the {} role", ctx.role));
     }
+    if let Some(why) = crate::unity_ai_play::guard(&ctx, name) {
+        return err(why);
+    }
     match dispatch(ctx, name, args).await {
         Ok(mut v) => {
             // Screenshots come back as real image content the model can see.
             let image = v.as_object_mut().and_then(|o| o.remove("__image")).and_then(|p| p.as_str().map(PathBuf::from));
+            let inline = v.as_object_mut().and_then(|o| o.remove("__image_inline"));
             let mut r = ok(v);
+            let mut images = vec![];
             if let Some(p) = image {
                 if let Ok(bytes) = std::fs::read(&p) {
                     use base64::Engine;
                     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    if let Some(c) = r["content"].as_array_mut() {
-                        c.push(json!({"type": "image", "data": data, "mimeType": "image/png"}));
-                    }
+                    images.push(json!({"type": "image", "data": data, "mimeType": "image/png"}));
                 }
             }
+            if let Some(i) = inline.filter(|i| i["data"].is_string()) {
+                images.push(json!({"type": "image", "data": i["data"], "mimeType": i["mimeType"].as_str().unwrap_or("image/png")}));
+            }
+            with_images(&mut r, images);
             r
         }
         Err(e) => err(format!("{e:#}")),
@@ -526,6 +548,19 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_replace_structured_content() {
+        let mut r = ok(json!({"path": "/x.png"}));
+        assert!(r.get("structuredContent").is_some());
+        with_images(&mut r, vec![]);
+        assert!(r.get("structuredContent").is_some(), "no image: unchanged");
+        with_images(&mut r, vec![json!({"type": "image", "data": "AAAA", "mimeType": "image/jpeg"})]);
+        assert!(r.get("structuredContent").is_none(), "Codex would drop the image otherwise");
+        let c = r["content"].as_array().unwrap();
+        assert_eq!((c[0]["type"].as_str(), c[1]["type"].as_str()), (Some("text"), Some("image")));
+        assert!(c[0]["text"].as_str().unwrap().contains("/x.png"), "the JSON stays in the text block");
+    }
 
     #[test]
     fn role_scoped_listing() {

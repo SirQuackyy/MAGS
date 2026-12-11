@@ -3,6 +3,24 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- `play_session` command (`start` / `stop` / `status`) for the AI playtester:
+  `start` enters Play Mode (optionally in `scene`) and records the whole session
+  with the `input_record` recorder, so every AI session is a replayable
+  `Tests/Replays/<name>/` recording; `stop` saves it, exits Play Mode and
+  restores the play-mode start scene. Sessions carry a step cap (`maxSteps`,
+  ≤ 1000) and a wall-clock cap (`maxMinutes`, ≤ 60); past the deadline a
+  watchdog saves the recording and exits Play Mode even if nobody calls `stop`.
+  State lives in `Library/AgentBridge/ai-session.json`.
+- `play_step` command: holds Input System controls (Keyboard / Mouse / Gamepad,
+  per-action `holdFrames`) for `frames` player frames using the same state-event
+  injection as `input_replay`, then returns a Game-view screenshot, requested
+  state (`"Path"` → active/position, `"Path:Component.member"` → value), new
+  console errors, the `Player`-tagged object's position, FPS and the session's
+  remaining steps/time.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

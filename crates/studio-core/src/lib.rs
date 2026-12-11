@@ -14,6 +14,7 @@
 //! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
 //! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
 
+pub mod ai_playtest;
 pub mod autopilot;
 pub mod blueprint;
 pub mod build_targets;

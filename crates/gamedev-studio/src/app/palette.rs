@@ -57,6 +57,7 @@ pub enum Cmd {
     CopyDiagnostics,
     SyncCapabilities,
     RunDoctor,
+    AiPlaytest,
     Tab(Tab),
     Forge(forge::ForgeKind),
 }
@@ -100,6 +101,7 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
+        e(Cmd::AiPlaytest, "Playtest with AI — the QA agent plays the open Editor and reports bugs", ""),
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
@@ -261,6 +263,7 @@ impl StudioApp {
                 self.tab = Tab::Setup;
                 self.run_doctor();
             }
+            Cmd::AiPlaytest => self.start_ai_playtest(String::new(), cx),
             Cmd::Tab(t) => {
                 self.tab = t;
                 self.refresh_lists();
