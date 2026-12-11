@@ -88,7 +88,7 @@ namespace Studio.AgentBridge
                 case "watch":
                 {
                     string agent = CliArgs.RequireStr(args, "agent");
-                    long since = args["since"] != null ? CliArgs.Long(args["since"], 0) : 0;
+                    long since = args["since"] != null ? JUtil.Long(args["since"], 0) : 0;
                     if (!EditorApplication.isPlaying) return new JObject { ["agent"] = agent, ["playing"] = false, ["cursor"] = since, ["snapshots"] = new JArray() };
                     return JObject.Parse(Invoke(t, "WatchJson", agent, since));
                 }

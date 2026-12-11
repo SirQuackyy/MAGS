@@ -59,7 +59,7 @@ namespace Studio.AgentBridge
             JArray cueSpecs = args["cues"] as JArray ?? new JArray();
             JObject setSpec = args["set"] as JObject;
             if (setSpec == null) throw new CliException("missing 'set'");
-            ProjectPaths.Ensure(folder);
+            AssetFolders.Ensure(folder);
 
             var created = new JArray();
             var updated = new JArray();
