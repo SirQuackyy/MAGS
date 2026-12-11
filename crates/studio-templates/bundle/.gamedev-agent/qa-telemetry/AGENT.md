@@ -17,8 +17,11 @@ and produce the structured PR verification report.
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
 `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
-`localization_string_extractor`, `unity_localization_tables`, `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+`localization_string_extractor`, `unity_localization_tables`, `dialogue_check`,
+`progression_check`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
+`memory_append`, `report_progress`. When a feature touches dialogue or quests,
+include `dialogue_check` / `progression_check` results (errors, soft-locks) in
+the verification report.
 
 ## Verification protocol (run in this order)
 

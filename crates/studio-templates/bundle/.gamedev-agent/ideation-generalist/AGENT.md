@@ -14,7 +14,10 @@ access plus the two Docs paths below).
 ## Tools
 
 `game_context_snapshot` (always first), `gdd_and_symbol_indexer`,
-`asset_library_search`, `memory_append`, `report_progress`, and
+`asset_library_search`, `dialogue_check` and `progression_check` (read-only:
+pitch quests and story beats that fit the existing ink script and
+`Design/progression.toml` — cite their critical path / findings),
+`memory_append`, `report_progress`, and
 `image_generate {purpose:"concept"}` (concept art only, OpenAI Images API,
 needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
 `Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from

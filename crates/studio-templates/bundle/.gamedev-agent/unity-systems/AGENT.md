@@ -6,7 +6,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 ## Write allowlist
 
 - `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`,
-  `Packages/manifest.json`, `.gamedev-agent/unity-systems/MEMORY.md`.
+  `Packages/manifest.json`, `Design/progression.toml` (quest & progression
+  graph), `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
   as text. Scene/prefab/ScriptableObject changes go through
@@ -23,7 +24,14 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
-`game_context_snapshot`, `memory_append`, `report_progress`.
+`progression_check`, `game_context_snapshot`, `memory_append`, `report_progress`.
+
+**Quests, gates and abilities:** keep `Design/progression.toml` (areas,
+connections/gates with `requires`, items, abilities, quests with
+`requires`/`consumes`/`rewards`/`main`) in sync with the quest data you build,
+and run `progression_check` after changing either — it must report no
+`unreachable` main quests, no `cycle` and no `softlock`. Dialogue at runtime:
+`new Ink.Runtime.Story(inkFile.storyJson)` (see the `ink-narrative` skill).
 
 ## Compile loop (every turn that touches C#)
 

@@ -717,6 +717,22 @@ pub static CATALOG: &[Capability] = &[
         tools: &[],
         docs: "https://docs.unity3d.com/Packages/com.unity.addressables@latest",
     },
+    Capability {
+        id: "ink",
+        title: "ink (narrative & dialogue)",
+        summary: "inkle's ink scripting for branching dialogue: .ink scripts, dialogue lints, stable line ids, voice lines and subtitles.",
+        category: "Narrative",
+        experimental: false,
+        recommended: false,
+        roles: &[Role::UiDesign2d, Role::UnitySystems, Role::AudioSound],
+        skills: &["ink-narrative"],
+        options: &[],
+        intents: &["dialogue", "dialog", "conversation", "branching", "story", "narrative", "npc talk", "quest text", "cutscene script", "voice line", "subtitle", ".ink", "ink script"],
+        always: false,
+        rule: "Dialogue and story text → ink scripts under Assets/_Project/Narrative per the `ink-narrative` skill (#speaker / #id tags, dialogue_check clean); runtime code reads them through Ink.Runtime.Story.",
+        tools: &[],
+        docs: "https://github.com/inkle/ink-unity-integration",
+    },
 ];
 
 pub fn capability(id: &str) -> Option<&'static Capability> {
@@ -768,6 +784,12 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
             "vcontainer" => out.push(git("jp.hadashikick.vcontainer", "https://github.com/hadashiA/VContainer.git?path=VContainer/Assets/VContainer#1.19.0", "VContainer 1.19.0, MIT")),
             "graphy" => out.push(git("com.tayx.graphy", "https://github.com/Tayx94/graphy.git#v4.0.0", "Graphy 4.0.0, MIT")),
             "addressables" => out.push(reg("com.unity.addressables", "5.0.0", "1.29.0", "Addressables")),
+            // `upm` branch at the 2.0.0 tag (needs Unity 2022.3+); pinned by commit
+            "ink" => out.push(git(
+                "com.inkle.ink-unity-integration",
+                "https://github.com/inkle/ink-unity-integration.git#73cc147969899710843f473fdb06cea0e4d50fed",
+                "ink-unity-integration 2.0.0, MIT",
+            )),
             _ => {}
         }
     }

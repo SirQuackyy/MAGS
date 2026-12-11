@@ -35,6 +35,7 @@ pub mod sprite_ops;
 pub mod style;
 pub mod tile;
 pub mod uxml;
+pub mod voice_batch;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).
 pub(crate) fn rel_path(root: &std::path::Path, p: &std::path::Path) -> String {

@@ -66,6 +66,7 @@ pub fn list(role: Role) -> Vec<Value> {
         .collect();
     v.extend(crate::unity_extra::list(role));
     v.extend(crate::gen::list(role));
+    v.extend(crate::narrative_tools::list(role));
     v
 }
 
@@ -505,6 +506,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             Ok(json!({ "recorded": id }))
         }
         other if crate::gen::handles(other) => crate::gen::dispatch(ctx, other, a).await,
+        other if crate::narrative_tools::handles(other) => crate::narrative_tools::dispatch(ctx, other, a).await,
         other => match crate::unity_extra::dispatch(ctx, other, a).await {
             Some(r) => r,
             None => bail!("unknown tool `{other}`"),
@@ -583,7 +585,7 @@ mod tests {
         // every tool named in an allowlist exists in the catalogue
         for r in studio_core::roles::ALL_ROLES {
             for t in r.tools() {
-                assert!(TOOLS.iter().any(|d| d.name == *t) || crate::unity_extra::names().any(|n| n == *t) || crate::gen::names().any(|n| n == *t), "{t} ({r}) has no ToolDef");
+                assert!(TOOLS.iter().any(|d| d.name == *t) || crate::unity_extra::names().any(|n| n == *t) || crate::gen::names().any(|n| n == *t) || crate::narrative_tools::names().any(|n| n == *t), "{t} ({r}) has no ToolDef");
             }
         }
         // unity_extra's intended roles match the allowlists in roles.rs

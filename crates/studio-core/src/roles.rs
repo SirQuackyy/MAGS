@@ -122,10 +122,19 @@ impl Role {
                 "Assets/_Project/Tests/**",
                 "Assets/_Project/Localization/**",
                 "Packages/manifest.json",
+                "Design/progression.toml",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**"],
-            Role::UiDesign2d => &["_Staging/{idea}/sprites/**", "_Staging/{idea}/ui/**", "_Staging/{idea}/vfx/**", "Assets/_Project/Localization/**"],
+            Role::UiDesign2d => &[
+                "_Staging/{idea}/sprites/**",
+                "_Staging/{idea}/ui/**",
+                "_Staging/{idea}/vfx/**",
+                "Assets/_Project/Localization/**",
+                // narrative mode: ink scripts + character bibles
+                "Assets/_Project/Narrative/**",
+                "Design/characters/**",
+            ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Docs/QA/**"],
         }
@@ -136,7 +145,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "dialogue_check", "progression_check"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -161,6 +170,7 @@ impl Role {
                 "localization_string_extractor",
                 "unity_localization_tables",
                 "asset_library_search",
+                "progression_check",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -202,6 +212,8 @@ impl Role {
                 "submit_for_review",
                 "image_generate",
                 "texture_tileable",
+                "dialogue_check",
+                "dialogue_lines",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -212,6 +224,7 @@ impl Role {
                 "submit_for_review",
                 "audio_generate",
                 "voice_list",
+                "voice_lines_generate",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -229,6 +242,8 @@ impl Role {
                 "unity_live_eval",
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
+                "dialogue_check",
+                "progression_check",
             ],
         }
     }

@@ -13,6 +13,7 @@
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
 //! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
 //! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
+//! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -39,11 +40,13 @@ pub mod index;
 pub mod instructions;
 pub mod l10n;
 pub mod models;
+pub mod narrative;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
 pub mod publish;
 pub mod playtest;
+pub mod progression;
 pub mod resilience;
 pub mod review;
 pub mod review_diff;
