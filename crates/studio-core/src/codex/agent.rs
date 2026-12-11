@@ -293,6 +293,9 @@ impl AgentSession {
         let mut pending_paths: HashMap<String, Vec<String>> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         let mut cancel = ctl.cancel.clone();
+        // Only interrupts requested while this turn runs apply to it (not ones sent while it
+        // waited at the gate or before it started).
+        cancel.borrow_and_update();
 
         loop {
             tokio::select! {
@@ -739,5 +742,37 @@ mod tests {
         assert_eq!(o.status, TurnStatus::Completed);
         assert_eq!(turns, vec!["u1", "u2"]);
         assert!(log.lock().iter().any(|l| l.contains("RateLimited")));
+    }
+
+    #[tokio::test]
+    async fn budget_cancel_interrupts_only_the_turn_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, mut fake) = pair();
+        let log = Arc::new(Mutex::new(vec![]));
+        let (mut ctl, _cancel) = ctl(log.clone());
+        let budget = Arc::new(crate::budget::BudgetRuntime::default());
+        ctl.cancel = budget.cancel_rx("idea-0001-x");
+        // requested before this turn exists: must not interrupt it
+        budget.interrupt_idea("idea-0001-x");
+        let d = dir.path().to_path_buf();
+        let agent = tokio::spawn(async move {
+            let mut s = AgentSession::start(client, spec(&d)).await.unwrap();
+            s.run_turn("work", None, &ctl).await.unwrap()
+        });
+        let ts = fake.recv().await;
+        fake.reply(&ts, json!({"thread":{"id":"th"},"model":"m"})).await;
+        let t1 = fake.recv().await;
+        assert_eq!(t1["method"], "turn/start");
+        fake.reply(&t1, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+        assert!(tokio::time::timeout(Duration::from_millis(150), fake.recv()).await.is_err(), "stale interrupt ignored");
+        // the budget pauses this idea while the turn runs
+        budget.interrupt_idea("idea-0001-x");
+        let int = fake.recv().await;
+        assert_eq!(int["method"], "turn/interrupt");
+        assert_eq!(int["params"], json!({"threadId": "th", "turnId": "u1"}));
+        fake.reply(&int, json!({})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u1","items":[],"status":"interrupted"}}})).await;
+        let out = agent.await.unwrap();
+        assert_eq!(out.status, TurnStatus::Interrupted);
     }
 }

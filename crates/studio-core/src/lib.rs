@@ -15,6 +15,7 @@
 pub mod autopilot;
 pub mod blueprint;
 pub mod build_targets;
+pub mod budget;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;

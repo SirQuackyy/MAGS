@@ -37,6 +37,8 @@ use tokio::sync::{watch, Notify, Semaphore};
 
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
+mod budget_enforce;
+pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -66,6 +68,8 @@ pub struct Studio {
     autopilot: Mutex<AutopilotState>,
     /// Feed for `Library/AgentBridge/studio-status.json` (the Unity "Agent Studio" window).
     unity_feed: Mutex<UnityFeed>,
+    /// Token budget guardrails (see `budget_enforce`).
+    pub budget: Arc<crate::budget::BudgetRuntime>,
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +151,7 @@ impl Studio {
             background: Default::default(),
             autopilot: Default::default(),
             unity_feed: Default::default(),
+            budget: Default::default(),
         });
         studio.start_pollers();
         Ok(studio)
@@ -305,6 +310,7 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        bg.push(tokio::spawn(self.clone().budget_enforcer()));
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -529,6 +535,7 @@ impl Studio {
         let tx = self.events.clone();
         let db = self.db.clone();
         let toast_on = self.cfg.read().harness.notifications;
+        let budget = self.budget.clone();
         Arc::new(move |e: AgentEvent| {
             let lane = |state: LaneState, detail: String, tokens: Option<i64>, pct: Option<f32>| StudioEvent::Lane {
                 role,
@@ -555,7 +562,8 @@ impl Studio {
                     _ => None,
                 },
                 AgentEvent::Usage { thread_id, usage } => {
-                    let _ = crate::usage::record(&db, &thread_id, idea.as_deref(), task.as_deref(), role, &usage);
+                    let _ = crate::budget::record_spend(&db, &thread_id, idea.as_deref(), task.as_deref(), role, &usage);
+                    budget.usage_changed.notify_one();
                     let _ = db.telemetry(idea.as_deref(), task.as_deref(), Some(role), "tokens", Some(usage.last.total_tokens as f64), None);
                     let pct = crate::resilience::context_fraction(&usage).map(|f| f * 100.0);
                     Some(lane(LaneState::Thinking, String::new(), Some(usage.total.total_tokens), pct))
@@ -1122,8 +1130,11 @@ impl Studio {
         let active = items.iter().filter(|i| i.status == BacklogStatus::Running).count();
         let queued = items.iter().filter(|i| i.status == BacklogStatus::Queued).count();
         let stopped = self.autopilot.lock().stopped.clone();
+        let budget_block = self.budget.autopilot_block();
         if let Some(why) = &stopped {
             self.autopilot_detail(true, &format!("stopped after a failure: {why}"));
+        } else if let Some(why) = &budget_block {
+            self.autopilot_detail(true, &format!("paused — {why}"));
         } else if paused {
             self.autopilot_detail(true, "waiting for the rate limit to reset");
         } else if active < p.max_parallel_features.max(1) {
@@ -1132,7 +1143,7 @@ impl Studio {
                 return Ok(());
             }
         }
-        if stopped.is_none() && !paused {
+        if stopped.is_none() && !paused && budget_block.is_none() {
             if active > 0 {
                 let detail = if needs_human.is_empty() { format!("{active} running · {queued} queued") } else { format!("{active} running · {queued} queued · waiting on you: {}", needs_human.join(" | ")) };
                 self.autopilot_detail(true, &detail);
@@ -1386,9 +1397,10 @@ impl Studio {
             }
             let (satisfied, _) = self.satisfied_assets(&idea).unwrap_or_default();
             let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
-            let ready: Vec<String> = dag.ready(&satisfied).into_iter().filter(|t| !running.contains(t)).collect();
+            let budget_blocked = self.budget.blocks_idea(&idea);
+            let ready: Vec<String> = if budget_blocked { vec![] } else { dag.ready(&satisfied).into_iter().filter(|t| !running.contains(t)).collect() };
             let awaiting = dag.nodes().any(|n| n.status == TaskStatus::AwaitingReview);
-            if ready.is_empty() && running.is_empty() && !awaiting && !warned_deadlock {
+            if ready.is_empty() && running.is_empty() && !awaiting && !budget_blocked && !warned_deadlock {
                 warned_deadlock = true;
                 self.log(Level::Warn, "scheduler", format!("{idea}: no runnable tasks — waiting on assets that were never submitted or a failed dependency"));
             }
@@ -1559,7 +1571,7 @@ impl Studio {
             }
             base_sink(e)
         });
-        let ctl = self.ctl(sink);
+        let ctl = self.ctl_for(sink, idea);
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
@@ -1607,6 +1619,9 @@ impl Studio {
                 tokens: None,
                 context_pct: None,
             });
+        } else if self.budget.blocks_idea(idea) {
+            // interrupted by a token budget pause: park it (no retry consumed), resumed later
+            self.budget_pause_task(idea, task_id);
         } else {
             let why = if blocked {
                 "agent reported STATUS: BLOCKED".to_owned()
@@ -1737,7 +1752,7 @@ impl Studio {
     async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
         let session = self.session_for(idea, role, wt).await?;
         let mut s = session.lock().await;
-        let ctl = self.ctl(self.sink(role, Some(idea.into()), None));
+        let ctl = self.ctl_for(self.sink(role, Some(idea.into()), None), idea);
         s.drive(text, None, &ctl).await?;
         Ok(())
     }
@@ -2028,7 +2043,8 @@ impl Studio {
         self.emit(StudioEvent::RateLimit { paused_until_ms: None, reason: "Paused by user".into() });
     }
 
-    pub fn resume_all(&self) {
+    pub fn resume_all(self: &Arc<Self>) {
+        self.budget_resume_all_once();
         self.gate.resume_now();
         self.emit(StudioEvent::RateLimit { paused_until_ms: Some(0), reason: "resumed".into() });
     }
@@ -2040,8 +2056,10 @@ impl Studio {
 
     /// Interrupt every running turn (tasks are retried / marked by the scheduler).
     pub fn interrupt_all(&self) {
+        // Every send bumps the version; the value stays `true` (resetting it to `false` right away
+        // made turns see `false` when they woke up, so nothing was interrupted).
         self.cancel_tx.send_replace(true);
-        self.cancel_tx.send_replace(false);
+        self.budget.interrupt_all_ideas();
     }
 
     /// After an app restart: requeue tasks that were running and restart schedulers.

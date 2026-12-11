@@ -135,6 +135,8 @@ pub struct StudioConfig {
     /// not in the committed project.toml, so every project on this machine reuses them.
     pub capability_paths: std::collections::BTreeMap<String, PathBuf>,
     pub updates: UpdatesConfig,
+    /// Token budget caps (per feature / day / autopilot run, rate-limit threshold).
+    pub budget: crate::budget::BudgetConfig,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -272,6 +274,7 @@ impl StudioConfig {
         if !self.updates.repo.split_once('/').is_some_and(|(o, r)| part_ok(o) && part_ok(r)) {
             bail!("updates.repo must look like owner/name (got `{}`)", self.updates.repo);
         }
+        self.budget.validate()?;
         Ok(())
     }
 

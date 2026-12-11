@@ -5,6 +5,7 @@
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
 mod backlog;
+mod budget;
 
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
@@ -105,6 +106,7 @@ pub struct StudioApp {
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
     l10n_ui: l10n::L10nUi,
+    budget_ui: budget::BudgetUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -163,6 +165,7 @@ impl StudioApp {
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
+        let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
             InputEvent::Submit(text) if !text.is_empty() => this.submit_prompt(text.clone(), cx),
@@ -327,6 +330,7 @@ impl StudioApp {
             ship,
             playtest_ui: Default::default(),
             l10n_ui: Default::default(),
+            budget_ui,
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -999,7 +1003,7 @@ impl StudioApp {
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
-            Tab::Usage => self.usage_tab(cx).into_any_element(),
+            Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
@@ -1041,6 +1045,7 @@ impl StudioApp {
             return div().text_xs().text_color(rgb(MUTED)).child(format!("{idea}: {:?} — drafting blueprint and running the adversarial critique…", gate.unwrap_or(GateState::Drafting)));
         };
         let awaiting = gate == Some(GateState::AwaitingApproval);
+        let estimate = if awaiting { self.budget_estimate_line(&idea) } else { None };
         let sev = |s: &str| match s { "blocker" => ERR, "major" => WARN, _ => MUTED };
         div()
             .flex()
@@ -1093,6 +1098,7 @@ impl StudioApp {
             })
             .when(awaiting, |d| {
                 d.child(section("TIER-1 GATE"))
+                    .children(estimate)
                     .child(
                         div()
                             .flex()
@@ -1614,6 +1620,7 @@ impl Render for StudioApp {
         let right = self.right(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
+        let budget_banner = self.budget_banner(cx);
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1646,6 +1653,7 @@ impl Render for StudioApp {
             .text_color(rgb(TEXT))
             .font_family(UI)
             .child(top)
+            .children(budget_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)

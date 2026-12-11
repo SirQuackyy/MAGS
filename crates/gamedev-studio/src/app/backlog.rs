@@ -81,6 +81,7 @@ impl StudioApp {
         let proposals = self.model.proposals.clone();
         let report = self.model.report.clone();
         let prio = self.backlog_priority;
+        let ap_estimate = self.autopilot_estimate_line();
 
         let policy = |id: &'static str, label: &'static str, on: bool, f: fn(&mut AutopilotConfig)| {
             button(id, format!("{}{label}", if on { "● " } else { "○ " }), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -123,6 +124,7 @@ impl StudioApp {
                     })))
                     .child(div().flex_1().text_xs().text_color(rgb(if ap.enabled { ACCENT } else { MUTED })).truncate().child(if ap.enabled { detail } else { format!("off · {queued} queued") })),
             )
+            .children(ap_estimate)
             .child(section("AUTOPILOT POLICIES"))
             .child(div().flex().flex_col().gap_1().children(policies))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(

@@ -100,6 +100,7 @@ impl StudioApp {
         }
         let capabilities = self.capabilities_section(cx);
         let updates = self.updates_section(cx);
+        let budgets = self.budget_section(cx);
         let effort_opts = ["default", "low", "medium", "high"];
         let mut efforts = vec![];
         for e in effort_opts {
@@ -167,6 +168,7 @@ impl StudioApp {
             .child(section("AUTOPILOT (Backlog tab)"))
             .child(div().flex().gap_1().child(self.settings.ap_parallel.clone()).child(self.settings.ap_scripts.clone()).child(self.settings.ap_assets.clone()))
             .child(div().flex().flex_col().gap_1().children(ap_toggles))
+            .child(budgets)
             .child(capabilities)
             .child(section("ASSET LIBRARY (free CC0 + your packs)"))
             .child(self.settings.lib_folders.clone())
