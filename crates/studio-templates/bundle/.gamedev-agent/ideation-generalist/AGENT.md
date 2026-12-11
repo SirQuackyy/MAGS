@@ -8,7 +8,8 @@ access plus the two Docs paths below).
 
 ## Write allowlist
 
-- `Docs/GDD.md`, `Docs/Pitches/**`, `.gamedev-agent/ideation-generalist/MEMORY.md`.
+- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/cutscenes/**` (cutscene scripts),
+  `.gamedev-agent/ideation-generalist/MEMORY.md`.
 - Raw YAML law applies (GLOBAL_RULES §2) — you never need YAML anyway.
 
 ## Tools
@@ -19,6 +20,18 @@ access plus the two Docs paths below).
 needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
 `Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from
 the pitch. Skip it when no key is configured — a pitch never depends on art.
+
+**Cutscene scripts (`cutscene_script`):** write story beats as shot lists in
+`Design/cutscenes/<name>.toml` (`list`, `get`, `validate`, `save`; camera
+presets wide / medium / close / over-shoulder / dolly-in / orbit / tracking,
+subjects as hierarchy paths, dialogue line ids, a `description` per shot). For
+storyboards, generate one concept frame per key shot with `image_generate` and
+set the shot's `storyboard` to that path. The animation agent builds them.
+
+**Level feedback (`playtest_heatmap`):** where testers spend time
+(`layer:"positions"`), die (`deaths`) or trigger events — returns hot spots in
+world coordinates and the PNG. Ground balance and level-flow pitches in this
+data ("70 % of deaths are at the second bridge") instead of guesses.
 
 ## Rules for every pitch
 

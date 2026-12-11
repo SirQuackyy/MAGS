@@ -35,7 +35,9 @@ namespace Studio.AgentBridge
                         CliArgs.Str(args, "name"),
                         CliArgs.Float(args, "screenshotEverySec", 5f),
                         CliArgs.Bool(args, "enterPlayMode", true),
-                        CliArgs.Str(args, "description"));
+                        CliArgs.Str(args, "description"),
+                        CliArgs.Float(args, "positionEverySec", 0.25f),
+                        CliArgs.Str(args, "track"));
                 case "stop":
                     return PlaytestRecorder.Stop(CliArgs.Bool(args, "exitPlayMode", false), "stopped");
                 case "status":
@@ -59,18 +61,29 @@ namespace Studio.AgentBridge
         const int MaxEvents = 200000;
         const int MaxErrors = 500;
         const int MaxShots = 400;
+        const int MaxPositions = 100000;
+        const int MaxTelemetry = 20000;
         const string ReplaysRoot = "Tests/Replays";
+        const string DefaultTrack = "tag:Player";
 
         static JObject s_state;
         static JArray s_events = new JArray();
         static JArray s_errors = new JArray();
         static JArray s_shots = new JArray();
+        // 0.7.0 heatmap data: [t, x, y, z] of the tracked object and StudioTelemetry events
+        static JArray s_positions = new JArray();
+        static JArray s_telemetry = new JArray();
         static readonly Dictionary<string, JToken> s_last = new Dictionary<string, JToken>();
         static int s_frames;
         static int s_warnings;
         static float s_nextShot;
+        static float s_nextPos;
         static bool s_hooked;
         static bool s_truncated;
+        static Transform s_tracked;
+        static float s_nextTrackSearch;
+        static Delegate s_telemetryHandler;
+        static System.Reflection.EventInfo s_telemetryEvent;
 
         static string StatePath => Path.Combine(BridgePaths.Root, "recording.json");
 
@@ -99,7 +112,9 @@ namespace Studio.AgentBridge
 
         public static float Elapsed => s_hooked ? Now() : 0f;
 
-        public static JObject Start(string name, float everySec, bool enterPlayMode, string description)
+        /// <param name="positionEverySec">Game seconds between position samples of <paramref name="track"/> (0 = none).</param>
+        /// <param name="track">What to follow for heatmaps: a hierarchy path or <c>tag:&lt;Tag&gt;</c> (default <c>tag:Player</c>).</param>
+        public static JObject Start(string name, float everySec, bool enterPlayMode, string description, float positionEverySec = 0.25f, string track = null)
         {
 #if STUDIO_HAS_INPUTSYSTEM
             if (IsActive) throw new CliException($"already recording '{ActiveName}' — stop it first");
@@ -120,6 +135,8 @@ namespace Studio.AgentBridge
                 ["name"] = Path.GetFileName(dir),
                 ["dir"] = dir,
                 ["every"] = Math.Max(0f, everySec),
+                ["posEvery"] = positionEverySec > 0f ? Math.Max(0.02f, Math.Min(10f, positionEverySec)) : 0f,
+                ["track"] = string.IsNullOrWhiteSpace(track) ? DefaultTrack : track.Trim(),
                 ["description"] = description ?? "",
                 ["startedUtcMs"] = Bridge.UtcNowMs(),
                 ["scene"] = SceneManager.GetActiveScene().path,
@@ -175,6 +192,8 @@ namespace Studio.AgentBridge
                 ["events"] = s_events.Count,
                 ["errors"] = s_errors.Count,
                 ["shots"] = s_shots.Count,
+                ["positions"] = s_positions.Count,
+                ["telemetry"] = s_telemetry.Count,
                 ["isPlaying"] = EditorApplication.isPlaying,
                 ["last"] = s_state != null && s_state["last"] != null ? s_state["last"] : JValue.CreateNull(),
             };
@@ -251,9 +270,12 @@ namespace Studio.AgentBridge
                 ["events"] = s_events,
                 ["errors"] = s_errors,
                 ["shots"] = s_shots,
+                ["positions"] = s_positions,
+                ["telemetry"] = s_telemetry,
                 ["frames"] = s_frames,
                 ["warnings"] = s_warnings,
                 ["nextShot"] = s_nextShot,
+                ["nextPos"] = s_nextPos,
                 ["lastValues"] = JObject.FromObject(s_last),
             };
             WriteJson(Path.Combine(ProjectPaths.Full((string)s_state["dir"]), ".partial.json"), partial);
@@ -273,6 +295,9 @@ namespace Studio.AgentBridge
             InputSystem.onAfterUpdate += OnAfterInputUpdate;
             Application.logMessageReceived += OnLog;
             EditorApplication.update += OnEditorUpdate;
+            HookTelemetry();
+            s_tracked = null;
+            s_nextTrackSearch = 0f;
             s_hooked = true;
 #endif
         }
@@ -284,7 +309,170 @@ namespace Studio.AgentBridge
 #endif
             Application.logMessageReceived -= OnLog;
             EditorApplication.update -= OnEditorUpdate;
+            UnhookTelemetry();
+            s_tracked = null;
             s_hooked = false;
+        }
+
+        // ------------------------------------------------------------------ heatmap data (0.7.0)
+
+        /// <summary>
+        /// Subscribes to <c>Game.Starter.StudioTelemetry.Recorded</c> (the starter kit's runtime API) by
+        /// reflection, so the bridge does not depend on the game's assemblies.
+        /// </summary>
+        static void HookTelemetry()
+        {
+            UnhookTelemetry();
+            try
+            {
+                foreach (System.Reflection.Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type t = asm.GetType("Game.Starter.StudioTelemetry", false);
+                    if (t == null) continue;
+                    System.Reflection.EventInfo ev = t.GetEvent("Recorded", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                    if (ev == null || ev.EventHandlerType != typeof(Action<string, Vector3, string>)) continue;
+                    s_telemetryHandler = new Action<string, Vector3, string>(OnTelemetry);
+                    ev.AddEventHandler(null, s_telemetryHandler);
+                    s_telemetryEvent = ev;
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Studio] input_record: telemetry hook failed: " + e.Message);
+            }
+        }
+
+        static void UnhookTelemetry()
+        {
+            if (s_telemetryEvent == null || s_telemetryHandler == null) return;
+            try
+            {
+                s_telemetryEvent.RemoveEventHandler(null, s_telemetryHandler);
+            }
+            catch (Exception)
+            {
+                // the game assembly was reloaded; nothing to remove
+            }
+            s_telemetryEvent = null;
+            s_telemetryHandler = null;
+        }
+
+        static void OnTelemetry(string name, Vector3 p, string data)
+        {
+            if (!s_hooked || string.IsNullOrEmpty(name) || s_telemetry.Count >= MaxTelemetry) return;
+            s_telemetry.Add(new JObject
+            {
+                ["t"] = Math.Round(Now(), 3),
+                ["name"] = Clip(name, 64),
+                ["p"] = new JArray(Math.Round(p.x, 3), Math.Round(p.y, 3), Math.Round(p.z, 3)),
+                ["data"] = Clip(data, 256),
+            });
+        }
+
+        static Transform ResolveTracked()
+        {
+            if (s_tracked != null) return s_tracked;
+            float now = Time.realtimeSinceStartup;
+            if (now < s_nextTrackSearch) return null;
+            s_nextTrackSearch = now + 1f; // the player may spawn later: look again once a second
+            string track = s_state != null ? (string)s_state["track"] : null;
+            if (string.IsNullOrEmpty(track)) track = DefaultTrack;
+            try
+            {
+                GameObject go = track.StartsWith("tag:", StringComparison.Ordinal) ? GameObject.FindWithTag(track.Substring(4)) : GameObject.Find(track);
+                s_tracked = go != null ? go.transform : null;
+            }
+            catch (UnityException)
+            {
+                s_tracked = null; // undefined tag
+            }
+            return s_tracked;
+        }
+
+        static void SamplePosition(float t)
+        {
+            float every = s_state != null ? (float)JUtil.Double(s_state["posEvery"], 0.25) : 0f;
+            if (every <= 0f || t < s_nextPos || s_positions.Count >= MaxPositions) return;
+            Transform tr = ResolveTracked();
+            if (tr == null) return;
+            s_nextPos = t + every;
+            Vector3 p = tr.position;
+            s_positions.Add(new JArray(Math.Round(t, 3), Math.Round(p.x, 3), Math.Round(p.y, 3), Math.Round(p.z, 3)));
+        }
+
+        /// <summary>Commit, branch and app version of the project (reads .git without running git).</summary>
+        internal static JObject BuildInfo()
+        {
+            var o = new JObject { ["commit"] = "", ["branch"] = "", ["appVersion"] = Application.version };
+            try
+            {
+                string root = ProjectPaths.Root;
+                string gitDir = Path.Combine(root, ".git");
+                if (File.Exists(gitDir))
+                {
+                    // linked worktree: ".git" is a file "gitdir: <path>"
+                    string line = File.ReadAllText(gitDir).Trim();
+                    if (!line.StartsWith("gitdir:", StringComparison.Ordinal)) return o;
+                    string p = line.Substring(7).Trim();
+                    gitDir = Path.IsPathRooted(p) ? p : Path.GetFullPath(Path.Combine(root, p));
+                }
+                if (!Directory.Exists(gitDir) || !File.Exists(Path.Combine(gitDir, "HEAD"))) return o;
+                string commonDir = gitDir;
+                string cd = Path.Combine(gitDir, "commondir");
+                if (File.Exists(cd))
+                {
+                    string c = File.ReadAllText(cd).Trim();
+                    commonDir = Path.IsPathRooted(c) ? c : Path.GetFullPath(Path.Combine(gitDir, c));
+                }
+                string head = File.ReadAllText(Path.Combine(gitDir, "HEAD")).Trim();
+                if (head.StartsWith("ref:", StringComparison.Ordinal))
+                {
+                    string r = head.Substring(4).Trim();
+                    o["branch"] = r.StartsWith("refs/heads/", StringComparison.Ordinal) ? r.Substring(11) : r;
+                    string sha = ReadLooseRef(gitDir, r) ?? ReadLooseRef(commonDir, r) ?? ReadPackedRef(commonDir, r);
+                    if (sha != null) o["commit"] = sha;
+                }
+                else if (IsSha(head))
+                {
+                    o["commit"] = head;
+                }
+            }
+            catch (Exception)
+            {
+                // not a git checkout, or unreadable: leave commit/branch empty
+            }
+            return o;
+        }
+
+        static bool IsSha(string s)
+        {
+            if (s == null || s.Length != 40) return false;
+            foreach (char c in s)
+            {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
+
+        static string ReadLooseRef(string dir, string refName)
+        {
+            if (refName.Contains("..")) return null;
+            string p = Path.Combine(dir, refName.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(p)) return null;
+            string s = File.ReadAllText(p).Trim();
+            return IsSha(s) ? s : null;
+        }
+
+        static string ReadPackedRef(string dir, string refName)
+        {
+            string p = Path.Combine(dir, "packed-refs");
+            if (!File.Exists(p)) return null;
+            foreach (string line in File.ReadAllLines(p))
+            {
+                if (line.Length > 41 && line[40] == ' ' && line.Substring(41).Trim() == refName && IsSha(line.Substring(0, 40))) return line.Substring(0, 40);
+            }
+            return null;
         }
 
         static JObject Finish(string reason)
@@ -326,6 +514,11 @@ namespace Studio.AgentBridge
                 ["shots"] = s_shots,
                 ["replay"] = "replay.json",
                 ["stopReason"] = reason,
+                ["positionEverySec"] = s_state["posEvery"] ?? 0,
+                ["tracked"] = s_state["track"] ?? DefaultTrack,
+                ["positions"] = s_positions,
+                ["telemetry"] = s_telemetry,
+                ["build"] = BuildInfo(),
             };
             WriteJson(Path.Combine(full, "replay.json"), replay);
             WriteJson(Path.Combine(full, "log.json"), log);
@@ -341,6 +534,8 @@ namespace Studio.AgentBridge
                 ["events"] = s_events.Count,
                 ["errors"] = s_errors.Count,
                 ["shots"] = s_shots.Count,
+                ["positions"] = s_positions.Count,
+                ["telemetry"] = s_telemetry.Count,
                 ["stopReason"] = reason,
                 ["endedUtcMs"] = ended,
             };
@@ -500,6 +695,7 @@ namespace Studio.AgentBridge
         {
             if (!s_hooked || !EditorApplication.isPlaying || EditorApplication.isPaused) return;
             float t = Now();
+            SamplePosition(t);
             if (t < s_nextShot || s_shots.Count >= MaxShots) return;
             float every = (float)JUtil.Double(s_state["every"], 5);
             s_nextShot = every > 0 ? t + every : float.MaxValue;
@@ -541,10 +737,13 @@ namespace Studio.AgentBridge
             s_events = new JArray();
             s_errors = new JArray();
             s_shots = new JArray();
+            s_positions = new JArray();
+            s_telemetry = new JArray();
             s_last.Clear();
             s_frames = 0;
             s_warnings = 0;
             s_nextShot = 0f;
+            s_nextPos = 0f;
             s_truncated = false;
         }
 
@@ -559,9 +758,12 @@ namespace Studio.AgentBridge
                 s_events = p["events"] as JArray ?? new JArray();
                 s_errors = p["errors"] as JArray ?? new JArray();
                 s_shots = p["shots"] as JArray ?? new JArray();
+                s_positions = p["positions"] as JArray ?? new JArray();
+                s_telemetry = p["telemetry"] as JArray ?? new JArray();
                 s_frames = JUtil.Int(p["frames"], 0);
                 s_warnings = JUtil.Int(p["warnings"], 0);
                 s_nextShot = (float)JUtil.Double(p["nextShot"], 0);
+                s_nextPos = (float)JUtil.Double(p["nextPos"], 0);
                 s_last.Clear();
                 if (p["lastValues"] is JObject lv)
                 {

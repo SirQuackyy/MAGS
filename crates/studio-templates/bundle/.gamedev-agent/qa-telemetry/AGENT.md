@@ -17,8 +17,15 @@ and produce the structured PR verification report.
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
 `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
-`localization_string_extractor`, `unity_localization_tables`, `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+`localization_string_extractor`, `unity_localization_tables`, `playtest_heatmap`,
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+
+**Heatmaps (`playtest_heatmap`):** every recording stores the `Player`-tagged
+object's position (4 Hz) and `StudioTelemetry.Event(name, position)` calls
+(starter `Health`: `damage`, `player_death`, …). After AI or human playtests,
+render `layer:"deaths"` and `"positions"` for the level and report death
+clusters, areas nobody visits and places players stall (hot spots far from the
+critical path), with the world coordinates the tool returns.
 
 ## Verification protocol (run in this order)
 

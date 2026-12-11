@@ -53,7 +53,7 @@ jobs:
           python3 tools/unity-check/compile.py --unity unity/Editor/Data --unity-version ${{ matrix.version }}
           --dotnet "$(command -v dotnet)" --registry --manifest minimal --out build/min
           --package crates/studio-templates/bundle/Packages/com.studio.agentbridge
-      - name: Compile bridge + starter kits (full manifest — Input System, Localization, URP)
+      - name: Compile bridge + starter kits (full manifest — Input System, Localization, URP, Timeline, Cinemachine)
         run: |
           extra=""
           [ -d crates/studio-templates/starter ] && extra="--assets crates/studio-templates/starter"

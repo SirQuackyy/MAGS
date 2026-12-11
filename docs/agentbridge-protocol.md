@@ -118,6 +118,9 @@ so projects can add their own commands.
 | `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` | export: `{available, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
 | `play_session` *(0.6.0)* | async (start/stop), sync (status), allowed while playing | `{action:"start", name?, scene?, goal?, maxSteps?=120 (≤1000), maxMinutes?=15 (≤60), screenshotEverySec?=5}` \| `{action:"stop", reason?}` \| `{action:"status"}` — AI playtest session: `start` (Edit Mode only; refuses while a recording or exclusive job runs) records the session with the `input_record` recorder and enters Play Mode; `stop` saves the recording, exits Play Mode and restores the play-mode start scene. See "AI playtest sessions" below | start: `{session:{name, phase, recording, steps, maxSteps, remainingS, deadlineUtcMs}, scene, recorder}` · stop: `{stopped, session, recording:<input_record stop result>}` · status: `{available, active, session, last, isPlaying, recorder}` |
 | `play_step` *(0.6.0)* | async, allowed while playing | `{actions?:[{device:"keyboard"\|"mouse"\|"gamepad", control, value?=1 (number, bool or [x,y]), holdFrames?=frames}] (≤32), frames?=30 (1–600), screenshot?=true, state?:[query…] (≤32), playerPath?}` — Play Mode only; counts against the session's step/time caps | `{framesAdvanced, gameTimeS, stepGameTimeS, realTimeS, fps, timeScale, scene, inputsWritten, player:{path, position, active}\|null, state:{query: value\|{error}}, errors:[{level, message, stack}], session, recording, recordingTimeS, screenshot?:{path, width, height, view}, screenshotError?}` |
+| `cutscene_build` *(0.7.0)* | sync | `{plan:<studio cutscene plan v1>, scenePath?, save?=true}` — Edit Mode only; see "Cutscenes" below. Needs `com.unity.timeline` ≥ 1.5 (Cinemachine 3 optional) | `{timeline, root, scene, saved, cameraMode:"cinemachine"\|"cameras", durationS, shots, tracks, animationClips, audioClips, signals, triggersWired, keptReactions, overlay, assets:[path…], warnings:[…], next}` |
+| `cutscene_preview` *(0.7.0)* | sync | `{root:"Cutscene_<name>", scenePath?, times:[{t, shot}] (≤64), width?=480, height?=270}` — Edit Mode scrub; restores touched objects | `{root, durationS, width, height, frames:[{t, shot, camera, path}\|{t, shot, error}], note}` |
+| `level_topdown_capture` *(0.7.0)* | sync | `{scene?, resolution?=1024 (128–4096, longer side), plane?="auto"\|"xz"\|"xy", bounds?:{min:[a,b], max:[a,b]}}` — `auto` picks `xy` (2D) when most renderers are sprites/tilemaps | `{path, width, height, scene, renderers, plane, transform:{plane, min:[a,b], max:[a,b], width, height}}` — `min`/`max` are the plane coordinates at the image's bottom-left/top-right (xz: X right, Z up; xy: X right, Y up) |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 
 ### `prefab_wire` operations
@@ -303,9 +306,21 @@ time (first after ≤ 1 s, ≤ 400 shots). Exiting Play Mode or `stop` writes:
 Tests/Replays/<name>/            # name: [A-Za-z0-9_-], default playtest-<yyyyMMdd-HHmmss>; -2, -3… if taken
 ├── replay.json   {version:1, fps, duration, description, recordedWith:"input_record", scene, events:[…]}
 ├── log.json      {version:1, name, scene, startedUtcMs, endedUtcMs, durationS, unityVersion, frames, events,
-│                  truncated, warnings, errors:[{t, level, message, stack}], shots:[{t, file}], replay, stopReason}
+│                  truncated, warnings, errors:[{t, level, message, stack}], shots:[{t, file}], replay, stopReason,
+│                  positionEverySec, tracked, positions:[[t,x,y,z]…], telemetry:[{t, name, p:[x,y,z], data}],
+│                  build:{commit, branch, appVersion}}          # last five keys: 0.7.0
 └── shots/NNN_<t>s.png
 ```
+
+**Heatmap data (0.7.0).** `start` also takes `positionEverySec` (default 0.25,
+0 = off, ≤ 100 000 samples) and `track` (`tag:<Tag>` or a hierarchy path,
+default `tag:Player`; looked up again once a second until it exists). Game
+code reports events with the starter kit's
+`Game.Starter.StudioTelemetry.Event(name, position, data?)` (`Health` reports
+`damage`/`player_damage` and `death`/`player_death`); the recorder subscribes
+to its static `Recorded` event by reflection (no assembly reference; ≤ 20 000
+events). `build` is read from `.git` (`HEAD`, loose refs, `packed-refs`,
+linked worktrees) without running git, plus `Application.version`.
 
 A recompile during play stores the buffers in `<dir>/.partial.json` and resumes
 after the reload; an Editor restart mid-recording saves what was captured
@@ -351,3 +366,56 @@ these two commands in your open Editor:
   The studio additionally caps the agent turn and always sends
   `play_session stop` when the run ends or is cancelled.
 
+
+## Cutscenes (`cutscene_build` / `cutscene_preview`, 0.7.0)
+
+The studio turns `Design/cutscenes/<name>.toml` into a **plan** (studio-core
+`cutscene.rs`: every timing and camera decision is made and unit-tested there);
+the bridge only executes it:
+
+```
+{version:1, name, title, scene?, duration, letterbox, assetDir, timelinePath, signalsDir, rootName,
+ shots:[{id, index, start, end, clipStart, blendIn, description,
+         camera:{preset, fov, space:"subject"|"world", subject?, lookAt?, lookHeight, lookForward, follow,
+                 keys:[{t, offset:[x,y,z]}]}}],          # t from clipStart; offsets in the subject's yaw frame
+ fadeKeys:[[t, alpha]…], audio:[{time, path, line, shot}], animations:[{time, target, clip, duration?, shot}],
+ signals:[{time, name, kind:"line"|"trigger"|"signal", target?, trigger?, shot}], warnings:[…]}
+```
+
+`cutscene_build` (Edit Mode) creates under `Cutscene_<name>` (replacing an
+earlier build):
+
+* a `PlayableDirector` (play on awake off) with the `TimelineAsset` at
+  `timelinePath` (fixed duration) and a `SignalReceiver` — reactions on the old
+  receiver are carried over;
+* `Cameras/Shot_<id>/Rig` per shot. With **Cinemachine 3** the rig is a
+  `CinemachineCamera` (lens FOV, the main camera's clip planes) aiming with
+  `CinemachineHardLookAt` (look-at target + `lookHeight`) or following with
+  `CinemachineFollow` (tracking, `LockToTargetWithWorldUp`); a `CinemachineTrack`
+  bound to the main camera's `CinemachineBrain` (added if missing) holds one
+  `CinemachineShot` per shot from `clipStart` to `end`, so overlapping clips
+  blend. The `Cameras` group is inactive except during the cutscene (an
+  activation track), so the shot cameras never take over gameplay. Without
+  Cinemachine 3 the rigs are plain `Camera`s (main camera settings, depth + 1)
+  switched by one activation track per shot at the cut times (no blends);
+* camera moves as `AnimationClip` sub-assets of the timeline animating
+  `Rig` (position, and rotation when no live look-at) — curves on a child, so
+  Timeline's root-motion offsets never apply;
+* `Animation` tracks per target (`ApplySceneOffsets`), `Dialogue` audio tracks
+  (one `Audio/LaneN` source per overlapping lane), a `Signals` track with
+  `SignalEmitter`s for `signalsDir/<name>.signal` assets (`trigger` signals get
+  an `Animator.SetTrigger(trigger)` reaction when the target has an Animator);
+* `Overlay` (Screen Space Overlay canvas, sorting order 500, uGUI images found by
+  reflection): letterbox bars (`letterbox` = bar height / screen height) and a
+  black `Fade` image whose `CanvasGroup.m_Alpha` follows `fadeKeys`; active only
+  during the cutscene.
+
+Subject offsets are converted to world positions **at build time** — rebuild
+after moving characters (tracking and live look-at still follow them).
+
+`cutscene_preview` snapshots every transform under bound Animators, the root's
+children and the main camera, then for each time sets `director.time`,
+`Evaluate()`s, runs `CinemachineBrain.ManualUpdate` (snapping, no damping) and
+renders the live camera to `Library/AgentBridge/shots/<request>_NN.png`;
+`director.Stop()` and the snapshot restore the scene afterwards. Screen-space
+overlay UI is not part of camera renders.

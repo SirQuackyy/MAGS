@@ -9,7 +9,9 @@
         "Unity.Localization.Editor",
         "Unity.RenderPipelines.Core.Runtime",
         "Unity.RenderPipelines.Universal.Runtime",
-        "Unity.2D.Sprite.Editor"
+        "Unity.2D.Sprite.Editor",
+        "Unity.Timeline",
+        "Unity.Cinemachine"
     ],
     "includePlatforms": [
         "Editor"
@@ -48,6 +50,16 @@
             "name": "com.unity.2d.sprite",
             "expression": "1.0.0",
             "define": "STUDIO_HAS_2D_SPRITE"
+        },
+        {
+            "name": "com.unity.timeline",
+            "expression": "1.5.0",
+            "define": "STUDIO_HAS_TIMELINE"
+        },
+        {
+            "name": "com.unity.cinemachine",
+            "expression": "3.0.0",
+            "define": "STUDIO_HAS_CINEMACHINE3"
         }
     ],
     "noEngineReferences": false

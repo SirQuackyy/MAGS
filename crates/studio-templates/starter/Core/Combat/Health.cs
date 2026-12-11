@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using UnityEngine;
 using UnityEngine.Events;
 
@@ -54,6 +55,7 @@ namespace Game.Starter
             _invulnerableUntil = Time.time + invulnerableSeconds;
             onDamaged.Invoke(amount);
             Damaged?.Invoke(amount, source);
+            StudioTelemetry.Event(CompareTag("Player") ? "player_damage" : "damage", transform.position, amount.ToString("0.##", CultureInfo.InvariantCulture));
             Broadcast();
             if (!IsAlive) Die();
         }
@@ -92,6 +94,8 @@ namespace Game.Starter
 
         void Die()
         {
+            // heatmaps (GameDev Agent Studio): no-op outside the Editor / development builds
+            StudioTelemetry.Event(CompareTag("Player") ? "player_death" : "death", transform.position);
             onDied.Invoke();
             Died?.Invoke();
             if (destroyOnDeath) Destroy(gameObject);
