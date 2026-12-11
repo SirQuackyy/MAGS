@@ -161,6 +161,9 @@ impl Role {
                 "localization_string_extractor",
                 "unity_localization_tables",
                 "asset_library_search",
+                "tweak_list",
+                "tweak_set",
+                "feel_apply",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",

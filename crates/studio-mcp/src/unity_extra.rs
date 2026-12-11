@@ -45,8 +45,8 @@ pub const TOOLS: &[ExtraTool] = &[
     },
     ExtraTool {
         name: "unity_starter_kit_install",
-        description: "Install a deterministic, tested C# starter kit into Assets/_Project/Scripts/Starter/ (no agent time): core (input, event channels, save system, audio manager, scene loader, pools, state machine, health, cooldowns, pause/settings menu), third-person, first-person, platformer-2d, top-down. Reuse these instead of writing new controllers. Never overwrites edited files. Run unity_compile afterwards.",
-        schema: || obj(json!({"kit": {"type":"string","enum":["core","third-person","first-person","platformer-2d","top-down"]}}), &["kit"]),
+        description: "Install a deterministic, tested C# starter kit into Assets/_Project/Scripts/Starter/ (no agent time): core (input, event channels, save system, audio manager, scene loader, pools, state machine, health, cooldowns, pause/settings menu), third-person, first-person, platformer-2d, top-down, feel (camera shake, hit-stop, squash & stretch, flash, particle bursts, tweens — see feel_apply). Reuse these instead of writing new controllers. Never overwrites edited files. Run unity_compile afterwards.",
+        schema: || obj(json!({"kit": {"type":"string","enum":["core","third-person","first-person","platformer-2d","top-down","feel"]}}), &["kit"]),
     },
     ExtraTool {
         name: "unity_starter_scene",
@@ -101,7 +101,7 @@ pub const ROLE_TOOLS: &[(Role, &[&str])] = &[
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn names() -> impl Iterator<Item = &'static str> {
-    TOOLS.iter().chain(crate::unity_playtest::TOOLS).chain(crate::unity_ai_play::TOOLS).map(|t| t.name)
+    TOOLS.iter().chain(crate::unity_playtest::TOOLS).chain(crate::unity_ai_play::TOOLS).chain(crate::unity_tweak::TOOLS).map(|t| t.name)
 }
 
 pub fn list(role: Role) -> Vec<Value> {
@@ -109,6 +109,7 @@ pub fn list(role: Role) -> Vec<Value> {
         .iter()
         .chain(crate::unity_playtest::TOOLS)
         .chain(crate::unity_ai_play::TOOLS)
+        .chain(crate::unity_tweak::TOOLS)
         .filter(|t| role.may_call(t.name))
         .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": (t.schema)()}))
         .collect()
@@ -129,6 +130,9 @@ pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Option<Result<Valu
     }
     if crate::unity_ai_play::contains(name) {
         return Some(crate::unity_ai_play::run(ctx, name, a).await);
+    }
+    if crate::unity_tweak::contains(name) {
+        return Some(crate::unity_tweak::run(ctx, name, a).await);
     }
     if !TOOLS.iter().any(|t| t.name == name) {
         return None;

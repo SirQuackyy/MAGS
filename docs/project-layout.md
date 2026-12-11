@@ -46,7 +46,7 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
 | `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only) |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, tweak_list, tweak_set, feel_apply |
 | `3d-modeling` | `_Staging/*/models/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review |
 | `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, style_bible_checker, localization_string_extractor, submit_for_review |
@@ -57,7 +57,7 @@ Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`.
 
 Scene/prefab/ScriptableObject-asset mutations happen **only** through
-`unity_prefab_wire` / `unity_live_eval` (which run inside the Editor).
+`unity_prefab_wire` / `unity_live_eval` / `tweak_set` / `feel_apply` (which run inside the Editor).
 
 ## Tier-2 review flow
 
@@ -147,3 +147,12 @@ scrubs them from error text; downloaded media is decoded as data, never run.
 * "Fork from here" creates a Quick-Edit-style idea whose integration branch starts at that snapshot, and forks the
   Codex conversation through that turn (`thread/fork`, falling back to a fresh thread seeded with a transcript
   summary). Forks and A/B runs are never auto-merged.
+
+## Tweak presets (`Design/tweaks/`)
+
+The Tweak tab saves named snapshots of `[Tweakable]` values as
+`Design/tweaks/<name>.json` (`{version, name, savedMs, values:[{target, field,
+label, value}]}`) — committed with the project so the team can share and A/B
+them. Applying a preset re-clamps every value against today's ranges and
+reports values whose object/field no longer exists.
+

@@ -13,6 +13,7 @@
 //! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
 //! * [`models`] — model + reasoning effort per role, project overrides, A/B runs.
 //! * [`timeline`] — per-thread agent run timeline, per-turn snapshots, "fork from here".
+//! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 
 pub mod ai_playtest;
 pub mod autopilot;
@@ -51,6 +52,7 @@ pub mod roles;
 pub mod team_review;
 pub mod router;
 pub mod timeline;
+pub mod tweak;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
