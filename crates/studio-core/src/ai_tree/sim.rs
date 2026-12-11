@@ -262,7 +262,7 @@ impl<'a> Sim<'a> {
                     }
                 }
                 let res = self.state[i].results.clone();
-                let any = |s: Status| res.iter().any(|r| *r == Some(s));
+                let any = |s: Status| res.contains(&Some(s));
                 let all = |s: Status| res.iter().all(|r| *r == Some(s));
                 let out = if one {
                     if any(Status::Success) {
