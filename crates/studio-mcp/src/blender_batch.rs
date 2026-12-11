@@ -188,7 +188,18 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let v = run(&fake, "render_thumbnail", &json!({"input": "/a.glb", "output": "/b.png"}), Duration::from_secs(20)).await.unwrap();
+        // ETXTBSY: another test thread may fork while the script's write fd is still open in the
+        // child for a moment (Linux) — retry the exec instead of failing spuriously.
+        let mut attempt = 0;
+        let v = loop {
+            match run(&fake, "render_thumbnail", &json!({"input": "/a.glb", "output": "/b.png"}), Duration::from_secs(20)).await {
+                Err(e) if attempt < 10 && format!("{e:#}").contains("Text file busy") => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                r => break r.unwrap(),
+            }
+        };
         assert_eq!(v["args"]["input"], "/a.glb");
         assert_eq!(v["recipe"], "render_thumbnail");
         assert!(run(&fake, "nope", &json!({}), Duration::from_secs(5)).await.is_err());
