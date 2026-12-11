@@ -166,6 +166,12 @@ pub struct FeatureBlueprint {
     pub critique: Vec<CritiqueFinding>,
     #[serde(default)]
     pub constraints: Vec<String>,
+    /// Docs/GDD.md section ids this feature implements or changes (living design doc links).
+    #[serde(default)]
+    pub gdd_sections: Vec<String>,
+    /// Approaches the orchestrator considered and rejected, with the reason (decision log).
+    #[serde(default)]
+    pub alternatives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +267,15 @@ impl FeatureBlueprint {
         for t in &self.test_plan {
             s += &format!("- [{}] {} — {}\n", t.kind, t.name, t.asserts);
         }
+        if !self.alternatives.is_empty() {
+            s += "\n## Alternatives considered\n";
+            for a in &self.alternatives {
+                s += &format!("- {a}\n");
+            }
+        }
+        if !self.gdd_sections.is_empty() {
+            s += &format!("\n## Design doc sections\n{}\n", self.gdd_sections.iter().map(|g| format!("`{g}`")).collect::<Vec<_>>().join(", "));
+        }
         if !self.critique.is_empty() {
             s += "\n## Adversarial critique\n";
             for c in &self.critique {
@@ -309,10 +324,12 @@ pub fn quick_edit_blueprint(prompt: &str) -> FeatureBlueprint {
         scope: ScopeEstimate { scripts: 1, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
         critique: vec![],
         constraints: vec!["Quick Edit: minimal change, compile-clean".into()],
+        gdd_sections: vec![],
+        alternatives: vec![],
     }
 }
 
-fn strict_object(props: Value) -> Value {
+pub fn strict_object(props: Value) -> Value {
     let required: Vec<String> = props.as_object().unwrap().keys().cloned().collect();
     json!({ "type": "object", "additionalProperties": false, "properties": props, "required": required })
 }
@@ -371,7 +388,9 @@ pub fn blueprint_schema() -> Value {
         "testPlan": {"type":"array","items": test},
         "tasks": {"type":"array","items": task},
         "risks": str_array(),
-        "scope": scope
+        "scope": scope,
+        "gddSections": str_array(),
+        "alternatives": str_array()
     }))
 }
 
@@ -448,7 +467,10 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          Call game_context_snapshot first, and gdd_and_symbol_indexer to reuse existing C# systems.\n\
          Rules: task ids are short kebab-case; asset-producing tasks come before the unity-systems wiring \
          task that `consumesAssets` them; exactly one qa-telemetry task depends on all implementation tasks; \
-         every asset has a budget per .gamedev-agent/GLOBAL_RULES.md; animations list individual clips.\n\
+         every asset has a budget per .gamedev-agent/GLOBAL_RULES.md; animations list individual clips; \
+         `gddSections` lists the Docs/GDD.md section ids this feature implements or changes (see DESIGN DOC SECTIONS \
+         in your instructions; empty if none); `alternatives` lists approaches you considered and rejected, each with \
+         the reason (one line each; empty if the approach is obvious).\n\
          Respond ONLY with JSON matching the output schema.",
         kind.label(),
         suggested.iter().map(|r| r.dir()).collect::<Vec<_>>().join(", ")

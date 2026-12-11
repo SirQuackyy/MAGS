@@ -12,6 +12,7 @@ mod gate;
 mod gen;
 mod plugin_tools;
 mod netcode_crash;
+mod knowledge;
 mod tools;
 mod accessibility;
 mod unity_extra;

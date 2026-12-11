@@ -70,6 +70,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::balance_tools::list(role));
     v.extend(crate::netcode_crash::list(role));
     v.extend(crate::design_tools::list(role));
+    v.extend(crate::knowledge::list(role));
     v
 }
 
@@ -513,6 +514,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         }
         other if crate::gen::handles(other) => crate::gen::dispatch(ctx, other, a).await,
         other if crate::design_tools::handles(other) => crate::design_tools::run(ctx, other, a).await,
+        other if crate::knowledge::handles(other) => crate::knowledge::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;

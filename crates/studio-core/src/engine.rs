@@ -40,6 +40,8 @@ pub mod ship;
 mod budget_enforce;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
+/// Living design doc + project knowledge base (Design doc / Knowledge tabs).
+pub mod docs;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -313,6 +315,7 @@ impl Studio {
         let mut bg = self.background.lock();
         bg.push(tokio::spawn(self.clone().budget_enforcer()));
         bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
+        bg.push(self.docs_poller()); // conventions distillation every N merges
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -644,9 +647,16 @@ impl Studio {
             approval: AskForApproval::OnRequest,
             model: choice.model,
             effort: choice.effort,
-            developer_instructions: crate::capabilities::with_live_rules(
-                &instructions::developer_instructions(cwd, role, idea, extra),
-                &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+            developer_instructions: crate::knowledge::augment(
+                crate::capabilities::with_live_rules(
+                    &instructions::developer_instructions(cwd, role, idea, extra),
+                    &crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default(),
+                ),
+                &self.paths.root,
+                &self.db,
+                role,
+                idea,
+                task,
             ),
             mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
@@ -665,6 +675,9 @@ impl Studio {
 
     /// Route a prompt (or issue) to the minimal set of agents.
     pub async fn submit(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>) -> Result<Option<String>> {
+        if let Some(r) = self.docs_remember_prefix(&prompt) {
+            return r.map(|_| None); // `remember: …` → decision log, no agents
+        }
         let quick_auto = self.cfg.read().autopilot.quick_edit_auto;
         let c = router::classify_opts(&prompt, &labels, quick_auto);
         self.emit(StudioEvent::Classified { idea: None, prompt: prompt.clone(), classification: c.clone() });
@@ -743,6 +756,9 @@ impl Studio {
     /// Quick Edit: one Unity Systems agent in its own worktree, no Tier-1
     /// blueprint gate; the result is a compile-checked diff you Apply or Discard.
     pub async fn quick_edit(self: Arc<Self>, prompt: String) -> Result<String> {
+        if let Some(r) = self.docs_remember_prefix(&prompt) {
+            return r; // `remember: …` → decision log (returns the ADR id)
+        }
         let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
         self.start_quick_edit(&body, None)
     }
@@ -871,6 +887,7 @@ impl Studio {
                 self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
                 self.toast("Merged into your project", &format!("{title} — Unity re-imports on focus. Undo merge reverts it."));
                 self.github_progress(idea, crate::github_sync::Stage::Merged { commit: commit.clone() });
+                self.docs_on_merge(idea, &title, &commit);
                 (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
             }
             Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
@@ -1330,6 +1347,7 @@ impl Studio {
         self.set_gate(idea, GateState::AwaitingApproval)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.into(), blueprint: Box::new(bp.clone()) });
         self.team_blueprint_ready(idea, &bp);
+        self.docs_blueprint_ready(idea, &bp);
         self.toast("Feature Blueprint ready", &format!("{} — approve, edit constraints, or reject", bp.title));
         Ok(())
     }
@@ -1405,6 +1423,7 @@ impl Studio {
             }
         }
         self.team_on_gate_decision(&idea, &team_decision);
+        self.docs_on_gate_decision(&idea, &team_decision);
         Ok(())
     }
 
