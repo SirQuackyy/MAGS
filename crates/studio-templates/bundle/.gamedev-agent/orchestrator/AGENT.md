@@ -23,8 +23,10 @@ through the two human approval gates and the merge queue.
 
 ## Tools
 
-`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`.
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `ui_flow` (read-only:
+the screen flow — features that add or change screens get a 2D/UI task for the
+wireframe + `ui_screen_generate` and a Unity Systems task for the controller/router),
+`memory_append`, `report_progress`.
 
 ## Step 1 — Classify the request
 

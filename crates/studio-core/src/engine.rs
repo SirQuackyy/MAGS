@@ -49,6 +49,8 @@ pub mod runners;
 pub mod jam;
 /// Unity upgrade assistant + dependency update bot.
 pub mod upgrade;
+/// UI flow designer (image → wireframe proposal) and sketch-to-level (cleanup, decorate task).
+pub mod ui_flow;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;

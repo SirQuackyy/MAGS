@@ -36,6 +36,8 @@ pub enum LevelKind {
     Cave,
     Wfc,
     Graybox,
+    /// Hand-drawn in the Sketch level tab / `level_sketch` (never generated; not in [`LevelKind::ALL`]).
+    Sketch,
 }
 
 impl LevelKind {
@@ -47,6 +49,7 @@ impl LevelKind {
             LevelKind::Cave => "cave",
             LevelKind::Wfc => "wfc",
             LevelKind::Graybox => "graybox",
+            LevelKind::Sketch => "sketch",
         }
     }
 
@@ -56,6 +59,7 @@ impl LevelKind {
             LevelKind::Cave => "Caves (cellular automata)",
             LevelKind::Wfc => "Dungeon (Wave Function Collapse)",
             LevelKind::Graybox => "3D graybox (levels + ramps)",
+            LevelKind::Sketch => "Hand-drawn sketch",
         }
     }
 }
@@ -318,7 +322,7 @@ pub struct Layout {
 }
 
 pub fn legend() -> BTreeMap<String, String> {
-    [("#", "wall"), (".", "floor"), (" ", "empty"), ("/", "ramp"), ("S", "spawn"), ("G", "goal"), ("E", "enemy"), ("P", "pickup"), ("^", "hazard")]
+    [("#", "wall"), (".", "floor"), (" ", "empty"), ("/", "ramp"), ("S", "spawn"), ("G", "goal"), ("E", "enemy"), ("P", "pickup"), ("^", "hazard"), ("D", "door"), ("~", "water")]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
@@ -483,6 +487,7 @@ fn generate_once(p: &GenParams, seed: u64) -> Result<Layout, String> {
             Base { grid, heights: None, ramps: vec![], rooms: vec![], corridors: vec![], room_levels: vec![] }
         }
         LevelKind::Graybox => graybox::generate(p.width, p.height, rooms_target, p.max_level.unwrap_or(3).max(1), &mut rng)?,
+        LevelKind::Sketch => return Err("sketch layouts are drawn (Sketch level tab / level_sketch), not generated".into()),
     };
     let (rooms, markers, critical_path) = if base.rooms.is_empty() { populate_zones(&mut base, p, &mut rng)? } else { populate_rooms(&mut base, p, &mut rng)? };
     base.grid.normalize_walls();

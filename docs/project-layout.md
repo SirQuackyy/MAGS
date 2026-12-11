@@ -23,6 +23,8 @@ and the Unity bridge. Change it here first.
 ├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
 ├── Design/characters/<name>.md    # character bibles (voice, vocabulary, goals, ElevenLabs voiceId)
 ├── Design/progression.toml        # quest & progression graph (progression_check)
+├── Design/ui/flow.toml            # UI screen flow + wireframes (UI flow tab, ui_flow)
+├── Design/levels/<name>.sketch.json  # hand-drawn level sketches (Sketch level tab, level_sketch)
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -52,12 +54,12 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 
 | role dir | writes | primary MCP tools |
 |---|---|---|
-| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check` |
-| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview |
+| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, ui_flow (read) |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**`, `Design/levels/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap, ui_flow (read), level_sketch |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/ui/**`, `Assets/_Project/UI/Flow/**`, `Design/levels/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, ui_flow, ui_screen_generate, level_sketch |
+| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, level_sketch (read) |
 | `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview |
-| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics |
+| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**`; UI flow: `Design/ui/**`, `Assets/_Project/UI/Flow/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, ui_flow, ui_screen_generate (UXML/USS) |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate` |
 | `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap |
 
@@ -115,6 +117,16 @@ and logs the findings the branch introduced. `[code_health]` in
 The multiplayer test launcher (Crashes tab / palette) starts the last build as
 `-mpHost` + `-mpClient <i>` instances on 127.0.0.1 with `-logFile
 Logs/Multiplayer/instance-<i>.log`; the studio itself opens no sockets.
+
+## UI flow designer & sketch-to-level
+
+| tool | roles | what it does |
+|---|---|---|
+| `ui_flow` | 2D/UI, Unity Systems (edit); Ideation, Orchestrator (read) | `Design/ui/flow.toml`: screens (full / modal / hud / overlay, transition, back), wireframes on a 32×18 grid, edges (`action:` / `event:` / `timer:` / `button:`); checks unreachable screens, dead ends, missing back/close, broken targets, overlaps, d-pad reachability |
+| `ui_screen_generate` | 2D/UI (UXML/USS), Unity Systems (everything) | wireframe → `Assets/_Project/UI/Flow/Screens/<Name>.uxml/.uss` (style tokens from the project's USS / style bible), controllers `Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs` (written once), `flow.json` + `UIFlowConfig.asset` for the `ui-flow` kit's router; resolution matrix on every screen; `image` shows a sketch to read; `wireScene` → bridge `ui_flow_build` |
+| `level_sketch` | Unity Systems, Ideation (edit); 3D Modeling (read) | `Design/levels/<Name>.sketch.json`: paint ops, image import (k-means colours → tiles), export to the levelgen layout for `unity_level_build` with reachability + pacing |
+
+See [ui-flow.md](ui-flow.md). Both are also tabs in the studio (UI flow, Sketch level).
 
 ## Level generator & shader assistant
 

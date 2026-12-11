@@ -10,6 +10,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
+  `Design/ui/**` + `Assets/_Project/UI/Flow/**` (UI flow), `Design/levels/**` (level sketches),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -38,6 +39,22 @@ connections/gates with `requires`, items, abilities, quests with
 and run `progression_check` after changing either — it must report no
 `unreachable` main quests, no `cycle` and no `softlock`. Dialogue at runtime:
 `new Ink.Runtime.Story(inkFile.storyJson)` (see the `ink-narrative` skill).
+
+## UI flow & hand-drawn levels
+
+- **Screens:** `ui_flow` (read/edit `Design/ui/flow.toml`) and
+  `ui_screen_generate {screens, wireScene:true}` — writes the UXML/USS, a
+  controller per screen in `Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs`
+  (written once, then yours: bind sliders/toggles/lists in `OnShow`),
+  `flow.json` + `UIFlowConfig.asset`, installs the `ui-flow` kit and adds the
+  `UIFlowRouter` + UIDocument to the open scene. Gameplay drives the flow with
+  `UIFlowRouter.Instance.TriggerAction("Pause")` / `TriggerEvent("PlayerDied")`
+  and listens to `FlowEvent` for `event:` buttons. Never edit the generated
+  UXML/USS/config by hand — change the flow and generate again.
+- **Levels drawn by the user:** `level_sketch {action:"get"|"export", name}` —
+  `export {save:"Assets/_Project/Levels/<Name>.level.json"}` then
+  `unity_level_build {layoutPath}`. Keep the hand-drawn walkable space when
+  you decorate (doors `D`, water `~`, pits are holes).
 
 ## Compile loop (every turn that touches C#)
 

@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`ui_flow`] / [`level_sketch`] — UI screen-flow designer (wireframe → UI Toolkit screens) and sketch-to-level.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
@@ -65,6 +66,7 @@ pub mod models;
 pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
+pub mod level_sketch;
 pub mod narrative;
 pub mod notify;
 pub mod perf;
@@ -86,6 +88,7 @@ pub mod router;
 pub mod timeline;
 pub mod tweak;
 pub mod tutorial;
+pub mod ui_flow;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;

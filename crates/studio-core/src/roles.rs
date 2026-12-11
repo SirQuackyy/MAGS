@@ -118,7 +118,7 @@ impl Role {
     pub fn write_globs(self) -> &'static [&'static str] {
         match self {
             Role::Orchestrator => &["Docs/**"],
-            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**"],
+            Role::IdeationGeneralist => &["Docs/GDD.md", "Docs/Pitches/**", "Design/balance/**", "Design/cutscenes/**", "Design/levels/**"],
             Role::UnitySystems => &[
                 "Assets/_Project/Scripts/**",
                 "Assets/_Project/Levels/**",
@@ -129,6 +129,10 @@ impl Role {
                 "Tests/Saves/**",
                 "Design/progression.toml",
                 "Design/steam/**",
+                // UI flow designer (generated screens) + hand-drawn level sketches
+                "Design/ui/**",
+                "Assets/_Project/UI/Flow/**",
+                "Design/levels/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**"],
@@ -142,6 +146,9 @@ impl Role {
                 "Assets/_Project/Narrative/**",
                 "Design/characters/**",
                 "Design/steam/icons/**",
+                // UI flow designer: the flow + generated UXML/USS (controllers are Unity Systems')
+                "Design/ui/**",
+                "Assets/_Project/UI/Flow/**",
             ],
             Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
@@ -152,8 +159,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap"],
+            Role::Orchestrator => &["asset_library_search", "ui_flow"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "ui_flow", "level_sketch"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -196,6 +203,9 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "ui_flow",
+                "ui_screen_generate",
+                "level_sketch",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -212,6 +222,7 @@ impl Role {
                 "shader_preview",
                 "build_size_report",
                 "import_fix",
+                "level_sketch",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -256,6 +267,8 @@ impl Role {
                 "tutorial_mechanics",
                 "build_size_report",
                 "import_fix",
+                "ui_flow",
+                "ui_screen_generate",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",

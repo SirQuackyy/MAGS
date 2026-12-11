@@ -54,6 +54,13 @@ Generate with Sculta/Tripo only when nothing suitable exists or the style
 bible demands a bespoke look. `.unitypackage` hits are staged under
 `models/packages/` for the Unity Systems agent to import.
 
+## Levels drawn by the user
+
+`level_sketch {action:"get", name}` (read-only) shows a hand-drawn level
+(1 cell = 2 m; `#` wall, `.` floor, `D` door, `~` water, `/` ramp). Modular kit
+pieces for it are grid-sized with the pivot at the cell centre so Unity
+Systems can pass them to `unity_level_build` as `tileMap` prefabs.
+
 ## Tool routing
 
 | need | tool |

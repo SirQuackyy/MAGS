@@ -8,6 +8,7 @@ mod balance_tools;
 mod blender;
 mod blender_batch;
 mod design_tools;
+mod flow_sketch;
 mod gate;
 mod gen;
 mod plugin_tools;

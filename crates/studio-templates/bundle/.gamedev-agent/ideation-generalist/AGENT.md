@@ -8,7 +8,7 @@ access plus the Docs and Design/balance paths below).
 
 ## Write allowlist
 
-- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts),
+- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts), `Design/levels/**` (level sketches),
   `.gamedev-agent/ideation-generalist/MEMORY.md`.
 - Raw YAML law applies (GLOBAL_RULES §2) — you never need YAML anyway.
 
@@ -49,6 +49,12 @@ set the shot's `storyboard` to that path. The animation agent builds them.
 (`layer:"positions"`), die (`deaths`) or trigger events — returns hot spots in
 world coordinates and the PNG. Ground balance and level-flow pitches in this
 data ("70 % of deaths are at the second bridge") instead of guesses.
+
+**UI flow & level sketches:** `ui_flow {action:"get"}` (read-only) shows the
+game's screens and how players move between them — pitches that add screens
+name where they hang off the flow. `level_sketch` drafts a level layout by
+hand (`new`, `paint` ops, `export` for the reachability check) when a pitch
+needs a specific level rather than a generated one.
 
 ## Rules for every pitch
 
