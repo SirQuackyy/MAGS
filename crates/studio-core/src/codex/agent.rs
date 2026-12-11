@@ -45,6 +45,17 @@ pub struct AgentSpec {
     pub extra_mcp: Vec<(String, Value)>,
 }
 
+/// API keys the studio MCP server may read for `role`. Codex only forwards listed variables
+/// (`env_vars`) from the app-server environment, where the studio injected them from
+/// Credential Manager / Keychain; other roles never see them.
+pub fn studio_mcp_env_vars(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::IdeationGeneralist | Role::UiDesign2d | Role::Modeling3d => &["OPENAI_API_KEY"],
+        Role::AudioSound => &["ELEVENLABS_API_KEY"],
+        _ => &[],
+    }
+}
+
 /// MCP servers from `<root>/.codex/config.toml` that `role` should get.
 /// `gamedev-studio` is managed per thread; `blender` is reached only through `blender_queue_lock`.
 pub fn role_mcp_servers(root: &Path, role: Role) -> Vec<(String, Value)> {
@@ -98,6 +109,10 @@ impl AgentSpec {
                     "STUDIO_PROJECT_ROOT": m.project_root,
                 }),
             );
+            let vars = studio_mcp_env_vars(self.role);
+            if !vars.is_empty() {
+                config.insert(key("env_vars"), json!(vars));
+            }
             config.insert(key("startup_timeout_sec"), json!(30));
             config.insert(key("tool_timeout_sec"), json!(900));
         }
@@ -128,7 +143,7 @@ pub enum AgentEvent {
     TurnStarted { turn_id: String },
     Delta { text: String },
     Item { view: ItemView },
-    Usage { usage: ThreadTokenUsage },
+    Usage { thread_id: String, usage: ThreadTokenUsage },
     Violation { path: String, reason: String },
     Approval { method: String, accepted: bool, detail: String },
     Stall { reason: StallReason },
@@ -349,7 +364,7 @@ impl AgentSession {
                                     if let Ok(n) = serde_json::from_value::<ThreadTokenUsageUpdatedNotification>(params) {
                                         self.last_usage = Some(n.token_usage.clone());
                                         out.usage = Some(n.token_usage.clone());
-                                        (ctl.sink)(AgentEvent::Usage { usage: n.token_usage });
+                                        (ctl.sink)(AgentEvent::Usage { thread_id: n.thread_id, usage: n.token_usage });
                                     }
                                 }
                                 method::ACCOUNT_RATE_LIMITS_UPDATED => {
@@ -657,6 +672,20 @@ mod tests {
         assert_eq!(out.violations.len(), 1);
         assert!(!wt.join("Assets/Scenes/Main.unity").exists(), "forbidden untracked file removed");
         assert!(log.lock().iter().any(|l| l.contains("Violation")));
+    }
+
+    #[test]
+    fn generation_keys_reach_only_their_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let vars = |r: Role| {
+            let mut sp = spec(dir.path());
+            sp.role = r;
+            sp.thread_params().config.unwrap().get("mcp_servers.gamedev-studio.env_vars").cloned()
+        };
+        assert_eq!(vars(Role::AudioSound), Some(json!(["ELEVENLABS_API_KEY"])));
+        assert_eq!(vars(Role::UiDesign2d), Some(json!(["OPENAI_API_KEY"])));
+        assert_eq!(vars(Role::UnitySystems), None);
+        assert_eq!(vars(Role::Orchestrator), None);
     }
 
     #[test]

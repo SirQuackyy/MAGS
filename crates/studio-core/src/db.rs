@@ -66,6 +66,22 @@ CREATE TABLE IF NOT EXISTS backlog (
     status TEXT NOT NULL DEFAULT 'queued', idea_id TEXT, note TEXT, created_ms INTEGER NOT NULL,
     started_ms INTEGER, finished_ms INTEGER
 );
+CREATE TABLE IF NOT EXISTS token_usage (
+    thread_id TEXT PRIMARY KEY, idea_id TEXT, task_id TEXT, role TEXT NOT NULL, updated_ms INTEGER NOT NULL,
+    input INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+    reasoning INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS perf_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, scene TEXT NOT NULL,
+    frames INTEGER NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, gc_alloc_bytes REAL, draw_calls REAL,
+    pass INTEGER NOT NULL, alert TEXT
+);
+CREATE INDEX IF NOT EXISTS perf_runs_scene ON perf_runs(scene, id);
+CREATE TABLE IF NOT EXISTS builds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, target TEXT NOT NULL,
+    output TEXT, size_bytes INTEGER, duration_s REAL NOT NULL, ok INTEGER NOT NULL, alert TEXT
+);
+CREATE INDEX IF NOT EXISTS builds_target ON builds(target, id);
 "#;
 
 #[derive(Clone)]

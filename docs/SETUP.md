@@ -5,9 +5,11 @@ same checklist so you know in advance what you will need to provide.
 
 ## 0. Install the app (once)
 
+### Windows 10/11 (x64)
+
 **Option A — prebuilt:** download `gamedev-studio-windows-x64.zip` from the
-repository's GitHub Actions artifacts / Releases (built by
-`.github/workflows/windows.yml`), unzip anywhere, run `gamedev-studio.exe`.
+repository's Releases (built by `.github/workflows/release.yml`; CI artifacts from
+`windows.yml`), unzip anywhere, run `gamedev-studio.exe`.
 
 **Option B — from source:**
 
@@ -20,9 +22,72 @@ if missing, builds both executables, installs them to
 `%LOCALAPPDATA%\gamedev-studio\app\`, adds Start Menu + Desktop shortcuts and
 launches the app.
 
+### macOS 12+ (Apple Silicon; Intel builds from source)
+
+**Option A — prebuilt:** download `gamedev-studio-macos-arm64.zip` from the
+Releases (`release.yml`; CI artifacts from `macos.yml`), unzip, and drag **GameDev Agent
+Studio.app** to *Applications*. Releases are notarized once the maintainer has added the Apple
+signing secrets (see [RELEASING.md](RELEASING.md)); until then the app is ad-hoc signed but not
+notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or run once
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/GameDev Agent Studio.app"
+```
+
+**Option B — from source:**
+
+```sh
+bash tools/install.sh
+```
+
+It checks for the Xcode Command Line Tools (opens Apple's installer if missing)
+and Homebrew (https://brew.sh — paste the command shown there if you don't have
+it), installs Rust via rustup if needed, builds both executables, bundles
+`~/Applications/GameDev Agent Studio.app` (ad-hoc signed, so no Gatekeeper
+prompt) and launches it.
+
+On macOS the Setup tab uses **Homebrew** where Windows uses winget (e.g. `brew
+install --cask codex unity-hub blender`, `brew install git-lfs python@3.13 ffmpeg
+oxipng uv gh`), API keys go to the **Keychain** instead of Credential Manager,
+builds produce `<Game>.app` (Build macOS app / Run game), and shortcuts use **Cmd**
+instead of Ctrl.
+
+### Linux (x86_64, Wayland or X11)
+
+**Option A — prebuilt:** download `gamedev-studio-linux-x64.tar.gz` from Releases
+(or the `linux` workflow's artifacts), then
+
+```sh
+tar -xzf gamedev-studio-linux-x64.tar.gz && bash gamedev-studio-linux-x64/install.sh
+```
+
+**Option B — from source:** `bash tools/install-linux.sh` (checks the compiler and the
+desktop libraries and prints the exact `apt` / `dnf` / `pacman` line if any is missing,
+then runs `cargo build --release --features gamedev-studio/linux-desktop`).
+
+Both install to `~/.local/share/gamedev-studio/app/`, add an app-menu entry
+(`~/.local/share/applications/gamedev-studio.desktop`) and a `~/.local/bin/gamedev-studio`
+link; `--uninstall` removes them (settings and data stay). The GPU renderer needs a Vulkan
+driver (`libvulkan1` + `mesa-vulkan-drivers` on Ubuntu). Linux differences: Unity Hub is
+found as `~/Applications/Unity Hub.AppImage` or `/opt/unityhub/unityhub` and Editors under
+`~/Unity/Hub/Editor/<version>/Editor/Unity`; installers in the Setup tab are Windows/macOS
+only (install tools with your package manager); API keys are kept in memory only (set them as
+environment variables to persist); no audio preview.
+
+### Updates
+
+**Settings → Updates** shows the installed version and checks GitHub for the latest
+**stable** release (`SirQuackyy/MAGS` by default — change the repository there) at startup,
+at most once a day, or when you click **Check now**. **Install update** (always a click; it
+asks first while agents are running) downloads the archive for your platform into
+`<data dir>/updates/`, verifies it against the release's `SHA256SUMS`, swaps the new files
+in (the old ones are moved aside as `*.old-<time>` and deleted on the next start) and
+restarts the studio. Development builds (run from a cargo `target` folder) are never
+replaced — update those with `git pull` + `cargo build`.
+
 ## 1. In-app Setup checklist (opens automatically on first run)
 
-Click **Install everything missing** to install all winget/pip items with one
+Click **Install everything missing** to install all winget (Windows) / Homebrew (macOS) and pip items with one
 confirmation (every command is shown before it runs), then work down the list.
 Items marked *you do* need you to click or sign in somewhere else.
 
@@ -115,12 +180,19 @@ instructions to publish anything publicly (pixelfx's "publish on Patch") are ove
 
 ## 3. Where everything lives
 
+Paths below are Windows; on macOS `%APPDATA%\gamedev-studio` and `%LOCALAPPDATA%\gamedev-studio`
+are both `~/Library/Application Support/gamedev-studio`, the Unity Editor log is
+`~/Library/Logs/Unity/Editor.log`, Editors live in `/Applications/Unity/Hub/Editor/<version>/Unity.app`,
+and secrets are in **Keychain Access** (search `gamedev-studio`). On Linux config is
+`~/.config/gamedev-studio`, data `~/.local/share/gamedev-studio` (app in `…/app`).
+
 | What | Path |
 |---|---|
 | App config | `%APPDATA%\gamedev-studio\config.toml` |
 | Toolchain config | `%APPDATA%\gamedev-studio\toolchain.toml` |
 | App + MCP logs | `%LOCALAPPDATA%\gamedev-studio\logs\studio.log`, `mcp-<role>.log` |
 | Installed app / tools | `%LOCALAPPDATA%\gamedev-studio\app\`, `…\bin\` |
+| Updates | downloads + staging `%LOCALAPPDATA%\gamedev-studio\updates\<tag>\`, last check `…\updates\state.json`; repository + startup check in `config.toml` `[updates]` |
 | Codex login | `%USERPROFILE%\.codex\auth.json` (global config `%USERPROFILE%\.codex\config.toml`) |
 | Unity Editors | `C:\Program Files\Unity\Hub\Editor\<version>\Editor\Unity.exe` |
 | Unity Editor log | `%LOCALAPPDATA%\Unity\Editor\Editor.log` (streamed into the app's event view) |
@@ -171,3 +243,6 @@ The Setup tab shows all of these with ✓/· and opens any of them in Explorer o
   (`blender_batch`) for Unity-ready FBX and LODs. Asset Forge has one-click
   templates for *Retro / UI SFX*, *PBR material / skybox* and *Level greybox*.
 * **Ctrl+K** opens the command palette with every action.
+* **Ship** tab: build for Windows/macOS/Linux/Android/iOS/WebGL (with Unity module status and
+  "Install module"), preview WebGL builds on 127.0.0.1, publish to itch.io / Steam with a dry run
+  first, and sync GitHub issues — see [SHIPPING.md](SHIPPING.md).

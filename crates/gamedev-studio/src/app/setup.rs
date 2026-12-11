@@ -194,6 +194,12 @@ impl StudioApp {
                         }))
                     })
                     .children(st.manual_steps.iter().map(|m| div().text_xs().text_color(rgb(WARN)).child(format!("→ {m}"))))
+                    .when(st.id == "homebrew" && !st.manual_steps.is_empty(), |d| {
+                        d.child(button("brew-copy", "Copy install command", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(toolchain_manager::HOMEBREW_INSTALL_COMMAND.to_owned()));
+                            this.backend.log(Level::Info, "setup", "Homebrew install command copied — paste it into Terminal, then press Rescan");
+                        })))
+                    })
                     .when(confirming, |d| {
                         let a = action.clone().unwrap();
                         let lines: Vec<String> = match &a {
@@ -275,6 +281,7 @@ impl StudioApp {
                             }))),
                     )
             })
+            .child(self.doctor_panel(cx))
             .child(section("CODEX ACCOUNT"))
             .child(div().flex().items_center().gap_2().child(dot(account_line.0)).child(div().text_xs().text_color(rgb(TEXT)).child(account_line.1)).when(
                 !matches!(codex.account, Some(AccountState::ChatGpt { .. })),

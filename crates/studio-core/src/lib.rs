@@ -9,9 +9,12 @@
 //! * [`unity`] — `com.studio.agentbridge` mailbox client.
 //! * [`engine`] — the orchestration runtime the UI drives.
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
+//! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
+//! * [`build_targets`] / [`webgl_preview`] / [`publish`] / [`github_sync`] — multi-target builds, the loopback WebGL preview, itch.io/Steam publishing and GitHub issue sync (settings in [`project_settings`]).
 
 pub mod autopilot;
 pub mod blueprint;
+pub mod build_targets;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
@@ -20,23 +23,33 @@ pub mod config;
 pub mod context;
 pub mod dag;
 pub mod db;
+pub mod doctor;
 pub mod engine;
 pub mod events;
 pub mod forge;
 pub mod gitops;
+pub mod github_sync;
 pub mod guard;
 pub mod health;
 pub mod index;
 pub mod instructions;
+pub mod l10n;
 pub mod notify;
+pub mod perf;
+pub mod project_settings;
+pub mod publish;
+pub mod playtest;
 pub mod resilience;
 pub mod review;
+pub mod review_diff;
 pub mod roles;
 pub mod router;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;
+pub mod usage;
 pub mod watchdog;
+pub mod webgl_preview;
 pub mod worktree;
 
 pub use roles::Role;

@@ -1,0 +1,277 @@
+# Tag vX.Y.Z → build Windows x64, macOS arm64 and Linux x64, write SHA256SUMS, publish a GitHub
+# release with all four assets (the in-app updater reads exactly these names). Signing runs only
+# when its secrets exist; without them the build is unsigned (Windows) / ad-hoc signed (macOS)
+# and the job summary says so. Secrets are passed only to the signing steps, never to the
+# build/test steps (third-party build scripts never see them). See docs/RELEASING.md.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and publish (e.g. v0.2.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Tag matches the workspace version
+        shell: bash
+        run: |
+          v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "v$v" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match Cargo.toml version $v — bump [workspace.package] version to ${TAG#v} first (otherwise the in-app updater would keep offering this release)"
+            exit 1
+          fi
+          echo "version $v"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.sig.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Build release
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python tools/ci/annotate_cargo.py build.log; exit 1; }
+      - name: Signing configured?
+        id: sig
+        shell: bash
+        env:
+          PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          PASS: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if [ -n "$PFX" ] && [ -n "$PASS" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; else echo "enabled=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Sign (Authenticode, SHA-256, RFC 3161 timestamp)
+        if: steps.sig.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'gds-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object { try { [version]$_.Directory.Parent.Name } catch { [version]'0.0' } } -Descending | Select-Object -First 1
+            if (-not $signtool) { throw 'signtool.exe not found (Windows SDK)' }
+            foreach ($f in 'target/release/gamedev-studio.exe', 'target/release/gamedev-studio-mcp.exe') {
+              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "GameDev Agent Studio" $f
+              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $f" }
+              & $signtool.FullName verify /pa $f
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $f" }
+            }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Signing summary
+        shell: bash
+        run: |
+          if [ "${{ steps.sig.outputs.enabled }}" = "true" ]; then
+            echo "### Windows: Authenticode-signed (SHA-256, DigiCert timestamp)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Windows: **unsigned** — WINDOWS_CERT_PFX_BASE64 / WINDOWS_CERT_PASSWORD not set; SmartScreen will warn on first run (More info → Run anyway)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Package gamedev-studio-windows-x64.zip
+        shell: pwsh
+        run: |
+          $out = "gamedev-studio-windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/gamedev-studio.exe, target/release/gamedev-studio-mcp.exe, README.md, docs/SETUP.md $out
+          Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: gamedev-studio-windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest   # Apple Silicon (arm64)
+    outputs:
+      signed: ${{ steps.sig.outputs.sign }}
+      notarized: ${{ steps.sig.outputs.notarize }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Build release
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
+      - name: Bundle "GameDev Agent Studio.app" (ad-hoc signed)
+        run: |
+          mkdir -p dist
+          tools/macos/bundle.sh target/release dist
+      - name: Signing configured?
+        id: sig
+        shell: bash
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
+          AID: ${{ secrets.APPLE_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          APW: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          sign=false; notarize=false
+          if [ -n "$P12" ] && [ -n "$P12_PASS" ]; then sign=true; fi
+          if [ "$sign" = true ] && [ -n "$AID" ] && [ -n "$TEAM" ] && [ -n "$APW" ]; then notarize=true; fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
+      - name: Sign with Developer ID (hardened runtime + timestamp)
+        if: steps.sig.outputs.sign == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: tools/macos/sign.sh "dist/GameDev Agent Studio.app"
+      - name: Notarize + staple
+        if: steps.sig.outputs.notarize == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: tools/macos/notarize.sh "dist/GameDev Agent Studio.app"
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/gds-keychain" ]; then security delete-keychain "$(cat "$RUNNER_TEMP/gds-keychain")" || true; fi
+      - name: Signing summary
+        shell: bash
+        run: |
+          if [ "${{ steps.sig.outputs.notarize }}" = "true" ]; then
+            echo "### macOS: Developer ID-signed, notarized and stapled" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.sig.outputs.sign }}" = "true" ]; then
+            echo "### macOS: Developer ID-signed but **not notarized** (APPLE_ID / APPLE_TEAM_ID / APPLE_APP_PASSWORD not set) — Gatekeeper still blocks a downloaded copy" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### macOS: **ad-hoc signed, not notarized** (MACOS_CERT_P12_BASE64 / MACOS_CERT_PASSWORD not set) — right-click → Open, or xattr -dr com.apple.quarantine" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Zip gamedev-studio-macos-arm64.zip
+        run: cd dist && ditto -c -k --keepParent "GameDev Agent Studio.app" ../gamedev-studio-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: gamedev-studio-macos-arm64.zip
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Desktop dev packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Build release (Wayland + X11)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
+      - name: Package gamedev-studio-linux-x64.tar.gz
+        run: |
+          bash tools/linux/package.sh target/release dist
+          echo "### Linux: unsigned tarball (verify with SHA256SUMS)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/gamedev-studio-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release + upload assets
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum gamedev-studio-windows-x64.zip gamedev-studio-macos-arm64.zip gamedev-studio-linux-x64.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Release notes header
+        shell: bash
+        run: |
+          win="unsigned (SmartScreen will warn: More info → Run anyway)"
+          [ "${{ needs.windows.outputs.signed }}" = "true" ] && win="Authenticode-signed"
+          mac="ad-hoc signed, not notarized (right-click → Open the first time)"
+          [ "${{ needs.macos.outputs.signed }}" = "true" ] && mac="Developer ID-signed, not notarized"
+          [ "${{ needs.macos.outputs.notarized }}" = "true" ] && mac="Developer ID-signed and notarized"
+          {
+            echo "Downloads: \`gamedev-studio-windows-x64.zip\` · \`gamedev-studio-macos-arm64.zip\` · \`gamedev-studio-linux-x64.tar.gz\` — checksums in \`SHA256SUMS\`."
+            echo
+            echo "- Windows: $win"
+            echo "- macOS: $mac"
+            echo "- Linux: unsigned tarball (\`bash install.sh\` inside it)"
+            echo
+            echo "Already installed? Settings → Updates → Check now."
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: GameDev Agent Studio ${{ env.TAG }}
+          body_path: notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(env.TAG, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/gamedev-studio-windows-x64.zip
+            dist/gamedev-studio-macos-arm64.zip
+            dist/gamedev-studio-linux-x64.tar.gz
+            dist/SHA256SUMS

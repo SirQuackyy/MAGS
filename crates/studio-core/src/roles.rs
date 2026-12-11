@@ -135,7 +135,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator | Role::IdeationGeneralist => &["asset_library_search"],
+            Role::Orchestrator => &["asset_library_search"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -158,6 +159,7 @@ impl Role {
                 "unity_sprite_slice",
                 "unity_sprite_animation",
                 "localization_string_extractor",
+                "unity_localization_tables",
                 "asset_library_search",
             ],
             Role::Modeling3d => &[
@@ -168,6 +170,8 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "image_generate",
+                "texture_tileable",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -180,11 +184,14 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "auto_rig",
+                "retarget",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
                 "style_bible_checker",
                 "localization_string_extractor",
+                "unity_localization_tables",
                 "unity_screenshot",
                 "sprite_tool",
                 "unity_sprite_slice",
@@ -193,6 +200,8 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "image_generate",
+                "texture_tileable",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -201,9 +210,13 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "audio_generate",
+                "voice_list",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
+                "unity_input_record",
+                "unity_localization_tables",
                 "unity_profiler_gate",
                 "unity_run_tests",
                 "unity_compile",

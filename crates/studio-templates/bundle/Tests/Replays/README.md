@@ -8,6 +8,22 @@ average speed) are documented in
 `Packages/com.studio.agentbridge/README.md` ("Input replay format"), and the
 bridge command contract is in the studio's `docs/agentbridge-protocol.md`.
 
+Recorded playtests (bridge 0.5.0, `input_record` / **Record playtest** in the
+Unity Agent Studio window or the studio's Playtests tab) are folders:
+
+```
+Tests/Replays/<name>/
+├── replay.json   # input replay v1 — what the player loop saw (Keyboard/Mouse/Gamepad)
+├── log.json      # console errors/exceptions (game-time stamps), screenshot list, scene
+├── shots/*.png   # Game view every few seconds
+└── expect.json   # optional: what the replay must still do (written by QA)
+```
+
+The studio replays every recording (on demand, or after each merge when
+`[playtest] replay_after_merge = true` in `.gamedev-agent/project.toml`) and
+files a backlog bug — with the error and the nearest screenshot — for every
+replay that logs console errors or misses its `expect.json`.
+
 Conventions:
 
 - One replay per mechanic: `<mechanic>_<scenario>.json`

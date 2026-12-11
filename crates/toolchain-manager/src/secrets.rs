@@ -1,10 +1,12 @@
-//! Secrets for MCP servers (e.g. `TRIPO_API_KEY`), stored in Windows
-//! Credential Manager under service `gamedev-studio` and injected as
-//! environment variables when the studio spawns `codex app-server`. Codex
-//! forwards them to MCP servers that list them in `env_vars`, so no secret is
-//! ever written into `.codex/config.toml`.
+//! Secrets for MCP servers (e.g. `TRIPO_API_KEY`), stored in the OS secret
+//! store under service `gamedev-studio` — Windows Credential Manager (target
+//! `<NAME>.gamedev-studio`) or the macOS login Keychain (generic password,
+//! service `gamedev-studio`, account `<NAME>`) — and injected as environment
+//! variables when the studio spawns `codex app-server`. Codex forwards them to
+//! MCP servers that list them in `env_vars`, so no secret is ever written into
+//! `.codex/config.toml`.
 //!
-//! On non-Windows builds an in-memory store is used (with a warning) so the
+//! On other builds (Linux) an in-memory store is used (with a warning) so the
 //! app and tests still run; values do not persist.
 
 use std::collections::BTreeMap;
@@ -14,14 +16,24 @@ use std::sync::Mutex;
 use anyhow::{bail, Result};
 use serde::Serialize;
 
-/// Credential Manager service name.
+/// Credential Manager / Keychain service name.
 pub const SERVICE: &str = "gamedev-studio";
 
 /// Built-in secret names and what they are for.
 pub const KNOWN_SECRETS: &[(&str, &str)] = &[
     ("TRIPO_API_KEY", "Tripo 3D generation (Tripo MCP)"),
     ("ELEVENLABS_API_KEY", "ElevenLabs audio generation (Audio MCP)"),
+    ("OPENAI_API_KEY", "OpenAI Images API for concept art / textures / sprites (image_generate) — an API key, not the ChatGPT sign-in"),
+    ("BUTLER_API_KEY", "itch.io publishing (butler) — studio only, never given to agents"),
+    ("STEAM_USERNAME", "Steam build account for steamcmd — studio only (password asked at publish time)"),
+    ("ANDROID_KEYSTORE_PASS", "Android keystore password for signed builds — studio only"),
+    ("ANDROID_KEYALIAS_PASS", "Android key alias password for signed builds — studio only"),
 ];
+
+/// Secrets the studio itself uses for explicit user actions (publishing, signed builds).
+/// They are stored like the others but **never** injected into agent (`codex app-server`)
+/// environments, so no agent can publish or sign on its own.
+pub const STUDIO_ONLY_SECRETS: &[&str] = &["BUTLER_API_KEY", "STEAM_USERNAME", "ANDROID_KEYSTORE_PASS", "ANDROID_KEYALIAS_PASS"];
 
 /// A secret value whose `Debug`/`Display` never reveal it.
 #[derive(Clone, PartialEq, Eq)]
@@ -99,12 +111,14 @@ impl fmt::Debug for SecretEnv {
 }
 
 enum Backend {
-    #[cfg(windows)]
-    CredentialManager,
+    /// Windows Credential Manager or the macOS Keychain (keyring v3).
+    #[cfg(any(windows, target_os = "macos"))]
+    Native,
     Memory(Mutex<BTreeMap<String, String>>),
 }
 
-/// Secret store: Windows Credential Manager on Windows, memory elsewhere.
+/// Secret store: Windows Credential Manager on Windows, the Keychain on macOS,
+/// memory elsewhere.
 pub struct SecretsVault {
     backend: Backend,
     extra_names: Vec<String>,
@@ -114,7 +128,9 @@ impl fmt::Debug for SecretsVault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let backend = match &self.backend {
             #[cfg(windows)]
-            Backend::CredentialManager => "credential-manager",
+            Backend::Native => "credential-manager",
+            #[cfg(target_os = "macos")]
+            Backend::Native => "keychain",
             Backend::Memory(_) => "memory",
         };
         f.debug_struct("SecretsVault").field("backend", &backend).finish_non_exhaustive()
@@ -134,22 +150,22 @@ fn validate_name(name: &str) -> Result<()> {
 }
 
 impl SecretsVault {
-    /// The platform vault (Credential Manager on Windows).
+    /// The platform vault (Credential Manager on Windows, Keychain on macOS).
     pub fn new(extra_names: Vec<String>) -> Self {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            Self { backend: Backend::CredentialManager, extra_names }
+            Self { backend: Backend::Native, extra_names }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             tracing::warn!(
-                "secrets vault: Windows Credential Manager unavailable on this OS; using a non-persistent in-memory store"
+                "secrets vault: no OS secret store on this platform (Windows Credential Manager / macOS Keychain); using a non-persistent in-memory store"
             );
             Self::in_memory(extra_names)
         }
     }
 
-    /// Non-persistent store (tests, non-Windows hosts).
+    /// Non-persistent store (tests, Linux hosts).
     pub fn in_memory(extra_names: Vec<String>) -> Self {
         Self { backend: Backend::Memory(Mutex::new(BTreeMap::new())), extra_names }
     }
@@ -165,8 +181,8 @@ impl SecretsVault {
             bail!("refusing to store an empty value for {name}");
         }
         match &self.backend {
-            #[cfg(windows)]
-            Backend::CredentialManager => {
+            #[cfg(any(windows, target_os = "macos"))]
+            Backend::Native => {
                 keyring::Entry::new(SERVICE, name)?.set_password(value)?;
             }
             Backend::Memory(m) => {
@@ -180,8 +196,8 @@ impl SecretsVault {
     pub fn get(&self, name: &str) -> Result<Option<SecretString>> {
         validate_name(name)?;
         match &self.backend {
-            #[cfg(windows)]
-            Backend::CredentialManager => match keyring::Entry::new(SERVICE, name)?.get_password() {
+            #[cfg(any(windows, target_os = "macos"))]
+            Backend::Native => match keyring::Entry::new(SERVICE, name)?.get_password() {
                 Ok(v) => Ok(Some(SecretString(v))),
                 Err(keyring::Error::NoEntry) => Ok(None),
                 Err(e) => Err(e.into()),
@@ -199,8 +215,8 @@ impl SecretsVault {
     pub fn delete(&self, name: &str) -> Result<bool> {
         validate_name(name)?;
         let deleted = match &self.backend {
-            #[cfg(windows)]
-            Backend::CredentialManager => match keyring::Entry::new(SERVICE, name)?.delete_credential() {
+            #[cfg(any(windows, target_os = "macos"))]
+            Backend::Native => match keyring::Entry::new(SERVICE, name)?.delete_credential() {
                 Ok(()) => true,
                 Err(keyring::Error::NoEntry) => false,
                 Err(e) => return Err(e.into()),
@@ -236,10 +252,14 @@ impl SecretsVault {
 }
 
 /// Environment for `codex app-server`: every requested secret that is set.
-/// Missing or invalid names are skipped (logged by name only).
+/// Missing or invalid names are skipped (logged by name only); [`STUDIO_ONLY_SECRETS`] are
+/// always skipped.
 pub fn secret_env(vault: &SecretsVault, names: &[&str]) -> SecretEnv {
     let mut out = Vec::new();
     for name in names {
+        if STUDIO_ONLY_SECRETS.contains(name) {
+            continue;
+        }
         match vault.get(name) {
             Ok(Some(v)) => out.push(((*name).to_string(), v.0)),
             Ok(None) => tracing::debug!(secret = *name, "secret not set; not injected"),
@@ -269,9 +289,15 @@ mod tests {
         let pairs: Vec<(String, String)> = env.into_iter().collect();
         assert_eq!(pairs, vec![("TRIPO_API_KEY".into(), "tsk_live_123".into())]);
 
+        v.set("BUTLER_API_KEY", "itch_secret").unwrap();
+        let env = secret_env(&v, &["TRIPO_API_KEY", "BUTLER_API_KEY"]);
+        assert_eq!(env.names().collect::<Vec<_>>(), vec!["TRIPO_API_KEY"], "studio-only secrets never reach agents");
+        assert_eq!(v.get("BUTLER_API_KEY").unwrap().unwrap().expose(), "itch_secret");
+        v.delete("BUTLER_API_KEY").unwrap();
+
         let known = v.list_known();
         let names: Vec<_> = known.iter().map(|k| k.name.as_str()).collect();
-        assert_eq!(names, vec!["TRIPO_API_KEY", "ELEVENLABS_API_KEY", "MY_TOOL_KEY"]);
+        assert_eq!(names, vec!["TRIPO_API_KEY", "ELEVENLABS_API_KEY", "OPENAI_API_KEY", "BUTLER_API_KEY", "STEAM_USERNAME", "ANDROID_KEYSTORE_PASS", "ANDROID_KEYALIAS_PASS", "MY_TOOL_KEY"]);
         assert!(known[0].is_set && !known[1].is_set);
 
         assert!(v.delete("TRIPO_API_KEY").unwrap());

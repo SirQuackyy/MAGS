@@ -9,7 +9,7 @@
 //!
 //! Secrets are never written: servers that need them get `env_vars = [NAME]`
 //! (Codex forwards the variable from its own environment, which the studio
-//! fills from the Credential Manager when spawning `codex app-server`).
+//! fills from the Credential Manager / macOS Keychain when spawning `codex app-server`).
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table};
 
 use crate::config::ToolchainConfig;
-use crate::detect::ToolchainStatus;
+use crate::detect::{ScanEnv, ToolchainStatus};
+use crate::platform::Platform;
 
 /// First line of every managed table's leading comment.
 pub const MANAGED_MARKER: &str = "# managed by GameDev Agent Studio";
@@ -34,6 +35,15 @@ const FRESH_HEADER: &str = "\
 # Tables without the \"managed by\" marker are yours and are never modified.
 
 ";
+
+/// [`FRESH_HEADER`] naming the platform's secret store.
+fn fresh_header(platform: Platform) -> String {
+    if platform.is_macos() {
+        FRESH_HEADER.replace("Windows Credential Manager", "the macOS Keychain")
+    } else {
+        FRESH_HEADER.to_string()
+    }
+}
 
 /// A stdio MCP server entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,12 +111,15 @@ impl ConfigContext {
             args: cfg.unity_cli.mcp_args.clone(),
             env_vars: vec![],
         });
+        // macOS: MCP packages live in the studio's venv (Homebrew Python is
+        // externally managed); `None` elsewhere.
+        let venv_python = crate::install::studio_venv_python(&ScanEnv::from_process()).filter(|p| p.is_file());
         let resolve = |program: &str| -> Option<PathBuf> {
             let p = Path::new(program);
             if crate::is_absolute_any(p) {
                 Some(p.to_path_buf())
             } else if matches!(program, "py" | "py.exe" | "python" | "python3") {
-                status.path_of("py").map(Path::to_path_buf)
+                venv_python.clone().or_else(|| status.path_of("py").map(Path::to_path_buf))
             } else {
                 None
             }
@@ -195,8 +208,9 @@ pub fn render_codex_config(existing: Option<&str>, ctx: &ConfigContext) -> Resul
 
     let exe = abs_string(&ctx.studio_mcp_exe, "studio_mcp_exe")?;
     let root = abs_string(&ctx.project_root, "project_root")?;
+    let header = fresh_header(Platform::current());
     let blender_cmd = if ctx.blender_mcp_command.is_empty() {
-        "py -m blender_mcp".to_string()
+        format!("{} -m blender_mcp", if Platform::current().is_macos() { "python3" } else { "py" })
     } else {
         ctx.blender_mcp_command.join(" ")
     };
@@ -222,7 +236,7 @@ pub fn render_codex_config(existing: Option<&str>, ctx: &ConfigContext) -> Resul
             "tripo",
             &ctx.tripo,
             "# Tripo: organic / hero meshes. TRIPO_API_KEY is forwarded from the studio's\n\
-             # Credential Manager vault — never put the key in this file.\n",
+             # {VAULT} vault — never put the key in this file.\n",
         ),
     ];
     for (name, entry, note) in optional {
@@ -243,7 +257,7 @@ pub fn render_codex_config(existing: Option<&str>, ctx: &ConfigContext) -> Resul
             entry,
             env_role: None,
             required: false,
-            note: note.to_string(),
+            note: note.replace("{VAULT}", if Platform::current().is_macos() { "Keychain" } else { "Credential Manager" }),
             always_owned: false,
         });
     }
@@ -272,7 +286,7 @@ pub fn render_codex_config(existing: Option<&str>, ctx: &ConfigContext) -> Resul
             }
             continue;
         };
-        let default_before = if fresh && s.name == STUDIO_SERVER { FRESH_HEADER } else { "\n" };
+        let default_before = if fresh && s.name == STUDIO_SERVER { header.as_str() } else { "\n" };
         let prefix = managed_prefix(
             existing_prefix(current).as_deref(),
             default_before,
@@ -410,7 +424,8 @@ mod tests {
             }
         }
         assert!(out.starts_with("# Codex project configuration"));
-        assert!(out.contains("blender_queue_lock") && out.contains("py -m blender_mcp"));
+        let py = if Platform::current().is_macos() { "python3" } else { "py" };
+        assert!(out.contains("blender_queue_lock") && out.contains(&format!("{py} -m blender_mcp")));
         assert_eq!(out.matches(MANAGED_MARKER).count(), 3);
         assert!(!out.contains("${"));
         assert!(!out.contains("[mcp_servers]\n"), "implicit parent table");
@@ -518,4 +533,12 @@ model_reasoning_effort = "low"
             .collect();
         assert!(leftovers.is_empty());
     }
+
+    #[test]
+    fn secret_store_wording_per_platform() {
+        assert_eq!(fresh_header(Platform::Windows), FRESH_HEADER);
+        let mac = fresh_header(Platform::MacOS);
+        assert!(mac.contains("from the macOS Keychain") && !mac.contains("Credential Manager"));
+    }
+
 }

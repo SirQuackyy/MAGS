@@ -1,6 +1,7 @@
-//! Native Windows toast notifications (only for pending approvals and stalls).
+//! Native notifications (only for pending approvals and stalls): Windows toasts, macOS
+//! Notification Center (via `osascript`, no signing or entitlements needed).
 
-/// Show a toast. Best effort; never fails the caller.
+/// Show a notification. Best effort; never fails the caller.
 pub fn toast(title: &str, body: &str) {
     #[cfg(windows)]
     {
@@ -9,8 +10,31 @@ pub fn toast(title: &str, body: &str) {
             tracing::warn!("toast failed: {e:?}");
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!("display notification {} with title {}", applescript_str(body), applescript_str(title));
+        if let Err(e) = studio_proc::std_command("/usr/bin/osascript").args(["-e", &script]).spawn() {
+            tracing::warn!("notification failed: {e}");
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         tracing::info!(target: "toast", "{title}: {body}");
+    }
+}
+
+/// An AppleScript string literal (quotes and backslashes escaped, control chars dropped).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn applescript_str(s: &str) -> String {
+    let cleaned: String = s.chars().filter(|c| !c.is_control() || *c == ' ').take(400).collect();
+    format!("\"{}\"", cleaned.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn applescript_strings_are_escaped() {
+        assert_eq!(super::applescript_str(r#"say "hi" \ now"#), r#""say \"hi\" \\ now""#);
+        assert_eq!(super::applescript_str("a\nb"), "\"ab\"");
     }
 }

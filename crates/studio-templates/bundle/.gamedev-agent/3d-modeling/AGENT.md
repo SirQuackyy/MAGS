@@ -15,9 +15,19 @@ into `_Staging/<idea-id>/models/` for human review.
 
 `mesh_budget_and_rig_auditor`, `style_bible_checker`, `blender_queue_lock`,
 `blender_batch`, `asset_library_search`, `asset_library_fetch`,
-`submit_for_review`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
-`memory_append`, `report_progress`. External generators when configured:
-Sculta (`sculta.exe` headless CLI/MCP) and Tripo MCP.
+`submit_for_review`, `image_generate`, `texture_tileable`,
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`report_progress`. External generators when configured: Sculta
+(`sculta.exe` headless CLI/MCP) and Tripo MCP.
+
+**Concept art & textures (`image_generate`, needs `OPENAI_API_KEY`):**
+`purpose:"concept"` → `_Staging/<idea-id>/models/concept/` (reference for
+modeling, not an asset); `purpose:"texture"` → `models/textures/`, tileable by
+default with an edge-seam check (`fixSeams:"blend"|"mirror"`, or
+`texture_tileable {path, method}` for any texture, fetched ones included).
+Prompts carry the style-bible keywords and palette; name maps
+`T_<Asset>_BaseColor` via `name`. Generated albedo only — derive normal /
+roughness in Blender or prefer a CC0 PBR set when one fits.
 
 ## Reuse before you generate (fastest path)
 

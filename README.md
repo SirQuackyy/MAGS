@@ -1,6 +1,6 @@
 # GameDev Agent Studio (`gamedev-studio`)
 
-A native Windows desktop app (Rust + [gpui](https://gpui.rs) on DirectX 11) that
+A native desktop app for Windows, macOS and Linux (Rust + [gpui](https://gpui.rs): DirectX 11 on Windows, Metal on macOS, Vulkan on Linux) that
 runs a **multi-agent Unity game-dev studio** on your existing **Codex
 subscription** (`codex login`). It drives `codex app-server` over stdio JSON-RPC,
 spins up only the agents a task needs, and puts two human approval gates in
@@ -39,15 +39,24 @@ write allowlists, staging) and
 [`docs/agentbridge-protocol.md`](docs/agentbridge-protocol.md) (Unity Editor
 mailbox protocol, input-replay format).
 
-## Install & set up (Windows 10/11 x64)
+## Install & set up (Windows 10/11 x64 · macOS 12+ · Linux x86_64)
 
 **→ Full step-by-step guide, what you must provide, and every file location: [`docs/SETUP.md`](docs/SETUP.md).**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\install.ps1   # prereqs + build + install + shortcuts + launch
+powershell -ExecutionPolicy Bypass -File tools\install.ps1   # Windows: prereqs + build + install + shortcuts + launch
 ```
 
-(or download the zip built by `.github/workflows/windows.yml`). The app opens on
+```sh
+bash tools/install.sh                                         # macOS: Xcode CLT/Homebrew checks + build + ~/Applications app + launch
+bash tools/install-linux.sh                                   # Linux: dev-library checks + build (Wayland + X11) + ~/.local/share app + menu entry
+```
+
+(or download `gamedev-studio-windows-x64.zip` / `gamedev-studio-macos-arm64.zip` /
+`gamedev-studio-linux-x64.tar.gz` from Releases — built, checksummed and (when the secrets
+are set) signed + notarized by `.github/workflows/release.yml`, see
+[`docs/RELEASING.md`](docs/RELEASING.md)). **Settings → Updates** checks for new releases
+(daily at startup or *Check now*) and installs them in place after a SHA-256 check. The app opens on
 the **Setup** tab: one click installs everything missing; ChatGPT sign-in,
 Windows sandbox setup, Unity Editor install, Blender MCP enable/launch, API keys
 and **New Game Project / Initialize** all happen in-app.
@@ -60,6 +69,8 @@ and **New Game Project / Initialize** all happen in-app.
 | **Backlog + Autopilot** | queue requests (or *Plan backlog from GDD*), the autopilot works through them — optional auto-approve (no blocker/major findings, within scope limits), auto-accept of assets that passed with zero warnings, auto-merge when QA passed; waits out rate limits; writes `Docs/Reports/<date>.md` |
 | **Merge into my project / Undo merge / Save point** | local git only (never pushes); undo is a revert commit; Save point commits your own work so agents see it |
 | **Agent Studio window in Unity** (Window ▸ Studio ▸ Agent Studio) | send prompts / quick edits without leaving Unity, *Fix console errors*, *Explain selection*, right-click *Ask agent* / *Make variant*, **Ctrl+Alt+B bug report** (screenshot + console + note), live studio status |
+| **Playtests → regression tests** (Playtests tab, or *Record playtest* in the Unity Agent Studio window) | records your input, console errors and a screenshot every few seconds into `Tests/Replays/<name>/`; *Make regression test* has QA lock it in (`expect.json` + tests); *Replay all* (on demand or after every merge) files a backlog bug with the error and nearest screenshot for each failure |
+| **Localization autopilot** (Localization tab) | target locales in `project.toml`; *Translate missing strings* exports the Unity string tables, translates with `Docs/GLOSSARY.md`, flags placeholder mismatches and UXML overflow (longest translation per key), queues per-locale *Accept / Reject*; `en-XA` pseudo-locale; CSV export/import for human translators |
 | **Starter kits** (Setup tab or New Game Project) | deterministic, tested-pattern C# you own: event channels, save system, audio manager, scene loader, pooling, state machine, health, pause/settings menu, and Third-person / First-person / Platformer 2D / Top-down controllers + a one-click playable scene |
 | **Greybox levels** | `unity_blockout` turns an ASCII grid into a 3D/2D blockout with colliders; Asset Forge → *Level greybox* |
 | **Free assets first** | `asset_library_search/fetch`: Poly Haven + ambientCG (CC0 models, PBR textures, HDRIs) and your own packs / Asset Store cache; license sidecar + `Docs/CREDITS.md` written automatically; textures/HDRIs get the right import preset on accept |

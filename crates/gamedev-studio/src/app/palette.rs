@@ -8,16 +8,28 @@ use studio_core::review::ReviewDecision;
 
 actions!(studio, [TogglePalette, RunGame, BuildDev, OpenInUnity, SavePoint, ToggleAutopilot]);
 
-/// Global key bindings (registered once at startup).
+/// The primary shortcut modifier label: Cmd on macOS, Ctrl elsewhere.
+pub const MOD_LABEL: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+
+/// Shortcut labels are written with "Ctrl+"; show "Cmd+" on macOS.
+pub fn keys_label(s: &str) -> String {
+    s.replace("Ctrl+", &format!("{MOD_LABEL}+"))
+}
+
+/// Global key bindings (registered once at startup): Cmd on macOS, Ctrl elsewhere.
 pub fn bind_keys(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    const K: [&str; 6] = ["cmd-k", "cmd-shift-p", "cmd-b", "cmd-shift-u", "cmd-shift-s", "cmd-shift-a"];
+    #[cfg(not(target_os = "macos"))]
+    const K: [&str; 6] = ["ctrl-k", "ctrl-shift-p", "ctrl-b", "ctrl-shift-u", "ctrl-shift-s", "ctrl-shift-a"];
     cx.bind_keys([
-        KeyBinding::new("ctrl-k", TogglePalette, None),
-        KeyBinding::new("ctrl-shift-p", TogglePalette, None),
+        KeyBinding::new(K[0], TogglePalette, None),
+        KeyBinding::new(K[1], TogglePalette, None),
         KeyBinding::new("f5", RunGame, None),
-        KeyBinding::new("ctrl-b", BuildDev, None),
-        KeyBinding::new("ctrl-shift-u", OpenInUnity, None),
-        KeyBinding::new("ctrl-shift-s", SavePoint, None),
-        KeyBinding::new("ctrl-shift-a", ToggleAutopilot, None),
+        KeyBinding::new(K[2], BuildDev, None),
+        KeyBinding::new(K[3], OpenInUnity, None),
+        KeyBinding::new(K[4], SavePoint, None),
+        KeyBinding::new(K[5], ToggleAutopilot, None),
     ]);
 }
 
@@ -44,6 +56,7 @@ pub enum Cmd {
     UpdateBridge,
     CopyDiagnostics,
     SyncCapabilities,
+    RunDoctor,
     Tab(Tab),
     Forge(forge::ForgeKind),
 }
@@ -52,18 +65,18 @@ pub enum Cmd {
 pub struct Entry {
     pub cmd: Cmd,
     pub label: String,
-    pub keys: &'static str,
+    pub keys: String,
 }
 
 /// Every palette entry (labels double as search text).
 pub fn entries() -> Vec<Entry> {
-    let e = |cmd, label: &str, keys| Entry { cmd, label: label.to_owned(), keys };
+    let e = |cmd, label: &str, keys: &str| Entry { cmd, label: label.to_owned(), keys: keys_label(keys) };
     let mut v = vec![
         e(Cmd::Send, "Send prompt (blueprint / ideation)", "Enter"),
         e(Cmd::QuickEdit, "Quick edit — run the prompt as a small tweak (no blueprint)", "Ctrl+Shift+Enter"),
         e(Cmd::Enqueue, "Add prompt to backlog", ""),
         e(Cmd::RunGame, "Run game (last build)", "F5"),
-        e(Cmd::Build, "Build Windows (Dev)", "Ctrl+B"),
+        e(Cmd::Build, if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" }, "Ctrl+B"),
         e(Cmd::OpenUnity, "Open project in Unity", "Ctrl+Shift+U"),
         e(Cmd::OpenFeatureUnity, "Open selected feature in Unity", ""),
         e(Cmd::SavePoint, "Save point — commit my work so agents see it", "Ctrl+Shift+S"),
@@ -86,12 +99,17 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
+        e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
+        e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
+        e(Cmd::RunDoctor, "Run Doctor — self-test (Codex, MCP, Unity, Blender, git, GPU, disk)", ""),
+        e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
+        e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
     ];
     for (k, label) in forge::KINDS.iter().copied() {
-        v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: "" });
+        v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: String::new() });
     }
     v
 }
@@ -238,6 +256,10 @@ impl StudioApp {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                     self.backend.log(Level::Info, "setup", "diagnostics copied to the clipboard (secrets redacted)");
                 }
+            }
+            Cmd::RunDoctor => {
+                self.tab = Tab::Setup;
+                self.run_doctor();
             }
             Cmd::Tab(t) => {
                 self.tab = t;

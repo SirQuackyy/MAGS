@@ -22,6 +22,9 @@ pub const RECIPES: &[(&str, &str, &str)] = &[
     ("auto_uv", include_str!("recipes/auto_uv.py"), "fbx"),
     ("apply_transforms", include_str!("recipes/apply_transforms.py"), "fbx"),
     ("render_thumbnail", include_str!("recipes/render_thumbnail.py"), "png"),
+    // driven by the `auto_rig` / `retarget` tools (gen/rig.rs), which build their bone maps
+    ("auto_rig", include_str!("recipes/auto_rig.py"), "fbx"),
+    ("retarget", include_str!("recipes/retarget.py"), "fbx"),
 ];
 
 pub const MODEL_INPUTS: &[&str] = &["fbx", "glb", "gltf", "obj", "blend", "dae"];
@@ -188,7 +191,18 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let v = run(&fake, "render_thumbnail", &json!({"input": "/a.glb", "output": "/b.png"}), Duration::from_secs(20)).await.unwrap();
+        // Another test thread may fork while our write fd is still open, so exec can briefly fail
+        // with ETXTBSY ("Text file busy") on Linux — retry that case only.
+        let mut attempt = 0;
+        let v = loop {
+            match run(&fake, "render_thumbnail", &json!({"input": "/a.glb", "output": "/b.png"}), Duration::from_secs(20)).await {
+                Err(e) if attempt < 50 && format!("{e:#}").contains("Text file busy") => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => break r.unwrap(),
+            }
+        };
         assert_eq!(v["args"]["input"], "/a.glb");
         assert_eq!(v["recipe"], "render_thumbnail");
         assert!(run(&fake, "nope", &json!({}), Duration::from_secs(5)).await.is_err());

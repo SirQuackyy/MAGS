@@ -1,14 +1,14 @@
 //! Click-to-play audio preview for the Tier-2 review queue.
 //!
-//! Windows builds use `rodio` (WASAPI via cpal). Other platforms compile the
-//! same API but [`AudioPlayer::new`] returns an error, so the rest of the
+//! Windows and macOS builds use `rodio` (WASAPI / CoreAudio via cpal). Other platforms
+//! compile the same API but [`AudioPlayer::new`] returns an error, so the rest of the
 //! studio does not need `cfg` gates.
 
 use std::path::Path;
 
 use anyhow::Result;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod imp {
     use std::fs::File;
     use std::io::BufReader;
@@ -63,7 +63,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use std::path::Path;
 
@@ -75,10 +75,10 @@ mod imp {
 
     impl AudioPlayer {
         pub fn new() -> Result<Self> {
-            bail!("audio playback is only available on Windows builds")
+            bail!("audio playback is only available on Windows and macOS builds")
         }
         pub fn play(&mut self, _path: &Path, _looped: bool) -> Result<()> {
-            bail!("audio playback is only available on Windows builds")
+            bail!("audio playback is only available on Windows and macOS builds")
         }
         pub fn stop(&mut self) {}
         pub fn is_playing(&self) -> bool {
@@ -114,11 +114,11 @@ impl AudioPlayer {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
 mod tests {
     #[test]
-    fn non_windows_reports_unavailable() {
+    fn unsupported_platforms_report_unavailable() {
         let e = super::AudioPlayer::new().err().unwrap().to_string();
-        assert!(e.contains("only available on Windows"));
+        assert!(e.contains("only available on"), "{e}");
     }
 }

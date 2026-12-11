@@ -35,6 +35,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{watch, Notify, Semaphore};
 
+/// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
+pub mod ship;
+
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
 
@@ -211,7 +214,7 @@ impl Studio {
         *self.secret_env.lock() = env;
     }
 
-    fn emit(&self, e: StudioEvent) {
+    pub(crate) fn emit(&self, e: StudioEvent) {
         let feed = match &e {
             StudioEvent::Log { ts, level, source, message } if *level != Level::Debug && source != "unity" => {
                 Some((*ts, format!("{level:?}").to_ascii_lowercase(), format!("{source}: {message}")))
@@ -289,11 +292,11 @@ impl Studio {
         Ok(())
     }
 
-    fn log(&self, level: Level, source: &str, msg: impl Into<String>) {
+    pub(crate) fn log(&self, level: Level, source: &str, msg: impl Into<String>) {
         self.emit(StudioEvent::log(level, source, msg));
     }
 
-    fn toast(&self, title: &str, body: &str) {
+    pub(crate) fn toast(&self, title: &str, body: &str) {
         if self.cfg.read().harness.notifications {
             crate::notify::toast(title, body);
         }
@@ -310,8 +313,13 @@ impl Studio {
             if let Ok(rows) = s.db.progress_since(0) {
                 last_progress = rows.last().map(|r| r.0).unwrap_or(0);
             }
+            let mut perf_cursor = crate::perf::AlertCursor::current(&s.db);
             loop {
                 tokio::time::sleep(Duration::from_millis(1000)).await;
+                for alert in crate::perf::new_alerts(&s.db, &mut perf_cursor) {
+                    s.log(Level::Warn, "perf", format!("regression: {alert}"));
+                    s.toast("Performance regression", &alert);
+                }
                 if let Ok(max) = s.db.max_review_id() {
                     if max > last_review {
                         let pending = s.db.review_items(Some(ReviewStatus::Pending)).map(|v| v.len()).unwrap_or(0);
@@ -479,12 +487,14 @@ impl Studio {
         let mut rx = s.subscribe_all();
         let tx = self.events.clone();
         let gate = self.gate.clone();
+        let db = self.db.clone();
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 // account-wide notifications carry no threadId → only the global stream sees them
                 if let ServerEvent::Notification { method, params } = &ev {
                     if method == crate::codex::protocol::method::ACCOUNT_RATE_LIMITS_UPDATED {
                         if let Ok(n) = serde_json::from_value::<crate::codex::protocol::AccountRateLimitsUpdatedNotification>(params.clone()) {
+                            let _ = crate::usage::save_rate_limits(&db, &n.rate_limits);
                             gate.on_snapshot(n.rate_limits);
                         }
                     }
@@ -544,7 +554,8 @@ impl Studio {
                     ItemView::FileChange { paths, .. } => Some(lane(LaneState::Thinking, format!("edited {} file(s)", paths.len()), None, None)),
                     _ => None,
                 },
-                AgentEvent::Usage { usage } => {
+                AgentEvent::Usage { thread_id, usage } => {
+                    let _ = crate::usage::record(&db, &thread_id, idea.as_deref(), task.as_deref(), role, &usage);
                     let _ = db.telemetry(idea.as_deref(), task.as_deref(), Some(role), "tokens", Some(usage.last.total_tokens as f64), None);
                     let pct = crate::resilience::context_fraction(&usage).map(|f| f * 100.0);
                     Some(lane(LaneState::Thinking, String::new(), Some(usage.total.total_tokens), pct))
@@ -726,6 +737,13 @@ impl Studio {
         if prompt.trim().is_empty() {
             bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
         }
+        self.start_quick_task(blueprint::quick_edit_blueprint(prompt), prompt, source)
+    }
+
+    /// Start a one-task blueprint on the Quick Edit fast path (no Tier-1 gate; the result is a
+    /// diff you Apply or Discard). Used by Quick Edit and by side jobs such as playtest
+    /// regression tests (a QA & Telemetry task). Must run inside the tokio runtime.
+    pub fn start_quick_task(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>) -> Result<String> {
         if !crate::bootstrap::bundle_committed(&self.paths.root) {
             bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
         }
@@ -733,7 +751,7 @@ impl Studio {
         if dirty > 0 {
             self.log(Level::Warn, "quick-edit", format!("{dirty} uncommitted change(s) are NOT visible to the agent (it works from your last commit) — use Save point first if the tweak depends on them"));
         }
-        let bp = blueprint::quick_edit_blueprint(prompt);
+        let who = bp.tasks.first().map(|t| t.role.display_name()).unwrap_or("Unity Systems");
         let idea = self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?;
         self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
@@ -744,7 +762,7 @@ impl Studio {
         self.set_gate(&idea, GateState::Approved)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.clone(), blueprint: Box::new(bp) });
         self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
-        self.log(Level::Info, "quick-edit", format!("{idea}: Unity Systems is on it (no blueprint gate)"));
+        self.log(Level::Info, "quick-edit", format!("{idea}: {who} is on it (no blueprint gate)"));
         tokio::spawn(self.clone().execute(idea.clone()));
         Ok(idea)
     }
@@ -824,6 +842,7 @@ impl Studio {
             Ok(MainMerge::Merged { commit }) => {
                 self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
                 self.toast("Merged into your project", &format!("{title} — Unity re-imports on focus. Undo merge reverts it."));
+                self.github_progress(idea, crate::github_sync::Stage::Merged { commit: commit.clone() });
                 (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
             }
             Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
@@ -935,6 +954,20 @@ impl Studio {
         self.log(Level::Info, "backlog", format!("{} backlog proposal(s) from Docs/GDD.md — tick the ones to queue", items.len()));
         self.emit(StudioEvent::BacklogProposals { items: items.clone() });
         Ok(items)
+    }
+
+    /// Structured one-shot turns with a fresh read-only `role` session in the project root
+    /// (side jobs such as the localization autopilot). Returns each turn's JSON.
+    pub async fn structured_turns(&self, role: Role, label: &str, prompts: &[String], schema: Value) -> Result<Vec<Value>> {
+        let spec = self.spec(role, None, Some(label), &self.paths.root, SandboxMode::ReadOnly, None);
+        let mut session = self.new_session(spec).await?;
+        let ctl = self.ctl(self.sink(role, None, Some(label.into())));
+        let mut out = Vec::with_capacity(prompts.len());
+        for p in prompts {
+            let o = session.drive(p, Some(schema.clone()), &ctl).await?;
+            out.push(blueprint::extract_json(&o.final_message).with_context(|| format!("the {} agent did not return JSON", role.display_name()))?);
+        }
+        Ok(out)
     }
 
     /// Write `Docs/Reports/<YYYY-MM-DD-HHMM>.md` for the window since `since_ms`.
@@ -1281,6 +1314,7 @@ impl Studio {
                 self.db.upsert_tasks(&idea, &nodes)?;
                 self.worktrees.ensure_integration_branch(&idea)?;
                 self.set_gate(&idea, GateState::Approved)?;
+                self.github_progress(&idea, crate::github_sync::Stage::Approved { title: bp.title.clone() });
                 self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
                 tokio::spawn(self.clone().execute(idea));
             }
@@ -1869,6 +1903,10 @@ impl Studio {
         if !qa.is_empty() {
             body += &format!("\n## QA verification\n{}\n", qa.join("\n\n"));
         }
+        let (s2, i2) = (self.clone(), idea.clone());
+        if let Ok(Ok(review)) = tokio::task::spawn_blocking(move || s2.review_diff(&i2)).await {
+            body += &review.markdown_overview(40);
+        }
         if let Some(src) = row.source.as_deref().and_then(|s| s.strip_prefix("issue:")) {
             body += &format!("\nCloses {src}\n");
         }
@@ -1876,6 +1914,7 @@ impl Studio {
         let pr = forge::PrRequest { title: bp.title.clone(), body, head: integ.branch.clone(), base: forge::default_branch(&self.paths.root) };
         let root = integ.path.clone();
         let url = tokio::task::spawn_blocking(move || forge::open_pr(&root, forge_kind, &pr)).await??;
+        self.github_progress(&idea, crate::github_sync::Stage::PrOpened { url: url.clone() });
         self.emit(StudioEvent::PullRequest { idea, url: url.clone() });
         Ok(url)
     }
@@ -1889,11 +1928,15 @@ impl Studio {
             None => self.paths.root.clone(),
         };
         let name = self.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Game".into());
-        let out = project.join(&cfg.unity.build_output_dir).join(format!("{name}.exe"));
+        let (target, file) = crate::unity_meta::host_build_target(&name);
+        let out = project.join(&cfg.unity.build_output_dir).join(file);
         let mut bridge = UnityBridge::new(&project, cfg.unity.editor_path.clone());
         bridge.eval_cli = cfg.unity.eval_cli.clone();
         self.emit(StudioEvent::Build { ok: true, message: format!("building {}…", out.display()), output: None });
-        match bridge.build_windows_player(&out, development, Duration::from_secs(3600)).await {
+        let started = std::time::Instant::now();
+        let result = bridge.build_player(target, &out, development, Duration::from_secs(3600)).await;
+        let _ = crate::perf::record_build(&self.db, idea.as_deref(), target, result.is_ok().then_some(out.as_path()), started.elapsed().as_secs_f64(), result.is_ok());
+        match result {
             Ok(v) => {
                 self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
                 Ok(out)
@@ -1988,6 +2031,11 @@ impl Studio {
     pub fn resume_all(&self) {
         self.gate.resume_now();
         self.emit(StudioEvent::RateLimit { paused_until_ms: Some(0), reason: "resumed".into() });
+    }
+
+    /// Agent turns running right now (Settings → Updates refuses to restart while > 0).
+    pub fn running_count(&self) -> usize {
+        self.running.lock().len()
     }
 
     /// Interrupt every running turn (tasks are retried / marked by the scheduler).

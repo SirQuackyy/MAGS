@@ -1,0 +1,1 @@
+{"detail": {"type": "authentication_error", "code": "unauthorized", "message": "Neither authorization header nor xi-api-key received, please provide one.", "status": "needs_authorization", "request_id": "(trimmed)"}}

@@ -31,11 +31,16 @@ pub fn initialize(root: &Path, cfg: &StudioConfig, policy: OverwritePolicy) -> R
     Ok(report)
 }
 
-/// `<Editor>/Data/Tools/UnityYAMLMerge(.exe)` next to the configured Unity.exe.
+/// UnityYAMLMerge next to the configured editor: `<Editor>/Data/Tools/UnityYAMLMerge.exe` on
+/// Windows/Linux, `Unity.app/Contents/Helpers/UnityYAMLMerge` on macOS.
 pub fn unity_yaml_merge(cfg: &StudioConfig) -> Option<PathBuf> {
     let exe = cfg.unity.editor_path.clone()?;
-    let name = if cfg!(windows) { "UnityYAMLMerge.exe" } else { "UnityYAMLMerge" };
-    let p = exe.parent()?.join("Data").join("Tools").join(name);
+    let dir = exe.parent()?;
+    let p = if dir.file_name().is_some_and(|n| n == "MacOS") {
+        dir.parent()?.join("Helpers").join("UnityYAMLMerge")
+    } else {
+        dir.join("Data").join("Tools").join(if cfg!(windows) { "UnityYAMLMerge.exe" } else { "UnityYAMLMerge" })
+    };
     p.is_file().then_some(p)
 }
 

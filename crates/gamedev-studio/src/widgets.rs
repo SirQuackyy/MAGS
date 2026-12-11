@@ -16,8 +16,8 @@ pub mod theme {
     pub const OK: u32 = 0xa6e3a1;
     pub const WARN: u32 = 0xf9e2af;
     pub const ERR: u32 = 0xf38ba8;
-    pub const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else { "monospace" };
-    pub const UI: &str = if cfg!(windows) { "Segoe UI" } else { "sans-serif" };
+    pub const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else if cfg!(target_os = "macos") { "Menlo" } else { "monospace" };
+    pub const UI: &str = if cfg!(windows) { "Segoe UI" } else if cfg!(target_os = "macos") { ".SystemUIFont" } else { "sans-serif" };
 }
 
 use theme::*;

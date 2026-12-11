@@ -134,6 +134,23 @@ pub struct StudioConfig {
     /// Machine-specific tool paths for capabilities (`"aseprite.exe_path"` → path). Kept here,
     /// not in the committed project.toml, so every project on this machine reuses them.
     pub capability_paths: std::collections::BTreeMap<String, PathBuf>,
+    pub updates: UpdatesConfig,
+}
+
+/// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    /// GitHub `owner/name` the release check reads (`/repos/{repo}/releases/latest`).
+    pub repo: String,
+    /// Check at startup, at most once a day (installing always needs a click).
+    pub check_on_startup: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self { repo: "SirQuackyy/MAGS".into(), check_on_startup: true }
+    }
 }
 
 /// `[asset_library]`: free (CC0) online sources and asset packs already on disk,
@@ -251,6 +268,10 @@ impl StudioConfig {
         if !matches!(self.asset_library.default_resolution.to_ascii_lowercase().as_str(), "1k" | "2k" | "4k" | "8k") {
             bail!("asset_library.default_resolution must be 1k, 2k, 4k or 8k");
         }
+        let part_ok = |p: &str| !p.is_empty() && p != "." && p != ".." && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        if !self.updates.repo.split_once('/').is_some_and(|(o, r)| part_ok(o) && part_ok(r)) {
+            bail!("updates.repo must look like owner/name (got `{}`)", self.updates.repo);
+        }
         Ok(())
     }
 
@@ -279,29 +300,33 @@ impl StudioConfig {
     }
 }
 
-/// `%APPDATA%\gamedev-studio` on Windows, `$XDG_CONFIG_HOME/gamedev-studio` elsewhere
-/// (same rule as `toolchain_manager::studio_config_dir`).
+/// App config dir: `%APPDATA%\gamedev-studio` on Windows,
+/// `~/Library/Application Support/gamedev-studio` on macOS, `$XDG_CONFIG_HOME/gamedev-studio`
+/// (or `~/.config/gamedev-studio`) on Linux. An explicit `XDG_CONFIG_HOME` also wins on macOS
+/// (used by tests to isolate config). Same rule as `toolchain_manager::studio_config_dir`.
 pub fn studio_config_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|d| d.join("gamedev-studio"))
+        return std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"));
     }
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(x).join("gamedev-studio"));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(if cfg!(target_os = "macos") { home.join("Library/Application Support/gamedev-studio") } else { home.join(".config/gamedev-studio") })
 }
 
-/// `%LOCALAPPDATA%\gamedev-studio` (logs, bin, caches) / `$XDG_DATA_HOME/gamedev-studio`.
+/// Data dir (logs, bin, tools, skills, caches): `%LOCALAPPDATA%\gamedev-studio` on Windows,
+/// `~/Library/Application Support/gamedev-studio` on macOS, `$XDG_DATA_HOME/gamedev-studio`
+/// (or `~/.local/share/gamedev-studio`) on Linux; `XDG_DATA_HOME` also wins on macOS.
 pub fn studio_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .map(|d| d.join("gamedev-studio"))
+        return std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("gamedev-studio"));
     }
+    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
+        return Some(PathBuf::from(x).join("gamedev-studio"));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(if cfg!(target_os = "macos") { home.join("Library/Application Support/gamedev-studio") } else { home.join(".local/share/gamedev-studio") })
 }
 
 pub fn logs_dir() -> Option<PathBuf> {
@@ -373,5 +398,20 @@ mod tests {
         let mut bad = cfg.clone();
         bad.blender.host = "0.0.0.0".into();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn updates_defaults_and_repo_validation() {
+        let cfg: StudioConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.updates.repo, "SirQuackyy/MAGS");
+        assert!(cfg.updates.check_on_startup);
+        cfg.validate().unwrap();
+        let cfg: StudioConfig = toml::from_str("[updates]\nrepo = \"me/fork\"\ncheck_on_startup = false\n").unwrap();
+        assert_eq!(cfg.updates, UpdatesConfig { repo: "me/fork".into(), check_on_startup: false });
+        for bad in ["", "nope", "a/b/c", "../x", "a/.."] {
+            let mut c = cfg.clone();
+            c.updates.repo = bad.into();
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
     }
 }

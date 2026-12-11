@@ -5,11 +5,22 @@
 //! pitches, checkpoints, toolchain wizard, agent transcripts).
 
 mod backlog;
+
+/// "Build" button label for this platform's standalone target.
+pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod diff_view;
+mod doctor;
 mod forge;
+mod l10n;
 pub mod palette;
+mod perf;
+mod playtest;
 mod settings;
 mod setup;
+mod usage;
+mod updates;
+mod ship;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -47,6 +58,11 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Usage,
+    Performance,
+    Ship,
+    Playtests,
+    Localization,
     Lane(Role),
 }
 
@@ -83,10 +99,18 @@ pub struct StudioApp {
     bundle_committed: bool,
     settings: settings::SettingsForm,
     caps_ui: capabilities::CapsUi,
+    doctor: doctor::DoctorUi,
+    usage_ui: usage::UsageUi,
+    perf_ui: perf::PerfUi,
+    ship: ship::ShipUi,
+    playtest_ui: playtest::PlaytestUi,
+    l10n_ui: l10n::L10nUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
     palette_open: bool,
+    /// Visual diff review overlay ("Review changes").
+    diff_review: Option<diff_view::ReviewUi>,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -127,16 +151,17 @@ fn lane_color(s: LaneState) -> u32 {
 
 impl StudioApp {
     pub fn new(backend: Arc<Backend>, cx: &mut Context<Self>) -> Self {
-        let prompt = cx.new(|cx| TextInput::new(cx, "Describe a feature, bug, asset or question…  (Enter send · Ctrl+Shift+Enter quick edit · Shift+Enter newline · Ctrl+K commands)", true));
+        let prompt = cx.new(|cx| TextInput::new(cx, &palette::keys_label("Describe a feature, bug, asset or question…  (Enter send · Ctrl+Shift+Enter quick edit · Shift+Enter newline · Ctrl+K commands)"), true));
         let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command…", false));
         let backlog_input = cx.new(|cx| TextInput::new(cx, "Request to queue (feature, asset, bug, or a quick tweak)…", true));
         let constraints = cx.new(|cx| TextInput::new(cx, "Constraint to add (e.g. \"no new save-data fields\")", false));
         let feedback = cx.new(|cx| TextInput::new(cx, "Review note / feedback for the agent", true));
         let project_path = cx.new(|cx| TextInput::new(cx, r"Project folder, e.g. D:\Games\MyUnityProject", false));
-        let secret = cx.new(|cx| TextInput::new(cx, "Paste API key (stored in Windows Credential Manager)", false).masked());
+        let secret = cx.new(|cx| TextInput::new(cx, &format!("Paste API key (stored in {})", toolchain_manager::Platform::current().secret_store_name()), false).masked());
         let preview = cx.new(|_| AssetPreview::new());
         let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
         let forge = forge::ForgeState::new(cx);
+        let ship = ship::ShipUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
 
         cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
@@ -219,8 +244,13 @@ impl StudioApp {
                 }
                 if this
                     .update(cx, |app, cx| {
+                        let mut merged = false;
                         for e in batch {
+                            merged |= playtest::is_main_merge(&e);
                             app.model.apply(e);
+                        }
+                        if merged {
+                            app.playtests_after_merge(cx);
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
@@ -291,9 +321,16 @@ impl StudioApp {
             bundle_committed: true,
             settings,
             caps_ui: Default::default(),
+            doctor: Default::default(),
+            usage_ui: Default::default(),
+            perf_ui: Default::default(),
+            ship,
+            playtest_ui: Default::default(),
+            l10n_ui: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
+            diff_review: None,
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -356,22 +393,23 @@ impl StudioApp {
 
     fn run_game(&mut self) {
         match self.model.build_output.clone() {
+            Some(exe) if self.ship_run_output(&exe) => {}
             Some(exe) => {
                 if let Err(e) = studio_core::unity_meta::launch_player(std::path::Path::new(&exe)) {
                     self.backend.log(Level::Error, "run", format!("{e:#}"));
                 }
             }
-            None => self.backend.log(Level::Warn, "run", "no build yet — Build Windows (Dev) first (Ctrl+B)"),
+            None => self.backend.log(Level::Warn, "run", format!("no build yet — {} first ({}+B)", crate::app::BUILD_LABEL, palette::MOD_LABEL)),
         }
     }
 
     fn build_dev(&mut self) {
-        if let Some(s) = self.backend.studio() {
+        if self.backend.studio().is_some() {
             let idea = self.model.selected_idea.clone().filter(|i| {
                 let v = self.model.ideas.get(i);
                 v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none())
             });
-            self.backend.spawn("build", async move { s.build_player(idea, true).await.map(|_| ()) });
+            self.ship_build(idea, true);
         }
     }
 
@@ -501,7 +539,7 @@ impl StudioApp {
                 this.save_point();
                 cx.notify();
             })))
-            .child(primary("build", "▶ Build Windows (Dev)", OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
+            .child(primary("build", format!("▶ {}", self.ship_build_label()), OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
             .when(self.model.build_output.is_some(), |d| {
                 d.child(button("rungame", "▶ Run game (F5)", OK).on_click(cx.listener(|this, _, _, _| this.run_game())))
             })
@@ -536,7 +574,7 @@ impl StudioApp {
                 this.backend.refresh_codex();
                 cx.notify();
             })))
-            .child(button("palette", "⌘ Ctrl+K", MUTED).on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
+            .child(button("palette", format!("⌘ {}+K", palette::MOD_LABEL), MUTED).on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
     }
 
     fn left(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -943,7 +981,12 @@ impl StudioApp {
             .child(tab_btn("t-rv", format!("Review ({pending})"), Tab::Review, self.tab))
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
+            .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
+            .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
+            .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
+            .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -951,10 +994,15 @@ impl StudioApp {
             Tab::Pitches => self.pitches_tab(cx).into_any_element(),
             Tab::Checkpoints => self.checkpoints_tab(cx).into_any_element(),
             Tab::Toolchain => self.toolchain_tab(cx).into_any_element(),
+            Tab::Ship => self.ship_tab(cx).into_any_element(),
             Tab::Setup => self.setup_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
+            Tab::Usage => self.usage_tab(cx).into_any_element(),
+            Tab::Performance => self.perf_tab(cx).into_any_element(),
+            Tab::Playtests => self.playtest_tab(cx).into_any_element(),
+            Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1074,6 +1122,7 @@ impl StudioApp {
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
+                                .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
                                 .when(merged_commit.is_none(), |d| {
                                     d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {
@@ -1152,6 +1201,7 @@ impl StudioApp {
                         .flex()
                         .flex_wrap()
                         .gap_2()
+                        .when(v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
                         .when(merged.is_none() && v.is_some_and(|v| v.diff.is_some()), |d| {
                             d.child(primary("qe-apply", "✔ Apply to my project", OK).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.model.selected_idea.clone() {
@@ -1448,7 +1498,11 @@ impl StudioApp {
                 }))
             })
             .child(section("SECRETS VAULT"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(if vault_persistent { "Stored in Windows Credential Manager; injected as env vars into codex app-server only." } else { "In-memory only on this OS (Windows uses Credential Manager)." }))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(if vault_persistent {
+                format!("Stored in {}; injected as env vars into codex app-server only.", toolchain_manager::Platform::current().secret_store_name())
+            } else {
+                "In-memory only on this OS (Windows: Credential Manager, macOS: Keychain).".to_owned()
+            }))
             .child(div().flex().gap_1().children(toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| {
                 let name = n.to_string();
                 let sel = self.secret_name == name;
@@ -1559,6 +1613,7 @@ impl Render for StudioApp {
         let center = self.center(cx);
         let right = self.right(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
+        let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1593,6 +1648,7 @@ impl Render for StudioApp {
             .child(top)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
+            .children(review)
             .children(palette)
     }
 }

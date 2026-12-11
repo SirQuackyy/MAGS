@@ -24,15 +24,15 @@ pub struct Http {
     pub max_bytes: u64,
 }
 
-fn tls() -> ureq::tls::TlsConfig {
-    #[cfg(windows)]
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
+    #[cfg(any(windows, target_os = "macos"))]
     {
         ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         // ring keeps the build free of cmake/NASM (aws-lc-rs); PQ key exchange is not needed for asset downloads.
         #[allow(deprecated)]
