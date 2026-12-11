@@ -33,6 +33,11 @@ fn kind_color(kind: &str) -> u32 {
         "stitch" | "item" => MUTED,
         "function" | "flag" => 0xcba6f7,
         "ability" => WARN,
+        // Animator tab
+        "state" => ACCENT,
+        "entry" | "exit" => OK,
+        "any" => 0xcba6f7,
+        k if k.starts_with("blend") => WARN,
         _ => MUTED,
     }
 }

@@ -10,6 +10,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
+  `Design/animation/**` (animator specs),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -30,7 +31,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
-`memory_append`, `report_progress`.
+`memory_append`, `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
+`report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -269,3 +271,23 @@ localization: <keys added or "none">
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Animator Controllers & rigging (`animator_spec`, `animator_build`, `rig_setup`)
+
+Never hand-edit `.controller` YAML. Write the controller as a spec in
+`Design/animation/<Character>.toml` (`animator_spec {action: template}` gives a
+humanoid starter): `[[parameter]]` (float/int/bool/trigger), `[[layer]]` with
+`mask_parts` for upper-body layers, `[[layer.state]]` with `clip =
+"Assets/…/Hero.fbx#Run"` or a `blend` tree (`1d` by Speed, `2d-freeform` by
+MoveX/MoveY), `machine = "Combat"` for sub-state machines, and
+`[[layer.transition]]` with readable conditions (`when = ["Speed > 0.1"]`,
+`"Grounded"`, `"!Grounded"`, `"Combo == 2"`, triggers by name) plus
+`exit_time`/`duration`. `animator_spec {action: validate}` must have no errors
+(it flags unreachable states, unknown parameters, wrong parameter types,
+unordered thresholds, transitions with neither a condition nor exit time);
+then `animator_build {name}` creates or updates the controller in place (same
+GUID — prefabs keep working) and reports missing clips. `animator_inspect`
+turns an existing controller into a spec before you change it.
+`rig_setup {name}` applies the spec's `[rig]` (presets `feet_ik`, `hands_ik`,
+`look_at`; `damped` chains for tails/hair) with Animation Rigging —
+`com.unity.animation.rigging` must be in the manifest.
