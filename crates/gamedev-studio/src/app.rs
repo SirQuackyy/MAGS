@@ -27,6 +27,8 @@ mod heatmaps;
 mod l10n;
 mod models;
 mod levelgen;
+mod enemy_ai;
+mod feel_tuner;
 pub mod palette;
 mod perf;
 mod playtest;
@@ -98,6 +100,8 @@ pub enum Tab {
     Balance,
     Crashes,
     Levels,
+    EnemyAi,
+    FeelTuner,
     DesignDoc,
     Knowledge,
     Jam,
@@ -185,6 +189,10 @@ pub struct StudioApp {
     crashes: crashes::CrashesUi,
     /// Levels tab (generator + preview + build in Unity).
     levelgen: levelgen::LevelGenUi,
+    /// Enemy AI tab (behaviour trees + live debugger).
+    enemy_ai_ui: enemy_ai::EnemyAiUi,
+    /// Feel tuner tab (designer jump/move values → CharacterFeel).
+    feel_ui: feel_tuner::FeelTunerUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -444,6 +452,8 @@ impl StudioApp {
             store_kit: store_kit::StoreKitUi::new(cx),
             crashes: Default::default(),
             levelgen: levelgen::LevelGenUi::new(cx),
+            enemy_ai_ui: enemy_ai::EnemyAiUi::new(cx),
+            feel_ui: feel_tuner::FeelTunerUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1092,6 +1102,8 @@ impl StudioApp {
             .child(tab_btn("t-su", if setup_todo > 0 { format!("Setup ({setup_todo} to do)") } else { "Setup ✓".into() }, Tab::Setup, self.tab))
             .child(tab_btn("t-fg", "Asset Forge".into(), Tab::Forge, self.tab))
             .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
+            .child(tab_btn("t-eai", "Enemy AI".into(), Tab::EnemyAi, self.tab))
+            .child(tab_btn("t-ft", "Feel tuner".into(), Tab::FeelTuner, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -1135,6 +1147,8 @@ impl StudioApp {
             Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Levels => self.levels_tab(cx).into_any_element(),
+            Tab::EnemyAi => self.enemy_ai_tab(cx).into_any_element(),
+            Tab::FeelTuner => self.feel_tuner_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),

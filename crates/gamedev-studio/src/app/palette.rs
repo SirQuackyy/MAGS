@@ -118,6 +118,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
         e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
         e(Cmd::Tab(Tab::Crashes), "Go to Crashes — import player logs / crash reports, file bugs", ""),
+        e(Cmd::Tab(Tab::EnemyAi), "Go to Enemy AI — behaviour trees, build, live debugger", ""),
+        e(Cmd::Tab(Tab::FeelTuner), "Go to Feel tuner — jump arc, acceleration, coyote time → CharacterFeel", ""),
         e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
         e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
     ];
