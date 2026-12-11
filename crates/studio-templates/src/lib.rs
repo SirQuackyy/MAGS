@@ -616,6 +616,17 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &["top-down-2d", "top-down-3d"],
     },
+    StarterKit {
+        id: "multiplayer",
+        title: "Multiplayer (Netcode for GameObjects)",
+        description: "NetworkManager + Unity Transport on 127.0.0.1, a player prefab with owner/server authority switch, sample \
+                      NetworkVariables and validated RPCs, a Host/Client/Server panel, network-condition presets and \
+                      -mpHost/-mpClient command-line start for multi-instance tests. Compiles once com.unity.netcode.gameobjects is installed.",
+        dir: "Multiplayer",
+        assembly: "Game.Starter.Multiplayer",
+        requires: &["core"],
+        scenes: &["multiplayer"],
+    },
 ];
 
 /// Every bundled starter kit.
@@ -623,7 +634,7 @@ pub fn starter_kits() -> &'static [StarterKit] {
     STARTER_KITS
 }
 
-/// Look a kit up by id (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`).
+/// Look a kit up by id (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`, `multiplayer`).
 /// Scene ids (`top-down-3d`, …) resolve to the kit that provides them.
 pub fn starter_kit(id: &str) -> Option<&'static StarterKit> {
     let id = id.trim().to_ascii_lowercase();

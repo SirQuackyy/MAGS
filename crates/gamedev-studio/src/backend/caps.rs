@@ -438,7 +438,7 @@ impl Backend {
         Ok(())
     }
 
-    async fn capability_packages(&self, root: &Path, pc: &ProjectCapabilities) -> Result<()> {
+    pub(super) async fn capability_packages(&self, root: &Path, pc: &ProjectCapabilities) -> Result<()> {
         let manifest_path = root.join("Packages/manifest.json");
         let Ok(manifest) = std::fs::read_to_string(&manifest_path) else { return Ok(()) };
         let (editor, ver, bundled) = self.editor_info();

@@ -9,6 +9,7 @@ mod backlog;
 /// "Build" button label for this platform's standalone target.
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
+mod crashes;
 mod diff_view;
 mod forge;
 pub mod palette;
@@ -51,6 +52,7 @@ pub enum Tab {
     Pitches,
     Checkpoints,
     Toolchain,
+    Crashes,
     Lane(Role),
 }
 
@@ -93,6 +95,7 @@ pub struct StudioApp {
     palette_open: bool,
     /// Visual diff review overlay ("Review changes").
     diff_review: Option<diff_view::ReviewUi>,
+    crashes: crashes::CrashesUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -301,6 +304,7 @@ impl StudioApp {
             focus: cx.focus_handle(),
             palette_open: false,
             diff_review: None,
+            crashes: Default::default(),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -319,6 +323,7 @@ impl StudioApp {
     }
 
     fn refresh_lists(&mut self) {
+        self.refresh_crashes();
         let Some(s) = self.backend.studio() else { return };
         self.review = s.db.review_items(None).unwrap_or_default().into_iter().filter(|i| !matches!(i.status, ReviewStatus::Superseded)).rev().collect();
         self.pitches = s.db.pitches().unwrap_or_default();
@@ -951,6 +956,7 @@ impl StudioApp {
             .child(tab_btn("t-pi", "Pitches".into(), Tab::Pitches, self.tab))
             .child(tab_btn("t-cp", "Checkpoints".into(), Tab::Checkpoints, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
+            .child(tab_btn("t-cr", "Crashes".into(), Tab::Crashes, self.tab))
             .child(tab_btn("t-st", "Settings".into(), Tab::Settings, self.tab));
         let body = match self.tab {
             Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
@@ -962,6 +968,7 @@ impl StudioApp {
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
+            Tab::Crashes => self.crashes_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1583,6 +1590,10 @@ impl Render for StudioApp {
             .on_action(cx.listener(|this, _: &palette::SavePoint, _, cx| this.run_cmd(palette::Cmd::SavePoint, cx)))
             .on_action(cx.listener(|this, _: &palette::ToggleAutopilot, _, cx| this.run_cmd(palette::Cmd::Autopilot, cx)))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
+                    cx.notify();
+                    return;
+                }
                 for p in paths.paths() {
                     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp") {

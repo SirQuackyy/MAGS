@@ -3,6 +3,20 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- `multiplayer_scene` command: builds the Netcode for GameObjects starter
+  content from the `multiplayer` starter kit (NetworkManager prefab with Unity
+  Transport on 127.0.0.1:7777, NetworkPlayer prefab, NetworkPrefabsList,
+  Host/Client/Server panel, scene in Build Settings). The kit is found by
+  assembly name at run time, so the bridge has no compile-time dependency on
+  NGO. `starter_scene {kit:"multiplayer"}` forwards to it.
+
+### Fixed
+- `Bridge.Version` fallback constant matched an old release; it now tracks the
+  package version.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

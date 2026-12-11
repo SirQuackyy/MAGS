@@ -46,12 +46,12 @@ Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 |---|---|---|
 | `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
 | `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, netcode_check, unity_multiplayer_scene, crash_list |
 | `3d-modeling` | `_Staging/*/models/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review |
 | `animation-rigging` | `_Staging/*/animations/**` | asset_library_search/fetch, blender_batch, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review |
 | `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**` | sprite_tool, asset_library_search/fetch, ui_resolution_matrix_renderer, style_bible_checker, localization_string_extractor, submit_for_review |
 | `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` | sfx_generate, asset_library_search/fetch, audio_batch_master, submit_for_review |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, localization_string_extractor |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, localization_string_extractor, netcode_check, crash_list |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`.
@@ -81,6 +81,18 @@ Scene/prefab/ScriptableObject-asset mutations happen **only** through
 | `sfx_generate` | audio | sfxr-style synth (16 presets), N seeded variations → `audio/raw/` → mastered into `audio/` with a gate preview per take |
 | `sprite_tool` | 2D/UI | `pack_atlas`, `slice_grid`, `pixelate`, `quantize_palette`, `outline`, `trim`, `pad`, `palette_swap` |
 | `blender_batch` | 3D, animation | headless `blender -b --factory-startup --disable-autoexec` recipes: `unity_fbx_export`, `glb_to_fbx`, `decimate_lods`, `auto_uv`, `apply_transforms`, `render_thumbnail`; serialized with `blender_queue_lock`'s machine lock |
+
+## Multiplayer & crash tools
+
+| tool | roles | what it does |
+|---|---|---|
+| `netcode_check` | unity-systems, qa-telemetry | static Netcode for GameObjects checks over `Assets/` (tree-sitter C# + Unity YAML): NetworkVariables outside a NetworkBehaviour / uninitialised, networked state written from MonoBehaviours or without `IsServer`/`IsOwner`, RPC name suffixes, RPCs outside NetworkBehaviours, prefabs with NetworkBehaviours but no NetworkObject, networked prefabs missing from every NetworkPrefabsList, `ServerListenAddress: 0.0.0.0` / literal all-interface listen addresses |
+| `unity_multiplayer_scene` | unity-systems | bridge `multiplayer_scene`: NetworkManager prefab (Unity Transport on 127.0.0.1:7777), NetworkPlayer prefab, NetworkPrefabsList, Host/Client/Server panel and a scene (needs the `multiplayer` starter kit + NGO) |
+| `crash_list` | unity-systems, qa-telemetry | crash groups imported on the Crashes tab (player logs, Windows crash folders, macOS `.ips`/`.crash`, zips): signature, counts, platforms, first/last seen, matched build commit (`studio-build.json`), suggested owner, backlog item, stack |
+
+The multiplayer test launcher (Crashes tab / palette) starts the last build as
+`-mpHost` + `-mpClient <i>` instances on 127.0.0.1 with `-logFile
+Logs/Multiplayer/instance-<i>.log`; the studio itself opens no sockets.
 
 Network policy for the library: HTTPS client only (no listener), host allowlist
 (`polyhaven.com/.org`, `ambientcg.com`, `struffelproductions.com` CDN) re-checked

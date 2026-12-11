@@ -61,6 +61,43 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Docs/CREDITS.md`.
 - **Sprite sheets**: `unity_sprite_slice {path, grid|rects}` (rects from
   `sprite_tool pack_atlas` use top-left pixel coordinates).
+- **Crashes**: `crash_list` shows deduplicated crash groups the developer
+  imported (player logs, crash folders); a "Fix crash" backlog item carries the
+  signature, stack and matched build commit — reproduce, add a regression test,
+  fix the root cause.
+
+## Multiplayer (Netcode for GameObjects)
+
+Only when the task is networked (the `netcode-gameobjects` skill has the
+details; follow it when it is attached).
+
+- **Start from the kit**: `unity_starter_kit_install {kit:"multiplayer"}` →
+  `unity_package_add` the packages it lists → `unity_compile` →
+  `unity_multiplayer_scene` (NetworkManager + Unity Transport on 127.0.0.1,
+  player prefab, Host/Client/Server panel). Extend `NetworkPlayer` /
+  `NetworkBootstrap` instead of writing a second connection flow.
+- **Authority**: the server owns gameplay state (health, score, inventory,
+  spawning); clients *ask* with `[Rpc(SendTo.Server)]` methods and the server
+  validates (`rpcParams.Receive.SenderClientId == OwnerClientId`, clamps,
+  cooldowns) before writing. Owner authority only for responsiveness-critical,
+  low-stakes state (co-op movement via `StarterNetworkTransform`). Write the
+  chosen model per object into your summary.
+- **NetworkVariable vs RPC**: replicated state → `NetworkVariable<T>`
+  (initialised at the declaration, written only by the server or, with
+  `NetworkVariableWritePermission.Owner`, the owner; react in `OnValueChanged`);
+  one-off events → RPCs (method names end in `Rpc`). Never mutate networked
+  state from a plain MonoBehaviour.
+- **Prediction caveat**: NGO has no client-side prediction/rollback;
+  server-authoritative movement lags by a round trip. Flag fast-paced
+  competitive designs as extra scope instead of hacking around it.
+- **Spawning**: NetworkObject at the prefab root, prefab registered in the
+  NetworkPrefabsList, `Spawn()`/`Despawn()` on the server only.
+- **Safety**: local tests listen on 127.0.0.1 only. Never serialise or pass
+  `0.0.0.0` as the listen address and never create Relay/Lobby/UGS projects or
+  keys — widening exposure is the developer's explicit choice.
+- **Before finishing**: `netcode_check` (0 errors), `unity_compile`, and a host
+  + client smoke test (Multiplayer Play Mode on Unity 6, or the studio's
+  "Launch instances" on a build).
 
 ## Coding standards
 

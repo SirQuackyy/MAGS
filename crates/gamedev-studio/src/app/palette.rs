@@ -56,6 +56,8 @@ pub enum Cmd {
     UpdateBridge,
     CopyDiagnostics,
     SyncCapabilities,
+    /// Local multiplayer test: host + N clients of the last build (127.0.0.1).
+    Multiplayer(usize),
     Tab(Tab),
     Forge(forge::ForgeKind),
 }
@@ -101,6 +103,9 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
         e(Cmd::Tab(Tab::Toolchain), "Go to Toolchain / API keys", ""),
+        e(Cmd::Tab(Tab::Crashes), "Go to Crashes — import player logs / crash reports, file bugs", ""),
+        e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
+        e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
     ];
     for (k, label) in forge::KINDS.iter().copied() {
         v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: String::new() });
@@ -251,6 +256,7 @@ impl StudioApp {
                     self.backend.log(Level::Info, "setup", "diagnostics copied to the clipboard (secrets redacted)");
                 }
             }
+            Cmd::Multiplayer(n) => self.launch_multiplayer(n, cx),
             Cmd::Tab(t) => {
                 self.tab = t;
                 self.refresh_lists();

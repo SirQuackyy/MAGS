@@ -7,6 +7,7 @@ mod assets;
 mod blender;
 mod blender_batch;
 mod gate;
+mod netcode_crash;
 mod tools;
 mod unity_extra;
 

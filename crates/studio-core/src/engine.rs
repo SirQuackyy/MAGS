@@ -1900,6 +1900,10 @@ impl Studio {
         self.emit(StudioEvent::Build { ok: true, message: format!("building {}…", out.display()), output: None });
         match bridge.build_player(target, &out, development, Duration::from_secs(3600)).await {
             Ok(v) => {
+                // commit/version/target next to the player, so crash reports can be matched to this build
+                if let Err(e) = crate::crashes::write_build_info(Some(&self.db), &project, &out, target) {
+                    self.log(Level::Warn, "build", format!("could not write {}: {e:#}", crate::crashes::BUILD_INFO_FILE));
+                }
                 self.emit(StudioEvent::Build { ok: true, message: format!("build succeeded: {v}"), output: Some(out.display().to_string()) });
                 Ok(out)
             }

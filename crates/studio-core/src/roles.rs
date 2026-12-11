@@ -159,6 +159,9 @@ impl Role {
                 "unity_sprite_animation",
                 "localization_string_extractor",
                 "asset_library_search",
+                "netcode_check",
+                "unity_multiplayer_scene",
+                "crash_list",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -214,6 +217,8 @@ impl Role {
                 "unity_live_eval",
                 "ui_resolution_matrix_renderer",
                 "localization_string_extractor",
+                "netcode_check",
+                "crash_list",
             ],
         }
     }

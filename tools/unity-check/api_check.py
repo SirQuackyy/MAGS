@@ -30,6 +30,8 @@ PACKAGES = [
     "com.unity.inputsystem", "com.unity.localization", "com.unity.render-pipelines.universal",
     "com.unity.render-pipelines.core", "com.unity.test-framework", "com.unity.ugui", "com.unity.2d.sprite",
     "com.unity.2d.tilemap", "com.unity.cinemachine", "com.unity.timeline", "com.unity.ai.navigation",
+    # multiplayer starter kit (6000.7 bundles NGO as a .tgz and Transport / Multiplayer Play Mode as built-ins)
+    "com.unity.netcode.gameobjects", "com.unity.transport", "com.unity.multiplayer.playmode",
 ]
 EXTERNAL_NS = ("System", "NUnit", "Newtonsoft", "Microsoft", "JetBrains", "Mono")
 CS_KEYWORDS = set("""abstract as base bool break byte case catch char checked class const continue decimal default
@@ -76,50 +78,72 @@ def load_unity(unity: Path):
     return load_xml_docs(sorted((unity / "Managed/UnityEngine").glob("*.xml")))
 
 
-def scan_package_sources(root: Path, types, members, namespaces):
-    decl = re.compile(r"\b(?:public|protected)\s+(?:[\w<>\[\],\s]*?\s)?(?:class|struct|interface|enum|delegate\s+\S+)\s+(\w+)")
-    memb = re.compile(r"\b(?:public|protected)\s+(?:static\s+|virtual\s+|override\s+|abstract\s+|readonly\s+|const\s+|sealed\s+|new\s+|extern\s+|unsafe\s+|event\s+)*[\w<>\[\],.?]+\s+(\w+)\s*(?:[({;=]|=>|$)")
-    enum_body = re.compile(r"\benum\s+(\w+)[^{]*\{([^}]*)\}", re.S)
+def iter_dir_sources(root: Path):
+    """(relative path, text) of every package C# file under a source root (skips Tests and `~` folders)."""
     for dirpath, dirnames, files in os.walk(root):
         dirnames[:] = [d for d in dirnames if not d.endswith("~") and d not in ("Tests",)]
         for f in files:
-            if not f.endswith(".cs"):
+            if f.endswith(".cs"):
+                yield f, Path(dirpath, f).read_text(errors="ignore")
+
+
+def iter_tgz_sources(tgz: Path):
+    """Same, read straight from a package .tgz (nothing is extracted or executed)."""
+    import tarfile
+    with tarfile.open(tgz) as tf:
+        for m in tf.getmembers():
+            parts = m.name.split("/")
+            if not m.isfile() or not m.name.endswith(".cs") or any(x.endswith("~") or x == "Tests" for x in parts[:-1]):
                 continue
-            src = strip_code(Path(dirpath, f).read_text(errors="ignore"))
-            ns = re.search(r"\bnamespace\s+([\w.]+)", src)
-            nsn = ns.group(1) if ns else ""
-            if nsn:
-                n = nsn
-                while n:
-                    namespaces.add(n)
-                    n = n.rsplit(".", 1)[0] if "." in n else ""
-            # Track type nesting by indentation so nested types/members land on the right owner.
-            stack: list[tuple[int, str]] = []
-            for line in src.splitlines():
-                if not line.strip() or line.lstrip().startswith("#"):
-                    continue
-                ind = len(line) - len(line.lstrip())
-                while stack and ind <= stack[-1][0] and not line.strip().startswith("{"):
-                    stack.pop()
-                m = decl.search(line)
-                if m:
-                    owner = stack[-1][1] if stack else (nsn or "")
-                    full = f"{owner}.{m.group(1)}" if owner else m.group(1)
-                    types[m.group(1)].add(full)
-                    if stack:
-                        members[stack[-1][1]].add(m.group(1))
-                    stack.append((ind, full))
-                    continue
+            fh = tf.extractfile(m)
+            if fh is not None:
+                yield parts[-1], fh.read().decode("utf-8", errors="ignore")
+
+
+def scan_package_sources(root: Path, types, members, namespaces):
+    scan_sources(iter_dir_sources(root), types, members, namespaces)
+
+
+def scan_sources(sources, types, members, namespaces):
+    decl = re.compile(r"\b(?:public|protected)\s+(?:[\w<>\[\],\s]*?\s)?(?:class|struct|interface|enum|delegate\s+\S+)\s+(\w+)")
+    memb = re.compile(r"\b(?:public|protected)\s+(?:static\s+|virtual\s+|override\s+|abstract\s+|readonly\s+|const\s+|sealed\s+|new\s+|extern\s+|unsafe\s+|event\s+)*[\w<>\[\],.?]+\s+(\w+)\s*(?:[({;=]|=>|$)")
+    enum_body = re.compile(r"\benum\s+(\w+)[^{]*\{([^}]*)\}", re.S)
+    for _name, text in sources:
+        src = strip_code(text)
+        ns = re.search(r"\bnamespace\s+([\w.]+)", src)
+        nsn = ns.group(1) if ns else ""
+        if nsn:
+            n = nsn
+            while n:
+                namespaces.add(n)
+                n = n.rsplit(".", 1)[0] if "." in n else ""
+        # Track type nesting by indentation so nested types/members land on the right owner.
+        stack: list[tuple[int, str]] = []
+        for line in src.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            ind = len(line) - len(line.lstrip())
+            while stack and ind <= stack[-1][0] and not line.strip().startswith("{"):
+                stack.pop()
+            m = decl.search(line)
+            if m:
+                owner = stack[-1][1] if stack else (nsn or "")
+                full = f"{owner}.{m.group(1)}" if owner else m.group(1)
+                types[m.group(1)].add(full)
                 if stack:
-                    mm = memb.search(line)
-                    if mm:
-                        members[stack[-1][1]].add(mm.group(1))
-            for em in enum_body.finditer(src):
-                full = f"{nsn}.{em.group(1)}" if nsn else em.group(1)
-                for v in em.group(2).split(","):
-                    v = v.strip().split("=")[0].strip()
-                    if v:
-                        members[full].add(v)
+                    members[stack[-1][1]].add(m.group(1))
+                stack.append((ind, full))
+                continue
+            if stack:
+                mm = memb.search(line)
+                if mm:
+                    members[stack[-1][1]].add(mm.group(1))
+        for em in enum_body.finditer(src):
+            full = f"{nsn}.{em.group(1)}" if nsn else em.group(1)
+            for v in em.group(2).split(","):
+                v = v.strip().split("=")[0].strip()
+                if v:
+                    members[full].add(v)
 
 
 def main() -> int:
@@ -129,6 +153,8 @@ def main() -> int:
     ap.add_argument("--allow", default="", help="comma-separated Type.Member pairs to ignore")
     ap.add_argument("--dotnet-ref", type=Path, help="dir with .NET reference XML docs (e.g. <sdk>/packs/Microsoft.NETCore.App.Ref/<v>/ref/net8.0)")
     ap.add_argument("--extra-xml", action="append", default=[], type=Path, help="extra XML doc files (Newtonsoft.Json.xml, nunit.framework.xml)")
+    ap.add_argument("--package-src", action="append", default=[], type=Path,
+                    help="extra package source root(s), e.g. a registry package unpacked by fetch_package.py")
     args = ap.parse_args()
     unity = args.unity.resolve()
     types, members, namespaces = load_unity(unity)
@@ -138,9 +164,16 @@ def main() -> int:
     load_xml_docs(ext_xml, types, members, namespaces)
     have_bcl = bool(args.dotnet_ref)
     builtin = unity / "Resources/PackageManager/BuiltInPackages"
+    editor_tgz = unity / "Resources/PackageManager/Editor"
     for p in PACKAGES:
         if (builtin / p).is_dir():
             scan_package_sources(builtin / p, types, members, namespaces)
+        else:
+            hits = sorted(t for t in editor_tgz.glob(f"{p}-*.tgz") if re.fullmatch(re.escape(p) + r"-\d[\w.\-]*\.tgz", t.name))
+            if hits:
+                scan_sources(iter_tgz_sources(hits[-1]), types, members, namespaces)
+    for root in args.package_src:
+        scan_package_sources(root, types, members, namespaces)
 
     files: list[Path] = []
     for p in args.paths:

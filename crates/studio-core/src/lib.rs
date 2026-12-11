@@ -10,6 +10,9 @@
 //! * [`engine`] — the orchestration runtime the UI drives.
 //! * [`autopilot`] / [`gitops`] — backlog policies, session reports, save points and local merges.
 //! * [`review_diff`] — visual diff review: hunks, word diffs, Unity YAML summaries, file revert.
+//! * [`netcode`] / [`netcode_check`] — multiplayer packages per Editor, local multi-instance
+//!   launch plan, static Netcode for GameObjects checks.
+//! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 
 pub mod autopilot;
 pub mod blueprint;
@@ -18,6 +21,7 @@ pub mod bootstrap;
 pub mod checkpoint;
 pub mod codex;
 pub mod config;
+pub mod crashes;
 pub mod context;
 pub mod dag;
 pub mod db;
@@ -29,6 +33,8 @@ pub mod guard;
 pub mod health;
 pub mod index;
 pub mod instructions;
+pub mod netcode;
+pub mod netcode_check;
 pub mod notify;
 pub mod resilience;
 pub mod review;
