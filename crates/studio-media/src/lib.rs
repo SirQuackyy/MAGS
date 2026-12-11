@@ -22,6 +22,7 @@
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
+//! | [`vfx_textures`] | VFX generator: procedural particle textures, offline effect sketches, preview GIF args |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -48,6 +49,7 @@ pub mod trailer;
 pub mod uxml;
 pub mod voice;
 pub mod voice_batch;
+pub mod vfx_textures;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).
 pub(crate) fn rel_path(root: &std::path::Path, p: &std::path::Path) -> String {

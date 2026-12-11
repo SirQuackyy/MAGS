@@ -3,6 +3,37 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+- `animator_build` command: builds or updates an AnimatorController from the
+  studio's animator plan (`Design/animation/<name>.toml`): parameters with
+  defaults, layers (weight, override/additive, IK pass), generated humanoid
+  avatar masks (`mask.parts`) or existing `.mask` assets, sub-state machines,
+  states (clip, 1D / 2D simple / 2D freeform / cartesian / direct blend trees,
+  speed, speed parameter, tag) at the studio's layout positions, Entry / Any
+  State / Exit transitions with conditions, exit time and duration. Rebuilding
+  keeps the controller asset (GUID) and replaces its sub-assets; clips that
+  cannot be loaded are reported in `missingClips` (states stay empty).
+- `animator_inspect` command: exports an existing controller in the same plan
+  shape (nested blend trees and transitions to sub-machines are reported in
+  `notes` and skipped).
+- `rig_setup` command: Animation Rigging from a rig plan — a `Rig` object under
+  the character, a `RigBuilder` layer on its Animator, TwoBoneIK constraints
+  with generated target + hint, MultiAim towards a shared `LookAtTarget`, and a
+  DampedTransform per bone. Humanoid bones as `@LeftFoot` (HumanBodyBones) or
+  hierarchy paths; scene objects or prefabs (saved). The package is used
+  through reflection, so the bridge compiles without it.
+- `vfx_build` command: a Shuriken ParticleSystem prefab from the studio's VFX
+  plan (main, emission + bursts, shape, colour/size/rotation over lifetime,
+  drag, orbital/radial velocity, noise, collision, renderer mode, trails,
+  sub-emitters as child systems) with shared particle materials per texture and
+  blend mode (URP Particles/Unlit, HDRP/Unlit, or the legacy particle shaders).
+  Built in a preview scene — the open scenes are not touched.
+- `vfx_preview` command: simulates a particle prefab in a preview scene
+  (`ParticleSystem.Simulate`) and renders one PNG per requested time, plus the
+  effect bounds and texture sizes (for the studio's budget).
+
 ## [0.7.0] - 2026-12-11
 
 ### Added
