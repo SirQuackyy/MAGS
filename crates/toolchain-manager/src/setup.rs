@@ -1401,7 +1401,8 @@ mod tests {
         assert!(matches!(&r.steps[0], InstallStep::CreateDir { path } if path == Path::new("/games/Sky")));
         match &r.steps[1] {
             InstallStep::Run { command, .. } => {
-                assert_eq!(command.args, ["-batchmode", "-quit", "-createProject", "/games/Sky", "-logFile", "/games/Sky/create.log"]);
+                let log = crate::display_path(&Path::new("/games/Sky").join("create.log")); // `\` on Windows
+                assert_eq!(command.args, ["-batchmode", "-quit", "-createProject", "/games/Sky", "-logFile", log.as_str()]);
             }
             other => panic!("{other:?}"),
         }

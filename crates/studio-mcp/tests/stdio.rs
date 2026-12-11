@@ -16,6 +16,9 @@ impl Mcp {
             .args(["--project", project.to_str().unwrap(), "--role", role, "--idea", idea])
             .env("HOME", project) // isolate global studio config lookup
             .env("XDG_CONFIG_HOME", project.join(".cfg"))
+            // Windows reads %APPDATA%\gamedev-studio\config.toml and %LOCALAPPDATA% for data
+            .env("APPDATA", project.join(".cfg"))
+            .env("LOCALAPPDATA", project.join(".data"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
