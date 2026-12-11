@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`music`] — adaptive music: cues/stem layers/states/transitions/stingers (`Design/music/*.toml`), beat timing, intensity mixing, Unity build + live control.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
@@ -66,6 +67,7 @@ pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
 pub mod narrative;
+pub mod music;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;

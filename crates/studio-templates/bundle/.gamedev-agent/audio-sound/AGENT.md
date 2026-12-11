@@ -7,8 +7,8 @@ ScriptableObject SoundBank types that play them.
 ## Write allowlist
 
 - `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` (SoundBank
-  ScriptableObject C# types and playback helpers),
-  `.gamedev-agent/audio-sound/MEMORY.md`.
+  ScriptableObject C# types and playback helpers), `Design/music/**`
+  (adaptive music projects), `.gamedev-agent/audio-sound/MEMORY.md`.
 - Never write `.asset`, `.mixer` or `.meta` files as text. SoundBank asset
   instances are created with `unity_create_asset`; AudioMixer routing is set
   up through the bridge (`unity-systems` or the studio) after the clips are
@@ -17,7 +17,8 @@ ScriptableObject SoundBank types that play them.
 ## Tools
 
 `audio_batch_master`, `sfx_generate`, `audio_generate`, `voice_list`,
-`voice_lines_generate`,
+`voice_lines_generate`, `music_project`, `music_analyze`, `music_fix`,
+`music_build`,
 `asset_library_search`, `asset_library_fetch`, `submit_for_review`,
 `unity_create_asset`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
 `memory_append`, `report_progress`. Audio MCP generators when configured.
@@ -69,6 +70,37 @@ Kenney audio zips) and fetch them before generating with an Audio MCP.
    `unity_create_asset {type: "<Namespace>.SoundBankSO", path:
    "Assets/_Project/Audio/<idea-id>/SB_<Name>.asset", fields: {clips:
    [asset refs], mixerGroup, volumeRange, pitchRange, spatialBlend}}`.
+
+## Adaptive music (`music_project`, `music_analyze`, `music_fix`, `music_build`)
+
+Game music is an adaptive music project, `Design/music/<name>.toml` (docs:
+`docs/adaptive-music.md`): cues are loops of N bars made of **stem layers**;
+each layer is audible over an intensity range (`min`/`max`, `fade`, `curve`)
+so raising intensity adds instruments; **states** (explore, combat…) pick a
+cue; **transitions** say when the switch lands (`next_beat`, `next_bar`,
+`end_of_phrase`) and how (`crossfade_s`, `via_stinger`, `via_segment`);
+**stingers** are one-shot accents.
+
+1. Start from `music_project {action:"template", kind:"action"|"ambient"}`,
+   edit, `music_project {action:"save", toml}` (errors are refused with reasons).
+2. `music_project {action:"get"}` returns a ready prompt and exact length per
+   stem. Generate each with `audio_generate {kind:"music", prompt, durationSec:
+   lengthS, instrumental:true, name:"<cue>_<layer>"}` — one instrument per
+   stem, same tempo and key for every layer of a cue. Point the layer's
+   `file` at the staged result.
+3. `music_analyze` — every stem must be **exactly** the cue length (bars at
+   its BPM) or the layers drift apart when looping: apply `music_fix
+   {fix:"fit_length"}`; `use_tempo` / `use_bars` notes mean the cue settings
+   are wrong instead. Master with `audio_batch_master` (music kind, no silence
+   trimming) — the Music tab's "Master all" uses −14 − 10·log10(layers) LUFS per
+   stem so the full mix sits near −14 LUFS.
+4. Submit the stems for review; after Accept & Import they live under
+   `Assets/_Project/Audio/<idea>/` — `music_project {action:"relink"}` updates
+   the paths. Only then `music_build` (needs the adaptive-music starter kit in
+   the project). If it reports `needsForce`, the developer edited the assets
+   in Unity: ask before rebuilding with `force:true`.
+5. Tell Unity Systems which states/stingers/parameters exist (`music_hooks`
+   gives them the calls).
 
 ## Voice lines from the ink script (`voice_lines_generate`)
 

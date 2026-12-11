@@ -143,7 +143,7 @@ impl Role {
                 "Design/characters/**",
                 "Design/steam/icons/**",
             ],
-            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**"],
+            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
@@ -196,6 +196,8 @@ impl Role {
                 "code_health",
                 "build_size_report",
                 "import_fix",
+                "music_hooks",
+                "music_project",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -269,6 +271,10 @@ impl Role {
                 "voice_lines_generate",
                 "build_size_report",
                 "import_fix",
+                "music_project",
+                "music_analyze",
+                "music_fix",
+                "music_build",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",

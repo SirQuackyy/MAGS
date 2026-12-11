@@ -695,6 +695,17 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "adaptive-music",
+        title: "Adaptive music",
+        description: "MusicDirector (states, intensity-driven stem layers, beat/bar/phrase-synced transitions with crossfades, \
+                      stingers and one-shot segments, OnBeat/OnBar events, sample-accurate PlayScheduled on the dsp clock), \
+                      MusicSet/MusicCue assets the studio's Music tab builds from Design/music/*.toml, and a MusicZone trigger.",
+        dir: "AdaptiveMusic",
+        assembly: "Game.Starter.Music",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.
