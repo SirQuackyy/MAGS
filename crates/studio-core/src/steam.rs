@@ -791,6 +791,32 @@ pub fn icon_task_prompt(root: &Path, d: &SteamDefinitions) -> Option<String> {
     Some(s)
 }
 
+/// One-task 2D/UI blueprint for the icon job (Quick-Edit fast path, assets still go through the
+/// Tier-2 review).
+pub fn icon_blueprint(prompt: &str, count: usize) -> crate::blueprint::FeatureBlueprint {
+    use crate::blueprint::{Architecture, BlueprintTask, FeatureBlueprint, ScopeEstimate, QUICK_EDIT_TASK};
+    FeatureBlueprint {
+        title: format!("Steam achievement icons ({count})"),
+        summary: prompt.to_owned(),
+        activated_agents: vec![crate::Role::UiDesign2d],
+        architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
+        assets: vec![],
+        test_plan: vec![],
+        tasks: vec![BlueprintTask {
+            id: QUICK_EDIT_TASK.into(),
+            role: crate::Role::UiDesign2d,
+            title: format!("Draw {count} Steam achievement icon(s)"),
+            detail: prompt.to_owned(),
+            deps: vec![],
+            consumes_assets: vec![],
+        }],
+        risks: vec![],
+        scope: ScopeEstimate { scripts: 0, models: 0, animations: 0, ui_screens: count as u32, sfx: 0 },
+        critique: vec![],
+        constraints: vec!["Icons only (Design/steam/icons/<API_NAME>.png): no code or scene changes".into()],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

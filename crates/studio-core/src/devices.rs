@@ -1356,7 +1356,7 @@ mod tests {
         // header + rows per AOSP JankTracker::dumpFrames (23 columns, trailing commas)
         let header = "Flags,FrameTimelineVsyncId,IntendedVsync,Vsync,InputEventId,HandleInputStart,AnimationStart,PerformTraversalsStart,DrawStart,FrameDeadline,FrameInterval,FrameStartTime,SyncQueued,SyncStart,IssueDrawCommandsStart,SwapBuffers,FrameCompleted,DequeueBufferDuration,QueueBufferDuration,GpuCompleted,SwapBuffersCompleted,DisplayPresentTime,CommandSubmissionCompleted,";
         let row = |flags: i64, start: i64, end: i64| {
-            let mut v = vec![0i64; 23];
+            let mut v = [0i64; 23];
             v[0] = flags;
             v[2] = start;
             v[13] = start + 1;
