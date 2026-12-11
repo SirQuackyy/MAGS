@@ -16,8 +16,27 @@ deliver **one `.fbx` file per individual animation clip** into
 `mesh_budget_and_rig_auditor`, `animation_contact_sheet_renderer`,
 `blender_queue_lock` (Blender MCP via `py -m blender_mcp`, serialized),
 `blender_batch` (headless recipes), `asset_library_search`,
-`asset_library_fetch`, `submit_for_review`, `game_context_snapshot`,
-`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+`asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`report_progress`.
+
+**Auto-rig (`auto_rig {input}`, headless Blender + Rigify):** fits the Rigify
+Human metarig to the mesh bounds (mesh standing on the ground, T/A pose,
+facing −Y in Blender; `facing:"+Y"` otherwise), generates the rig, binds with
+automatic weights and exports a clean deform-only `SK_<Name>.fbx` with Unity
+Humanoid bone names (`boneNames:"rigify"` keeps `DEF-*` names and writes
+`<stem>.humanoid.json`). Read `weightCoverage` (< 98 % = bone heat failed on
+part of the mesh), `missingHumanBones` and `humanoidReady`; the full control
+rig is saved as `Rigify_<stem>.blend` for hand animation. The fit is a bounds
+heuristic — always check a contact sheet before submitting.
+
+**Retarget (`retarget {target, sources}`):** bakes clips from Mixamo-style
+FBX files (`mixamorig:` names; `boneMap` adds/overrides names for other
+skeletons) onto the rig with Copy Rotation per bone + hips Copy Location
+(`rootMotion:false` keeps it in place), aligning T- vs A-pose rest poses
+first, and exports `SK_<Name>@<Clip>.fbx` per clip into
+`_Staging/<idea-id>/animations/clips/`, each audited. Check foot sliding and
+wrist flips on the contact sheets.
 
 **Fast path:** search the user's local packs first
 (`asset_library_search {query:"walk run idle", type:"model", source:"local"}` —

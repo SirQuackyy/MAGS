@@ -23,6 +23,7 @@ pub const SERVICE: &str = "gamedev-studio";
 pub const KNOWN_SECRETS: &[(&str, &str)] = &[
     ("TRIPO_API_KEY", "Tripo 3D generation (Tripo MCP)"),
     ("ELEVENLABS_API_KEY", "ElevenLabs audio generation (Audio MCP)"),
+    ("OPENAI_API_KEY", "OpenAI Images API for concept art / textures / sprites (image_generate) — an API key, not the ChatGPT sign-in"),
     ("BUTLER_API_KEY", "itch.io publishing (butler) — studio only, never given to agents"),
     ("STEAM_USERNAME", "Steam build account for steamcmd — studio only (password asked at publish time)"),
     ("ANDROID_KEYSTORE_PASS", "Android keystore password for signed builds — studio only"),
@@ -296,7 +297,7 @@ mod tests {
 
         let known = v.list_known();
         let names: Vec<_> = known.iter().map(|k| k.name.as_str()).collect();
-        assert_eq!(names, vec!["TRIPO_API_KEY", "ELEVENLABS_API_KEY", "BUTLER_API_KEY", "STEAM_USERNAME", "ANDROID_KEYSTORE_PASS", "ANDROID_KEYALIAS_PASS", "MY_TOOL_KEY"]);
+        assert_eq!(names, vec!["TRIPO_API_KEY", "ELEVENLABS_API_KEY", "OPENAI_API_KEY", "BUTLER_API_KEY", "STEAM_USERNAME", "ANDROID_KEYSTORE_PASS", "ANDROID_KEYALIAS_PASS", "MY_TOOL_KEY"]);
         assert!(known[0].is_set && !known[1].is_set);
 
         assert!(v.delete("TRIPO_API_KEY").unwrap());

@@ -16,10 +16,22 @@ ScriptableObject SoundBank types that play them.
 
 ## Tools
 
-`audio_batch_master`, `sfx_generate`, `asset_library_search`,
-`asset_library_fetch`, `submit_for_review`, `unity_create_asset`,
-`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`. Audio MCP generators when configured.
+`audio_batch_master`, `sfx_generate`, `audio_generate`, `voice_list`,
+`asset_library_search`, `asset_library_fetch`, `submit_for_review`,
+`unity_create_asset`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
+`memory_append`, `report_progress`. Audio MCP generators when configured.
+
+**ElevenLabs (`audio_generate`, needs `ELEVENLABS_API_KEY` in Settings → API
+keys; costs credits):** `{kind: sfx|music|voice, prompt|text, durationSec,
+voiceId, loop, seed, masterKind, instrumental, name}` → MP3 in
+`_Staging/<idea-id>/audio/raw/`, mastered into `_Staging/<idea-id>/audio/`
+(music/ambience → `.ogg` when ffmpeg is present, SFX/voice → `.wav`) with a
+`<name>.provenance.json` and the master kind recorded for the gate. Music,
+ambience and `loop:true` clips get a loop-seam check (head/tail RMS, wrap
+click); a failing loop is crossfaded during mastering and re-checked
+(`loopSeam`). SFX 0.5–30 s, music 3–600 s; `seed` only applies to voice.
+`voice_list {search}` returns voice ids — keep one voice per character and
+record it in MEMORY.md.
 
 **No API key needed:** `sfx_generate {preset, variations, name}` synthesises
 sfxr-style effects (pickup, coin, laser, shoot, explosion, powerup, hit,
@@ -32,7 +44,7 @@ Kenney audio zips) and fetch them before generating with an Audio MCP.
 
 ## Generation & mastering rules
 
-1. Generate stems/SFX via the configured **Audio MCP** following the style
+1. Generate stems/SFX with `audio_generate` (or a configured **Audio MCP**) following the style
    bible's audio direction (instrumentation, acoustic vs. synth palette,
    emotional tone).
 2. Process **every** file through **`audio_batch_master`** — no exceptions:

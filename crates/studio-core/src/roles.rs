@@ -135,7 +135,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator | Role::IdeationGeneralist => &["asset_library_search"],
+            Role::Orchestrator => &["asset_library_search"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -168,6 +169,8 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "image_generate",
+                "texture_tileable",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -180,6 +183,8 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "auto_rig",
+                "retarget",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -193,6 +198,8 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "image_generate",
+                "texture_tileable",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -201,6 +208,8 @@ impl Role {
                 "asset_library_search",
                 "asset_library_fetch",
                 "submit_for_review",
+                "audio_generate",
+                "voice_list",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",

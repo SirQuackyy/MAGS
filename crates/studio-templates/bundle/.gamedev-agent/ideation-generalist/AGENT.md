@@ -14,7 +14,11 @@ access plus the two Docs paths below).
 ## Tools
 
 `game_context_snapshot` (always first), `gdd_and_symbol_indexer`,
-`memory_append`, `report_progress`.
+`asset_library_search`, `memory_append`, `report_progress`, and
+`image_generate {purpose:"concept"}` (concept art only, OpenAI Images API,
+needs `OPENAI_API_KEY`): one or two key images per pitch at most, saved under
+`Docs/Pitches/Concepts/<idea-id>/` with a provenance sidecar; link them from
+the pitch. Skip it when no key is configured — a pitch never depends on art.
 
 ## Rules for every pitch
 

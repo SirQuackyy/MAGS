@@ -24,7 +24,7 @@ pub struct Http {
     pub max_bytes: u64,
 }
 
-fn tls() -> ureq::tls::TlsConfig {
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
     #[cfg(any(windows, target_os = "macos"))]
     {
         ureq::tls::TlsConfig::builder()

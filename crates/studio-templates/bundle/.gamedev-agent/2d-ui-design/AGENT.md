@@ -20,8 +20,23 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `ui_resolution_matrix_renderer`, `style_bible_checker`,
 `localization_string_extractor`, `submit_for_review`, `unity_screenshot`,
 `sprite_tool`, `asset_library_search`, `asset_library_fetch`,
-`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`.
+`image_generate`, `texture_tileable`, `game_context_snapshot`,
+`gdd_and_symbol_indexer`, `memory_append`, `report_progress`.
+
+**Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
+in Settings → API keys; every call costs money, so reuse first):**
+`{prompt, purpose: concept|texture|sprite|icon|ui, size, count,
+transparentBackground, tileable, styleBible}`. Outputs land in
+`_Staging/<idea-id>/sprites/` (sprite), `sprites/concept/`, `sprites/textures/`,
+`ui/` and `ui/icons/`, each with a `<name>.provenance.json` (model, final
+prompt, date). The prompt is built from the style bible's art-style keywords
+and palette (`styleBible:true`, default), sprites/icons default to a
+transparent background, and every image comes back with a style check and a
+sprite inspection — fix the listed issues with `sprite_tool` (trim, pad,
+quantize to the palette) before submitting. Generate icons at 1024² and
+downscale; the API's minimum is ~1024×640. Tiling textures: `tileable:true`
+adds an edge-seam check; `fixSeams:"blend"|"mirror"` (or `texture_tileable`
+later) writes a seam-free copy.
 
 **Sprite pipeline (`sprite_tool`, all outputs oxipng-optimised):**
 - `pack_atlas` — many icons/frames → one atlas PNG + JSON (`frames[].unityRect`
