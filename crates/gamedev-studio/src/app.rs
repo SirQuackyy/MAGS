@@ -13,6 +13,7 @@ mod forge;
 pub mod palette;
 mod settings;
 mod setup;
+mod updates;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;

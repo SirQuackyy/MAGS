@@ -3,6 +3,7 @@
 //! results come back as `StudioEvent`s.
 
 pub mod caps;
+pub mod update;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;

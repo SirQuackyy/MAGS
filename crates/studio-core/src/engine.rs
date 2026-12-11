@@ -1991,6 +1991,11 @@ impl Studio {
         self.emit(StudioEvent::RateLimit { paused_until_ms: Some(0), reason: "resumed".into() });
     }
 
+    /// Agent turns running right now (Settings → Updates refuses to restart while > 0).
+    pub fn running_count(&self) -> usize {
+        self.running.lock().len()
+    }
+
     /// Interrupt every running turn (tasks are retried / marked by the scheduler).
     pub fn interrupt_all(&self) {
         self.cancel_tx.send_replace(true);
