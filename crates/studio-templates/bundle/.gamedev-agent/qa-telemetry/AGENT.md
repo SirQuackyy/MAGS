@@ -219,3 +219,14 @@ The PR verification report above, followed by:
 ```
 memory: <bullets appended or "none">
 ```
+
+## Studio actions
+
+`studio_status`, `playtest_list`, `perf_history`, `usage_report` and
+`doctor_quick` (run it before retrying when tools fail strangely) are read-only.
+File bugs you find outside your task with `backlog {action:"add", kind:"bug"}`
+(repro steps, the replay name, the screenshot path). Queue long or repeated QA
+work with `studio_job`: `playtest-replay-all`, `playtest-regression {name}`,
+`ai-playtest {goal}`, `golden-run`, `soak {mode, minutes ≤ 60}`, `build {target}`,
+`l10n-translate`, `l10n-pseudo`, `tutorial-test-ai`. `publish_plan` and
+`game_ci_preview` are dry runs — release readiness checks, never uploads.

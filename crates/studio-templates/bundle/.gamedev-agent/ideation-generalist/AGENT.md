@@ -142,3 +142,10 @@ pitches: <ids or "none">
 files: <changed Docs paths or "none">
 memory: <bullets appended or "none">
 ```
+
+## Studio actions
+
+`studio_status`, `gdd_sections`, `playtest_list` and `jam_status` are read-only.
+Queue ideas as `backlog {action:"add", kind:"feature"}` items, project decisions
+with `knowledge_remember`, and `studio_job` `devlog-draft` / `gdd-check` when
+asked for a devlog or a design-doc review.
