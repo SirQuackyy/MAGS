@@ -452,13 +452,16 @@ mod tests {
         });
         let mut w = StreamWriter::new(&root, "c2", "e1-r", MsgState::Working);
         w.state.idea = Some("idea-0042-jump".into());
-        TAPS.lock().insert(tap_key(&root, "idea-0042-jump"), Arc::new(parking_lot::Mutex::new(w)));
+        // keyed by the studio's own (canonical) root, like chat_edit does — on macOS / Windows the
+        // temp path differs from the canonical one
+        let sroot = studio.paths.root.clone();
+        TAPS.lock().insert(tap_key(&sroot, "idea-0042-jump"), Arc::new(parking_lot::Mutex::new(w)));
         studio.db.meta_set(&edit_key("idea-0042-jump"), &json!({"conversation": "c2", "message": "e1-r"}).to_string()).unwrap();
 
         // the engine's sink taps agent text into the reply
-        tap(&root, Some("idea-0042-jump"), "Raised jumpHeight to 7.");
-        tap(&root, Some("idea-other"), "ignored");
-        tap(&root, None, "ignored");
+        tap(&sroot, Some("idea-0042-jump"), "Raised jumpHeight to 7.");
+        tap(&sroot, Some("idea-other"), "ignored");
+        tap(&sroot, None, "ignored");
         tap(Path::new("/some/other/project"), Some("idea-0042-jump"), "ignored");
         studio.check_chat_edits();
         assert!(reply_of(&root, "c2", "e1").is_some_and(|m| m.state == MsgState::Working), "still running");
@@ -471,7 +474,7 @@ mod tests {
         assert!(m.text.contains("Raised jumpHeight to 7.") && m.text.contains("Apply"), "{}", m.text);
         assert!(!m.text.contains("ignored"));
         assert_eq!(ec::read_stream(&root, "e1-r").unwrap().state, MsgState::Ready);
-        assert!(TAPS.lock().get(&tap_key(&root, "idea-0042-jump")).is_none() && studio.db.meta_get(&edit_key("idea-0042-jump")).unwrap().is_none(), "finished edits are forgotten");
+        assert!(TAPS.lock().get(&tap_key(&sroot, "idea-0042-jump")).is_none() && studio.db.meta_get(&edit_key("idea-0042-jump")).unwrap().is_none(), "finished edits are forgotten");
 
         // a broken Apply (nothing to merge) is reported in the conversation, not lost
         let apply = ChatRequest {
