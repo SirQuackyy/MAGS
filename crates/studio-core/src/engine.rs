@@ -576,6 +576,7 @@ impl Studio {
         let db = self.db.clone();
         let toast_on = self.cfg.read().harness.notifications;
         let budget = self.budget.clone();
+        let chat_root = self.paths.root.clone();
         Arc::new(move |e: AgentEvent| {
             let lane = |state: LaneState, detail: String, tokens: Option<i64>, pct: Option<f32>| StudioEvent::Lane {
                 role,
@@ -590,7 +591,7 @@ impl Studio {
                 AgentEvent::ThreadStarted { thread_id } => Some(lane(LaneState::Starting, format!("thread {thread_id}"), None, None)),
                 AgentEvent::TurnStarted { .. } => Some(lane(LaneState::Thinking, "thinking…".into(), None, None)),
                 AgentEvent::Delta { text } => {
-                    chat::tap(idea.as_deref(), &text);
+                    chat::tap(&chat_root, idea.as_deref(), &text);
                     Some(StudioEvent::AgentText { role, idea: idea.clone(), thread_id: String::new(), delta: text })
                 }
                 AgentEvent::Item { view } => match view {
