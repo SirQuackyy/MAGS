@@ -423,7 +423,9 @@ mod tests {
                 }
             }
         }
-        let guide = include_str!("../../../docs/environment-and-vehicles.md");
+        // Windows checkouts may convert the doc to CRLF
+        let guide = include_str!("../../../docs/environment-and-vehicles.md").replace("\r\n", "\n");
+        let guide = guide.as_str();
         for t in names() {
             assert!(guide.contains(t), "docs/environment-and-vehicles.md lacks {t}");
         }
