@@ -246,8 +246,12 @@ impl Studio {
                 w.set_text(&s.text);
             }
             w.state.idea = Some(idea.clone());
-            // never replace a writer that is already live (an edit started before the poller ran)
-            TAPS.lock().entry(tap_key(&self.paths.root, &idea)).or_insert_with(|| Arc::new(parking_lot::Mutex::new(w)));
+            // Under the TAPS lock: only if the edit is still pending (finishing deletes the meta row
+            // before dropping its writer), and never replacing a writer that is already live.
+            let mut taps = TAPS.lock();
+            if self.db.meta_get(&edit_key(&idea)).ok().flatten().is_some() {
+                taps.entry(tap_key(&self.paths.root, &idea)).or_insert_with(|| Arc::new(parking_lot::Mutex::new(w)));
+            }
         }
     }
 
@@ -283,8 +287,9 @@ impl Studio {
             wl.set_state(state);
             let _ = wl.flush(true);
             drop(wl);
-            TAPS.lock().remove(&tap_key(&self.paths.root, &idea));
+            // meta first, then the writer: a concurrent restore re-checks the meta row under the lock
             let _ = self.db.meta_delete(&edit_key(&idea));
+            TAPS.lock().remove(&tap_key(&self.paths.root, &idea));
             let root = self.paths.root.clone();
             update_history(&root, |h| {
                 let mut m = assistant(&rid, &user, ChatMode::Edit, state, &text);
@@ -469,12 +474,16 @@ mod tests {
         // the merge queue passed → ready to review/apply
         studio.db.meta_set("merge-done:idea-0042-jump", "1").unwrap();
         // the background poller may get there first — either way the reply turns Ready
+        // A late-starting background poller may restore the edit from `meta` right as it finishes;
+        // the next check finishes it again — wait until it is Ready *and* forgotten.
         wait_until(
             || {
                 studio.check_chat_edits();
                 reply_of(&root, "c2", "e1").is_some_and(|m| m.state == MsgState::Ready)
+                    && TAPS.lock().get(&tap_key(&sroot, "idea-0042-jump")).is_none()
+                    && studio.db.meta_get(&edit_key("idea-0042-jump")).unwrap().is_none()
             },
-            "ready reply",
+            "ready + forgotten reply",
         )
         .await;
         let m = reply_of(&root, "c2", "e1").unwrap();
