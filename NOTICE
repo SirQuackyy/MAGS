@@ -1,0 +1,8 @@
+GameDev Agent Studio
+Copyright 2026 SirQuackyy and the GameDev Agent Studio contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components keep their own licenses; see the crates' Cargo.lock
+dependencies and docs/FEATURES.md (Acknowledgements) for the projects this
+studio builds on or downloads at the user's request.

@@ -51,10 +51,12 @@ pub enum ItemKind {
     ThirdPartyFolder,
     Declared,
     StudioTool,
+    /// GameDev Agent Studio's own starter kits copied into the game (ship with the player).
+    StudioKit,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 9] = [
+    pub const ALL: [ItemKind; 10] = [
         ItemKind::UnityPackage,
         ItemKind::GitPackage,
         ItemKind::NuGet,
@@ -64,6 +66,7 @@ impl ItemKind {
         ItemKind::ThirdPartyFolder,
         ItemKind::Declared,
         ItemKind::StudioTool,
+        ItemKind::StudioKit,
     ];
 
     pub fn label(self) -> &'static str {
@@ -77,6 +80,7 @@ impl ItemKind {
             ItemKind::ThirdPartyFolder => "Third-party folder",
             ItemKind::Declared => "Declared",
             ItemKind::StudioTool => "Studio tool",
+            ItemKind::StudioKit => "Studio starter kit",
         }
     }
 }
@@ -727,6 +731,27 @@ pub fn issues_for(item: &Item, commercial: bool) -> Vec<Issue> {
 }
 
 /// Run the audit on a project (or an agent worktree).
+/// Folder the studio installs its starter kits into (`studio-templates::STARTER_INSTALL_DIR`).
+const STUDIO_KITS_DIR: &str = "Assets/_Project/Scripts/Starter";
+
+/// The studio's starter kits are Apache-2.0 code that ships inside the player build, so they are
+/// listed like any other third-party software (one entry naming the installed kits).
+fn studio_kit_items(root: &Path) -> Vec<Item> {
+    let Ok(rd) = std::fs::read_dir(root.join(STUDIO_KITS_DIR)) else { return vec![] };
+    let mut kits: Vec<String> = rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    if kits.is_empty() {
+        return vec![];
+    }
+    kits.sort();
+    let mut item = Item::new(ItemKind::StudioKit, "GameDev Agent Studio starter kits", env!("CARGO_PKG_VERSION"), License::Apache2, "studio (Apache License 2.0)");
+    item.url = Some("https://github.com/SirQuackyy/MAGS".into());
+    item.authors = vec!["GameDev Agent Studio contributors".into()];
+    item.copyright = Some("Copyright 2026 SirQuackyy and the GameDev Agent Studio contributors".into());
+    item.path = Some(STUDIO_KITS_DIR.into());
+    item.notes = vec![format!("installed kits: {}", kits.join(", "))];
+    vec![item]
+}
+
 pub fn audit(root: &Path, settings: &LicenseSettings) -> Audit {
     let files = walk_assets(root);
     let mut items = unity_packages(root);
@@ -734,6 +759,7 @@ pub fn audit(root: &Path, settings: &LicenseSettings) -> Audit {
     items.extend(sidecars(root, &files));
     items.extend(fonts(root, &files));
     items.extend(third_party_folders(root));
+    items.extend(studio_kit_items(root));
     if settings.include_studio_tools {
         if let Ok(caps) = ProjectCapabilities::load(root) {
             items.extend(studio_tool_items(&caps));
@@ -823,7 +849,7 @@ pub fn credit_sections(a: &Audit, credit_cc0: bool) -> Vec<CreditSection> {
     };
     let mut sections = vec![];
     let software: Vec<CreditEntry> =
-        a.items.iter().filter(|i| matches!(i.kind, ItemKind::UnityPackage | ItemKind::GitPackage | ItemKind::NuGet)).filter(wants).map(entry).collect();
+        a.items.iter().filter(|i| matches!(i.kind, ItemKind::UnityPackage | ItemKind::GitPackage | ItemKind::NuGet | ItemKind::StudioKit)).filter(wants).map(entry).collect();
     if !software.is_empty() {
         sections.push(CreditSection { heading: "Third-party software".into(), entries: software });
     }
@@ -989,7 +1015,7 @@ pub fn gate_check(worktree: &Path, base: &str) -> Result<GateResult> {
     let changed_set: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
     let is_new = |i: &Item| match i.kind {
         ItemKind::UnityPackage | ItemKind::GitPackage | ItemKind::NuGet => !old_pkgs.contains(&i.name),
-        ItemKind::StudioTool | ItemKind::Declared => false,
+        ItemKind::StudioTool | ItemKind::Declared | ItemKind::StudioKit => false,
         ItemKind::ThirdPartyFolder => i.path.as_deref().is_some_and(|p| changed.iter().any(|c| c.starts_with(&format!("{p}/")))) && crate::worktree::git(worktree, &["cat-file", "-e", &format!("{base}:{}", i.path.as_deref().unwrap_or(""))]).is_err(),
         _ => i.path.as_deref().is_some_and(|p| changed_set.contains(p)),
     };

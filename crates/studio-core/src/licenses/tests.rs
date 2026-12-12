@@ -258,3 +258,19 @@ fn merge_gate_flags_new_problem_items_only() {
     assert!(!codes.iter().any(|(i, _)| *i == "com.cysharp.unitask"), "MIT only needs attribution (info)");
     assert!(g.summary().contains("need attention"));
 }
+
+#[test]
+fn installed_studio_kits_are_credited_as_apache_software() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    assert!(audit(root, &LicenseSettings::default()).items.iter().all(|i| i.kind != ItemKind::StudioKit), "no kits installed → no entry");
+    w(root, "Assets/_Project/Scripts/Starter/Core/SaveSystem.cs", "class S {}");
+    w(root, "Assets/_Project/Scripts/Starter/Feel/CameraShake.cs", "class C {}");
+    let a = audit(root, &LicenseSettings::default());
+    let kit = a.items.iter().find(|i| i.kind == ItemKind::StudioKit).expect("kit entry");
+    assert_eq!(kit.license, License::Apache2);
+    assert!(kit.shipped && kit.notes[0].contains("Core, Feel"), "{kit:?}");
+    let sections = credit_sections(&a, false);
+    let software = sections.iter().find(|s| s.heading == "Third-party software").expect("software section");
+    assert!(software.entries.iter().any(|e| e.name == "GameDev Agent Studio starter kits" && e.license == "Apache-2.0"));
+}

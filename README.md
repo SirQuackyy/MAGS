@@ -17,6 +17,7 @@
   <img alt="Unity" src="https://img.shields.io/badge/Unity-2022.3%20%7C%206000.3%20%7C%206000.7-222c37">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.100.1-b7410e">
   <img alt="Status" src="https://img.shields.io/badge/status-early%20preview-ff8c42">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3da639"></a>
 </p>
 
 **[Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Safety](#safety) · [Docs](#docs) · [Roadmap](#roadmap)**
@@ -354,5 +355,11 @@ affiliated with or endorsed by any of them.
 
 ## 📄 License
 
-No license has been chosen yet, so all rights are reserved by the author for now. A license will
-be added before the first public release.
+GameDev Agent Studio is licensed under the [Apache License 2.0](LICENSE) — see also [NOTICE](NOTICE).
+
+Code the studio copies into **your** project — the Unity bridge package (Editor-only) and the
+starter kits / generated templates (these ship in your player build) — is covered by the same
+license. The Licenses tab lists installed starter kits in your generated `Docs/LICENSES.md` and
+credits screen, so you can include the Apache-2.0 notice with your game like any other third-party
+component. Third-party tools and assets the studio downloads at your request keep their own
+licenses (also tracked by the Licenses tab).

@@ -14,7 +14,7 @@
   "author": {
     "name": "GameDev Agent Studio"
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
   "dependencies": {
     "com.unity.nuget.newtonsoft-json": "3.2.1",
     "com.unity.test-framework": "1.1.33"
