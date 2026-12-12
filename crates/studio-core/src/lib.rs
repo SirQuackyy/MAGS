@@ -19,17 +19,24 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`lighting`] / [`terrain`] — lighting & post-processing mood presets, probe/bake plans, light audits; terrain heightmaps, erosion, biome painting and scatter.
+//! * [`golden`] / [`soak`] — golden-image screenshot regression (merge gate) and hours-long soak tests.
+//! * [`music`] — adaptive music: cues/stem layers/states/transitions/stingers (`Design/music/*.toml`), beat timing, intensity mixing, Unity build + live control.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 //! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
+//! * [`animator`] / [`vfx`] — Animator Controller specs (layers, blend trees, sub-machines, rigging) and Shuriken VFX presets/specs with budgets.
 //! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
 
 pub mod ai_playtest;
+pub mod animator;
+pub mod ai_tree;
 pub mod autopilot;
 pub mod balance;
 pub mod data_table;
 pub mod save_schema;
+pub mod soak;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;
@@ -49,10 +56,14 @@ pub mod devices;
 pub mod doctor;
 pub mod engine;
 pub mod events;
+pub mod feel_tuner;
 pub mod forge;
+pub mod game_ci;
 pub mod gdd;
 pub mod gitops;
+pub mod licenses;
 pub mod github_sync;
+pub mod golden;
 pub mod guard;
 pub mod health;
 pub mod heatmap;
@@ -61,11 +72,14 @@ pub mod instructions;
 pub mod knowledge;
 pub mod jam;
 pub mod l10n;
+pub mod local_models;
+pub mod editor_chat;
 pub mod models;
 pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
 pub mod narrative;
+pub mod music;
 pub mod notify;
 pub mod perf;
 pub mod project_settings;
@@ -81,6 +95,8 @@ pub mod roles;
 pub mod steam;
 pub mod size_audit;
 pub mod team_review;
+pub mod terrain;
+pub mod lighting;
 pub mod shader;
 pub mod router;
 pub mod timeline;
@@ -91,9 +107,12 @@ pub mod unity_meta;
 pub mod unity_requests;
 pub mod upgrade;
 pub mod usage;
+pub mod vfx;
 pub mod voice;
 pub mod watchdog;
 pub mod webgl_preview;
 pub mod worktree;
+pub mod yaml_merge;
+pub mod devlog;
 
 pub use roles::Role;

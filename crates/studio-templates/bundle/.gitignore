@@ -51,3 +51,6 @@ crashlytics-build.properties
 /Tests/Replays/*/.partial.json
 .env
 .env.*
+
+# terrain exports are regenerated from Design/terrain/<name>.toml (the TerrainData asset holds the result)
+/Design/terrain/*/

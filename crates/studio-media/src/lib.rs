@@ -18,10 +18,14 @@
 //! | [`tile`] | texture edge-seam check + mirror/blend tileable fix (`image_generate`, `texture_tileable`) |
 //! | [`audiogen`] | `audio_generate` / `voice_list` (ElevenLabs SFX, music, TTS) |
 //! | [`loop_seam`] | loop-point check for music/ambience (head/tail RMS, wrap click) |
+//! | [`music`] | adaptive music: tempo/beat-grid detection, stem alignment + bar-exact fitting, stem mastering, preview mix buffers |
 //! | [`a11y`], [`a11y_audit`] | `accessibility_audit` (CVD simulation, WCAG contrast, flashes, input/subtitle checks) |
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
+//! | [`vfx_textures`] | VFX generator: procedural particle textures, offline effect sketches, preview GIF args |
+//! | [`exposure`] | lighting assistant: luminance histogram, clipped/crushed %, exposure verdict |
+//! | [`golden`] | golden-image screenshot regression (ΔE / SSIM / AA tolerance / masks) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -30,13 +34,16 @@ pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
 pub mod contact_sheet;
+pub mod exposure;
 pub mod genapi;
+pub mod golden;
 pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;
 pub mod library;
 pub mod localization;
 pub mod loop_seam;
+pub mod music;
 pub mod player;
 pub mod sfx;
 pub mod sprite;
@@ -48,6 +55,7 @@ pub mod trailer;
 pub mod uxml;
 pub mod voice;
 pub mod voice_batch;
+pub mod vfx_textures;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).
 pub(crate) fn rel_path(root: &std::path::Path, p: &std::path::Path) -> String {

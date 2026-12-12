@@ -695,6 +695,51 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &[],
         scenes: &[],
     },
+    StarterKit {
+        id: "credits",
+        title: "Credits screen",
+        description: "UI Toolkit credits screen that reads the studio-generated Resources/Credits/credits.json (Licenses tab → \
+                      Write credits): third-party software, art & audio, fonts and generated content with their licenses, \
+                      clickable links and optional auto-scroll. Open it from your menu with CreditsScreen.SetOpen(true).",
+        dir: "Credits",
+        assembly: "Game.Starter.Credits",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "soak",
+        title: "Soak test probe (player builds)",
+        description: "SoakProbe: when a player build is started with -soak <folder> (the studio's Soak tab does this), it samples memory, \
+                      GC count, object counts, frame times and errors every few seconds to samples.jsonl, optionally drives seeded random \
+                      Input System presses (-soakInput random) and quits after -soakMinutes. Inert in normal runs.",
+        dir: "Soak",
+        assembly: "Game.Starter.Soak",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "adaptive-music",
+        title: "Adaptive music",
+        description: "MusicDirector (states, intensity-driven stem layers, beat/bar/phrase-synced transitions with crossfades, \
+                      stingers and one-shot segments, OnBeat/OnBar events, sample-accurate PlayScheduled on the dsp clock), \
+                      MusicSet/MusicCue assets the studio's Music tab builds from Design/music/*.toml, and a MusicZone trigger.",
+        dir: "AdaptiveMusic",
+        assembly: "Game.Starter.Music",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "ai-behaviour",
+        title: "Enemy AI (behaviour trees)",
+        description: "Allocation-free behaviour-tree runtime (selector, sequence, parallel, utility, inverter, succeeder, repeater, \
+                      cooldown) with a typed blackboard, EnemyBrain (sight cone + line of sight, hearing, noises, NavMeshAgent or \
+                      simple steering, 2D or 3D) and built-in Patrol/Chase/Attack/Flee/Search/Wait/LookAt actions. Trees are \
+                      designed in the studio's Enemy AI tab (Design/ai/*.toml), built into BehaviourTreeAssets and debugged live.",
+        dir: "AI",
+        assembly: "Game.Starter.AI",
+        requires: &["core"],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

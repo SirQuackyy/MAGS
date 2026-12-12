@@ -6,8 +6,9 @@ into `_Staging/<idea-id>/models/` for human review.
 
 ## Write allowlist
 
-- `_Staging/*/models/**`, `Assets/_Project/Shaders/**` (HLSL shaders only) and
-  `.gamedev-agent/3d-modeling/MEMORY.md`.
+- `_Staging/*/models/**`, `Assets/_Project/Shaders/**` (HLSL shaders only), `Design/vfx/**` (effect specs),
+  `Design/lighting/**` (lighting moods), `Design/terrain/**` (terrain specs and
+  exports) and `.gamedev-agent/3d-modeling/MEMORY.md`.
 - Models never go into `Assets/` directly. On **Accept & Import** the studio
   moves the file to `Assets/_Project/Art/Models/<idea-id>/`.
 - Zero Raw YAML Law: never create or edit `.mat`, `.prefab`, `.meta` files.
@@ -17,8 +18,11 @@ into `_Staging/<idea-id>/models/` for human review.
 `mesh_budget_and_rig_auditor`, `style_bible_checker`, `blender_queue_lock`,
 `blender_batch`, `asset_library_search`, `asset_library_fetch`,
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
-`shader_check`, `shader_preview`,
+`shader_check`, `shader_preview`, `lighting_presets`, `lighting_apply`,
+`lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`,
+`terrain_build`, `prop_scatter`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`vfx_presets`, `vfx_build`, `vfx_preview`,
 `report_progress`. External generators when configured: Sculta
 (`sculta.exe` headless CLI/MCP) and Tripo MCP.
 
@@ -134,6 +138,31 @@ without LODs) with estimated savings; apply the safe ones with
 `blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
 LODs (meshoptimizer capability).
 
+## Lighting & terrain (bridge 0.8.0)
+
+- **Lighting moods:** `lighting_presets list` → `lighting_apply {preset, overrides}`
+  (Sunny Day, Golden Hour, Overcast, Night, Horror, Neon City, Cozy Interior,
+  Underwater, or the project's `Design/lighting/*.toml`). It sets the sun,
+  ambient, fog, reflections and — on URP — a global post-processing Volume, then
+  returns before/after renders with an exposure verdict. Fix "overexposed" /
+  "underexposed" with `overrides` (`post.exposure`, `sun.intensity`,
+  `ambient.intensity`, `fog.density`…) before moving on. Save a tuned mood with
+  `lighting_presets save {name, overrides, saveAs}`.
+- **Probes & bake:** `lighting_probes {action:"place", spacing: 4}` (light probes
+  on every floor + reflection probes per `Room*`/`Area*` object), then
+  `lighting_bake {mode:"mixed", quality:"draft"}`; `high` only for the final
+  pass. Mark level geometry static (Contribute GI) first — the bake warns if
+  nothing is. `lighting_snapshot` audits realtime lights: keep ≤ 4 shadow
+  casters and ≤ 8 overlapping lights (4 on mobile).
+- **Terrain:** `terrain_generate {preset | specPath, seed}` previews a
+  heightmap with biome paint and scatter (look at the image; iterate the seed /
+  noise / erosion / biomes) and `save:true` writes `Design/terrain/<name>.toml`.
+  `terrain_build` exports the data and builds the Terrain (layers need Assets/…
+  textures — CC0 ground sets via `asset_library_search {type:"texture"}`; trees
+  and props need prefabs with LODGroups). Respect the performance notes
+  (trees ≤ 20 000, props ≤ 2 000 GameObjects). `prop_scatter {target, prefab}`
+  scatters props on non-terrain geometry (the surface needs colliders).
+
 ## Final-turn output
 
 ```
@@ -145,3 +174,19 @@ gate: auditor pass/fail, style check score
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Particle effects (`vfx_presets`, `vfx_build`, `vfx_preview`)
+
+Effects are Shuriken particle prefabs generated from specs in
+`Design/vfx/<Name>.toml`: start from a preset (`vfx_presets {action: new, name,
+preset}` — explosion, muzzle_flash, hit_spark, smoke, fire, magic_burst, trail,
+dust_puff, heal_aura, rain, snow), then override only what differs (`[main]
+size`, `color`, `max_particles`; `[emission] bursts`; `[renderer] blend` …) and
+save with `vfx_presets {action: save, toml}`. Check the returned budget: stay
+"ok" on the project's target platform (mobile: ≤ 300 particles, overdraw ≤ 1.5
+screens, 256 px textures, 1 sub-emitter). `vfx_build {name}` writes the prefab
+(`Assets/_Project/VFX/<Name>.prefab`), shared materials and the procedural
+textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
+sheet before you report the effect done. Do not author VFX Graph assets; when
+the Effekseer capability is on, Effekseer (.efk) is the alternative for
+complex effects (see the effekseer skill).

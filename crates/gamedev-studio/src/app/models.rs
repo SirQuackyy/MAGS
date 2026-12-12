@@ -408,7 +408,7 @@ impl StudioApp {
                 let project = this.backend.studio().map(|s| ProjectModels::load(&s.paths.root).unwrap_or_default()).unwrap_or_default();
                 let a = m::resolve(&cfg, &project, Route::QuickEdit, None);
                 let opts = this.models_ui.options(&this.catalog());
-                let b = ModelChoice { model: cycle(&opts, a.model.as_deref()).or_else(|| opts.first().cloned()), effort: a.effort.clone() };
+                let b = ModelChoice { model: cycle(&opts, a.model.as_deref()).or_else(|| opts.first().cloned()), effort: a.effort.clone(), provider: a.provider.clone() };
                 this.models_ui.ab = Some(AbSetup { idea: i.clone(), prompt: prompt.clone(), a, b });
                 cx.notify();
             }))));

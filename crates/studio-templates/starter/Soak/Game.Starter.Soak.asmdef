@@ -1,0 +1,22 @@
+{
+    "name": "Game.Starter.Soak",
+    "rootNamespace": "Game.Starter",
+    "references": [
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.1.0",
+            "define": "STARTER_INPUT_SYSTEM"
+        }
+    ],
+    "noEngineReferences": false
+}

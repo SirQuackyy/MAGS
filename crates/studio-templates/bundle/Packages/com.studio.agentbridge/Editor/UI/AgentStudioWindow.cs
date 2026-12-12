@@ -13,6 +13,7 @@ namespace Studio.AgentBridge
     internal sealed class AgentStudioWindow : EditorWindow
     {
         const string PromptControl = "agent-studio-prompt";
+        static readonly string[] Tabs = { "Studio", "Chat" };
 
         string _prompt = "";
         bool _attachSelection = true;
@@ -21,6 +22,8 @@ namespace Studio.AgentBridge
         double _nextRefresh;
         JObject _status;
         long _statusAge = -1;
+        int _tab;
+        readonly AgentStudioChat _chat = new AgentStudioChat();
 
         [MenuItem("Window/Studio/Agent Studio", false, 2000)]
         internal static void Open()
@@ -40,6 +43,7 @@ namespace Studio.AgentBridge
 
         void Refresh()
         {
+            if (_tab == 1 && _chat.Poll()) Repaint();
             if (EditorApplication.timeSinceStartup < _nextRefresh) return;
             _nextRefresh = EditorApplication.timeSinceStartup + 1.0;
             _status = StudioRequests.ReadStatus(out _statusAge);
@@ -48,7 +52,13 @@ namespace Studio.AgentBridge
 
         void OnGUI()
         {
+            _tab = GUILayout.Toolbar(_tab, Tabs);
             DrawConnection();
+            if (_tab == 1)
+            {
+                _chat.Draw(this);
+                return;
+            }
             EditorGUILayout.Space();
             DrawPrompt();
             EditorGUILayout.Space();

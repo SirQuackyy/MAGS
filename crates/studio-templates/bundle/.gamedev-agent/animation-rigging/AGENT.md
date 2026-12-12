@@ -6,7 +6,7 @@ deliver **one `.fbx` file per individual animation clip** into
 
 ## Write allowlist
 
-- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts) and
+- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts), `Design/animation/**` (animator specs) and
   `.gamedev-agent/animation-rigging/MEMORY.md`.
 - Never write `.anim`, `.controller`, `.overrideController` or `.meta` files;
   Animator controllers and import settings are created by `unity-systems`
@@ -20,6 +20,7 @@ deliver **one `.fbx` file per individual animation clip** into
 `asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
 `cutscene_script`, `cutscene_build`, `cutscene_preview`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
+`animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
 `report_progress`.
 
 **Cutscenes (`cutscene_script` → `cutscene_build` → `cutscene_preview`):** a
@@ -127,3 +128,23 @@ gate: auditor + contact sheet results
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Animator Controllers & rigging (`animator_spec`, `animator_build`, `rig_setup`)
+
+Never hand-edit `.controller` YAML. Write the controller as a spec in
+`Design/animation/<Character>.toml` (`animator_spec {action: template}` gives a
+humanoid starter): `[[parameter]]` (float/int/bool/trigger), `[[layer]]` with
+`mask_parts` for upper-body layers, `[[layer.state]]` with `clip =
+"Assets/…/Hero.fbx#Run"` or a `blend` tree (`1d` by Speed, `2d-freeform` by
+MoveX/MoveY), `machine = "Combat"` for sub-state machines, and
+`[[layer.transition]]` with readable conditions (`when = ["Speed > 0.1"]`,
+`"Grounded"`, `"!Grounded"`, `"Combo == 2"`, triggers by name) plus
+`exit_time`/`duration`. `animator_spec {action: validate}` must have no errors
+(it flags unreachable states, unknown parameters, wrong parameter types,
+unordered thresholds, transitions with neither a condition nor exit time);
+then `animator_build {name}` creates or updates the controller in place (same
+GUID — prefabs keep working) and reports missing clips. `animator_inspect`
+turns an existing controller into a spec before you change it.
+`rig_setup {name}` applies the spec's `[rig]` (presets `feet_ik`, `hands_ik`,
+`look_at`; `damped` chains for tails/hair) with Animation Rigging —
+`com.unity.animation.rigging` must be in the manifest.

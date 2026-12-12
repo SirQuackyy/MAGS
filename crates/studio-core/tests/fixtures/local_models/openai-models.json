@@ -1,0 +1,8 @@
+{
+  "object": "list",
+  "data": [
+    { "id": "qwen/qwen3-coder-30b", "object": "model", "owned_by": "organization_owner" },
+    { "id": "openai/gpt-oss-20b", "object": "model", "owned_by": "organization_owner" },
+    { "id": "openai/gpt-oss-20b", "object": "model", "owned_by": "organization_owner" }
+  ]
+}

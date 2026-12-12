@@ -132,6 +132,14 @@ so projects can add their own commands.
 | `cutscene_build` *(0.7.0)* | sync | `{plan:<studio cutscene plan v1>, scenePath?, save?=true}` — Edit Mode only; see "Cutscenes" below. Needs `com.unity.timeline` ≥ 1.5 (Cinemachine 3 optional) | `{timeline, root, scene, saved, cameraMode:"cinemachine"\|"cameras", durationS, shots, tracks, animationClips, audioClips, signals, triggersWired, keptReactions, overlay, assets:[path…], warnings:[…], next}` |
 | `cutscene_preview` *(0.7.0)* | sync | `{root:"Cutscene_<name>", scenePath?, times:[{t, shot}] (≤64), width?=480, height?=270}` — Edit Mode scrub; restores touched objects | `{root, durationS, width, height, frames:[{t, shot, camera, path}\|{t, shot, error}], note}` |
 | `level_topdown_capture` *(0.7.0)* | sync | `{scene?, resolution?=1024 (128–4096, longer side), plane?="auto"\|"xz"\|"xy", bounds?:{min:[a,b], max:[a,b]}}` — `auto` picks `xy` (2D) when most renderers are sprites/tilemaps | `{path, width, height, scene, renderers, plane, transform:{plane, min:[a,b], max:[a,b], width, height}}` — `min`/`max` are the plane coordinates at the image's bottom-left/top-right (xz: X right, Z up; xy: X right, Y up) |
+| `animator_build` *(0.8.0)* | sync | `{plan:<studio animator plan v1>}` — see "Animator plans" below | `{path, guid, created, layers, states, transitions, blendTrees, parameters, masks:[path…], missingClips:[{clip, usedBy, reason}], warnings:[…]}` |
+| `animator_inspect` *(0.8.0)* | sync | `{path:"Assets/….controller", name?}` | `{plan:<animator plan v1>, notes:[…]}` — the same shape `animator_build` takes (state positions from the controller) |
+| `rig_setup` *(0.8.0)* | sync | `{plan:{target:"<hierarchy path>"\|"Assets/….prefab", rigName?="Rig", weight?=1, constraints:[{type:"two_bone_ik", name, root, mid, tip, weight?, hint?:"forward"\|"backward"} \| {type:"multi_aim", name, constrained, aim_axis, up_axis, weight, min_limit, max_limit, distance} \| {type:"damped", name, bones:[…], damp_position, damp_rotation, weight}]}}` — bones are `@<HumanBodyBones>` (humanoid avatars) or paths under the target. Needs `com.unity.animation.rigging` (used through reflection); replaces an existing child with the same rig name | `{target, animator, rig, created:[paths], notes, saved, next}` |
+| `vfx_build` *(0.8.0)* | sync | `{plan:<studio VFX plan v1>}` — see "VFX plans" below; builds in a preview scene | `{prefab, guid, replaced, systems, materials:[path…], pipeline:"urp"\|"hdrp"\|"builtin", warnings}` |
+| `vfx_preview` *(0.8.0)* | sync | `{prefab:"Assets/….prefab", times:[seconds…] (1–64), size?=384 (64–1024), background?="#14161b"}` — Edit Mode `ParticleSystem.Simulate` per time in a preview scene | `{prefab, frames:[{t, path, particles}], size, bounds:{center, size}, textures:[{system, texture, width, height}]}` |
+| `ai_tree_build` *(0.8.0)* | sync, Edit Mode only | `{tree:{treeName, tickRate, rootIndex, perception:{sightRange, sightAngle, hearingRadius, loseTargetAfter, eyeHeight}, keys:[{name, type}], nodes:[{id, type, name, children:[index…], args:[{key, value}], policy, count, until, seconds, reactive, hysteresis, considerations:[{key, curve, min, max, threshold, weight}]}], sourcePath, sourceHash}, path:"Assets/….asset"}` — the studio compiles `Design/ai/<enemy>.toml` into `tree` (validated, defaults resolved); the bridge creates or updates a `Game.Starter.AI.BehaviourTreeAsset` (ai-behaviour starter kit, looked up by name) with `JsonUtility.FromJsonOverwrite` | `{path, created, nodes, tree, written:[path], next}` |
+| `ai_debug` *(0.8.0)* | sync, allowed in Play Mode | `{action:"list"\|"watch"\|"stop", agent?, since?=0}` — calls `Game.Starter.AI.BTDebug` by reflection. `list`: running `EnemyBrain`s; `watch`: starts/keeps watching (expires 30 s after the last poll) and returns snapshots recorded after cursor `since` (ring of 120 ticks; Editor and development builds only); `stop` | list `{playing, agents:[{id:"Name#n", name, tree, position:[x,y,z], watching}]}`; watch `{agent, playing, cursor, snapshots:[{frame, time, path:[node ids root→leaf], statuses:{id:"success"\|"failure"\|"running"}, blackboard:{key: value}}]}` |
+| `feel_profile_apply` *(0.8.0)* | sync, Edit Mode only | `{path:"Assets/….asset", values:{jumpHeight, timeToApex, timeToFall, jumpCut, terminalVelocity, coyoteMs, jumpBufferMs, maxSpeed, accelTime, decelTime, airControl, dashDistance, dashDuration}}` — creates or updates a `Game.Starter.CharacterFeel` (core starter kit) through SerializedObject (Undo-able); only float fields are written | `{path, created, applied:{field: value}, unknown:[names], written:[path], next}` |
 | `sprite_animation` *(0.4.0)* | sync | `{path (sliced texture) \| sprites?:["Assets/…png#spriteName"\|assetPath…], fps?=12, loop?=true, clipPath?="Assets/_Project/Art/Animations/<name>.anim", property?="SpriteRenderer"\|"Image", targetPath?="" (child path of the animated object), namePrefix?, from?, to?, overwrite?=true, controllerPath?, stateName?=<clip name>, setDefault?=false}` — keys `m_Sprite` at `i/fps` in natural name order (`fx_2` before `fx_10`) plus a closing key so the last frame lasts `1/fps`; loop time via `m_AnimationClipSettings.m_LoopTime`; an existing clip is rebuilt in place (GUID kept); `controllerPath` creates the controller or adds/updates a state (a new controller's state becomes default); `Image` needs uGUI | `{clip, created, frames, fps, loop, lengthSeconds, binding:{path, type, property}, sprites:[…], controller?:{path, created, state, stateAdded, isDefault}}` |
 | `ui_colors_dump` *(0.6.0)* | sync, allowed in Play Mode | `{maxElements?=500}` — visible uGUI `Text`, TextMeshPro (`TMP_Text`, by reflection) and UI Toolkit `TextElement`s of the open scene(s); `fg` = text colour × CanvasGroup alpha / opacity; `bg` = nearest earlier sibling or ancestor non-text `Graphic` whose rect contains the text centre (uGUI) or nearest `resolvedStyle.backgroundColor` (UI Toolkit), else `null` with `bgSource:"scene"`; in Edit Mode runtime-built UI and UI Toolkit layouts may be missing | `{screen:[w,h], isPlaying, elements:[{source:"ugui"\|"tmp"\|"uitk", path, text, fg:"#RRGGBB[AA]", bg\|null, bgSource, fontSize, bold, screenRect:[x,y,w,h]\|null}], notes:[…]}` — `screenRect` in screen pixels, top-left origin (UI Toolkit: panel coordinates scaled by screen/panel size) |
 | `capture_frames` *(0.6.0)* | async, exclusive, allowed in Play Mode | `{count?=45 (2–3600), fps?=15 (1–120), outDir? (inside the project; default Library/AgentBridge/captures/frames-<id>), scenePath? (only when not playing), warmupSec?=1 (0 when already playing)}` — enters Play Mode if needed (and exits afterwards); `Time.captureDeltaTime = 1/fps` while capturing, one `ScreenCapture.CaptureScreenshot` per player frame | `{outDir, pattern:"frame_%05d.png", frames, requested, fps, width, height}` |
@@ -141,6 +149,18 @@ so projects can add their own commands.
 | `level_build` *(0.6.0)* | sync | `{layout:{grid:[row…], heights?:["0012…"], ramps?:[{x, y, dir:"n"\|"e"\|"s"\|"w", from}], …}, mode?="blockout"\|"probuilder"\|"tilemap", tileMap?:{kind\|char: "Assets/…(.asset TileBase \| .prefab)"}, cellSize?=2 (tilemap 1), stepHeight?=1, wallHeight?=3, name?="Level", scenePath?, force?=false, replace?=true, save?=true, addToBuild?=true, bakeNavMesh?=true}` — the studio levelgen layout (blockout legend + `/` ramp; row 0 = far edge = +Z). **blockout**/**probuilder**: per-row merged blocks (raised floors are solid from −0.2 m to `level·stepHeight`, walls rise `wallHeight` above the highest neighbouring floor, ramps are tilted slabs rising one level towards `dir`), markers via the blockout builder on their cell's level, `tileMap` prefabs replace per-cell floor/wall pieces or markers; ProBuilder (`ShapeGenerator.GenerateCube`) is used through reflection and falls back to primitives with a warning. Then a temporary in-memory NavMesh (Humanoid agent, `NavMeshBuilder.BuildNavMeshData` → `NavMesh.AddNavMeshData`, removed afterwards) checks `NavMesh.CalculatePath` spawn → every goal/enemy/pickup; with AI Navigation installed a `NavMeshSurface` (collect Children) is baked and its data saved next to the scene. **tilemap**: `Grid` + `Floor`/`Walls` (TilemapCollider2D)/`Hazards` (trigger) tilemaps, default tiles `Assets/_Project/Art/Tiles/Blockout/Tile_<Kind>.asset`, sprite markers or `tileMap` prefabs; levels are ignored. `scenePath` opens or creates the scene (unsaved changes elsewhere refuse unless `force`) and frames the camera. Undoable | `{root, mode, usedProBuilder, rows, columns, objects, counts, spawn, navmesh:{checked, ok?, unreachable?:[{kind,x,y,reason}], goalPathMeters?, reason?}, bake:{baked, asset?, reason?}\|null, scene, saved, assets:[…], warnings:[…]}` |
 | `shader_check` *(0.6.0)* | sync | `{path:"Assets/….shader"}` — force-reimports the shader, then `ShaderUtil.GetShaderMessages` / `ShaderHasError`, pass counts per subshader and `keywordSpace.keywordNames`. Variants compile lazily, so errors in rarely used variants can appear later | `{path, name, hasError, isSupported, renderQueue, subshaders, passesPerSubshader:[n], keywords:[…], errors:[{message, details, file, line, platform}], warnings:[…], note}` |
 | `shader_preview` *(0.6.0)* | sync | `{material?:"Assets/….mat" \| shader?:"Assets/….shader"\|"Shader/Name", mesh?="sphere"\|"cube"\|"quad"\|"Assets/…(mesh or model)", lightAngle?:[pitch,yaw]\|yaw (default [50,-30]), rotation?=0 (mesh yaw), size?=512 (64-2048), background?="#2B2D31"}` — renders in `EditorSceneManager.NewPreviewScene()` with a hidden camera (`cameraType = Preview`, `camera.scene` = the preview scene), key + fill directional lights and the procedural or project mesh; every object is `HideAndDontSave` and destroyed, the preview scene closed — open scenes are never modified | `{path (PNG in shots/), width, height, view:"shader_preview", shader, material, mesh}` |
+| `lighting_apply` *(0.8.0)* | sync | `{name?, sun?:{enabled, rotation:[pitch,yaw,roll], color:[r,g,b,a], intensity, shadows:"none"\|"hard"\|"soft", shadowStrength}, ambient?:{mode:"skybox"\|"trilight"\|"flat", sky, equator, ground, color, intensity}, fog?:{enabled, mode:"linear"\|"exponential"\|"exponentialSquared", color, density, start, end}, reflection?:{intensity, bounces}, volume?:{enabled, name, profilePath:"Assets/….asset", components:[{type:"ColorAdjustments"\|"Tonemapping"\|"Bloom"\|"Vignette"\|"WhiteBalance"\|"LiftGammaGain"\|"DepthOfField", params:{<field>: number\|bool\|enum name\|[r,g,b,a]\|[x,y(,z,w)]}}]}, scenePath?, save?=true, force?} \| {restore:{…previous…}}` — the plan comes from studio-core `lighting.rs`. Sun: `RenderSettings.sun`, else the first directional light, else a new "Sun". Volume (URP only, `STUDIO_HAS_URP`): global, priority 10, profile created/updated with sub-asset overrides; parameters are set by field name (`overrideState` on), unknown fields become warnings; the main camera's `renderPostProcessing` is turned on. Ambient probe refreshed with `DynamicGI.UpdateEnvironment` | `{scene, sun:{object, created}, volume:{object, profile, overrides:[…], cameraPostProcessing} \| {skipped}, renderSettings, previous, saved, assets, warnings}` |
+| `lighting_probes` *(0.8.0)* | sync | `{action:"bounds"\|"place"\|"clear", plan?:{columns:[[x,z]…], heights:[m…], maxProbes, reflection:[{center:[x,y,z], size:[x,y,z]}]}, scenePath?, save?=true}` — `bounds`: union of enabled non-trigger collider bounds (renderers when there are none) plus the bounds of objects named `Room*`/`Area*` or tagged `Room` (≤ 64). `place`: `Physics.RaycastAll` down each column; every upward-facing hit ≥ 1.5 m below the previous floor is a floor, probes at `floor + height` stay 0.2 m below the next surface above; no hits at all → a flat grid at the bounds' floor. Replaces the root objects "Studio Light Probes" (LightProbeGroup) and "Studio Reflection Probes" (baked, box-projected, 128 px) | `bounds`: `{bounds:{min,max}, rooms:[{min,max}], colliders, renderers}`; `place`: `{lightProbes, reflectionProbes, columns, missedColumns, maxFloors, objects, saved, warnings}`; `clear`: `{removed}` |
+| `lighting_bake` *(0.8.0)* | async | `{mode, bakedGI, mixedBakeMode:"Shadowmask", lightBakeType:"Realtime"\|"Mixed"\|"Baked", lightmapResolution, lightmapMaxSize, directSampleCount, indirectSampleCount, save?=true}` (from studio-core `bake_settings`) — active scene must be saved; creates `Assets/_Project/Lighting/<Scene>.lighting` when the scene has no LightingSettings; sets the bake type of directional/point/spot lights; `Lightmapping.BakeAsync`, completes when `Lightmapping.isRunning` is false; abort → `Lightmapping.Cancel()`. The lightmapper and bounce settings are left at the project's defaults (their APIs are obsolete in Unity 6.7) | `{mode, seconds, lightmaps, lightsChanged, giStaticRenderers, assets:[settings, LightingData], warnings}` |
+| `lighting_bake_status` *(0.8.0)* | sync | `{}` | `{running, progress (0..1)}` |
+| `lighting_snapshot` *(0.8.0)* | sync | `{views?=2 (0–4), size?=960 (256–1920, 16:9), label?}` — renders the main camera and orbit views around the scene bounds (32° down, every 360/views°) with a hidden temporary camera copied from the main one (URP post-processing on) to `Library/AgentBridge/shots/<id>_<label>_*.png` | `{scene, shots:[{path, view}], lights:[{name, kind, mode, shadows, position, range, intensity}], renderSettings, bounds, probes:{lightProbeGroups, reflectionProbes}}` |
+| `terrain_build` *(0.8.0)* | sync | `{name, heightsPath:"Design/terrain/<n>/heights.r16" (16-bit LE, row 0 = z 0), resolution:129\|257\|513\|1025, size:[x,height,z], alphamap:{path (layer-major u8, resolution² per layer), resolution, layers}, layers:[{name, diffuse?:"Assets/…", normal?, tileSize, color:[r,g,b,a]}], trees:[{name, prefab, instances:[[x,z (0..1), scale, yawDeg]…]}], props:[{name, prefab, instances, alignToNormal}], details:[{name, prefab?\|texture?, path (u8 instance counts, detailResolution²)}], detailResolution, assetDir?="Assets/_Project/Terrain/<name>", scenePath?, position?:[x,y,z] (default centred), replace?=true, save?=true, force?}` — writes `<name>.asset` (TerrainData) and `Layers/<layer>.terrainlayer` (layers without a texture get `<layer>_Color.png`), sets heights, alphamaps (re-normalised), tree instances (≤ 50 000), detail layers (instance-count mode), creates the `Terrain_<name>` GameObject and prop prefab instances (≤ 2000) under `Terrain_<name>/Props/<set>` | `{root, scene, createdScene, terrainData, resolution, size, layers, treePrototypes, trees, props, detailLayers, saved, assets, warnings}` |
+| `prop_scatter` *(0.8.0)* | sync | `{action:"bounds"\|"place", target:"Hierarchy/Path", prefab?, points?:[[x,z,yawDeg,scale]…] (world), maxSlope?=35, alignToNormal?=false, save?=true}` — bounds of the target's enabled non-trigger colliders; `place` ray-casts every point onto them first (hits on other objects are ignored), then instantiates the prefab into `<target>/Scatter_<prefab>` (replaced; ≤ 2000) | `bounds`: `{bounds:{min,max}, colliders}`; `place`: `{placed, missed, tooSteep, group, saved}` |
+| `golden_capture` *(0.8.0)* | sync (edit) / async (play), exclusive | `{scene:"Assets/….unity", views:[{name, camera? (hierarchy path to copy), position?:[x,y,z], rotation?:[x,y,z] (euler), fov?, orthographicSize?}] (≤ 64), resolutions:[[w,h]] (16–8192, ≤ 8), mode?="edit"\|"play", out?="Library/AgentBridge/golden/<id>" (inside the project), settings?:{seed?=1234, warmupFrames?=3, quality? (level name), disableEffects?=["MotionBlur","FilmGrain"] (volume override types), antialiasing?=false, postProcessing?=true}}` — see "Golden captures" below | `{scene, mode, outDir, captures:[{view, width, height, path} \| {view, error}], warnings:[…], unityVersion, renderPipeline, graphicsDevice}` |
+| `soak_session` *(0.8.0)* | sync (async for `start` with Play Mode), allowed while playing | `{action:"start"\|"stop"\|"status", name (start: letters/digits/-/_), durationMin?=30 (1–720), sampleEverySec?=10 (1–300), input?="random"\|"idle"\|"external", enterPlayMode? (default: input ≠ external), seed?=1, scene?}` — see "Soak sessions" below | status: `{active, name, input, seed, sampleEverySec, startedUtcMs, deadlineUtcMs, enteredPlayMode, samplesPath, samples, endReason?, endedUtcMs?, elapsedSec, remainingSec, playing}` |
+| `soak_sample` *(0.8.0)* | sync, allowed while playing | `{}` | one sample (fields below) |
+| `music_build` *(0.8.0)* | sync, Edit Mode only | `{name, folder:"Assets/_Project/Audio/Music/<name>", force?=false, cues:[{id, asset, clips:["Assets/….wav"…], definition:{cueId, title, bpm, beatsPerBar, bars, musicalKey, offsetSeconds, looped, layers:[{id, role, clipIndex, volumeDb, min, max, fade, curve:0\|1\|2, parameter}]}}], set:{asset, stingerClips:[…], definition:{setName, defaultState, intensitySmoothing, states:[{id, cue, hasIntensity, intensity, min, max}], transitions:[{from, to, sync:0\|1\|2\|3, phraseBars, crossfade, viaStinger, viaSegment}], stingers:[{id, clipIndex, sync, volumeDb}], parameters:[{id, defaultValue, smoothing}]}}}` — needs the `adaptive-music` starter kit (types by name); assets edited in Unity since the last build (fingerprint of their visible serialized values) are only overwritten with `force`; `managedByStudio` off = skipped | `{set, created, updated, skipped, missingClips, next}` or `{needsForce:true, edited:[path], message}` |
+| `music_live` *(0.8.0)* | sync, allowed in Play Mode | `{action:"status"\|"set_state"\|"set_intensity"\|"set_parameter"\|"stinger", state?, value?, smoothing?, id?}` on `MusicDirector.Instance` | `{playing, director, set, state, cue, pendingState, switchIn, intensity, targetIntensity, bar, beat, bpm, layers:[{id, volume}], hint?}` |
 
 ### `prefab_wire` operations
 
@@ -159,6 +179,53 @@ from the root (`Player/Model/Hand_R`).
 
 All writes go through `SerializedObject`/`SerializedProperty` with
 `ApplyModifiedProperties`, never through YAML text.
+
+## Animator plans (`animator_build`, 0.8.0)
+
+The studio turns `Design/animation/<name>.toml` into a plan (studio-core
+`animator.rs`; condition modes, state positions and rig presets are decided and
+unit-tested there):
+
+```
+{version:1, name, controllerPath, clips:[asset paths],
+ parameters:[{name, type:"float"|"int"|"bool"|"trigger", default}],
+ layers:[{name, weight, blending:"override"|"additive", ikPass, defaultState,
+          mask?:{path, parts:[AvatarMaskBodyPart…] (empty = use the asset as is)},
+          machines:["Combat", "Combat/Combo"],
+          states:[{name, machine, position:[x,y], speed, speedParam, tag,
+                   motion:{kind:"none"} | {kind:"clip", path, clip} |
+                          {kind:"blend", blendType:"Simple1D"|"SimpleDirectional2D"|"FreeformDirectional2D"|"FreeformCartesian2D"|"Direct",
+                           param, paramY, children:[{motion:{path, clip}, threshold, position:[x,y], directParam, timeScale}]}}],
+          transitions:[{from:"<state>"|"Any"|"Entry", to:"<state>"|"Exit",
+                        conditions:[{parameter, mode:"if"|"ifNot"|"greater"|"less"|"equals"|"notEqual", threshold}],
+                        hasExitTime, exitTime, duration, fixedDuration, canTransitionToSelf}]}]}
+```
+
+`clip` names a sub-clip of a model (`Hero.fbx#Run`); empty = the file's only
+clip. A default state inside a sub-machine becomes that machine's default plus
+an Entry transition from the layer root.
+
+## VFX plans (`vfx_build`, 0.8.0)
+
+`Design/vfx/<name>.toml` names a preset and overrides module values; the
+resolved plan (studio-core `vfx.rs`) has every value set (snake_case keys):
+
+```
+{version:1, name, kind, prefab_path,
+ main:{duration, looping, prewarm, lifetime:[min,max], speed:[…], size:[…], rotation:[deg…], color:["#rrggbb","#rrggbb"], gravity, max_particles, simulation_space:"local"|"world", play_on_awake},
+ emission:{rate, rate_over_distance, bursts:[{time, count:[min,max], cycles, interval}]},
+ shape:{kind:"sphere"|"hemisphere"|"cone"|"box"|"circle"|"edge"|"point", radius, angle, arc, box_size:[x,y,z], radius_thickness, rotation:[x,y,z]},
+ color_over_life:[{t, color, alpha}] (≤8), size_over_life:[[t, mult]…], rotation_speed:[deg/s…],
+ velocity:{drag, orbital_y, radial, linear:[x,y,z]}, noise:{strength, frequency, scroll_speed},
+ renderer:{mode:"billboard"|"stretched"|"horizontal"|"vertical", blend:"additive"|"alpha", length_scale, velocity_scale, sorting_order, texture:"soft_circle"|"spark"|"smoke"|"ring"|"flare"|"Assets/….png"},
+ trail:{enabled, lifetime, width, ratio}, collision:{enabled, bounce, dampen, lifetime_loss},
+ sub_emitters:[{on:"birth"|"death"|"collision", inherit_color, plan:<same shape, no sub_emitters>}]}
+```
+
+Procedural textures are written by the studio to
+`Assets/_Project/VFX/Textures/vfx_<name>.png` before the build (imported with
+alpha-is-transparency, clamp, ≤256 px); materials are shared per texture and
+blend mode at `Assets/_Project/VFX/Materials/VFX_<texture>_<add|alpha>.mat`.
 
 ## Studio requests (Unity → Studio, 0.3.0)
 
@@ -214,6 +281,59 @@ current (atomic, ≤ 20 events) and the window refreshes it every second:
 The window treats the studio as connected while `updatedAt` is < 15 s old; requests
 sent while the app is closed wait in `requests/` until it starts.
 
+## Editor chat (Agent Studio › Chat, 0.8.0)
+
+A conversation mailbox under `Library/AgentBridge/chat/` (files only, like everything
+else here). The Unity window and the studio app's **Chat** tab both write the inbox and
+both render `history.json`, so they show the same conversation.
+
+```json
+// chat/inbox/<id>.json — a message (written as .tmp, then renamed)
+{
+  "id": "9b2e…", "conversation": "c-1", "kind": "message",
+  "mode": "ask",                          // ask (read-only answer) | edit (Quick Edit) | auto (by wording)
+  "text": "why does the player fall through the floor?",
+  "selection": {                          // optional; Unity caps: 10 objects × 12 components × 20 fields, 20 assets
+    "objects": [{"hierarchyPath": "Level/Player", "active": true, "tag": "Player", "layer": "Default",
+                 "prefab": "Assets/_Project/Prefabs/Player.prefab",
+                 "components": [{"type": "Rigidbody", "enabled": null, "fields": [{"name": "Mass", "value": "1.0"}]}]}],
+    "assets": [{"path": "Assets/_Project/Scripts/Player.cs", "type": "MonoScript", "guid": "…"}],
+    "truncated": false
+  },
+  "scene": "Assets/_Project/Scenes/Main.unity", "playMode": false,
+  "console": [{"level": "error", "message": "…", "stack": "…"}],   // optional: errors of the last 15 min
+  "copied": "NullReferenceException: …",  // optional: clipboard text the developer chose to include
+  "from": "unity", "createdAt": 1765400000000, "unityVersion": "6000.7.0f1"
+}
+// chat/inbox/<id>.json — an action
+{"id": "…", "conversation": "c-1", "kind": "action",
+ "action": {"type": "apply", "idea": "idea-0042-jump", "message": "9b2e…-r"}}   // apply | review | discard | new-conversation
+```
+
+The studio claims inbox files like `requests/` (`.taken`, `.bad` for unreadable / > 256 KiB
+/ > 24 h) and caps every field again (text 8 000 chars, copied text 4 000, 10 console
+entries, 20 objects × 16 components × 24 fields, values 160 chars, the selection block in
+the prompt 12 000 chars). The reply to message `<id>` has id `<id>-r`; while it is written,
+`chat/stream/<id>-r.json` holds the text so far:
+
+```json
+{"id": "9b2e…-r", "conversation": "c-1", "seq": 7, "state": "streaming",
+ "text": "Its Rigidbody uses Discrete collision…", "idea": null, "diff": null, "error": null, "updatedMs": 1765400000300}
+```
+
+`state`: `thinking` → `streaming` → `done` (Ask), or `working` → `ready` (Edit: `idea` set,
+`diff` = `{files, insertions, deletions}`) → `applied` / `discarded`; `error` on failure.
+The file is rewritten atomically at most every 200 ms; the window polls it every 0.3 s while
+a reply is pending. `chat/history.json` (`{version: 1, conversations: [{id, title, createdMs,
+updatedMs, threadId, messages: [{id, role: user|assistant|system, mode, text, ts, state,
+idea, replyTo, selectionSummary, diff, from}]}]}`, ≤ 30 conversations × 200 messages) is
+written only by the studio.
+
+Ask answers run as a read-only Ideation turn on the conversation's own Codex thread
+(resumed for follow-ups). Edit runs the normal Quick Edit; **Apply** (confirmed in the UI
+first) is the same merge as the Quick Edit card's, **Review in studio** opens its diff in
+the app.
+
 ## Async jobs and domain reloads
 
 Async commands persist a job record to `jobs/<id>.json` before doing anything
@@ -236,6 +356,53 @@ Unity.exe -batchmode -nographics -projectPath <path>
 
 `BatchEntry.Run` executes one request (sync, or pumps async jobs until done),
 writes the response, and calls `EditorApplication.Exit(code)` (0 = ok).
+
+## Golden captures (`golden_capture`, 0.8.0)
+
+Each view is rendered from a temporary hidden camera: with `camera`, a `Camera.CopyFrom` of that
+scene camera at its transform (a camera-less object lends only its transform); otherwise the
+given pose. Then, for every resolution: `Random.InitState(seed)` + `warmupFrames` discarded
+renders + the capture (`Camera.Render` into an sRGB ARGB32 RenderTexture → PNG). For stable
+pixels: `allowMSAA` and dynamic resolution off; with URP (by reflection, no package reference)
+the camera's post anti-aliasing is set to None and dithering off, post-processing follows the
+source camera and `postProcessing`; the listed volume override types (`MotionBlur`,
+`FilmGrain` by default) are switched off on every loaded scene's volume profiles for the capture
+and restored afterwards, as are the quality level and `Random.state`. Edit Mode opens the scene
+additively when it is not loaded (and renders only that scene when several are open); Play Mode
+uses `playModeStartScene`, sets `Time.captureDeltaTime = 1/60` while warming up and restores
+everything on exit. Animated shaders keep their own time — mask such regions in `golden.toml`.
+
+The studio compares captures with `Tests/Golden/<scene key>/<view>@<w>x<h>.png` (CIE76 ΔE per
+pixel, SSIM, 1-px anti-aliasing allowance, ignore masks — `studio-media/src/golden.rs`). When no
+Editor has the project open and batch mode is allowed, it runs the command headless **with** a
+graphics device (`-batchmode` without `-nographics`).
+
+## Soak sessions (`soak_session` / `soak_sample`, 0.8.0)
+
+`start` writes `Library/AgentBridge/soak-session.json` and truncates
+`Library/AgentBridge/soak/<name>/samples.jsonl`; every `sampleEverySec` one JSON line is
+appended (and `{"event": …}` lines for `start`, `end`, `playModeExited`, `playModeExit`):
+
+```
+{t, utcMs, playing, paused, frame, allocatedMB, reservedMB, monoUsedMB, monoHeapMB, gfxMB, gcCount,
+ textures, meshes, materials, audioClips, gameObjects, frames, frameMsP50, frameMsP95, frameMsMax,
+ errors, warnings, lastError}
+```
+
+`textures`/`meshes`/`materials`/`audioClips` are `Resources.FindObjectsOfTypeAll` counts (they
+include Editor-owned objects in the Editor — trends matter, not absolute values);
+`gameObjects` counts objects in loaded scenes incl. DontDestroyOnLoad. Frame times are the
+player-frame deltas seen since the previous sample; `errors`/`warnings` the console entries since
+then. With `input: random` (Input System) 1–3 seeded controls (WASD, Space, Shift, E, mouse
+buttons, gamepad left stick / South / West) are held for 10–90 frames at a time through the same
+state-event injection as `play_step`; a project without those devices falls back to `idle`.
+The session ends at its deadline (`end` / `duration`), on `stop`, or — when it entered Play
+Mode itself — when Play Mode stops (`playModeExited`). With `input: external` Play Mode
+entries/exits are logged (`playModeExit`) and sampling continues.
+
+Player builds use the `soak` starter kit instead (`Game.Starter.SoakProbe`): started with
+`-soak <folder> -soakMinutes N -soakSampleSec S -soakSeed X -soakInput random`, it writes the
+same lines to `<folder>/samples.jsonl` and quits after the duration (no `end` line = crash/hang).
 
 ## Security notes
 
@@ -499,3 +666,13 @@ children and the main camera, then for each time sets `director.time`,
 renders the live camera to `Library/AgentBridge/shots/<request>_NN.png`;
 `director.Stop()` and the snapshot restore the scene afterwards. Screen-space
 overlay UI is not part of camera renders.
+
+
+## Enemy AI (`ai_tree_build` / `ai_debug`, 0.8.0)
+
+Trees are authored in `Design/ai/<enemy>.toml` and compiled by the studio (validation:
+`studio_core::ai_tree::validate`, tick semantics mirrored in `studio_core::ai_tree::sim`; see
+docs/enemy-ai.md). The bridge never parses tree sources itself — it only overwrites the
+asset's serialized fields with the compiled JSON. The live debugger is pull-based: the studio
+polls `ai_debug watch` (about every 250 ms) with the cursor it got last time; the runtime only
+records snapshots for watched agents, so unwatched enemies cost nothing.

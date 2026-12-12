@@ -3,6 +3,118 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+- **Chat** tab in Window > Studio > Agent Studio: talk to the studio without leaving Unity.
+  *Ask* gets a read-only answer, *Edit* runs a Quick Edit in its own worktree (Review in
+  studio / Apply… with a confirmation / Discard), *Auto* picks by the wording. Optional
+  context: the current selection (scene objects with their components and key serialized
+  fields, selected assets — capped), recent Console errors, and copied text (e.g. a Console
+  entry copied with Ctrl+C). Replies stream in live; the same conversations show in the
+  studio app's Chat tab. Files only (`Library/AgentBridge/chat/inbox`, `stream`,
+  `history.json`) — no sockets.
+- `animator_build` command: builds or updates an AnimatorController from the
+  studio's animator plan (`Design/animation/<name>.toml`): parameters with
+  defaults, layers (weight, override/additive, IK pass), generated humanoid
+  avatar masks (`mask.parts`) or existing `.mask` assets, sub-state machines,
+  states (clip, 1D / 2D simple / 2D freeform / cartesian / direct blend trees,
+  speed, speed parameter, tag) at the studio's layout positions, Entry / Any
+  State / Exit transitions with conditions, exit time and duration. Rebuilding
+  keeps the controller asset (GUID) and replaces its sub-assets; clips that
+  cannot be loaded are reported in `missingClips` (states stay empty).
+- `animator_inspect` command: exports an existing controller in the same plan
+  shape (nested blend trees and transitions to sub-machines are reported in
+  `notes` and skipped).
+- `rig_setup` command: Animation Rigging from a rig plan — a `Rig` object under
+  the character, a `RigBuilder` layer on its Animator, TwoBoneIK constraints
+  with generated target + hint, MultiAim towards a shared `LookAtTarget`, and a
+  DampedTransform per bone. Humanoid bones as `@LeftFoot` (HumanBodyBones) or
+  hierarchy paths; scene objects or prefabs (saved). The package is used
+  through reflection, so the bridge compiles without it.
+- `vfx_build` command: a Shuriken ParticleSystem prefab from the studio's VFX
+  plan (main, emission + bursts, shape, colour/size/rotation over lifetime,
+  drag, orbital/radial velocity, noise, collision, renderer mode, trails,
+  sub-emitters as child systems) with shared particle materials per texture and
+  blend mode (URP Particles/Unlit, HDRP/Unlit, or the legacy particle shaders).
+  Built in a preview scene — the open scenes are not touched.
+- `vfx_preview` command: simulates a particle prefab in a preview scene
+  (`ParticleSystem.Simulate`) and renders one PNG per requested time, plus the
+  effect bounds and texture sizes (for the studio's budget).
+- `lighting_apply`: applies a studio lighting plan — directional sun (rotation,
+  colour, intensity, shadows; created if the scene has none; `RenderSettings.sun`),
+  ambient (skybox / trilight gradient / flat), fog (linear / exp / exp²),
+  reflection intensity and bounces, and with URP a global "Studio Lighting Volume"
+  whose VolumeProfile asset gets ColorAdjustments, Tonemapping, Bloom, Vignette,
+  WhiteBalance, LiftGammaGain and DepthOfField overrides (set by field name via
+  reflection, so unknown fields of other URP versions are reported, not fatal);
+  turns on post-processing on the main camera. Returns the previous
+  RenderSettings; `{restore: previous}` puts them back. Sun/volume edits are on
+  the Undo stack.
+- `lighting_probes`: `bounds` (collider/renderer bounds + Room*/Area* bounds for
+  the studio planner), `place` (ray-casts each planned column onto every floor,
+  probes at the planned heights below the next ceiling, capped; box-projected
+  baked reflection probes) and `clear`.
+- `lighting_bake` (async): LightingSettings asset per scene when none is assigned
+  (baked GI, shadowmask, lightmap resolution / max size, direct/indirect sample
+  counts — no Unity 6.7-obsolete members), sets light bake types, warns when no
+  renderer contributes GI, then `Lightmapping.BakeAsync`; `lighting_bake_status`
+  reports progress.
+- `lighting_snapshot`: main camera + up to 4 orbit renders (post-processing on)
+  and every enabled light (type, bake mode, shadows, range, intensity).
+- `terrain_build`: Terrain + TerrainData + TerrainLayers under
+  `Assets/_Project/Terrain/<name>/` from the studio's exports (16-bit RAW heights,
+  layer-major splat weights, detail density maps, normalised tree/prop
+  instances); layers without a texture get a solid-colour texture; trees as
+  terrain tree instances, props as prefab instances (≤ 2000), details as
+  instance-count detail layers.
+- `prop_scatter`: `bounds` of an object's colliders, then `place` ray-casts the
+  studio's Poisson-disk points onto them (slope limit, align to normal, yaw,
+  scale) into `<target>/Scatter_<prefab>`.
+- `golden_capture` command (golden-image regression tests): renders named views
+  of a scene — a copy of a scene camera (`camera`: hierarchy path) or a pose
+  (`position`/`rotation`/`fov`/`orthographicSize`) — at every requested
+  resolution into `out/<view>@<w>x<h>.png`. Deterministic: `Random.InitState`
+  before every render, optional quality level, no MSAA / dynamic resolution,
+  URP post anti-aliasing and dithering off (by reflection), listed volume
+  overrides (default MotionBlur, FilmGrain) disabled for the capture, warm-up
+  renders. `mode: "play"` enters Play Mode, waits `warmupFrames` at a fixed
+  60 fps `Time.captureDeltaTime`, captures and exits. Temporary camera only;
+  every changed setting is restored.
+- `soak_session` command (`start` / `stop` / `status`) for soak tests: samples
+  every `sampleEverySec` into `Library/AgentBridge/soak/<name>/samples.jsonl`
+  (allocated/reserved/mono/graphics memory, GC count, texture/mesh/material/
+  audio-clip and scene-object counts, frame-time p50/p95/max, errors since the
+  last sample) until the deadline (≤ 12 h). `input: random` enters Play Mode and
+  drives seeded random keyboard/mouse/gamepad presses (Input System), `idle`
+  enters Play Mode without input, `external` only samples while the studio
+  drives replays or AI playtests. An unexpected Play Mode exit ends the session
+  with a `playModeExited` event. State survives domain reloads
+  (`Library/AgentBridge/soak-session.json`).
+- `soak_sample` command: one sample now.
+- `music_build` command: creates/updates the adaptive-music assets — one
+  `MusicCue` per cue (stem clips, BPM, metre, bars, layer intensity ranges and
+  fade curves) and the `MusicSet` (states, transition rules, stingers,
+  parameters) — from the studio's resolved `Design/music/<name>.toml`, through
+  the `adaptive-music` starter kit's `ApplyDefinition` (types looked up by name,
+  no compile dependency). Each built asset stores a fingerprint of its
+  serialized values: assets edited in Unity since the last build are reported
+  (`needsForce`) and only overwritten with `force`; assets with
+  `managedByStudio` off are always skipped. Missing clips are listed.
+- `music_live` command (allowed while playing): `status`, `set_state`,
+  `set_intensity` (optional smoothing), `set_parameter` and `stinger` on
+  `MusicDirector.Instance`; status reports state, pending state and seconds to
+  the switch, intensity/target, bar/beat, BPM and per-layer volumes.
+- `ai_tree_build {tree, path}`: creates or updates a `Game.Starter.AI.BehaviourTreeAsset`
+  (ai-behaviour starter kit) from the tree the studio compiled out of
+  `Design/ai/<enemy>.toml` (`JsonUtility.FromJsonOverwrite`; Undo-recorded on updates).
+- `ai_debug {action: list|watch|stop, agent, since}` (allowed while playing): the live
+  behaviour-tree debugger — running `EnemyBrain`s, and for a watched one the snapshots
+  `Game.Starter.AI.BTDebug` recorded after `since` (running path, the result of every node
+  ticked, the blackboard). Watches stop by themselves after 30 s without a poll.
+- `feel_profile_apply {path, values}`: creates or updates a `Game.Starter.CharacterFeel`
+  (core starter kit) from the studio's Feel tuner (float fields only; unknown names reported).
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

@@ -785,6 +785,9 @@ impl crate::engine::Studio {
         let thread_forked = match forked {
             Ok(s) => {
                 self.db.record_thread(&s.thread_id, Some(&idea), Some(&task_id), role, &wt.path, Some(&thread))?;
+                if s.spec.local.is_some() {
+                    crate::local_models::mark_thread(&self.db, &s.thread_id, s.spec.model.as_deref())?;
+                }
                 self.log(Level::Info, "timeline", format!("{idea}: forked thread {thread} after turn {n} → {}", s.thread_id));
                 self.sessions.lock().await.insert((idea.clone(), role), Arc::new(tokio::sync::Mutex::new(s)));
                 true
@@ -992,6 +995,7 @@ mod tests {
             developer_instructions: "rules".into(),
             mcp: Some(McpBinding { exe: PathBuf::from("/opt/studio/gamedev-studio-mcp"), project_root: tmp.path().to_path_buf(), persona: None }),
             extra_mcp: vec![],
+            local: None,
         };
         let p = spec.fork_params("thread-src", "turn-3");
         assert_eq!(p.last_turn_id.as_deref(), Some("turn-3"));

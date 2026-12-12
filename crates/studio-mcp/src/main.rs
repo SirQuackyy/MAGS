@@ -3,18 +3,24 @@
 //! `--role/--idea/--worktree`, so every tool call is scoped and checked
 //! against that role's allowlists. No network listener is ever opened.
 
+mod anim_vfx_tools;
 mod assets;
 mod balance_tools;
 mod blender;
 mod blender_batch;
 mod design_tools;
+mod env_tools;
 mod gate;
 mod gen;
 mod plugin_tools;
 mod netcode_crash;
 mod knowledge;
 mod narrative_tools;
+mod qa_regress;
+mod music_tools;
 mod health;
+mod license_tools;
+mod ai_feel_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;

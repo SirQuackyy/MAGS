@@ -38,7 +38,12 @@ use tokio::sync::{watch, Notify, Semaphore};
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
 mod budget_enforce;
+/// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
+pub mod chat;
 mod health_gate;
+/// Game CI panel: GameCI workflow generation, secret names, run status (via the user's `gh`).
+pub mod game_ci;
+mod licenses;
 pub use budget_enforce::{BudgetResume, BudgetView, LaunchEstimate};
 pub mod team;
 /// Living design doc + project knowledge base (Design doc / Knowledge tabs).
@@ -49,6 +54,10 @@ pub mod runners;
 pub mod jam;
 /// Unity upgrade assistant + dependency update bot.
 pub mod upgrade;
+/// "Resolve scene conflicts": structural Unity YAML merge sessions.
+pub mod scene_merge;
+/// Devlog drafts from what happened in the project.
+pub mod devlog;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -324,6 +333,7 @@ impl Studio {
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
         bg.push(tokio::spawn(self.clone().budget_enforcer()));
+        bg.push(tokio::spawn(self.clone().editor_chat_poller()));
         bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
         bg.push(self.docs_poller()); // conventions distillation every N merges
         // Tier-2 queue + MCP progress reports (written by gamedev-studio-mcp processes)
@@ -567,7 +577,10 @@ impl Studio {
             let ev = match e {
                 AgentEvent::ThreadStarted { thread_id } => Some(lane(LaneState::Starting, format!("thread {thread_id}"), None, None)),
                 AgentEvent::TurnStarted { .. } => Some(lane(LaneState::Thinking, "thinking…".into(), None, None)),
-                AgentEvent::Delta { text } => Some(StudioEvent::AgentText { role, idea: idea.clone(), thread_id: String::new(), delta: text }),
+                AgentEvent::Delta { text } => {
+                    chat::tap(idea.as_deref(), &text);
+                    Some(StudioEvent::AgentText { role, idea: idea.clone(), thread_id: String::new(), delta: text })
+                }
                 AgentEvent::Item { view } => match view {
                     ItemView::CommandExecution { command, exit_code, .. } => Some(lane(
                         LaneState::RunningCommand,
@@ -648,6 +661,8 @@ impl Studio {
     pub(crate) fn spec(&self, role: Role, idea: Option<&str>, task: Option<&str>, cwd: &Path, sandbox: SandboxMode, extra: Option<&str>) -> AgentSpec {
         let cfg = self.cfg.read();
         let choice = crate::models::choice_for(&cfg, &self.paths.root, &self.db, role, idea);
+        let local = cfg.local_models.binding_for(choice.provider.as_deref());
+        let choice = crate::models::ModelChoice { model: if local.is_some() { choice.model.or_else(|| cfg.local_models.default_model.clone()) } else { choice.model }, ..choice };
         AgentSpec {
             role,
             idea: idea.map(str::to_owned),
@@ -670,6 +685,7 @@ impl Studio {
             ),
             mcp: Some(McpBinding { exe: cfg.studio_mcp_exe(), project_root: self.paths.root.clone(), persona: None }),
             extra_mcp: crate::codex::agent::role_mcp_servers(&self.paths.root, role),
+            local,
         }
     }
 
@@ -677,6 +693,9 @@ impl Studio {
         let server = self.server().await?;
         let s = AgentSession::start(server, spec.clone()).await?;
         self.db.record_thread(&s.thread_id, spec.idea.as_deref(), spec.task.as_deref(), spec.role, &spec.cwd, None)?;
+        if spec.local.is_some() {
+            crate::local_models::mark_thread(&self.db, &s.thread_id, spec.model.as_deref())?;
+        }
         (self.sink(spec.role, spec.idea.clone(), spec.task.clone()))(AgentEvent::ThreadStarted { thread_id: s.thread_id.clone() });
         Ok(s)
     }
@@ -904,7 +923,7 @@ impl Studio {
                 (true, format!("merged into your branch ({})", &commit[..8.min(commit.len())]), Some(commit))
             }
             Ok(MainMerge::UpToDate) => (true, "already up to date — nothing to merge".to_owned(), None),
-            Ok(MainMerge::Conflict { paths }) => (false, format!("merge aborted (your project is unchanged) — conflicts in: {}. Resolve by hand or re-run the feature on top of your latest save point.", paths.join(", ")), None),
+            Ok(MainMerge::Conflict { paths }) => (false, format!("merge aborted (your project is unchanged) — conflicts in: {}. Resolve by hand or re-run the feature on top of your latest save point.{}", paths.join(", "), self.scene_conflict_hint(&worktree::integration_branch(idea))), None),
             Err(e) => (false, format!("{e:#}"), None),
         };
         self.log(if ok { Level::Info } else { Level::Warn }, "git", format!("{idea}: {message}"));
@@ -1995,12 +2014,14 @@ impl Studio {
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(mut r) => {
                 self.code_health_gate(idea, &base, &mut r);
+                self.license_gate(idea, &base);
+                self.golden_gate(idea, &base, &mut r).await;
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",
                     r.merged.len(),
                     r.integration_branch,
-                    if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}", r.conflicts) },
+                    if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}{}", r.conflicts, r.conflicts.iter().map(|(b, _)| self.scene_conflict_hint(b)).collect::<String>()) },
                     if r.gate_violations.is_empty() { String::new() } else { format!("; merge-gate violations: {}", r.gate_violations.join(", ")) },
                 );
                 self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });

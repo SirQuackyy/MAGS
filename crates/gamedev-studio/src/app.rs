@@ -18,15 +18,26 @@ mod crashes;
 mod design_doc;
 mod devices;
 mod cutscenes;
+mod animator;
+mod vfx;
 mod diff_view;
 mod knowledge;
+mod local_models;
+mod editor_chat;
 mod doctor;
 mod forge;
+mod game_ci;
+mod licenses;
 mod graph_view;
+mod golden;
 mod heatmaps;
 mod l10n;
 mod models;
 mod levelgen;
+mod lighting;
+mod terrain;
+mod enemy_ai;
+mod feel_tuner;
 pub mod palette;
 mod perf;
 mod playtest;
@@ -34,6 +45,7 @@ mod plugins;
 mod narrative;
 mod progression;
 mod settings;
+mod soak;
 mod timeline;
 mod tutorial;
 mod setup;
@@ -49,6 +61,9 @@ mod runners;
 mod jam;
 mod upgrades;
 mod tweak;
+mod devlog;
+mod scene_merge;
+mod music;
 
 use crate::backend::Backend;
 use crate::preview::AssetPreview;
@@ -91,23 +106,36 @@ pub enum Tab {
     Ship,
     Playtests,
     Heatmaps,
+    Golden,
+    Soak,
     Cutscenes,
+    Animator,
+    Vfx,
     Localization,
     Accessibility,
     StoreKit,
     Balance,
     Crashes,
     Levels,
+    Lighting,
+    Terrain,
+    EnemyAi,
+    FeelTuner,
     DesignDoc,
     Knowledge,
+    Chat,
     Jam,
     Upgrades,
     Tweak,
+    Music,
     Narrative,
     Progression,
     Tutorial,
     Devices,
     CodeHealth,
+    Devlog,
+    GameCi,
+    Licenses,
     Lane(Role),
 }
 
@@ -148,11 +176,17 @@ pub struct StudioApp {
     usage_ui: usage::UsageUi,
     perf_ui: perf::PerfUi,
     code_health: code_health::HealthUi,
+    game_ci: game_ci::GameCiUi,
+    licenses: licenses::LicensesUi,
     size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
     heatmap_ui: heatmaps::HeatmapUi,
+    golden_ui: golden::GoldenUi,
+    soak_ui: soak::SoakUi,
     cutscene_ui: cutscenes::CutsceneUi,
+    animator_ui: animator::AnimatorUi,
+    vfx_ui: vfx::VfxUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     tutorial_ui: tutorial::TutorialUi,
@@ -160,14 +194,21 @@ pub struct StudioApp {
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
     knowledge_ui: knowledge::KnowledgeUi,
+    /// Settings → Local models.
+    local_ui: local_models::LocalModelsUi,
+    /// Chat tab (shared with Unity's Agent Studio window).
+    chat_ui: editor_chat::EditorChatUi,
     runners_ui: runners::RunnersUi,
     jam_ui: jam::JamUi,
     upgrades_ui: upgrades::UpgradesUi,
     tweak_ui: tweak::TweakUi,
+    music_ui: music::MusicUi,
     narrative_ui: narrative::NarrativeUi,
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
     steam: steam::SteamUi,
+    devlog: devlog::DevlogUi,
+    scene_merge: scene_merge::SceneMergeUi,
     setup_steps: Vec<toolchain_manager::SetupStep>,
     /// Root focus: global shortcuts (gpui actions) dispatch through it.
     pub focus: FocusHandle,
@@ -185,6 +226,13 @@ pub struct StudioApp {
     crashes: crashes::CrashesUi,
     /// Levels tab (generator + preview + build in Unity).
     levelgen: levelgen::LevelGenUi,
+    /// Lighting tab (moods, probes, bake) and Terrain tab (generator + build).
+    lighting: lighting::LightingUi,
+    terrain: terrain::TerrainUi,
+    /// Enemy AI tab (behaviour trees + live debugger).
+    enemy_ai_ui: enemy_ai::EnemyAiUi,
+    /// Feel tuner tab (designer jump/move values → CharacterFeel).
+    feel_ui: feel_tuner::FeelTunerUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -245,8 +293,11 @@ impl StudioApp {
         let jam_ui = jam::JamUi::new(cx);
         let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let tweak_ui = tweak::TweakUi::new(cx);
+        let music_ui = music::MusicUi::new(cx);
         let devices = devices::DevicesUi::new(cx);
         let steam = steam::SteamUi::new(cx);
+        let game_ci = game_ci::GameCiUi::new(cx);
+        let licenses = licenses::LicensesUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -333,12 +384,17 @@ impl StudioApp {
                 if this
                     .update(cx, |app, cx| {
                         let mut merged = false;
+                        let mut scene = false;
                         for e in batch {
                             merged |= playtest::is_main_merge(&e);
+                            scene |= scene_merge::is_merge_event(&e);
                             app.model.apply(e);
                         }
                         if merged {
                             app.playtests_after_merge(cx);
+                        }
+                        if scene {
+                            app.refresh_scene_sessions(true);
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
@@ -414,11 +470,17 @@ impl StudioApp {
             usage_ui: Default::default(),
             perf_ui: Default::default(),
             code_health: Default::default(),
+            game_ci,
+            licenses,
             size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
             heatmap_ui: Default::default(),
+            golden_ui: Default::default(),
+            soak_ui: Default::default(),
             cutscene_ui: Default::default(),
+            animator_ui: Default::default(),
+            vfx_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             tutorial_ui: Default::default(),
@@ -426,14 +488,19 @@ impl StudioApp {
             team,
             design_doc_ui: Default::default(),
             knowledge_ui: Default::default(),
+            local_ui: Default::default(),
+            chat_ui: Default::default(),
             runners_ui,
             jam_ui,
             upgrades_ui,
             tweak_ui,
+            music_ui,
             narrative_ui: Default::default(),
             progression_ui: Default::default(),
             devices,
             steam,
+            devlog: Default::default(),
+            scene_merge: Default::default(),
             setup_steps: vec![],
             focus: cx.focus_handle(),
             palette_open: false,
@@ -444,6 +511,10 @@ impl StudioApp {
             store_kit: store_kit::StoreKitUi::new(cx),
             crashes: Default::default(),
             levelgen: levelgen::LevelGenUi::new(cx),
+            lighting: lighting::LightingUi::new(cx),
+            terrain: terrain::TerrainUi::new(cx),
+            enemy_ai_ui: enemy_ai::EnemyAiUi::new(cx),
+            feel_ui: feel_tuner::FeelTunerUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1092,6 +1163,10 @@ impl StudioApp {
             .child(tab_btn("t-su", if setup_todo > 0 { format!("Setup ({setup_todo} to do)") } else { "Setup ✓".into() }, Tab::Setup, self.tab))
             .child(tab_btn("t-fg", "Asset Forge".into(), Tab::Forge, self.tab))
             .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
+            .child(tab_btn("t-li", "Lighting".into(), Tab::Lighting, self.tab))
+            .child(tab_btn("t-tr", "Terrain".into(), Tab::Terrain, self.tab))
+            .child(tab_btn("t-eai", "Enemy AI".into(), Tab::EnemyAi, self.tab))
+            .child(tab_btn("t-ft", "Feel tuner".into(), Tab::FeelTuner, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -1103,21 +1178,30 @@ impl StudioApp {
             .child(tab_btn("t-sh", "Ship".into(), Tab::Ship, self.tab))
             .child(tab_btn("t-pt", "Playtests".into(), Tab::Playtests, self.tab))
             .child(tab_btn("t-hm", "Heatmaps".into(), Tab::Heatmaps, self.tab))
+            .child(tab_btn("t-gl", "Golden tests".into(), Tab::Golden, self.tab))
+            .child(tab_btn("t-soak", "Soak".into(), Tab::Soak, self.tab))
             .child(tab_btn("t-cs", "Cutscenes".into(), Tab::Cutscenes, self.tab))
+            .child(tab_btn("t-an", "Animator".into(), Tab::Animator, self.tab))
+            .child(tab_btn("t-vfx", "VFX".into(), Tab::Vfx, self.tab))
             .child(tab_btn("t-ln", "Localization".into(), Tab::Localization, self.tab))
             .child(tab_btn("t-gd", "Design doc".into(), Tab::DesignDoc, self.tab))
             .child(tab_btn("t-kb", "Knowledge".into(), Tab::Knowledge, self.tab))
+            .child(tab_btn("t-chat", "Chat".into(), Tab::Chat, self.tab))
             .child(tab_btn("t-jm", "Jam".into(), Tab::Jam, self.tab))
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
+            .child(tab_btn("t-mu", "Music".into(), Tab::Music, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
+            .child(tab_btn("t-dl", "Devlog".into(), Tab::Devlog, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
             .child(tab_btn("t-up", "Upgrades".into(), Tab::Upgrades, self.tab))
             .child(tab_btn("t-us", "Usage".into(), Tab::Usage, self.tab))
             .child(tab_btn("t-pf", "Performance".into(), Tab::Performance, self.tab))
             .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
+            .child(tab_btn("t-gci", "Game CI".into(), Tab::GameCi, self.tab))
+            .child(tab_btn("t-lic", "Licenses".into(), Tab::Licenses, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
@@ -1135,26 +1219,39 @@ impl StudioApp {
             Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
             Tab::Levels => self.levels_tab(cx).into_any_element(),
+            Tab::Lighting => self.lighting_tab(cx).into_any_element(),
+            Tab::Terrain => self.terrain_tab(cx).into_any_element(),
+            Tab::EnemyAi => self.enemy_ai_tab(cx).into_any_element(),
+            Tab::FeelTuner => self.feel_tuner_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
+            Tab::GameCi => self.game_ci_tab(cx).into_any_element(),
+            Tab::Licenses => self.licenses_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
+            Tab::Golden => self.golden_tab(cx).into_any_element(),
+            Tab::Soak => self.soak_tab(cx).into_any_element(),
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
+            Tab::Animator => self.animator_tab(cx).into_any_element(),
+            Tab::Vfx => self.vfx_tab(cx).into_any_element(),
             Tab::Localization => self.l10n_tab(cx).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),
             Tab::DesignDoc => self.design_doc_tab(cx).into_any_element(),
             Tab::Knowledge => self.knowledge_tab(cx).into_any_element(),
+            Tab::Chat => self.editor_chat_tab(cx).into_any_element(),
             Tab::Jam => self.jam_tab(cx).into_any_element(),
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
+            Tab::Music => self.music_tab(cx).into_any_element(),
             Tab::Narrative => self.narrative_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
+            Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         div()
@@ -1785,6 +1882,8 @@ impl Render for StudioApp {
         let budget_banner = self.budget_banner(cx);
         let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
         let jam_banner = self.jam_banner(cx);
+        let scene_banner = self.scene_merge_banner(cx);
+        let scene_overlay = self.scene_merge.open.is_some().then(|| self.scene_merge_overlay(cx));
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1799,6 +1898,10 @@ impl Render for StudioApp {
             .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
+                    cx.notify();
+                    return;
+                }
+                if this.tab == Tab::Music && this.music_drop(paths.paths(), cx) {
                     cx.notify();
                     return;
                 }
@@ -1826,9 +1929,11 @@ impl Render for StudioApp {
             .child(top)
             .children(budget_banner)
             .children(jam_banner)
+            .children(scene_banner)
             .child(div().flex_1().min_h_0().flex().child(left).child(center).child(right))
             .child(self.toasts(cx))
             .children(review)
+            .children(scene_overlay)
             .children(sheet)
             .children(palette)
     }

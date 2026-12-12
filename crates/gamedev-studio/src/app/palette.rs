@@ -58,6 +58,8 @@ pub enum Cmd {
     SyncCapabilities,
     RunDoctor,
     AiPlaytest,
+    /// Open the "Resolve scene conflicts" window for the newest parked merge.
+    SceneConflicts,
     /// Local multiplayer test: host + N clients of the last build (127.0.0.1).
     Multiplayer(usize),
     Tab(Tab),
@@ -99,8 +101,11 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Backlog), "Go to Backlog / Autopilot", ""),
         e(Cmd::Tab(Tab::Blueprint), "Go to Blueprint", ""),
         e(Cmd::Tab(Tab::Review), "Go to Review queue", ""),
+        e(Cmd::Tab(Tab::Chat), "Go to Chat — ask about the project or request an edit (shared with Unity)", ""),
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge", ""),
         e(Cmd::Tab(Tab::Levels), "Go to Level generator (BSP / caves / WFC / 3D graybox)", ""),
+        e(Cmd::Tab(Tab::Lighting), "Go to Lighting — moods, post-processing, probes, bake", ""),
+        e(Cmd::Tab(Tab::Terrain), "Go to Terrain — heightmaps, erosion, biomes, scatter, build in Unity", ""),
         e(Cmd::Tab(Tab::Pitches), "Go to Pitches / Issues", ""),
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
@@ -108,7 +113,10 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
         e(Cmd::Tab(Tab::Narrative), "Go to Narrative — ink dialogue check, line ids, voices, subtitles", ""),
         e(Cmd::Tab(Tab::Progression), "Go to Progression — quest graph, soft-locks, critical path", ""),
+        e(Cmd::Tab(Tab::Music), "Go to Music — adaptive music: stems, intensity layers, states & transitions, build into Unity", ""),
         e(Cmd::Tab(Tab::Devices), "Go to Devices — run on an Android phone (USB) / iPhone, logcat, crashes, device performance", ""),
+        e(Cmd::Tab(Tab::Devlog), "Write a devlog — draft from this week's features, fixes and GIFs; copy for Steam / itch.io", ""),
+        e(Cmd::SceneConflicts, "Resolve scene conflicts — pick yours / theirs for overlapping scene & prefab changes", ""),
         e(Cmd::Tab(Tab::Ship), "Steamworks — achievements, stats, cloud saves, Workshop (Ship tab)", ""),
         e(Cmd::Tab(Tab::Setup), "Go to Setup", ""),
         e(Cmd::Tab(Tab::Settings), "Go to Settings", ""),
@@ -118,6 +126,10 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Usage), "Go to Usage — tokens & rate limits", ""),
         e(Cmd::Tab(Tab::Performance), "Go to Performance history — frame time & build size", ""),
         e(Cmd::Tab(Tab::Crashes), "Go to Crashes — import player logs / crash reports, file bugs", ""),
+        e(Cmd::Tab(Tab::Golden), "Go to Golden tests — screenshot regression, accept/reject baselines", ""),
+        e(Cmd::Tab(Tab::Soak), "Go to Soak — hours-long leak / drift / crash tests", ""),
+        e(Cmd::Tab(Tab::EnemyAi), "Go to Enemy AI — behaviour trees, build, live debugger", ""),
+        e(Cmd::Tab(Tab::FeelTuner), "Go to Feel tuner — jump arc, acceleration, coyote time → CharacterFeel", ""),
         e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
         e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
     ];
@@ -275,6 +287,13 @@ impl StudioApp {
                 self.run_doctor();
             }
             Cmd::AiPlaytest => self.start_ai_playtest(String::new(), cx),
+            Cmd::SceneConflicts => {
+                self.refresh_scene_sessions(true);
+                match self.scene_merge.sessions.first().map(|s| s.id.clone()) {
+                    Some(id) => self.open_scene_session(id, cx),
+                    None => self.backend.log(studio_core::events::Level::Info, "scene-merge", "no scene/prefab merge is waiting for you".to_owned()),
+                }
+            }
             Cmd::Multiplayer(n) => self.launch_multiplayer(n, cx),
             Cmd::Tab(t) => {
                 self.tab = t;

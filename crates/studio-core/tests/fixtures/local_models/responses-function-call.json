@@ -1,0 +1,24 @@
+{
+  "id": "resp_8f1c2d",
+  "object": "response",
+  "created_at": 1797040000,
+  "status": "completed",
+  "model": "gpt-oss:20b",
+  "output": [
+    {
+      "id": "rs_01",
+      "type": "reasoning",
+      "summary": [],
+      "content": [{ "type": "reasoning_text", "text": "The user wants me to call studio_ping with hello." }]
+    },
+    {
+      "id": "fc_01",
+      "type": "function_call",
+      "status": "completed",
+      "call_id": "call_5bd7",
+      "name": "studio_ping",
+      "arguments": "{\"word\":\"hello\"}"
+    }
+  ],
+  "usage": { "input_tokens": 96, "output_tokens": 31, "total_tokens": 127 }
+}

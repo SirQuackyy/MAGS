@@ -10,6 +10,8 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`,
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
+  `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports), `Design/ai/**` (enemy
+  behaviour trees), `Design/feel/**` (feel profiles),
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -27,10 +29,12 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `unity_starter_kit_install`, `unity_starter_scene`, `unity_blockout`,
 `unity_import_unitypackage`, `unity_sprite_slice`, `input_rebind_ui_create`,
 `level_generate`, `unity_level_build`, `tweak_list`, `tweak_set`, `feel_apply`,
+`music_hooks`, `music_project`,
 `gdd_and_symbol_indexer`, `localization_string_extractor`, `unity_localization_tables`,
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
-`memory_append`, `report_progress`.
+`memory_append`, `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
+`lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`, `terrain_build`, `prop_scatter`, `ai_tree_check`, `ai_tree_build`, `ai_debug`, `feel_profile`, `report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -48,6 +52,14 @@ and run `progression_check` after changing either — it must report no
    of re-applying the same fix.
 4. `unity_console` — no new exceptions or warnings from your code.
 5. Only then run tests or wire assets.
+
+## Licenses
+
+- After adding a package (manifest.json / NuGet), a font or an imported asset
+  pack, run `license_audit {problemsOnly: true}`. Never ship GPL/AGPL code or a
+  non-commercial (CC-BY-NC) asset in a commercial game; if a license is
+  unknown, say so in your summary instead of guessing. Fonts need their
+  license file (e.g. `OFL.txt`) next to them.
 
 ## Code health & build size
 
@@ -178,6 +190,23 @@ details; follow it when it is attached).
   generated hook component after compiling). Feel is polish — never change
   gameplay rules or balance in a polish pass.
 
+## Adaptive music (`music_hooks`, `music_project`)
+
+- Music is driven, never hand-mixed: install the `adaptive-music` starter kit,
+  put one `MusicDirector` (Game.Starter.Music) in the first scene with the
+  project's `MusicSet` asset (built by the studio / the audio agent's
+  `music_build` under `Assets/_Project/Audio/Music/<name>/`).
+- `music_hooks` lists the real state, stinger and parameter names with a C#
+  snippet. Call `MusicDirector.Instance.SetState("combat")` on game events,
+  `SetIntensity(threat01)` from a continuous value (enemies near, health low,
+  timer), `TriggerStinger("alert")` for accents, `SetParameter(id, v)` for
+  custom parameters; subscribe to `OnBeat` / `OnBar` to sync gameplay (spawn
+  waves on the downbeat, pulse UI). Areas can use a `MusicZone` trigger
+  instead of code.
+- Don't edit the generated MusicSet/MusicCue assets — the music project
+  (`Design/music/*.toml`, read it with `music_project {action:"get"}`) is the
+  source of truth; ask the audio agent / developer for new states.
+
 ## Coding standards
 
 1. **Pure C# domain logic decoupled from `MonoBehaviour`.** Rules, state
@@ -254,6 +283,31 @@ findings, highest risk first, each one line: save-data breaks, physics or
 update-order race conditions, assembly-reference cycles, missing tests,
 hidden scope, API misuse. No rewrites — findings only.
 
+## Lighting & terrain (bridge 0.8.0)
+
+- **Lighting moods:** `lighting_presets list` → `lighting_apply {preset, overrides}`
+  (Sunny Day, Golden Hour, Overcast, Night, Horror, Neon City, Cozy Interior,
+  Underwater, or the project's `Design/lighting/*.toml`). It sets the sun,
+  ambient, fog, reflections and — on URP — a global post-processing Volume, then
+  returns before/after renders with an exposure verdict. Fix "overexposed" /
+  "underexposed" with `overrides` (`post.exposure`, `sun.intensity`,
+  `ambient.intensity`, `fog.density`…) before moving on. Save a tuned mood with
+  `lighting_presets save {name, overrides, saveAs}`.
+- **Probes & bake:** `lighting_probes {action:"place", spacing: 4}` (light probes
+  on every floor + reflection probes per `Room*`/`Area*` object), then
+  `lighting_bake {mode:"mixed", quality:"draft"}`; `high` only for the final
+  pass. Mark level geometry static (Contribute GI) first — the bake warns if
+  nothing is. `lighting_snapshot` audits realtime lights: keep ≤ 4 shadow
+  casters and ≤ 8 overlapping lights (4 on mobile).
+- **Terrain:** `terrain_generate {preset | specPath, seed}` previews a
+  heightmap with biome paint and scatter (look at the image; iterate the seed /
+  noise / erosion / biomes) and `save:true` writes `Design/terrain/<name>.toml`.
+  `terrain_build` exports the data and builds the Terrain (layers need Assets/…
+  textures — CC0 ground sets via `asset_library_search {type:"texture"}`; trees
+  and props need prefabs with LODGroups). Respect the performance notes
+  (trees ≤ 20 000, props ≤ 2 000 GameObjects). `prop_scatter {target, prefab}`
+  scatters props on non-terrain geometry (the surface needs colliders).
+
 ## Final-turn output
 
 ```
@@ -269,3 +323,47 @@ localization: <keys added or "none">
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Animator Controllers & rigging (`animator_spec`, `animator_build`, `rig_setup`)
+
+Never hand-edit `.controller` YAML. Write the controller as a spec in
+`Design/animation/<Character>.toml` (`animator_spec {action: template}` gives a
+humanoid starter): `[[parameter]]` (float/int/bool/trigger), `[[layer]]` with
+`mask_parts` for upper-body layers, `[[layer.state]]` with `clip =
+"Assets/…/Hero.fbx#Run"` or a `blend` tree (`1d` by Speed, `2d-freeform` by
+MoveX/MoveY), `machine = "Combat"` for sub-state machines, and
+`[[layer.transition]]` with readable conditions (`when = ["Speed > 0.1"]`,
+`"Grounded"`, `"!Grounded"`, `"Combo == 2"`, triggers by name) plus
+`exit_time`/`duration`. `animator_spec {action: validate}` must have no errors
+(it flags unreachable states, unknown parameters, wrong parameter types,
+unordered thresholds, transitions with neither a condition nor exit time);
+then `animator_build {name}` creates or updates the controller in place (same
+GUID — prefabs keep working) and reports missing clips. `animator_inspect`
+turns an existing controller into a spec before you change it.
+`rig_setup {name}` applies the spec's `[rig]` (presets `feet_ik`, `hands_ik`,
+`look_at`; `damped` chains for tails/hair) with Animation Rigging —
+`com.unity.animation.rigging` must be in the manifest.
+
+## Enemy AI (behaviour trees)
+
+- Install the `ai-behaviour` starter kit, then write the tree in
+  `Design/ai/<enemy>.toml` (flat `[[node]]` tables — see docs/enemy-ai.md; start
+  from an existing file or ask for `ai_tree_check {catalog:true}`). Never script
+  enemy decisions in Update() when a tree fits.
+- Run `ai_tree_check` until it reports no errors or warnings; use `simulate`
+  to dry-run tricky flows (e.g. "loses sight mid-chase → searches → patrols").
+  Fallback branches that never finish (Patrol) go **last**.
+- `ai_tree_build` writes `Assets/_Project/AI/<Name>.asset`; put an EnemyBrain on
+  the enemy prefab (`unity_prefab_wire`), assign the asset and waypoints.
+- Verify in Play Mode: `ai_debug list` → `ai_debug watch {agent}` while
+  `unity_play_step` moves the player into view; check the running path and
+  blackboard (`can_see`, `target`, `last_seen`) change as intended.
+
+## Movement feel
+
+- For player movement use `feel_profile` (presets Snappy / Floaty / Heavy /
+  Precise or designer values: jump height, time to apex/fall, accel times,
+  coyote/buffer, jump cut, terminal velocity, dash) → `feel_profile apply`
+  creates the CharacterFeel asset; assign it to PlatformerController2D /
+  ThirdPersonController's Feel field instead of hand-tuning gravity numbers.
+- Explain changes in designer terms ("apex 0.30 s → 0.26 s: snappier").

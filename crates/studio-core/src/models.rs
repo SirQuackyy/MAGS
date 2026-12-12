@@ -35,6 +35,10 @@ pub struct ModelChoice {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// `"local"` = the machine's local model server (see `crate::local_models`), `"cloud"` =
+    /// Codex's own provider; `None` = inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 fn clean(v: Option<&str>) -> Option<String> {
@@ -48,25 +52,40 @@ fn clean(v: Option<&str>) -> Option<String> {
 
 impl ModelChoice {
     pub fn new(model: Option<&str>, effort: Option<&str>) -> Self {
-        Self { model: clean(model), effort: clean(effort) }
+        Self { model: clean(model), effort: clean(effort), provider: None }
+    }
+
+    /// Same, with a provider (`local` / `cloud`; anything else is dropped).
+    pub fn with_provider(mut self, provider: Option<&str>) -> Self {
+        self.provider = clean(provider).map(|p| p.to_ascii_lowercase()).filter(|p| p == crate::local_models::LOCAL || p == crate::local_models::CLOUD);
+        self
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.provider.as_deref() == Some(crate::local_models::LOCAL)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none()
+        self.model.is_none() && self.effort.is_none() && self.provider.is_none()
     }
 
-    /// `gpt-x · high`, `gpt-x`, `effort high`, or `default`.
+    /// `gpt-x · high`, `gpt-x`, `effort high`, or `default` (prefixed `local · ` on the local server).
     pub fn label(&self) -> String {
-        match (&self.model, &self.effort) {
+        let base = match (&self.model, &self.effort) {
             (Some(m), Some(e)) => format!("{m} · {e}"),
             (Some(m), None) => m.clone(),
             (None, Some(e)) => format!("default model · {e}"),
             (None, None) => "default".into(),
+        };
+        if self.is_local() {
+            format!("local · {base}")
+        } else {
+            base
         }
     }
 
     fn normalized(&self) -> Self {
-        Self::new(self.model.as_deref(), self.effort.as_deref())
+        Self::new(self.model.as_deref(), self.effort.as_deref()).with_provider(self.provider.as_deref())
     }
 }
 
@@ -169,7 +188,9 @@ pub struct ProjectModels {
 fn choice_from_toml(v: &toml::Value) -> Option<ModelChoice> {
     match v {
         toml::Value::String(m) => Some(ModelChoice::new(Some(m), None)),
-        toml::Value::Table(t) => Some(ModelChoice::new(t.get("model").and_then(|v| v.as_str()), t.get("effort").and_then(|v| v.as_str()))),
+        toml::Value::Table(t) => Some(
+            ModelChoice::new(t.get("model").and_then(|v| v.as_str()), t.get("effort").and_then(|v| v.as_str())).with_provider(t.get("provider").and_then(|v| v.as_str())),
+        ),
         _ => None,
     }
 }
@@ -200,6 +221,9 @@ impl ProjectModels {
             }
             if let Some(x) = &c.effort {
                 e.insert("effort".into(), toml::Value::String(x.clone()));
+            }
+            if let Some(x) = &c.provider {
+                e.insert("provider".into(), toml::Value::String(x.clone()));
             }
             if !e.is_empty() {
                 t.insert(k.to_owned(), toml::Value::Table(e));
@@ -295,7 +319,28 @@ pub fn resolve_explained(machine: &StudioConfig, project: &ProjectModels, route:
             effort_src = Source::MachineDefault;
         }
     }
-    (ModelChoice { model, effort }, model_src, effort_src)
+    // Provider: same precedence. A model name only makes sense on the provider it was picked
+    // for, so a local route takes its model from the scope that chose `local` (None → the local
+    // default model), and a model picked for a local route is never sent to the cloud.
+    let (provider, provider_src) = pick(|c| c.provider.clone());
+    let local = provider.as_deref() == Some(crate::local_models::LOCAL);
+    let scope_is_local = |src: &Source| entry_at(machine, project, over.as_ref(), src).is_some_and(|c| c.is_local());
+    if model.is_some() && model_src != provider_src && (local || scope_is_local(&model_src)) {
+        model = if local { entry_at(machine, project, over.as_ref(), &provider_src).and_then(|c| c.model) } else { None };
+        model_src = if model.is_some() { provider_src.clone() } else { Source::Codex };
+    }
+    (ModelChoice { model, effort, provider: provider.filter(|p| p == crate::local_models::LOCAL) }, model_src, effort_src)
+}
+
+/// The choice stored at one scope (what [`resolve_explained`]'s sources point at).
+fn entry_at(machine: &StudioConfig, project: &ProjectModels, over: Option<&ModelChoice>, src: &Source) -> Option<ModelChoice> {
+    match src {
+        Source::Override => over.cloned(),
+        Source::Project(k) => project.routes.get(k).map(ModelChoice::normalized),
+        Source::ProjectDefault => Some(project.default.normalized()),
+        Source::Machine(k) => machine.codex.routes.get(k).map(ModelChoice::normalized),
+        Source::MachineLegacy | Source::MachineDefault | Source::Codex => None,
+    }
 }
 
 pub fn resolve(machine: &StudioConfig, project: &ProjectModels, route: Route, over: Option<&ModelChoice>) -> ModelChoice {
@@ -683,12 +728,53 @@ mod tests {
         let over = ModelChoice::new(Some("gpt-b"), None);
         assert_eq!(resolve(&m, &p, Route::QuickEdit, Some(&over)), ModelChoice::new(Some("gpt-b"), Some("xhigh")));
         // "default"/"inherit"/blank never count as a value
-        let blank = ModelChoice { model: Some(" default ".into()), effort: Some("".into()) };
+        let blank = ModelChoice { model: Some(" default ".into()), effort: Some("".into()), provider: None };
         assert_eq!(resolve(&m, &empty, Route::Role(Role::UnitySystems), Some(&blank)), ModelChoice::new(Some("gpt-sys"), Some("high")));
         // a clean machine: Codex decides
         let (c, ms, es) = resolve_explained(&StudioConfig::default(), &empty, Route::IdeationChat, None);
         assert!(c.is_empty());
         assert_eq!((ms, es), (Source::Codex, Source::Codex));
+    }
+
+    #[test]
+    fn local_routes_keep_their_own_model() {
+        use crate::local_models::{CLOUD, LOCAL};
+        let mut m = machine();
+        m.codex.routes.insert("qa-telemetry".into(), ModelChoice::new(Some("gpt-oss:20b"), None).with_provider(Some(LOCAL)));
+        m.codex.routes.insert("ideation-chat".into(), ModelChoice::new(Some("llama3.2:3b"), None).with_provider(Some("LOCAL")));
+        let empty = ProjectModels::default();
+        let qa = resolve(&m, &empty, Route::Role(Role::QaTelemetry), None);
+        assert_eq!((qa.model.as_deref(), qa.provider.as_deref(), qa.effort.as_deref()), (Some("gpt-oss:20b"), Some(LOCAL), Some("medium")));
+        assert!(qa.is_local() && qa.label().starts_with("local · gpt-oss:20b"));
+        // a cloud route is untouched (provider None = Codex's own)
+        assert_eq!(resolve(&m, &empty, Route::Role(Role::UnitySystems), None).provider, None);
+
+        // a project's cloud model name is never sent to this machine's local server …
+        let mut p = ProjectModels::default();
+        p.routes.insert("qa-telemetry".into(), ModelChoice::new(Some("gpt-5-mini"), None));
+        let (c, ms, _) = resolve_explained(&m, &p, Route::Role(Role::QaTelemetry), None);
+        assert_eq!((c.model.as_deref(), c.provider.as_deref()), (Some("gpt-oss:20b"), Some(LOCAL)));
+        assert_eq!(ms, Source::Machine("qa-telemetry".into()));
+        // … and a project that pins `cloud` wins over the machine's local route without
+        // inheriting the local model name.
+        p.routes.insert("ideation-chat".into(), ModelChoice::default().with_provider(Some(CLOUD)));
+        let c = resolve(&m, &p, Route::IdeationChat, None);
+        assert_eq!(c.provider, None, "cloud is the default provider");
+        assert_ne!(c.model.as_deref(), Some("llama3.2:3b"));
+        assert_eq!(ModelChoice::default().with_provider(Some("ollama")).provider, None, "only local/cloud are providers");
+
+        // project.toml round trip
+        let mut t = toml::Table::new();
+        t.insert("qa-telemetry".into(), toml::Value::Table(toml::toml! { model = "qwen2.5-coder:7b"
+        provider = "local" }));
+        let pm = ProjectModels::from_table(&t);
+        assert!(pm.routes["qa-telemetry"].is_local());
+        assert_eq!(ProjectModels::from_table(&pm.to_table()), pm);
+        // the binding only exists when the machine enabled its local server
+        let mut lm = crate::local_models::LocalModelsConfig::default();
+        assert!(lm.binding_for(qa.provider.as_deref()).is_none());
+        lm.enabled = true;
+        assert_eq!(lm.binding_for(qa.provider.as_deref()).unwrap().base_url, "http://127.0.0.1:11434/v1");
     }
 
     #[test]
@@ -844,6 +930,7 @@ mod tests {
             developer_instructions: "rules".into(),
             mcp: Some(McpBinding { exe: PathBuf::from("/opt/studio/gamedev-studio-mcp"), project_root: tmp.path().to_path_buf(), persona: None }),
             extra_mcp: vec![],
+            local: None,
         };
         let (c, p) = (client.clone(), spec.thread_params());
         let h = tokio::spawn(async move { c.thread_start(&p).await });
