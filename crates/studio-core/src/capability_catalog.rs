@@ -67,6 +67,9 @@ pub const AREAS: &[(&str, &str, &[&str])] = &[
     ("Scene dressing & physics FX", "furnish rooms from the prop library; ragdolls, cloth, fractured destructibles", &[
         "dressing_probe", "dressing_plan", "dressing_apply", "ragdoll_build", "cloth_setup", "fracture_mesh", "destructible_build",
     ]),
+    ("Localization QA & workspace", "screens × locales visual QA; the machine-wide shared asset library and kits", &[
+        "l10n_visual_qa", "workspace_projects", "shared_library_search", "shared_library_import", "shared_kits_list", "shared_kit_install",
+    ]),
     ("Release & agent review", "go/no-go release checklist and plan (tagging stays with the user); how each agent role performs", &[
         "release_status", "release_prepare", "agent_stats",
     ]),

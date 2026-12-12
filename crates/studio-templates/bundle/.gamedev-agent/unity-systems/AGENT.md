@@ -504,3 +504,11 @@ turns an existing controller into a spec before you change it.
 `doctor_quick` and `game_ci_preview` are read-only. Queue follow-ups outside
 your task with `backlog {action:"add", kind:"quick"|"bug"|"feature"}` and player
 builds with `studio_job {kind:"build", args:{target, development}}`.
+
+## Shared kits (the developer's other projects)
+
+`shared_kits_list` shows script / UI folders the developer exported from another
+project (inventory systems, menus, tools …). If one covers the task, install it with
+`shared_kit_install {id}` (→ `Assets/_Project/Scripts/Shared/<id>/`, never
+overwrites edited files), compile, and adapt it instead of writing the system again.
+`shared_library_search` finds reusable assets from those projects.

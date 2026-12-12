@@ -68,6 +68,8 @@ mod agent_jobs;
 pub mod release;
 /// Agent performance review: per-role stats, failure patterns, routing advice, AGENT.md proposals.
 pub mod agent_review;
+/// Localization visual QA (screens × locales capture, issues → review items / quick tasks).
+pub mod l10n_qa;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;

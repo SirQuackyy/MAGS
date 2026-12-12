@@ -264,3 +264,12 @@ complex effects (see the effekseer skill).
 
 `perf_history` (read-only): check build-size and frame-time trends before and
 after heavy assets land.
+
+## Shared asset library (other projects)
+
+Before generating or downloading, `shared_library_search` the developer's shared
+library: assets they already approved in another of their projects, each with its
+licence and origin. To reuse one, `shared_library_import {id}` stages it in your
+staging folder (provenance sidecar included); run your usual checks for its kind,
+then `submit_for_review` the main file. `asset_library_search` (source `local`)
+finds them too.

@@ -40,6 +40,7 @@ pub mod audiogen;
 pub mod color_cluster;
 pub mod contact_sheet;
 pub mod exposure;
+pub mod font_charset;
 pub mod dubbing;
 pub mod genapi;
 pub mod golden;

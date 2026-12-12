@@ -337,6 +337,11 @@ Engine methods: 241 — added 37, covered 72, human-only 80, n/a 52. Tabs/surfac
 | Release: build all targets | `release_build` (release.rs) | — | human-only |  |
 | Release: create hotfix | `release_hotfix_create` (release.rs) | — | human-only |  |
 | Release: save settings | `release_save_settings` (release.rs) | — | human-only |  |
+| Localization QA: run | `l10n_qa_run` (l10n_qa.rs) | `l10n_visual_qa` | covered |  |
+| Localization QA: latest report | `l10n_qa_latest` (l10n_qa.rs) | `l10n_visual_qa` | covered |  |
+| Localization QA: load run | `l10n_qa_load` (l10n_qa.rs) | `l10n_visual_qa` | covered |  |
+| Localization QA: pending shortened strings | `l10n_qa_pending_shortened` (l10n_qa.rs) | — | human-only | accepted in the translation review queue |
+| Localization QA: shorten / widen / font fallback | `l10n_qa_act` (l10n_qa.rs) | `backlog` | covered | agents queue the fix; the studio action is a UI click |
 
 ## Studio jobs (`studio_job`)
 

@@ -148,6 +148,8 @@ pub struct StudioConfig {
     pub runners: crate::remote::RunnersConfig,
     /// Local model server (Ollama / LM Studio / OpenAI-compatible) for cheap routes (see `local_models`).
     pub local_models: crate::local_models::LocalModelsConfig,
+    /// Multi-project workspace: background policy, workspace daily cap, shared library folder.
+    pub workspace: crate::workspace::WorkspaceConfig,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -289,6 +291,7 @@ impl StudioConfig {
         self.voice.validate()?;
         self.runners.validate()?;
         self.local_models.validate()?;
+        self.workspace.validate()?;
         Ok(())
     }
 

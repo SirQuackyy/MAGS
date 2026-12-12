@@ -195,3 +195,12 @@ activated: <roles>
 next: <what the human or studio must do next>
 memory: <bullets appended or "none">
 ```
+
+## Workspace (the developer's other projects)
+
+`workspace_projects` lists the developer's other game projects (read-only).
+`shared_library_search` and `shared_kits_list` show assets and code kits they
+already made there. When a pitch or blueprint needs something that exists in the
+shared library or as a shared kit, plan a reuse task (asset roles:
+`shared_library_import`; Unity Systems: `shared_kit_install`) instead of building it
+again, and say so in the blueprint. Never plan work in another project.

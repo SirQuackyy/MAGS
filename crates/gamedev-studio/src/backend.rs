@@ -13,6 +13,7 @@ pub mod narrative;
 pub mod music;
 pub mod voice_dub;
 pub mod systems;
+pub mod workspace;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;
@@ -46,6 +47,10 @@ pub struct Backend {
     pub vault: toolchain_manager::SecretsVault,
     pub codex: Mutex<CodexStatus>,
     admin: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
+    /// One engine per open project (multi-project workspace); `studio` mirrors the active one.
+    pub engines: studio_core::workspace::Engines,
+    /// The workspace daily cap paused every project (so it is announced once).
+    pub workspace_capped: std::sync::atomic::AtomicBool,
 }
 
 impl Backend {
@@ -56,8 +61,11 @@ impl Backend {
         let config = config_path.as_deref().map(StudioConfig::load).transpose()?.unwrap_or_default();
         let tc_path = toolchain_manager::ToolchainConfig::default_path();
         let toolchain_cfg = tc_path.as_deref().and_then(|p| toolchain_manager::ToolchainConfig::load(p).ok()).unwrap_or_default();
-        Ok(Arc::new(Self {
+        let engines = studio_core::workspace::Engines::new(tx.clone());
+        let backend = Arc::new(Self {
             rt,
+            engines,
+            workspace_capped: Default::default(),
             tx,
             rx,
             studio: Mutex::new(None),
@@ -68,7 +76,9 @@ impl Backend {
             // last model/list answer, so Settings → Models works before Codex is reachable
             codex: Mutex::new(CodexStatus { models: studio_core::models::load_catalog().into_iter().filter(|m| !m.hidden).collect(), ..Default::default() }),
             admin: Default::default(),
-        }))
+        });
+        backend.start_workspace_monitor();
+        Ok(backend)
     }
 
     pub fn studio(&self) -> Option<Arc<Studio>> {
@@ -85,7 +95,8 @@ impl Backend {
                 self.log(Level::Error, "config", format!("saving config: {e:#}"));
             }
         }
-        if let Some(s) = self.studio() {
+        // every open project (active and background) follows the machine config
+        for (_, s, _, _) in self.engines.loaded() {
             s.set_config(cfg.clone());
         }
         *self.config.lock().unwrap() = cfg;
@@ -312,20 +323,25 @@ impl Backend {
             if !root.is_dir() {
                 bail!("{} does not exist", root.display());
             }
-            let old = this.studio.lock().unwrap().take();
-            if let Some(old) = old {
-                old.shutdown().await;
-            }
             let status = this.scan(Some(&root));
             this.auto_configure(&status, Some(&root));
             let mut cfg = this.config();
             cfg.add_project(&root);
             this.save_config(cfg.clone());
-            let studio = Studio::open(&root, cfg, this.tx.clone()).await?;
-            studio.set_secret_env(this.secret_env());
-            let resumed = studio.resume_incomplete()?;
+            // The workspace keeps one engine per open project; the project being left gets the
+            // background policy (keep running / pause / close).
+            let ws = cfg.workspace.clone();
+            let (open_root, open_cfg) = (root.clone(), cfg.clone());
+            let (studio, sw) = this.engines.activate(&root, ws.background, ws.max_background, move |tx| async move { Studio::open(&open_root, open_cfg, tx).await }).await?;
+            let resumed = if sw.reused {
+                0
+            } else {
+                studio.set_secret_env(this.secret_env());
+                studio.resume_incomplete()?
+            };
             *this.studio.lock().unwrap() = Some(studio);
-            this.log(Level::Info, "project", format!("opened {} ({resumed} feature(s) resumed)", root.display()));
+            this.log_switch(&sw);
+            this.log(Level::Info, "project", if sw.reused { format!("switched to {}", root.display()) } else { format!("opened {} ({resumed} feature(s) resumed)", root.display()) });
             if !root.join(".gamedev-agent/GLOBAL_RULES.md").is_file() {
                 this.log(Level::Warn, "project", "this folder is not initialized yet — click Initialize Game Project");
             } else if !studio_core::bootstrap::bundle_committed(&root) {
@@ -510,9 +526,7 @@ impl Backend {
     }
 
     pub fn shutdown(&self) {
-        if let Some(s) = self.studio() {
-            self.rt.block_on(s.shutdown());
-        }
+        self.rt.block_on(self.engines.shutdown_all());
         if let Some(a) = self.rt.block_on(self.admin.lock()).take() {
             self.rt.block_on(a.shutdown());
         }

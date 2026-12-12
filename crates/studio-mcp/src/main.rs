@@ -41,6 +41,8 @@ mod unity_tweak;
 mod steam;
 mod studio_actions;
 mod release_tools;
+mod l10n_qa_tools;
+mod workspace_tools;
 
 use anyhow::Result;
 use clap::Parser;

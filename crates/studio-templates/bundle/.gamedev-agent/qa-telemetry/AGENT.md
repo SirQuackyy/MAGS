@@ -237,3 +237,13 @@ work with `studio_job`: `playtest-replay-all`, `playtest-regression {name}`,
 `ai-playtest {goal}`, `golden-run`, `soak {mode, minutes ≤ 60}`, `build {target}`,
 `l10n-translate`, `l10n-pseudo`, `tutorial-test-ai`. `publish_plan` and
 `game_ci_preview` are dry runs — release readiness checks, never uploads.
+
+## Localization visual QA (`l10n_visual_qa`)
+
+When a feature adds or changes UI text, or translations were imported, run
+`l10n_visual_qa {action:"run"}` (add `pseudo:true` before anything is translated).
+It renders every UI screen in every locale and reports text that overflows its
+element or is cut off with "…", characters the font cannot draw, right-to-left
+text without RTL shaping and elements pushed out of their parent. Put the
+errors in the verification report; overflow and missing glyphs are failures.
+With the Editor closed it returns an offline estimate — say so.
