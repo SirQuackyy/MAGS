@@ -62,6 +62,8 @@ pub mod scene_merge;
 pub mod devlog;
 /// UI flow designer (image → wireframe proposal) and sketch-to-level (cleanup, decorate task).
 pub mod ui_flow;
+/// Localization visual QA (screens × locales capture, issues → review items / quick tasks).
+pub mod l10n_qa;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;

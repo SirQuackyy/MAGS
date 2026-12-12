@@ -198,3 +198,13 @@ textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
 sheet before you report the effect done. Do not author VFX Graph assets; when
 the Effekseer capability is on, Effekseer (.efk) is the alternative for
 complex effects (see the effekseer skill).
+
+## Localization visual QA and the shared library
+
+- After you build or change a screen, run `l10n_visual_qa {action:"run", screens:["<screen>"]}`
+  and fix what it finds: give text room (`white-space: normal`, flexible widths,
+  `min-width` instead of fixed px) rather than shrinking fonts; missing glyphs need a
+  fallback font asset. `l10n_visual_qa {action:"report"}` shows the latest run.
+- Before drawing a new sprite / UI image, `shared_library_search` the developer's
+  shared library (assets approved in their other projects). Reuse with
+  `shared_library_import {id}` → checks → `submit_for_review`.

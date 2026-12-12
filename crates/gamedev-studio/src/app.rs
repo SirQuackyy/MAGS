@@ -37,6 +37,8 @@ mod golden;
 mod heatmaps;
 mod img3d;
 mod l10n;
+mod l10n_qa;
+mod workspace;
 mod materials;
 mod models;
 mod levelgen;
@@ -158,6 +160,7 @@ pub enum Tab {
     Architecture,
     Coverage,
     Difficulty,
+    Workspace,
     Lane(Role),
 }
 
@@ -217,6 +220,10 @@ pub struct StudioApp {
     vfx_ui: vfx::VfxUi,
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
+    /// Localization tab → Localization QA.
+    l10n_qa_ui: l10n_qa::L10nQaUi,
+    /// Workspace tab + top-bar project switcher.
+    workspace_ui: workspace::WorkspaceUi,
     tutorial_ui: tutorial::TutorialUi,
     cameras_ui: cameras::CamerasUi,
     abilities_ui: abilities::AbilitiesUi,
@@ -529,6 +536,8 @@ impl StudioApp {
             vfx_ui: Default::default(),
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
+            l10n_qa_ui: Default::default(),
+            workspace_ui: Default::default(),
             tutorial_ui: Default::default(),
             cameras_ui: Default::default(),
             abilities_ui: Default::default(),
@@ -732,7 +741,6 @@ impl StudioApp {
     // ------------------------------------------------------------- panes
 
     fn top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let project = self.backend.studio().map(|s| s.paths.root.display().to_string()).unwrap_or_else(|| "no project".into());
         let paused = self.model.paused_until_ms;
         let now = studio_core::db::now_ms();
         div()
@@ -745,7 +753,7 @@ impl StudioApp {
             .border_b_1()
             .border_color(rgb(BORDER))
             .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(ACCENT)).child("GameDev Agent Studio"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(project))
+            .child(self.workspace_switcher(cx))
             .child(div().flex_1())
             .when_some(paused, |d, until| {
                 let label = if until == i64::MAX {
@@ -1215,6 +1223,7 @@ impl StudioApp {
             .flex()
             .flex_wrap()
             .gap_1()
+            .child(tab_btn("t-ws", "Workspace".into(), Tab::Workspace, self.tab))
             .child(tab_btn("t-su", if setup_todo > 0 { format!("Setup ({setup_todo} to do)") } else { "Setup ✓".into() }, Tab::Setup, self.tab))
             .child(tab_btn("t-fg", "Asset Forge".into(), Tab::Forge, self.tab))
             .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
@@ -1279,6 +1288,7 @@ impl StudioApp {
             Tab::Toolchain => self.toolchain_tab(cx).into_any_element(),
             Tab::Ship => self.ship_tab(cx).into_any_element(),
             Tab::Setup => self.setup_tab(cx).into_any_element(),
+            Tab::Workspace => self.workspace_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Balance => self.balance_tab(cx).into_any_element(),
             Tab::Forge => self.forge_tab(cx).into_any_element(),
@@ -1306,7 +1316,7 @@ impl StudioApp {
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Animator => self.animator_tab(cx).into_any_element(),
             Tab::Vfx => self.vfx_tab(cx).into_any_element(),
-            Tab::Localization => div().flex().flex_col().gap_2().child(self.l10n_tab(cx)).child(self.dubbing_section(cx)).into_any_element(),
+            Tab::Localization => div().flex().flex_col().gap_2().child(self.l10n_tab(cx)).child(self.dubbing_section(cx)).child(self.l10n_qa_section(cx)).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),

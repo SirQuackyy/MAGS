@@ -38,6 +38,8 @@ mod unity_cinematics;
 mod unity_playtest;
 mod unity_tweak;
 mod steam;
+mod l10n_qa_tools;
+mod workspace_tools;
 
 use anyhow::Result;
 use clap::Parser;

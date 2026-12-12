@@ -467,3 +467,11 @@ turns an existing controller into a spec before you change it.
   creates the CharacterFeel asset; assign it to PlatformerController2D /
   ThirdPersonController's Feel field instead of hand-tuning gravity numbers.
 - Explain changes in designer terms ("apex 0.30 s → 0.26 s: snappier").
+
+## Shared kits (the developer's other projects)
+
+`shared_kits_list` shows script / UI folders the developer exported from another
+project (inventory systems, menus, tools …). If one covers the task, install it with
+`shared_kit_install {id}` (→ `Assets/_Project/Scripts/Shared/<id>/`, never
+overwrites edited files), compile, and adapt it instead of writing the system again.
+`shared_library_search` finds reusable assets from those projects.

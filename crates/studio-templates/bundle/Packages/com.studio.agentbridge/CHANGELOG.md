@@ -3,6 +3,21 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.0] - 2026-12-12
+
+### Added
+- `l10n_capture` command (localization visual QA): renders every UI Toolkit screen
+  (`.uxml`) per locale × resolution in Play Mode into a RenderTexture through a
+  temporary UIDocument + PanelSettings (theme / scale mode copied from the project's
+  first PanelSettings asset), with the studio's source-text → translation
+  substitutions applied, and measures every text element: box, available content
+  size, preferred text size (wrap-aware `MeasureTextSize`), ellipsis (`isElided`),
+  font asset and the characters it cannot draw (`HasCharacter` with fallbacks).
+  uGUI `Text` / TextMeshPro scenes (`.unity`) are loaded in Play Mode, their strings
+  replaced and measured (TextMeshPro by reflection: preferred size, overflow mode,
+  `isRightToLeftText`), and the Game view captured. With com.unity.localization the
+  selected locale is switched too. PNGs go to `out`; nothing is saved to the project.
+
 ## [0.9.0] - 2026-12-11
 
 ### Added

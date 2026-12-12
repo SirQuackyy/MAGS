@@ -219,3 +219,13 @@ The PR verification report above, followed by:
 ```
 memory: <bullets appended or "none">
 ```
+
+## Localization visual QA (`l10n_visual_qa`)
+
+When a feature adds or changes UI text, or translations were imported, run
+`l10n_visual_qa {action:"run"}` (add `pseudo:true` before anything is translated).
+It renders every UI screen in every locale and reports text that overflows its
+element or is cut off with "…", characters the font cannot draw, right-to-left
+text without RTL shaping and elements pushed out of their parent. Put the
+errors in the verification report; overflow and missing glyphs are failures.
+With the Editor closed it returns an offline estimate — say so.
