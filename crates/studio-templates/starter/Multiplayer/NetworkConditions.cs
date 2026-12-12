@@ -66,7 +66,7 @@ namespace Game.Starter.Multiplayer
             NetworkSimulator sim = GetComponent<NetworkSimulator>();
             if (sim == null) sim = gameObject.AddComponent<NetworkSimulator>();
             Vector3Int v = Values(p);
-            sim.ConnectionPreset = NetworkSimulatorPreset.Create(Labels[(int)p], "GameDev Agent Studio test preset", v.x, v.y, 0, v.z);
+            sim.ConnectionPreset = NetworkSimulatorPreset.Create(Labels[(int)p], "MAGS test preset", v.x, v.y, 0, v.z);
 #else
             if (p != NetworkConditionPreset.None)
             {

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  One-shot installer for GameDev Agent Studio on Windows 10/11 (x64).
+  One-shot installer for MAGS on Windows 10/11 (x64).
 
 .DESCRIPTION
   1. Installs build prerequisites with winget if missing: Git, Rust (rustup),
@@ -77,10 +77,10 @@ if (-not $NoShortcuts) {
   Step 'Creating shortcuts'
   $shell = New-Object -ComObject WScript.Shell
   foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) {
-    $lnk = $shell.CreateShortcut((Join-Path $dir 'GameDev Agent Studio.lnk'))
+    $lnk = $shell.CreateShortcut((Join-Path $dir 'MAGS.lnk'))
     $lnk.TargetPath = Join-Path $dest 'gamedev-studio.exe'
     $lnk.WorkingDirectory = $dest
-    $lnk.Description = 'GameDev Agent Studio'
+    $lnk.Description = 'MAGS - Multi Agent Game Studio'
     $lnk.Save()
   }
 }

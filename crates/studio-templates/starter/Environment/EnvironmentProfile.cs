@@ -94,7 +94,7 @@ namespace Game.Starter.Environment
 
     /// <summary>
     /// Day/night, weather and water settings of the <c>environment</c> starter kit. Built by
-    /// GameDev Agent Studio's Environment tab (<c>environment_build</c>) from
+    /// MAGS's Environment tab (<c>environment_build</c>) from
     /// <c>Design/environment/&lt;name&gt;.toml</c>; numbers are [Tweakable] for live tuning.
     /// Keys must stay sorted by hour (the studio writes them sorted).
     /// </summary>

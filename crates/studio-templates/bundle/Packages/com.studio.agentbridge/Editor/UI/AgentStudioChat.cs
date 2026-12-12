@@ -205,7 +205,7 @@ namespace Studio.AgentBridge
                     using (new EditorGUILayout.HorizontalScope())
                     {
                         string convId = (string)conv["id"];
-                        if (GUILayout.Button(new GUIContent("Review in studio", "Open the diff in GameDev Agent Studio")))
+                        if (GUILayout.Button(new GUIContent("Review in studio", "Open the diff in MAGS")))
                             TrySend(() => StudioChat.SendAction(convId, "review", idea, id));
                         if (GUILayout.Button(new GUIContent("Apply…", "Merge this Quick Edit into your project")) &&
                             EditorUtility.DisplayDialog("Apply edit",

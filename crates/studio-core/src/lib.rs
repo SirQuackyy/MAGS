@@ -1,4 +1,4 @@
-//! GameDev Agent Studio harness core.
+//! MAGS harness core.
 //!
 //! * [`codex`] — Codex app-server bridge (subscription auth via `codex login`).
 //! * [`router`] — dynamic task classification and minimal agent activation.

@@ -28,7 +28,7 @@ namespace Game.Starter.Vehicles
 
     /// <summary>
     /// Tuning of one vehicle (car, boat or hover craft) for the <c>vehicles</c> starter kit. Written by
-    /// GameDev Agent Studio's Vehicles tab (<c>vehicle_profile_apply</c>) from
+    /// MAGS's Vehicles tab (<c>vehicle_profile_apply</c>) from
     /// <c>Design/vehicles/&lt;name&gt;.toml</c>; every number is [Tweakable] so you can tune it live in
     /// the Tweak panel while driving. The studio estimates top speed and 0–100 km/h from the same
     /// values (studio-core <c>vehicles.rs</c>).

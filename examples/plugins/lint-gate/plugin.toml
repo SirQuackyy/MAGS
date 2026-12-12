@@ -1,11 +1,11 @@
-# Example GameDev Agent Studio plugin — see docs/plugins.md.
+# Example MAGS plugin — see docs/plugins.md.
 # Copy this folder to <project>/.gamedev-agent/plugins/lint-gate/ (or Settings → Plugins →
 # "+ Folder → this project"), enable it, review its commands and allow them.
 
 name = "lint-gate"
 version = "1.0.0"
 description = "House C# rules: a TODO/Debug.Log scanner tool, a no-Debug.Log merge gate, a read-only code reviewer role and a style skill."
-author = "GameDev Agent Studio examples"
+author = "MAGS examples"
 
 # An MCP tool: JSON arguments on stdin, one JSON result on stdout.
 [[tool]]

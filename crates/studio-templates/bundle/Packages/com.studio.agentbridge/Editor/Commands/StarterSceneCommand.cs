@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 namespace Studio.AgentBridge
 {
     /// <summary>
-    /// <c>starter_scene</c>: builds a playable scene for an installed GameDev Agent Studio starter
+    /// <c>starter_scene</c>: builds a playable scene for an installed MAGS starter
     /// kit (Assets/_Project/Scripts/Starter/…): greybox level, player with the kit's controller,
     /// camera rig and a Systems object (AudioManager, SceneLoader, PauseMenu). Starter types are
     /// resolved by name at run time; the bridge has no compile-time dependency on them.

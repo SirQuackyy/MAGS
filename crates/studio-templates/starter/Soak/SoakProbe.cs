@@ -15,7 +15,7 @@ namespace Game.Starter
 {
     /// <summary>
     /// Soak test probe for player builds. Does nothing unless the player is started with
-    /// <c>-soak &lt;folder&gt;</c> (GameDev Agent Studio's Soak tab does this for the last build):
+    /// <c>-soak &lt;folder&gt;</c> (MAGS's Soak tab does this for the last build):
     /// <code>
     /// Game.exe -soak D:/Soak/run1 -soakMinutes 120 -soakSampleSec 10 -soakSeed 7 -soakInput random
     /// </code>

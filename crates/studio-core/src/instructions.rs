@@ -25,7 +25,7 @@ fn harness_contract(role: Role, idea: Option<&str>, worktree: &Path) -> String {
     let mut tools: Vec<&str> = COMMON_TOOLS.to_vec();
     tools.extend_from_slice(role.tools());
     format!(
-        "# HARNESS CONTRACT — GameDev Agent Studio\n\
+        "# HARNESS CONTRACT — MAGS\n\
          You are the **{name}** agent (`{dir}`){idea_line}.\n\
          Working directory (your git worktree): `{wt}`. Never commit to main; the harness commits and merges for you.\n\
          \n\

@@ -254,7 +254,7 @@ pub enum MergeOutcome {
 pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<MergeOutcome> {
     let before = git(worktree, &["rev-parse", "HEAD"])?;
     let out = studio_proc::std_command(studio_proc::Tool::Git.default_program())
-        .args(["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost"])
+        .args(["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"])
         .args(["merge", "--no-ff", "--no-edit", "-m", message, branch])
         .current_dir(worktree)
         .output()?;
@@ -269,7 +269,7 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
         .collect();
     // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
     if !conflicts.is_empty() {
-        let id = ["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost"];
+        let id = ["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"];
         if let Ok(crate::yaml_merge::SmartOutcome::Committed { .. }) = crate::yaml_merge::finish_merge(worktree, branch, message, &id) {
             return Ok(MergeOutcome::Merged);
         }
@@ -290,7 +290,7 @@ pub fn commit_all(worktree: &Path, message: &str) -> Result<Option<String>> {
     }
     git(
         worktree,
-        &["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost", "commit", "-q", "-m", message],
+        &["-c", "user.name=MAGS", "-c", "user.email=studio@localhost", "commit", "-q", "-m", message],
     )?;
     Ok(Some(git(worktree, &["rev-parse", "HEAD"])?.trim().to_owned()))
 }

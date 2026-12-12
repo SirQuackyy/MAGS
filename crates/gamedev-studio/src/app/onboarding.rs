@@ -42,7 +42,7 @@ impl Step {
 
     pub fn title(self) -> &'static str {
         match self {
-            Step::Welcome => "Welcome to GameDev Agent Studio",
+            Step::Welcome => "Welcome to MAGS — your Multi Agent Game Studio",
             Step::SignIn => "Sign in to Codex",
             Step::Project => "Pick or create a Unity project",
             Step::Doctor => "Check your toolchain",

@@ -6,7 +6,7 @@ using UnityEngine;
 namespace Game.Starter.AI
 {
     /// <summary>
-    /// Live debugger tap for GameDev Agent Studio (bridge command <c>ai_debug</c>, called by reflection):
+    /// Live debugger tap for MAGS (bridge command <c>ai_debug</c>, called by reflection):
     /// lists running enemies and, for watched ones, keeps the last 120 ticks — running path, the
     /// result of every node ticked and the blackboard. Costs nothing until an agent is watched, and
     /// records only in the Editor and development builds. A watch stops by itself after 30 s without a poll.

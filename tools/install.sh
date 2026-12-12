@@ -1,5 +1,5 @@
 #!/bin/bash
-# GameDev Agent Studio — build from source and install on macOS (Apple Silicon or Intel).
+# MAGS — build from source and install on macOS (Apple Silicon or Intel).
 #   bash tools/install.sh            # prerequisites + build + install to ~/Applications + launch
 #   bash tools/install.sh --no-launch
 # Everything else (Codex, ChatGPT sign-in, Unity Hub/Editor, Blender + MCP, API keys) is done

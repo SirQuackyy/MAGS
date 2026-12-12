@@ -277,7 +277,7 @@ impl Ctx {
                 });
             }
             let manifest = entries.iter().map(|e| format!("- #{} {} ({}, {})\n", e.id, e.name, e.kind, e.role)).collect::<String>();
-            let readme = tr::BodyFile::new(&self.root, &format!("# Staged assets for {title} ({idea})\n\nReview vehicle for GameDev Agent Studio's Tier-2 gate — not meant to be merged.\n\n{manifest}"))?;
+            let readme = tr::BodyFile::new(&self.root, &format!("# Staged assets for {title} ({idea})\n\nReview vehicle for MAGS's Tier-2 gate — not meant to be merged.\n\n{manifest}"))?;
             files.push((format!("_Review/{idea}/README.md"), readme.0.clone()));
             let default = crate::forge::default_branch(&self.root);
             let base = tr::review_base(&self.root, &default)?;

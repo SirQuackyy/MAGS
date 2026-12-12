@@ -478,7 +478,7 @@ namespace Game.Starter.AI
             if (state[i] == 2) return built[i];
             if (state[i] == 1)
             {
-                Debug.LogError($"[AI] {asset.name}: node '{data[i].id}' is part of a cycle — rebuild the tree in GameDev Agent Studio", asset);
+                Debug.LogError($"[AI] {asset.name}: node '{data[i].id}' is part of a cycle — rebuild the tree in MAGS", asset);
                 return new ActionNode(new FailAction());
             }
             state[i] = 1;

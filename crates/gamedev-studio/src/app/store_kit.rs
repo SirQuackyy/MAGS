@@ -58,7 +58,7 @@ pub fn marketing_dir(project: &Path) -> Result<PathBuf> {
     if !gi.exists() {
         std::fs::write(
             &gi,
-            "# Written by GameDev Agent Studio: videos, GIFs and raw captures are large — keep them out of git\n\
+            "# Written by MAGS: videos, GIFs and raw captures are large — keep them out of git\n\
              # (or track them with Git LFS and delete these lines). Store PNGs are committed.\n\
              *.mp4\n*.mov\n*.webm\n*.gif\n*/trailer/frames/\n",
         )?;

@@ -108,7 +108,7 @@ impl ProjectCapabilities {
         }
         let body = toml::to_string_pretty(&full)?;
         let text = format!(
-            "# Per-project capabilities & skills for GameDev Agent Studio.\n\
+            "# Per-project capabilities & skills for MAGS.\n\
              # Toggle them in the app (Settings → Capabilities & Skills) or edit here; the studio then\n\
              # installs packages/tools, syncs .agents/skills/ and updates .gamedev-agent/GLOBAL_RULES.md.\n\n{body}"
         );

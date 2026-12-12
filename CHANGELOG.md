@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to GameDev Agent Studio. The format follows
+All notable changes to MAGS (Multi Agent Game Studio). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The Unity bridge package has its own
 changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHANGELOG.md`.
 

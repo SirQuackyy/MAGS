@@ -4,7 +4,7 @@ using UnityEngine;
 namespace Game.Starter.Credits
 {
     /// <summary>
-    /// The credits list written by GameDev Agent Studio's Licenses tab to
+    /// The credits list written by MAGS's Licenses tab to
     /// <c>Assets/_Project/Resources/Credits/credits.json</c> (regenerate it there after adding
     /// packages or assets). Field names match the JSON keys so <see cref="JsonUtility"/> can read it.
     /// </summary>

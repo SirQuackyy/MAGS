@@ -742,7 +742,7 @@ pub fn parse(text: &str) -> Result<Flow> {
 
 pub fn to_toml(flow: &Flow) -> Result<String> {
     Ok(format!(
-        "# UI screen flow — edited by GameDev Agent Studio's UI flow tab and the ui_flow tool.\n# Grid: {GRID_W} × {GRID_H} cells. See docs/ui-flow.md.\n\n{}",
+        "# UI screen flow — edited by MAGS's UI flow tab and the ui_flow tool.\n# Grid: {GRID_W} × {GRID_H} cells. See docs/ui-flow.md.\n\n{}",
         toml::to_string_pretty(flow)?
     ))
 }

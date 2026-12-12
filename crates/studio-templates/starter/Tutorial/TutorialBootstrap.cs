@@ -18,7 +18,7 @@ namespace Game.Starter
         public const string ResourceName = "StudioTutorial";
         /// <summary>Name of the runner object it creates (the studio's AI tester reads <c>StudioTutorial:TutorialRunner.CurrentPrompt</c>).</summary>
         public const string RunnerName = "StudioTutorial";
-        /// <summary>Editor-only flag file written by GameDev Agent Studio ("Force start on next Play", AI tutorial test).</summary>
+        /// <summary>Editor-only flag file written by MAGS ("Force start on next Play", AI tutorial test).</summary>
         public const string ForceFlag = "tutorial-force-start";
 
         public static bool Enabled = true;

@@ -6,7 +6,7 @@ using UnityEngine;
 namespace Studio.AgentBridge
 {
     /// <summary>
-    /// Window > Studio > Agent Studio: talk to GameDev Agent Studio without leaving Unity.
+    /// Window > Studio > Agent Studio: talk to MAGS without leaving Unity.
     /// Prompts, quick edits, "fix console errors", "explain selection" and bug reports are
     /// written to Library/AgentBridge/requests/; the panel below shows the studio's status.
     /// </summary>
@@ -28,7 +28,7 @@ namespace Studio.AgentBridge
         [MenuItem("Window/Studio/Agent Studio", false, 2000)]
         internal static void Open()
         {
-            GetWindow<AgentStudioWindow>("Agent Studio");
+            GetWindow<AgentStudioWindow>("MAGS Agent Studio");
         }
 
         void OnEnable()
@@ -82,7 +82,7 @@ namespace Studio.AgentBridge
                     EditorApplication.ExecuteMenuItem("Window/Studio/Agent Bridge");
             }
             if (!studio)
-                EditorGUILayout.HelpBox("Start GameDev Agent Studio and open this project; requests sent now are picked up when it starts.", MessageType.None);
+                EditorGUILayout.HelpBox("Start MAGS and open this project; requests sent now are picked up when it starts.", MessageType.None);
         }
 
         void DrawPrompt()

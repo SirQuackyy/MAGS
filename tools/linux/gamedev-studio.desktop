@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=GameDev Agent Studio
-GenericName=Game development studio
+Name=MAGS — Multi Agent Game Studio
+GenericName=Multi Agent Game Studio
 Comment=Multi-agent Unity game-dev studio on your Codex subscription
 # install.sh rewrites Exec with the absolute install path
 Exec=gamedev-studio

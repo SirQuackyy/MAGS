@@ -1,4 +1,4 @@
-//! Toolchain & MCP Setup Wizard backend for GameDev Agent Studio.
+//! Toolchain & MCP Setup Wizard backend for MAGS.
 //!
 //! * [`scan`] / [`probe_live`] — fast, side-effect-free detection of external
 //!   tools (Codex, Python launcher, uv, ffmpeg, oxipng, Sculta, gh, glab, git,

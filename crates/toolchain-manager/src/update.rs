@@ -174,7 +174,9 @@ impl UpdateTarget {
 }
 
 /// Bundle name produced by `tools/macos/bundle.sh`.
-pub const MAC_APP_NAME: &str = "GameDev Agent Studio.app";
+pub const MAC_APP_NAME: &str = "MAGS.app";
+/// The bundle's name before the MAGS rename (dev installs): updated in place, then renamed.
+pub const LEGACY_MAC_APP_NAME: &str = "GameDev Agent Studio.app";
 
 // ------------------------------------------------------------------ release JSON
 
@@ -649,7 +651,7 @@ pub fn stage_update(archive: &Path, target: UpdateTarget, staging: &Path) -> Res
 pub enum InstallLayout {
     /// Windows / Linux: the folder holding `gamedev-studio(.exe)`; payload files replace theirs.
     Dir(PathBuf),
-    /// macOS: the whole `GameDev Agent Studio.app`.
+    /// macOS: the whole `MAGS.app`.
     MacBundle(PathBuf),
 }
 
@@ -815,7 +817,12 @@ pub fn apply_update(payload: &Path, layout: &InstallLayout, target: UpdateTarget
         }
         InstallLayout::MacBundle(app) => {
             let aside = apply_bundle(&payload.join(MAC_APP_NAME), app, stamp)?;
-            Ok(Applied { relaunch: app.clone(), moved_aside: vec![aside] })
+            // an install from before the MAGS rename: give the updated bundle its new name
+            // (only when nothing already uses that name — then the old path keeps working)
+            let renamed = app.with_file_name(MAC_APP_NAME);
+            let legacy = app.file_name().is_some_and(|n| n == LEGACY_MAC_APP_NAME);
+            let relaunch = if legacy && !renamed.exists() && std::fs::rename(app, &renamed).is_ok() { renamed } else { app.clone() };
+            Ok(Applied { relaunch, moved_aside: vec![aside] })
         }
     }
 }
@@ -1269,6 +1276,24 @@ mod tests {
         let mut st = UpdateState { pending_cleanup: applied.moved_aside, ..Default::default() };
         assert_eq!(cleanup_previous(&mut st), 1);
         assert!(!aside.exists() && app.exists());
+    }
+
+    #[test]
+    fn legacy_bundle_name_is_updated_then_renamed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = tmp.path().join("Applications");
+        let old = apps.join(LEGACY_MAC_APP_NAME);
+        std::fs::create_dir_all(old.join("Contents/MacOS")).unwrap();
+        std::fs::write(old.join("Contents/MacOS/gamedev-studio"), b"old").unwrap();
+        let payload = tmp.path().join("staging");
+        std::fs::create_dir_all(payload.join(MAC_APP_NAME).join("Contents/MacOS")).unwrap();
+        std::fs::write(payload.join(MAC_APP_NAME).join("Contents/MacOS/gamedev-studio"), b"new").unwrap();
+        let applied = apply_update(&payload, &InstallLayout::MacBundle(old.clone()), UpdateTarget::MacosArm64, "7").unwrap();
+        let new = apps.join(MAC_APP_NAME);
+        assert_eq!(applied.relaunch, new);
+        assert_eq!(std::fs::read(new.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
+        assert!(!old.exists(), "the old name is gone");
+        assert_eq!(applied.moved_aside, vec![apps.join(format!("{LEGACY_MAC_APP_NAME}.old-7"))]);
     }
 
     #[test]

@@ -234,7 +234,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_lg().text_color(rgb(TEXT)).child("Set up GameDev Agent Studio"))
+            .child(div().text_lg().text_color(rgb(TEXT)).child("Set up MAGS"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{required_done} of {required_total} required steps done. Everything below runs inside the app; anything you must do yourself is marked → and says exactly where."
             )))

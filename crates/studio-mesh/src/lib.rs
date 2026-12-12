@@ -1,4 +1,4 @@
-//! `studio-mesh` — 3D asset tooling for GameDev Agent Studio.
+//! `studio-mesh` — 3D asset tooling for MAGS.
 //!
 //! * [`scene`] — load `.glb`/`.gltf` (gltf crate) and `.fbx` (ufbx) into one
 //!   model in meters, +Y up, +Z forward.

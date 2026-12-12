@@ -116,7 +116,7 @@ namespace Game.Starter.Credits
 
             if (_data == null || _data.sections.Length == 0)
             {
-                _scroll.Add(MakeLabel("No credits file yet — generate it in GameDev Agent Studio → Licenses.", fontSize, new Color(0.7f, 0.7f, 0.7f)));
+                _scroll.Add(MakeLabel("No credits file yet — generate it in MAGS → Licenses.", fontSize, new Color(0.7f, 0.7f, 0.7f)));
             }
             else
             {

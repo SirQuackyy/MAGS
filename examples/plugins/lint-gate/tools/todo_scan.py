@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""csharp_todo_scan — plugin tool for GameDev Agent Studio.
+"""csharp_todo_scan — plugin tool for MAGS.
 
 Protocol: JSON arguments on stdin, exactly one JSON result on stdout, exit code 0.
 Errors: a message on stderr and a non-zero exit code. The working directory is the calling

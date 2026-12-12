@@ -1,6 +1,6 @@
-# Studio Agent Bridge (`com.studio.agentbridge`)
+# MAGS Agent Bridge (`com.studio.agentbridge`)
 
-Editor-only Unity package that lets **GameDev Agent Studio** (and its
+Editor-only Unity package that lets **MAGS — Multi Agent Game Studio** (and its
 `gamedev-studio-mcp` tools) inspect and change a Unity project
 *deterministically* — through `SerializedObject`, `PrefabUtility`, the Test
 Runner API and the Profiler — instead of editing `.unity`/`.prefab` YAML as

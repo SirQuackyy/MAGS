@@ -14,7 +14,7 @@ namespace Studio.AgentBridge
         [MenuItem("Window/Studio/Agent Bridge")]
         static void Open()
         {
-            GetWindow<AgentBridgeWindow>("Agent Bridge");
+            GetWindow<AgentBridgeWindow>("MAGS Agent Bridge");
         }
 
         void OnInspectorUpdate()

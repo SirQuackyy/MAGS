@@ -1,4 +1,4 @@
-//! Media tooling for GameDev Agent Studio's 2D/UI and audio agents.
+//! Media tooling for MAGS's 2D/UI and audio agents.
 //!
 //! | module | backs MCP tool |
 //! |---|---|
