@@ -767,6 +767,8 @@ pub fn editor_log_path() -> Option<PathBuf> {
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static CURRENT: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+/// Project whose session is running (one soak test per machine; a workspace may show another project).
+static OWNER: parking_lot::Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None);
 
 /// A soak session is running.
 pub fn running() -> bool {
@@ -785,10 +787,21 @@ pub fn current_run_id() -> Option<String> {
     CURRENT.lock().clone()
 }
 
+/// The session runs for this project (not for another project open in the workspace).
+pub fn running_in(root: &Path) -> bool {
+    running() && OWNER.lock().as_deref() == Some(root)
+}
+
+/// [`current_run_id`] when the running session belongs to `root`.
+pub fn current_run_id_in(root: &Path) -> Option<String> {
+    if OWNER.lock().as_deref() == Some(root) { current_run_id() } else { None }
+}
+
 struct RunGuard;
 impl Drop for RunGuard {
     fn drop(&mut self) {
         *CURRENT.lock() = None;
+        *OWNER.lock() = None;
         STOP.store(false, Ordering::SeqCst);
         RUNNING.store(false, Ordering::SeqCst);
     }
@@ -826,6 +839,7 @@ impl Studio {
             bail!("a soak test is already running");
         }
         let guard = RunGuard;
+        *OWNER.lock() = Some(self.paths.root.clone());
         let now = crate::db::now_ms();
         let id = format!("{now}-{}", opts.mode.slug());
         let root = self.paths.root.clone();

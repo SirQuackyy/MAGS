@@ -694,6 +694,13 @@ pub fn gdd_excerpt(root: &Path) -> Option<String> {
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static CANCEL: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
+/// Project whose AI playtest is running (one per machine; a workspace may show another project).
+static OWNER: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// The AI playtest runs for this project (not for another project open in the workspace).
+pub fn running_in(root: &Path) -> bool {
+    running() && OWNER.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root)
+}
 
 /// An AI playtest is running.
 pub fn running() -> bool {
@@ -710,6 +717,7 @@ struct RunGuard;
 impl Drop for RunGuard {
     fn drop(&mut self) {
         *CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RUNNING.store(false, Ordering::SeqCst);
     }
 }
@@ -754,6 +762,7 @@ impl Studio {
             bail!("an AI playtest is already running");
         }
         let _guard = RunGuard;
+        *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.paths.root.clone());
         if crate::playtest::replay_running() {
             bail!("playtests are being replayed — wait for them to finish");
         }

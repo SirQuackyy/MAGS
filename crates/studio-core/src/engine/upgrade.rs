@@ -37,9 +37,10 @@ const DEPS_BUNDLE_KEY: &str = "deps-bundle:";
 const DEPS_CHECK_KEY: &str = "deps:last-check";
 
 /// Upgrades whose preparation (worktree, headless Editor, agent) runs in this process.
-static ACTIVE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Keyed by (project root, idea): idea ids repeat across projects in a multi-project workspace.
+static ACTIVE: Mutex<Option<HashSet<(PathBuf, String)>>> = Mutex::new(None);
 
-fn active() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
+fn active() -> std::sync::MutexGuard<'static, Option<HashSet<(PathBuf, String)>>> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -101,7 +102,7 @@ impl Studio {
         self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
         let report = UpgradeReport { idea: idea.clone(), from, to, started_ms: crate::db::now_ms(), stage: "preparing".into(), ..Default::default() };
         self.save_upgrade_report(&report);
-        active().get_or_insert_with(HashSet::new).insert(idea.clone());
+        active().get_or_insert_with(HashSet::new).insert((self.paths.root.clone(), idea.clone()));
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&title) });
         self.log(Level::Info, "upgrade", format!("{idea}: {title} — preparing the worktree"));
         let this = self.clone();
@@ -115,10 +116,11 @@ impl Studio {
                 this.log(Level::Error, "upgrade", format!("{id}: {e:#}"));
                 this.toast("Unity upgrade failed", &report.headline());
             }
-            this.save_upgrade_report(&report);
+            // no longer running before the final report lands (readers see "ready" ⇒ not running)
             if let Some(s) = active().as_mut() {
-                s.remove(&id);
+                s.remove(&(this.paths.root.clone(), id.clone()));
             }
+            this.save_upgrade_report(&report);
             this.emit(StudioEvent::BacklogChanged);
         });
         Ok(idea)
@@ -257,7 +259,7 @@ impl Studio {
     /// Still preparing / running in this process (a report stuck in a non-final stage that is
     /// not running was interrupted by an app restart — Discard it and start again).
     pub fn upgrade_running(&self, idea: &str) -> bool {
-        active().as_ref().is_some_and(|s| s.contains(idea))
+        active().as_ref().is_some_and(|s| s.contains(&(self.paths.root.clone(), idea.to_owned())))
     }
 
     // ------------------------------------------------------------------ dependency updates
@@ -583,7 +585,7 @@ exit 1
         assert_eq!(report.editor_changes.scripts, ["Assets/_Project/Scripts/Spawner.cs"]);
         assert_eq!(report.packages.len(), 2);
         assert_eq!(report.agent.compile_errors, Some(0));
-        assert!(!studio.upgrade_running(&idea));
+        wait_until(|| !studio.upgrade_running(&idea), "upgrade finished").await;
 
         let integ = studio.worktrees.path_for(&format!("integration-{idea}"));
         let m = std::fs::read_to_string(integ.join("Packages/manifest.json")).unwrap();

@@ -96,7 +96,7 @@ impl StudioApp {
         self.soak_ui.loaded_ms = now;
         let Some(s) = self.backend.studio() else { return };
         self.soak_ui.runs = s.soak_runs();
-        if let Some(cur) = soak::current_run_id() {
+        if let Some(cur) = soak::current_run_id_in(&s.paths.root) {
             if self.soak_ui.selected.is_none() || live && self.soak_ui.samples_for.as_ref().is_some_and(|(id, _)| *id == cur) {
                 self.soak_ui.selected = Some(cur);
             }
@@ -143,7 +143,8 @@ impl StudioApp {
 
     pub(super) fn soak_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_soak(false);
-        let live = soak::running();
+        // live = this project's session (a soak running for another workspace project isn't shown here)
+        let live = self.backend.studio().is_some_and(|s| soak::running_in(&s.paths.root));
         if live && !self.soak_ui.tick_scheduled {
             // keep the live charts moving while the tab is open (one pending tick at a time)
             self.soak_ui.tick_scheduled = true;
