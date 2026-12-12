@@ -114,6 +114,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Checkpoints), "Go to Checkpoints", ""),
         e(Cmd::Tab(Tab::Architecture), "Go to Architecture — layer rules, guardrail violations", ""),
         e(Cmd::Tab(Tab::Coverage), "Go to Coverage — test coverage map, generate missing tests", ""),
+        e(Cmd::Tab(Tab::Release), "Go to Release — go/no-go checklist, version bump, release tag, hotfix branches", ""),
+        e(Cmd::Tab(Tab::AgentReview), "Go to Agent review — agent success rates, failure patterns, instruction proposals", ""),
         e(Cmd::Tab(Tab::Playtests), "Go to Playtests (record / replay / regression tests)", ""),
         e(Cmd::AiPlaytest, "Playtest with AI — the QA agent plays the open Editor and reports bugs", ""),
         e(Cmd::Tab(Tab::Localization), "Go to Localization (translate missing strings)", ""),
