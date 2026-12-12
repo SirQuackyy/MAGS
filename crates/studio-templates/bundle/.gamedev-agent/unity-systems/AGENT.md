@@ -11,7 +11,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
   `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports), `Design/ai/**` (enemy
-  behaviour trees), `Design/feel/**` (feel profiles), `Design/ui/**`, `Assets/_Project/UI/Flow/**` (UI flow), `Design/levels/**` (level sketches) `Design/items/**` (items, recipes, loot tables, vendors), `items_build`, `Assets/_Project/Data/Items/**` `Design/cameras/**` (camera rigs), `Design/abilities/**` (abilities & weapons), `camera_rig_build`, `ability_build`
+  behaviour trees), `Design/feel/**` (feel profiles), `Design/dressing/**` (scene-dressing themes), `Design/ui/**`, `Assets/_Project/UI/Flow/**` (UI flow), `Design/levels/**` (level sketches) `Design/items/**` (items, recipes, loot tables, vendors), `items_build`, `Assets/_Project/Data/Items/**` `Design/cameras/**` (camera rigs), `Design/abilities/**` (abilities & weapons), `camera_rig_build`, `ability_build`
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -407,6 +407,35 @@ hidden scope, API misuse. No rewrites — findings only.
   and props need prefabs with LODGroups). Respect the performance notes
   (trees ≤ 20 000, props ≤ 2 000 GameObjects). `prop_scatter {target, prefab}`
   scatters props on non-terrain geometry (the surface needs colliders).
+
+## Scene dressing (`dressing_probe`, `dressing_plan`, `dressing_apply`)
+
+To furnish a room or area, never hand-place dozens of props with `unity_live_eval`:
+1. `dressing_probe {target: "<room object or trigger volume>"}` (or `bounds`) — floor,
+   ceiling, walls, doors, tables/shelves, obstacles, the NavMesh walk grid and candidate
+   prefabs (pass `theme` to list only matching prefabs).
+2. `dressing_plan {theme, probe: true, seed, density}` — themes `tavern`, `sci-fi-lab`,
+   `forest-clearing`, `dungeon` or `Design/dressing/<theme>.toml` (prop sets with `match`
+   keywords or a `prefab`, mode wall / corner / center / surface / ceiling / floor, weight,
+   max, spacing, scale, cluster; `clearance` / `door_clearance` keep paths walkable; a
+   triangle/draw-call `[budget]`). Read the notes: sets with no matching prefabs need props
+   first (asset_library_search for CC0 props, or set `prefab`).
+3. `dressing_apply {id}` — one Undo step under `Dressing_<id>`; look at the preview image,
+   re-plan with another seed/density if it is cluttered, `action: "remove"` to undo.
+Save a tuned theme with `dressing_plan {theme: {...}, save: true}`.
+
+## Physics FX (`ragdoll_build`, `cloth_setup`, `destructible_build`)
+
+- **Ragdolls:** `ragdoll_build {target | prefab, totalMass, extremities}` on a Humanoid
+  character (Rig = Humanoid). Then add the physics-fx kit's `RagdollController`
+  (`EnableRagdoll()`, `ApplyImpact(force, point)`, `Recover()`); list the root
+  CharacterController/capsule in `rootColliders`.
+- **Cloth & hair:** `cloth_setup {target, preset: cape|flag|skirt|hair}` on a skinned mesh;
+  tune `maxDistance` (swing range), `pinFraction` (pinned band at the anchor), `exponent`.
+- **Destructibles:** the 3D artist fractures the model (`fracture_mesh`), the FBX + its
+  `.chunks.json` pass review, then `destructible_build {intact, fractured, material}` makes
+  `<Name>.prefab` + `<Name>_Fractured.prefab` (needs the physics-fx starter kit). Gameplay
+  calls `Destructible.Damage(amount, point)` / `Break(point)`; hard impacts break it too.
 
 ## Final-turn output
 

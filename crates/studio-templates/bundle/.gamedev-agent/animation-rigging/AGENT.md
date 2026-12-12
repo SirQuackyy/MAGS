@@ -139,6 +139,13 @@ without LODs) with estimated savings; apply the safe ones with
 `blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
 LODs (meshoptimizer capability).
 
+## Ragdolls & cloth (`ragdoll_build`, `cloth_setup`)
+
+`ragdoll_build {target | prefab, totalMass}` turns a Humanoid character into a ragdoll
+(bodies, colliders, CharacterJoints with sensible limits); `cloth_setup {target, preset:
+cape|flag|skirt|hair}` adds Unity Cloth to capes, flags, skirts and hair with colliders on
+the body bones. Verify in Play Mode (unity_screenshot) and tune maxDistance / pinFraction.
+
 ## Final-turn output
 
 ```

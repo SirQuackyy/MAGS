@@ -106,6 +106,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Levels), "Go to Level generator (BSP / caves / WFC / 3D graybox)", ""),
         e(Cmd::Tab(Tab::Lighting), "Go to Lighting — moods, post-processing, probes, bake", ""),
         e(Cmd::Tab(Tab::Terrain), "Go to Terrain — heightmaps, erosion, biomes, scatter, build in Unity", ""),
+        e(Cmd::Tab(Tab::SceneDressing), "Go to Scene dressing — furnish a room from a theme (tavern, lab, forest…)", ""),
+        e(Cmd::Tab(Tab::PhysicsFx), "Go to Physics FX — ragdolls, cloth & hair, destructible props", ""),
         e(Cmd::Tab(Tab::Materials), "Go to Materials — PBR material generator + material library", ""),
         e(Cmd::Tab(Tab::Forge), "Go to Asset Forge — Image → 3D model (Tripo) and its job list", ""),
         e(Cmd::Tab(Tab::SketchLevel), "Go to Sketch level — paint or import a hand-drawn level, validate, build, decorate", ""),
