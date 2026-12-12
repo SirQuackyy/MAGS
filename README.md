@@ -140,7 +140,9 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
         <li>Concept art and textures, image → 3D with Blender clean-up</li>
         <li>PBR materials, shaders, particle VFX presets</li>
         <li>Auto-rig, retarget, animator controllers, cutscenes</li>
-        <li>Lip-sync from voice lines</li>
+        <li>Lip-sync, 2D frame animation and spritesheets</li>
+        <li>Scene dressing, ragdolls, cloth and destructible props</li>
+        <li>Local texture upscaling; licensed models from Sketchfab &amp; Poly Pizza</li>
       </ul>
       <a href="docs/FEATURES.md#art">More →</a>
     </td>
@@ -152,6 +154,7 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
         <li>Procedural and AI sound effects, music and voice</li>
         <li>Loudness mastering and loop checks on everything</li>
         <li>Localized voice dubbing</li>
+        <li>Surface-aware footsteps and impacts, reverb zones</li>
       </ul>
       <a href="docs/FEATURES.md#audio">More →</a>
     </td>
@@ -165,6 +168,7 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
         <li>Terrain builder with erosion, biomes and scatter</li>
         <li>Lighting moods, probes and bakes</li>
         <li>Playtest heatmaps over a top-down map</li>
+        <li>Weather, day/night &amp; water, and a vehicle tuner</li>
       </ul>
       <a href="docs/FEATURES.md#levels">More →</a>
     </td>
@@ -176,6 +180,7 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
         <li>Golden-image tests, soak tests, crash import</li>
         <li>Accessibility audit, code health, architecture rules</li>
         <li>Performance history and an auto-fixer that measures</li>
+        <li>Localization visual QA for every screen and language</li>
       </ul>
       <a href="docs/FEATURES.md#qa">More →</a>
     </td>
@@ -189,6 +194,7 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
         <li>Steam achievements, cloud saves and Workshop</li>
         <li>Store-page kit, devlog drafts, localization</li>
         <li>CI for your game, license audit and credits screen</li>
+        <li>Release manager with a go/no-go checklist</li>
       </ul>
       <a href="docs/FEATURES.md#ship">More →</a>
     </td>
@@ -200,6 +206,8 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
         <li>Agent run timeline with "fork from here"</li>
         <li>Token budgets, usage dashboard, remote runners</li>
         <li>Team review through GitHub pull requests</li>
+        <li>Agent review: how each role performs, with proposals you approve</li>
+        <li>Multi-project workspace with a shared asset library</li>
       </ul>
       <a href="docs/FEATURES.md#workflow">More →</a>
     </td>
@@ -270,10 +278,12 @@ bash tools/install-linux.sh    # Linux x86_64 (Wayland or X11)
 - Optional: Blender (models, rigs, LODs), ElevenLabs / OpenAI / Tripo API keys for generation,
   Ollama or LM Studio for local models
 
-**First run.** The app opens on the **Setup** tab: *Install everything missing* (every command is
-shown before it runs), sign in to ChatGPT, then create a game with **New Game Project** or point
-it at an existing Unity project and click **Initialize**. Run the **Doctor** any time to check that
-everything is connected.
+**First run.** A short **studio tour** walks you through it: sign in to ChatGPT, create a game
+with **New Game Project** (or point it at an existing Unity project and click **Initialize**), run
+the **Doctor**, pick a starter kit and, if you like, send a first feature. *Setup → Install
+everything missing* shows every command before it runs. After that the app opens on **Home**,
+which lists what needs you and suggests the next step; every tab has a **?** guide, and
+**Ctrl/Cmd+K** searches tabs, actions, features, docs and your project's assets.
 
 The full guide — with every file location — is in [docs/SETUP.md](docs/SETUP.md).
 

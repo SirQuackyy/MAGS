@@ -1,6 +1,6 @@
 //! Command palette (Ctrl+K / Ctrl+Shift+P) and global keyboard shortcuts.
 
-use super::{forge, StudioApp, Tab};
+use super::{forge, search, StudioApp, Tab};
 use crate::widgets::{chip, theme::*};
 use gpui::{actions, div, prelude::*, px, rgb, App, Context, KeyBinding, SharedString, Window};
 use studio_core::events::Level;
@@ -64,6 +64,14 @@ pub enum Cmd {
     Multiplayer(usize),
     Tab(Tab),
     Forge(forge::ForgeKind),
+    /// Open a feature in the Blueprint tab.
+    SelectIdea(String),
+    /// Open a web page (studio docs) in the browser.
+    OpenUrl(String),
+    /// Show a project file in the system file manager.
+    RevealPath(std::path::PathBuf),
+    /// Open the first-run studio tour.
+    Tour,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +162,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Vehicles), "Go to Vehicles — car/boat/hover tuner, torque curve, gears, 0–100, test tracks", ""),
         e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
         e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
+        e(Cmd::Tour, "Studio tour — the first-run wizard (sign-in, project, Doctor, starter kit, first feature)", ""),
+        e(Cmd::Tab(Tab::Home), "Go to Home — what needs you, suggested next steps", ""),
     ];
     for (k, label) in forge::KINDS.iter().copied() {
         v.push(Entry { cmd: Cmd::Forge(k), label: format!("Asset Forge: {label}"), keys: String::new() });
@@ -161,7 +171,9 @@ pub fn entries() -> Vec<Entry> {
     v
 }
 
-/// Case-insensitive match: every whitespace-separated word must occur in the label.
+/// Case-insensitive match: every whitespace-separated word must occur in the label (the
+/// palette itself ranks with [`search::rank`]; kept for the label tests).
+#[cfg(test)]
 pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
     let q = query.to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -176,6 +188,7 @@ impl StudioApp {
         self.palette_open = !self.palette_open;
         self.palette_sel = 0;
         if self.palette_open {
+            self.refresh_asset_index();
             self.palette_input.update(cx, |i, _| i.text.clear());
             let fh = self.palette_input.read(cx).focus_handle();
             window.focus(&fh, cx);
@@ -191,8 +204,55 @@ impl StudioApp {
         cx.notify();
     }
 
-    pub(super) fn palette_matches(&self, cx: &Context<Self>) -> Vec<Entry> {
-        filter(&entries(), &self.palette_input.read(cx).text)
+    /// Global search: actions, tabs, features, backlog, docs and project assets, grouped by kind.
+    pub(super) fn palette_matches(&self, cx: &Context<Self>) -> Vec<search::Hit> {
+        let query = self.palette_input.read(cx).text.clone();
+        let mut items: Vec<search::Item> = entries()
+            .into_iter()
+            .map(|e| search::Item {
+                kind: if matches!(e.cmd, Cmd::Tab(_)) { search::Kind::Tab } else { search::Kind::Action },
+                label: e.label,
+                detail: String::new(),
+                keywords: String::new(),
+                keys: e.keys,
+                cmd: e.cmd,
+            })
+            .collect();
+        items.extend(search::tab_items());
+        if !query.trim().is_empty() {
+            items.extend(self.model.ideas.iter().filter(|(_, v)| !v.discarded && !v.title.is_empty()).map(|(id, v)| search::Item {
+                kind: search::Kind::Idea,
+                label: v.title.clone(),
+                detail: id.clone(),
+                keywords: v.blueprint.as_ref().map(|b| b.summary.clone()).unwrap_or_default(),
+                keys: String::new(),
+                cmd: Cmd::SelectIdea(id.clone()),
+            }));
+            items.extend(self.backlog.iter().map(|b| search::Item {
+                kind: search::Kind::Backlog,
+                label: b.prompt.chars().take(90).collect(),
+                detail: format!("{:?}", b.status).to_lowercase(),
+                keywords: b.labels.join(" "),
+                keys: String::new(),
+                cmd: Cmd::Tab(Tab::Backlog),
+            }));
+            items.extend(search::doc_items(&self.backend.config().updates.repo));
+            if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
+                items.extend(search::asset_items(&root, &self.asset_index.1));
+            }
+        }
+        search::rank(&items, &query, if query.trim().is_empty() { 14 } else { 6 }, 24)
+    }
+
+    /// Refresh the asset-name index for search (at most once a minute).
+    pub(super) fn refresh_asset_index(&mut self) {
+        let now = studio_core::db::now_ms();
+        if now - self.asset_index.0 < 60_000 {
+            return;
+        }
+        if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
+            self.asset_index = (now, search::index_assets(&root, 20_000));
+        }
     }
 
     pub(super) fn run_cmd(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
@@ -325,6 +385,14 @@ impl StudioApp {
                 self.forge.kind = k;
                 self.tab = Tab::Forge;
             }
+            Cmd::SelectIdea(id) => {
+                self.model.selected_idea = Some(id);
+                self.tab = Tab::Blueprint;
+                self.refresh_lists();
+            }
+            Cmd::OpenUrl(url) => cx.open_url(&url),
+            Cmd::RevealPath(p) => reveal(&p, &self.backend),
+            Cmd::Tour => self.open_wizard(),
         }
         cx.notify();
     }
@@ -332,6 +400,36 @@ impl StudioApp {
     pub(super) fn palette_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let matches = self.palette_matches(cx);
         let sel = self.palette_sel.min(matches.len().saturating_sub(1));
+        let mut rows: Vec<gpui::AnyElement> = vec![];
+        let mut last_kind = None;
+        for (i, h) in matches.into_iter().enumerate() {
+            if last_kind != Some(h.item.kind) {
+                last_kind = Some(h.item.kind);
+                rows.push(div().px_2().pt_1().text_xs().text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD).child(h.item.kind.label().to_uppercase()).into_any_element());
+            }
+            let cmd = h.item.cmd.clone();
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("pal-{i}")))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(i == sel, |d| d.bg(rgb(BORDER)))
+                    .hover(|d| d.bg(rgb(BORDER)))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(TEXT)).child(h.item.label.clone()))
+                    .when(!h.item.detail.is_empty(), |d| d.child(div().max_w(px(200.)).truncate().text_xs().text_color(rgb(MUTED)).child(h.item.detail.clone())))
+                    .when(!h.item.keys.is_empty(), |d| d.child(chip(h.item.keys.clone(), MUTED)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_palette(window, cx);
+                        this.run_cmd(cmd.clone(), cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         div()
             .absolute()
             .top(px(48.))
@@ -342,7 +440,9 @@ impl StudioApp {
             .child(
                 div()
                     .id("palette")
-                    .w(px(560.))
+                    .w(px(640.))
+                    .max_h(px(620.))
+                    .overflow_y_scroll()
                     .p_2()
                     .rounded_md()
                     .bg(rgb(PANEL2))
@@ -352,28 +452,23 @@ impl StudioApp {
                     .flex_col()
                     .gap_1()
                     .child(self.palette_input.clone())
-                    .children(matches.into_iter().take(14).enumerate().map(|(i, e)| {
-                        let cmd = e.cmd.clone();
-                        div()
-                            .id(SharedString::from(format!("pal-{i}")))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .when(i == sel, |d| d.bg(rgb(BORDER)))
-                            .hover(|d| d.bg(rgb(BORDER)))
-                            .child(div().flex_1().text_sm().text_color(rgb(TEXT)).child(e.label.clone()))
-                            .when(!e.keys.is_empty(), |d| d.child(chip(e.keys, MUTED)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_palette(window, cx);
-                                this.run_cmd(cmd.clone(), cx);
-                            }))
-                    }))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("↑/↓ select · Enter run · Esc close")),
+                    .children(rows)
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Search tabs, actions, features, backlog, docs and assets · ↑/↓ select · Enter open · Esc close")),
             )
+    }
+}
+
+/// Show a file in the system file manager (Explorer / Finder / the desktop's file manager).
+fn reveal(p: &std::path::Path, backend: &crate::backend::Backend) {
+    let r = if cfg!(windows) {
+        studio_proc::std_command("explorer").arg(format!("/select,{}", p.display())).spawn()
+    } else if cfg!(target_os = "macos") {
+        studio_proc::std_command("/usr/bin/open").arg("-R").arg(p).spawn()
+    } else {
+        studio_proc::std_command("xdg-open").arg(p.parent().unwrap_or(p)).spawn()
+    };
+    if let Err(e) = r {
+        backend.log(Level::Warn, "search", format!("could not show {}: {e}", p.display()));
     }
 }
 
