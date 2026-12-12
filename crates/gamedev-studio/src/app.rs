@@ -44,6 +44,8 @@ mod models;
 mod levelgen;
 mod lighting;
 mod terrain;
+mod scene_dressing;
+mod physics_fx;
 mod enemy_ai;
 mod feel_tuner;
 mod sketch;
@@ -134,6 +136,8 @@ pub enum Tab {
     Levels,
     Lighting,
     Terrain,
+    SceneDressing,
+    PhysicsFx,
     EnemyAi,
     FeelTuner,
     Materials,
@@ -268,6 +272,9 @@ pub struct StudioApp {
     /// Lighting tab (moods, probes, bake) and Terrain tab (generator + build).
     lighting: lighting::LightingUi,
     terrain: terrain::TerrainUi,
+    /// Scene dressing tab (themes, probe, plan map, apply) and Physics FX tab (ragdoll, cloth, destruction).
+    dressing: scene_dressing::SceneDressingUi,
+    physfx: physics_fx::PhysicsFxUi,
     /// Enemy AI tab (behaviour trees + live debugger).
     enemy_ai_ui: enemy_ai::EnemyAiUi,
     /// Feel tuner tab (designer jump/move values → CharacterFeel).
@@ -573,6 +580,8 @@ impl StudioApp {
             levelgen: levelgen::LevelGenUi::new(cx),
             lighting: lighting::LightingUi::new(cx),
             terrain: terrain::TerrainUi::new(cx),
+            dressing: scene_dressing::SceneDressingUi::new(cx),
+            physfx: physics_fx::PhysicsFxUi::new(cx),
             enemy_ai_ui: enemy_ai::EnemyAiUi::new(cx),
             feel_ui: feel_tuner::FeelTunerUi::new(cx),
             img3d: Default::default(),
@@ -1229,6 +1238,8 @@ impl StudioApp {
             .child(tab_btn("t-lv", "Levels".into(), Tab::Levels, self.tab))
             .child(tab_btn("t-li", "Lighting".into(), Tab::Lighting, self.tab))
             .child(tab_btn("t-tr", "Terrain".into(), Tab::Terrain, self.tab))
+            .child(tab_btn("t-sd", "Dressing".into(), Tab::SceneDressing, self.tab))
+            .child(tab_btn("t-pfx", "Physics FX".into(), Tab::PhysicsFx, self.tab))
             .child(tab_btn("t-eai", "Enemy AI".into(), Tab::EnemyAi, self.tab))
             .child(tab_btn("t-ft", "Feel tuner".into(), Tab::FeelTuner, self.tab))
             .child(tab_btn("t-mat", "Materials".into(), Tab::Materials, self.tab))
@@ -1296,6 +1307,8 @@ impl StudioApp {
             Tab::Levels => self.levels_tab(cx).into_any_element(),
             Tab::Lighting => self.lighting_tab(cx).into_any_element(),
             Tab::Terrain => self.terrain_tab(cx).into_any_element(),
+            Tab::SceneDressing => self.scene_dressing_tab(cx).into_any_element(),
+            Tab::PhysicsFx => self.physics_fx_tab(cx).into_any_element(),
             Tab::EnemyAi => self.enemy_ai_tab(cx).into_any_element(),
             Tab::FeelTuner => self.feel_tuner_tab(cx).into_any_element(),
             Tab::Materials => self.materials_tab(cx).into_any_element(),

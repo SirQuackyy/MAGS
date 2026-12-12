@@ -9,6 +9,20 @@ All notable changes to this package are documented here. The format follows
 - `release_version` command (Release tab): `get` returns PlayerSettings `bundleVersion`,
   Android `bundleVersionCode` and iOS `buildNumber`; `set` changes any of them (missing =
   unchanged, validated) and saves the project settings. Edit Mode only for `set`.
+- `dress_scene_probe` command (scene dressing): measures an area — floor and
+  ceiling heights, walls and door openings (ray-casts along each side), host
+  surfaces (tables, shelves…), obstacles, a NavMesh walk grid (ray-cast + capsule
+  checks without a NavMesh) — and lists candidate prefabs with bounds, triangles
+  and renderer counts.
+- `dress_scene` command: instantiates a studio dressing plan under
+  `Dressing_<id>/<set>` as one Undo group, removes a group or lists groups.
+- `ragdoll_build` command: scripted Ragdoll wizard for Humanoid characters
+  (Rigidbody + Box/Capsule/Sphere collider + CharacterJoint per body from the
+  studio's bone table, scene objects or prefabs).
+- `cloth_setup` command: Unity Cloth with preset stiffness and a pinned-to-free
+  max-distance gradient, capsule/sphere colliders on Humanoid bones.
+- `destructible_build` command: intact + fractured prefab pair for the physics-fx
+  starter kit's `Destructible` (convex chunk colliders, masses from chunk volume).
 
 ## [0.9.0] - 2026-12-11
 

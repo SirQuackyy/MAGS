@@ -137,6 +137,13 @@ pitch ids `pitch-<yyyymmdd>-<n>`.
 - When the human rejects a pitch, append it to the rejected-ideas log with the
   reason, via `memory_append`, in the same turn.
 
+## Scene dressing plans (`dressing_plan`, plan only)
+
+When a pitch describes a place ("a cosy tavern", "an abandoned lab"), `dressing_plan
+{theme, room: {...} | layout: {path, room}}` shows how a theme fills it (counts per prop
+set, what's missing) — mention the theme and density in the pitch; Unity Systems or 3D
+Modeling apply it.
+
 ## Final-turn output
 
 ```

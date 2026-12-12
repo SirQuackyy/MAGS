@@ -872,6 +872,16 @@ const STARTER_KITS: &[StarterKit] = &[
         assembly: "Game.Starter.Abilities",
         requires: &["core"],
         scenes: &[],
+    },    StarterKit {
+        id: "physics-fx",
+        title: "Physics FX (ragdoll, destructibles)",
+        description: "RagdollController (Animator ↔ ragdoll, impact at a hit point, blend back to animation) for ragdolls built by \
+                      the studio's ragdoll_build, and Destructible (health / impact-speed breaking, swap to the fractured prefab from \
+                      destructible_build, explosion force, pooled chunks that fade after a lifetime).",
+        dir: "PhysicsFx",
+        assembly: "Game.Starter.PhysicsFx",
+        requires: &[],
+        scenes: &[],
     },
 ];
 
