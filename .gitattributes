@@ -1,0 +1,2 @@
+# Docs are compiled into the app/tests (include_str!) and parsed line by line: keep LF everywhere.
+*.md text eol=lf

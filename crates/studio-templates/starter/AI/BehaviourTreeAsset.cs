@@ -25,7 +25,7 @@ namespace Game.Starter.AI
         public float weight = 1f;
     }
 
-    /// <summary>A node as authored in Design/ai/&lt;enemy&gt;.toml (built by GameDev Agent Studio).</summary>
+    /// <summary>A node as authored in Design/ai/&lt;enemy&gt;.toml (built by MAGS).</summary>
     [Serializable]
     public sealed class BTNodeData
     {
@@ -96,7 +96,7 @@ namespace Game.Starter.AI
     }
 
     /// <summary>
-    /// A behaviour tree for <see cref="EnemyBrain"/>. Author it in GameDev Agent Studio (Enemy AI tab,
+    /// A behaviour tree for <see cref="EnemyBrain"/>. Author it in MAGS (Enemy AI tab,
     /// <c>Design/ai/&lt;enemy&gt;.toml</c>) and press Build — the studio validates the tree and writes this
     /// asset through the bridge's <c>ai_tree_build</c>. Hand edits here are overwritten on the next build.
     /// </summary>

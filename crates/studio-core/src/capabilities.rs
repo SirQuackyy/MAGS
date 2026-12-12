@@ -108,7 +108,7 @@ impl ProjectCapabilities {
         }
         let body = toml::to_string_pretty(&full)?;
         let text = format!(
-            "# Per-project capabilities & skills for GameDev Agent Studio.\n\
+            "# Per-project capabilities & skills for MAGS.\n\
              # Toggle them in the app (Settings → Capabilities & Skills) or edit here; the studio then\n\
              # installs packages/tools, syncs .agents/skills/ and updates .gamedev-agent/GLOBAL_RULES.md.\n\n{body}"
         );
@@ -245,6 +245,9 @@ pub enum ToolNeed {
     RemoteTree(&'static RemoteTree),
     /// Built from pinned source on this machine (personal-use licenses such as Aseprite's EULA).
     SourceBuild(&'static SourceBuild),
+    /// A multi-file tool archive (binary + data such as ML models), SHA-256 pinned per platform,
+    /// unpacked into `tools/<dir>/` (shared by all projects).
+    Bundle(&'static ToolBundle),
 }
 
 /// Files of a repository at a pinned commit, verified with [`tree_hash`] over `include`d paths
@@ -405,6 +408,98 @@ pub struct PinnedDownload {
     pub exe: &'static str,
     pub license: &'static str,
 }
+
+/// A tool shipped as a zip of several files (executable + DLLs + model data): installed whole
+/// into `<studio data>/tools/<dir>/` after the archive's SHA-256 matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolBundle {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub version: &'static str,
+    pub license: &'static str,
+    /// Folder under the studio's tools dir.
+    pub dir: &'static str,
+    pub exe_windows: &'static str,
+    pub exe_unix: &'static str,
+    /// Env var agents get pointing at the install folder.
+    pub env: &'static str,
+    pub windows: Option<BundleZip>,
+    pub macos: Option<BundleZip>,
+    pub linux: Option<BundleZip>,
+}
+
+/// One platform's archive of a [`ToolBundle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleZip {
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub bytes: u64,
+    /// Archive members to install (folders end with `/`); demo files etc. are left out.
+    pub include: &'static [&'static str],
+}
+
+impl ToolBundle {
+    pub fn host(&self) -> Option<&BundleZip> {
+        if cfg!(windows) {
+            self.windows.as_ref()
+        } else if cfg!(target_os = "macos") {
+            self.macos.as_ref()
+        } else {
+            self.linux.as_ref()
+        }
+    }
+
+    pub fn exe_name(&self) -> &'static str {
+        if cfg!(windows) {
+            self.exe_windows
+        } else {
+            self.exe_unix
+        }
+    }
+}
+
+/// Install folder of a [`ToolBundle`].
+pub fn bundle_dir(b: &ToolBundle) -> Option<PathBuf> {
+    tools_dir().map(|d| d.join(b.dir))
+}
+
+/// The bundle's executable (whether or not it is installed yet).
+pub fn bundle_exe(b: &ToolBundle) -> Option<PathBuf> {
+    bundle_dir(b).map(|d| d.join(b.exe_name()))
+}
+
+/// Real-ESRGAN portable build (xinntao/Real-ESRGAN release v0.2.5.0, `realesrgan-ncnn-vulkan-20220424-*.zip`,
+/// BSD-3-Clause; models realesrgan-x4plus, realesrgan-x4plus-anime and realesr-animevideov3 are
+/// inside). SHA-256 computed from the downloaded release assets (Dec 2026); the macOS binary is
+/// universal (x86_64 + arm64). Needs a Vulkan-capable GPU at run time.
+pub static REALESRGAN: ToolBundle = ToolBundle {
+    name: "realesrgan-ncnn-vulkan",
+    title: "Real-ESRGAN (AI upscaler)",
+    version: "0.2.5.0",
+    license: "BSD-3-Clause",
+    dir: "realesrgan-ncnn-vulkan-20220424",
+    exe_windows: "realesrgan-ncnn-vulkan.exe",
+    exe_unix: "realesrgan-ncnn-vulkan",
+    env: "REALESRGAN_HOME",
+    windows: Some(BundleZip {
+        url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip",
+        sha256: "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d",
+        bytes: 45_474_481,
+        include: &["realesrgan-ncnn-vulkan.exe", "vcomp140.dll", "vcomp140d.dll", "models/"],
+    }),
+    macos: Some(BundleZip {
+        url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip",
+        sha256: "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a",
+        bytes: 51_817_124,
+        include: &["realesrgan-ncnn-vulkan", "models/"],
+    }),
+    linux: Some(BundleZip {
+        url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip",
+        sha256: "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96",
+        bytes: 46_931_474,
+        include: &["realesrgan-ncnn-vulkan", "models/"],
+    }),
+};
 
 /// gltfpack v1.3 (zeux/meshoptimizer, MIT). Hashes computed from the release assets (Dec 2026).
 pub static GLTFPACK: PlatformDownload = PlatformDownload {
@@ -585,6 +680,22 @@ pub static CATALOG: &[Capability] = &[
         rule: "3D models: export **uncompressed** .glb (or .fbx); the studio runs gltfpack on Accept & Import. Use the `meshoptimizer-gltfpack` skill for simplification/LOD cleanup; never submit pre-compressed (-c/-cc/-cz/-tc) files — the gate cannot audit them.",
         tools: &[ToolNeed::Download(&GLTFPACK)],
         docs: "https://meshoptimizer.org/gltf/",
+    },
+    Capability {
+        id: "ai-upscaler",
+        title: "AI texture upscaler (Real-ESRGAN)",
+        summary: "Upscale textures ×2/×3/×4 and clean up noisy or JPEG-blocky ones with Real-ESRGAN, locally on the GPU (Vulkan). Pixel art keeps its pixels (Scale2x/Scale3x, no AI), tileable textures stay tileable, transparency is kept. Materials tab → Upscale & clean up; agents use texture_upscale.",
+        category: "2D",
+        experimental: false,
+        recommended: false,
+        roles: &[Role::UiDesign2d, Role::Modeling3d],
+        skills: &["texture-upscaling"],
+        options: &[OptionSpec { key: "tile_size", label: "GPU tile size (0 = auto; lower it if the GPU runs out of memory)", kind: OptionKind::Int { min: 0, max: 1024 }, default: OptionDefault::Int(0) }],
+        intents: &["upscale", "upscaling", "upres", "up-res", "super resolution", "super-resolution", "enhance texture", "denoise", "jpeg artifact", "jpeg artefact", "low-res texture", "blurry texture", "higher resolution"],
+        always: false,
+        rule: "Upscaling or cleaning up textures → texture_upscale per the `texture-upscaling` skill: pixel art uses mode pixel (nearest / scale2x / scale3x — never the AI model), photos and PBR maps mode ai (model general), painted art model anime; pass tileable:true for repeating textures; never upscale normal/height maps with the AI model (rebuild them from the upscaled albedo with material_from_textures).",
+        tools: &[ToolNeed::Bundle(&REALESRGAN)],
+        docs: "https://github.com/xinntao/Real-ESRGAN",
     },
     Capability {
         id: "pixelfx",
@@ -1258,6 +1369,12 @@ pub fn agent_env(caps: &ProjectCapabilities, known_exes: &[PathBuf]) -> (Vec<Pat
                         path.push(dir.to_path_buf());
                     }
                 }
+                ToolNeed::Bundle(b) => {
+                    if let Some(d) = bundle_dir(b) {
+                        vars.push((b.env.to_owned(), d.to_string_lossy().into_owned()));
+                        path.push(d);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1487,6 +1604,14 @@ mod tests {
         for d in [GLTFPACK.windows.as_ref(), GLTFPACK.macos.as_ref()].into_iter().flatten() {
             assert_eq!(d.sha256.len(), 64);
         }
+        for z in [REALESRGAN.windows.as_ref(), REALESRGAN.macos.as_ref(), REALESRGAN.linux.as_ref()].into_iter().flatten() {
+            assert!(z.sha256.len() == 64 && z.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+            assert!(z.url.starts_with("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"));
+            assert!(z.include.contains(&"models/") && z.include.iter().any(|m| m.starts_with("realesrgan-ncnn-vulkan")));
+            assert!(!z.include.iter().any(|m| m.ends_with(".mp4") || m.ends_with(".jpg")), "demo files are not installed");
+        }
+        let ai = capability("ai-upscaler").unwrap();
+        assert!(matches!(ai.tools, [ToolNeed::Bundle(b)] if b.name == "realesrgan-ncnn-vulkan"));
         assert!(ProjectCapabilities::recommended_for_new_project().is_enabled("recast"));
     }
 }

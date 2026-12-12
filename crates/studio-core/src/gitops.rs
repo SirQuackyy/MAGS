@@ -79,7 +79,7 @@ pub(crate) fn identity_args(root: &Path) -> Vec<&'static str> {
     if has("user.name") && has("user.email") {
         vec![]
     } else {
-        vec!["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost"]
+        vec!["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"]
     }
 }
 

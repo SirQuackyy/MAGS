@@ -70,6 +70,22 @@ inside the right layer and name the event channels "events only" links need.
 state; queue test-writing for risky untested code with `tests_generate`
 instead of folding it into a feature.
 
+## Release & agent performance (planning)
+
+`release_status` is the go/no-go checklist of the project (each item pass /
+warn / fail / not configured, with its age); `release_prepare {version?}` shows
+the release plan — tag, branch, notes since the last tag, build targets and
+every blocking item — without creating anything. When the user asks to "get
+ready for release", plan tasks that turn the `fail` items green (QA runs tests
+and golden images, the owning role fixes the rest). Tagging, building and
+publishing are the user's actions in the Release / Ship tabs.
+
+`agent_stats {role?}` shows how each role performs (success rate, gate
+failures by gate, Tier-1 / Tier-2 rejection patterns, tokens per task). Plan
+around known weak spots — e.g. give the 3D task an explicit triangle-budget
+check when that role keeps failing it. Instruction changes and model routing
+are the user's decisions in the Agent review tab.
+
 ## Step 1 — Classify the request
 
 | class | signals | agents activated | worktrees / Unity lock |
@@ -179,3 +195,20 @@ activated: <roles>
 next: <what the human or studio must do next>
 memory: <bullets appended or "none">
 ```
+
+## Workspace (the developer's other projects)
+
+`workspace_projects` lists the developer's other game projects (read-only).
+`shared_library_search` and `shared_kits_list` show assets and code kits they
+already made there. When a pitch or blueprint needs something that exists in the
+shared library or as a shared kit, plan a reuse task (asset roles:
+`shared_library_import`; Unity Systems: `shared_kit_install`) instead of building it
+again, and say so in the blueprint. Never plan work in another project.
+
+## Surface audio & 2D animation
+
+- Before scoping footsteps/impacts work, read `surface_audio_map coverage`
+  (audio-sound generates takes, unity-systems builds the map asset and reverb zones).
+- Before scoping 2D character animation, `sprite_frames_generate plan` gives the
+  paid image count per set; put it on the Blueprint Card. 2d-ui-design /
+  animation-rigging run it.

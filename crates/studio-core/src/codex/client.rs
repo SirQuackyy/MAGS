@@ -311,7 +311,7 @@ impl CodexAppServer {
         let params = InitializeParams {
             client_info: ClientInfo {
                 name: "gamedev_agent_studio".into(),
-                title: Some("GameDev Agent Studio".into()),
+                title: Some("MAGS".into()),
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             capabilities: Some(InitializeCapabilities { experimental_api: false }),

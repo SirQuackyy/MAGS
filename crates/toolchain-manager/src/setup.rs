@@ -755,7 +755,7 @@ pub fn diagnostics(status: &ToolchainStatus, cfg: &ToolchainConfig, project: Opt
 
 pub(crate) fn diagnostics_with(status: &ToolchainStatus, cfg: &ToolchainConfig, project: Option<&Path>, env: &ScanEnv) -> String {
     let mut t = String::new();
-    let _ = writeln!(t, "GameDev Agent Studio — toolchain diagnostics");
+    let _ = writeln!(t, "MAGS — toolchain diagnostics");
     let _ = writeln!(
         t,
         "studio {} | os {} {} | scanned_at_ms {}",
@@ -1287,7 +1287,7 @@ pub fn launch_blender_command(blender_exe: &Path) -> Command {
         (2, format!("if hasattr(s, 'blendermcp_port'): s.blendermcp_port = {port}")),
         (2, "if not getattr(s, 'blendermcp_server_running', False): bpy.ops.blendermcp.start_server()".to_string()),
         (1, "except Exception as e:".to_string()),
-        (2, "print('GameDev Agent Studio: could not start MCP for Blender:', e)".to_string()),
+        (2, "print('MAGS: could not start MCP for Blender:', e)".to_string()),
         (1, "return None".to_string()),
         (0, "bpy.app.timers.register(_studio_start_mcp, first_interval=1.5)".to_string()),
     ]);

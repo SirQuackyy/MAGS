@@ -85,7 +85,7 @@ jobs:
               Sort-Object { try { [version]$_.Directory.Parent.Name } catch { [version]'0.0' } } -Descending | Select-Object -First 1
             if (-not $signtool) { throw 'signtool.exe not found (Windows SDK)' }
             foreach ($f in 'target/release/gamedev-studio.exe', 'target/release/gamedev-studio-mcp.exe') {
-              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "GameDev Agent Studio" $f
+              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "MAGS" $f
               if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $f" }
               & $signtool.FullName verify /pa $f
               if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $f" }
@@ -137,7 +137,7 @@ jobs:
         run: |
           set -o pipefail
           cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
-      - name: Bundle "GameDev Agent Studio.app" (ad-hoc signed)
+      - name: Bundle "MAGS.app" (ad-hoc signed)
         run: |
           mkdir -p dist
           tools/macos/bundle.sh target/release dist
@@ -161,14 +161,14 @@ jobs:
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-        run: tools/macos/sign.sh "dist/GameDev Agent Studio.app"
+        run: tools/macos/sign.sh "dist/MAGS.app"
       - name: Notarize + staple
         if: steps.sig.outputs.notarize == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: tools/macos/notarize.sh "dist/GameDev Agent Studio.app"
+        run: tools/macos/notarize.sh "dist/MAGS.app"
       - name: Remove the signing keychain
         if: always()
         run: |
@@ -184,7 +184,7 @@ jobs:
             echo "### macOS: **ad-hoc signed, not notarized** (MACOS_CERT_P12_BASE64 / MACOS_CERT_PASSWORD not set) — right-click → Open, or xattr -dr com.apple.quarantine" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Zip gamedev-studio-macos-arm64.zip
-        run: cd dist && ditto -c -k --keepParent "GameDev Agent Studio.app" ../gamedev-studio-macos-arm64.zip
+        run: cd dist && ditto -c -k --keepParent "MAGS.app" ../gamedev-studio-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -265,7 +265,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
-          name: GameDev Agent Studio ${{ env.TAG }}
+          name: MAGS ${{ env.TAG }}
           body_path: notes.md
           generate_release_notes: true
           prerelease: ${{ contains(env.TAG, '-') }}

@@ -4,7 +4,7 @@ using UnityEngine;
 namespace Game.Starter
 {
     /// <summary>
-    /// Playtest telemetry for GameDev Agent Studio heatmaps. Call
+    /// Playtest telemetry for MAGS heatmaps. Call
     /// <c>StudioTelemetry.Event("death", transform.position)</c> wherever something worth mapping
     /// happens (deaths, damage, pickups, checkpoints, "stuck" moments). While a playtest is recorded
     /// in the Editor (Agent Studio › Record playtest, AI playtests), the Agent Bridge recorder

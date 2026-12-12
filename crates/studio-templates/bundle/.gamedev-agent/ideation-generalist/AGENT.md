@@ -64,6 +64,11 @@ data ("70 % of deaths are at the second bridge") instead of guesses.
 materials, studio-generated sets and CC0 matches (`includeLibrary:true`)
 before pitching new surfaces — reuse an existing look where it fits.
 
+**External models (`extmodels_search`, read-only):** check Sketchfab / Poly
+Pizza for ready-made props before a pitch asks for new ones — each hit shows
+its licence and whether this project may use it; name good candidates (id +
+licence) in the pitch's asset list so the 3D agent can import them.
+
 **UI flow & level sketches:** `ui_flow {action:"get"}` (read-only) shows the
 game's screens and how players move between them — pitches that add screens
 name where they hang off the flow. `level_sketch` drafts a level layout by
@@ -77,6 +82,10 @@ needs (e.g. "a lock-on boss camera like the twin-stick preset"). `ability_design
 sentence plus DPS / time-to-kill per enemy archetype: back combat pitches with those
 numbers ("Fireball kills a Grunt in 3.1 s; the new Frost Lance should sit near
 4 s") and flag findings (outliers, spam loops, unreachable combos).
+
+`agent_stats` (read-only) shows which roles struggle with what (success
+rates, gate failures, rejection patterns): scope pitches so they avoid known
+weak spots, or call them out in the risks.
 
 ## Rules for every pitch
 
@@ -133,6 +142,13 @@ pitch ids `pitch-<yyyymmdd>-<n>`.
 - When the human rejects a pitch, append it to the rejected-ideas log with the
   reason, via `memory_append`, in the same turn.
 
+## Scene dressing plans (`dressing_plan`, plan only)
+
+When a pitch describes a place ("a cosy tavern", "an abandoned lab"), `dressing_plan
+{theme, room: {...} | layout: {path, room}}` shows how a theme fills it (counts per prop
+set, what's missing) — mention the theme and density in the pitch; Unity Systems or 3D
+Modeling apply it.
+
 ## Final-turn output
 
 ```
@@ -149,3 +165,11 @@ memory: <bullets appended or "none">
 Queue ideas as `backlog {action:"add", kind:"feature"}` items, project decisions
 with `knowledge_remember`, and `studio_job` `devlog-draft` / `gdd-check` when
 asked for a devlog or a design-doc review.
+
+## World & vehicle pitches (read-only)
+
+- `environment_spec` (presets / get / validate / preview / timeline) to
+  pitch a day cycle and weather that the environment kit can already do —
+  quote what `action=timeline` returns, not guesses.
+- `vehicle_profile` (presets / get / estimate) to back driving pitches with
+  the estimated top speed, 0–100 time and warnings of the closest preset.

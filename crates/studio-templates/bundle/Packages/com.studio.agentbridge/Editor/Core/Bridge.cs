@@ -15,7 +15,7 @@ using Debug = UnityEngine.Debug;
 namespace Studio.AgentBridge
 {
     /// <summary>
-    /// The Editor side of the GameDev Agent Studio mailbox (see docs/agentbridge-protocol.md).
+    /// The Editor side of the MAGS mailbox (see docs/agentbridge-protocol.md).
     /// Requests arrive as files in <c>Library/AgentBridge/inbox</c>, responses are written to
     /// <c>outbox</c>. There is no socket, pipe or HTTP listener.
     /// </summary>
@@ -26,7 +26,7 @@ namespace Studio.AgentBridge
         public const int DefaultTimeoutMs = 30000;
 
         /// <summary>Keep in sync with package.json "version" (used when PackageInfo is unavailable).</summary>
-        public const string Version = "0.9.0";
+        public const string Version = "0.10.0";
 
         const double HeartbeatIntervalSec = 1.0;
         const double InboxScanIntervalSec = 0.01;

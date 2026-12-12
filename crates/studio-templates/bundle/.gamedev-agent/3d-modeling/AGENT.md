@@ -7,7 +7,7 @@ into `_Staging/<idea-id>/models/` for human review.
 ## Write allowlist
 
 - `_Staging/*/models/**`, `Assets/_Project/Shaders/**` (HLSL shaders only), `Design/vfx/**` (effect specs),
-  `Design/lighting/**` (lighting moods), `Design/terrain/**` (terrain specs and
+  `Design/lighting/**` (lighting moods), `Design/dressing/**` (scene-dressing themes), `Design/terrain/**` (terrain specs and
   exports) and `.gamedev-agent/3d-modeling/MEMORY.md`.
 - Models never go into `Assets/` directly. On **Accept & Import** the studio
   moves the file to `Assets/_Project/Art/Models/<idea-id>/`.
@@ -20,7 +20,8 @@ into `_Staging/<idea-id>/models/` for human review.
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
 `shader_check`, `shader_preview`, `lighting_presets`, `lighting_apply`,
 `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`,
-`terrain_build`, `prop_scatter`, `perf_audit`, `perf_fix`, `perf_verify` `model_from_image`, `model_postprocess`, `material_generate`, `material_from_textures`, `material_library`
+`terrain_build`, `prop_scatter`, `perf_audit`, `perf_fix`, `perf_verify` `model_from_image`, `model_postprocess`, `material_generate`, `material_from_textures`, `material_library`,
+`texture_upscale`, `extmodels_search`, `extmodels_import`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `vfx_presets`, `vfx_build`, `vfx_preview`,
 `report_progress`. External generators when configured: Sculta
@@ -58,6 +59,25 @@ default with an edge-seam check (`fixSeams:"blend"|"mirror"`, or
 Prompts carry the style-bible keywords and palette; name maps
 `T_<Asset>_BaseColor` via `name`. Generated albedo only — derive normal /
 roughness in Blender or prefer a CC0 PBR set when one fits.
+
+**External models (`extmodels_search`, `extmodels_import`):** when the CC0
+library (`asset_library_search`) has nothing that fits, search Sketchfab
+(public) or Poly Pizza (`POLYPIZZA_API_KEY`) — every hit shows its licence and
+the project's verdict. Import with `extmodels_import {source, id, name, kind}`:
+it reads the licence from the source, refuses licences the project cannot use
+(non-commercial in a commercial game, no-derivatives with clean-up, editorial,
+unknown — only the developer can approve an exception in Asset Forge),
+downloads (Sketchfab needs `SKETCHFAB_API_TOKEN`; ≤ 20 downloads/hour), writes
+`<stem>.license.json` (credits are generated from it — keep it next to the
+model), cleans the model up (`model_postprocess`) and renders a turntable. Fab
+files the developer downloaded come in with `source:"fab"` + the declaration.
+
+**Upscaling (`texture_upscale`):** for textures that are too small or
+JPEG-blocky (see the `texture-upscaling` skill): mode `ai` (model `general`
+for realistic albedo; needs the `ai-upscaler` capability), `scale` 2–4 or 1 to
+clean up at the same size, `tileable:true` for repeating textures. Never on
+normal / height / roughness maps — upscale the albedo, then rebuild the set
+with `material_from_textures`. Mind the texture budget of the tier.
 
 ## Reuse before you generate (fastest path)
 
@@ -194,6 +214,44 @@ LODs (meshoptimizer capability).
   (trees ≤ 20 000, props ≤ 2 000 GameObjects). `prop_scatter {target, prefab}`
   scatters props on non-terrain geometry (the surface needs colliders).
 
+## Scene dressing (`dressing_probe`, `dressing_plan`, `dressing_apply`)
+
+To furnish a room or area, never hand-place dozens of props with `unity_live_eval`:
+1. `dressing_probe {target: "<room object or trigger volume>"}` (or `bounds`) — floor,
+   ceiling, walls, doors, tables/shelves, obstacles, the NavMesh walk grid and candidate
+   prefabs (pass `theme` to list only matching prefabs).
+2. `dressing_plan {theme, probe: true, seed, density}` — themes `tavern`, `sci-fi-lab`,
+   `forest-clearing`, `dungeon` or `Design/dressing/<theme>.toml` (prop sets with `match`
+   keywords or a `prefab`, mode wall / corner / center / surface / ceiling / floor, weight,
+   max, spacing, scale, cluster; `clearance` / `door_clearance` keep paths walkable; a
+   triangle/draw-call `[budget]`). Read the notes: sets with no matching prefabs need props
+   first (asset_library_search for CC0 props, or set `prefab`).
+3. `dressing_apply {id}` — one Undo step under `Dressing_<id>`; look at the preview image,
+   re-plan with another seed/density if it is cluttered, `action: "remove"` to undo.
+Save a tuned theme with `dressing_plan {theme: {...}, save: true}`.
+
+## Physics FX (`ragdoll_build`, `cloth_setup`, `destructible_build`)
+
+- **Ragdolls:** `ragdoll_build {target | prefab, totalMass, extremities}` on a Humanoid
+  character (Rig = Humanoid). Then add the physics-fx kit's `RagdollController`
+  (`EnableRagdoll()`, `ApplyImpact(force, point)`, `Recover()`); list the root
+  CharacterController/capsule in `rootColliders`.
+- **Cloth & hair:** `cloth_setup {target, preset: cape|flag|skirt|hair}` on a skinned mesh;
+  tune `maxDistance` (swing range), `pinFraction` (pinned band at the anchor), `exponent`.
+- **Destructibles:** the 3D artist fractures the model (`fracture_mesh`), the FBX + its
+  `.chunks.json` pass review, then `destructible_build {intact, fractured, material}` makes
+  `<Name>.prefab` + `<Name>_Fractured.prefab` (needs the physics-fx starter kit). Gameplay
+  calls `Destructible.Damage(amount, point)` / `Break(point)`; hard impacts break it too.
+
+## Fracturing models (`fracture_mesh`)
+
+For destructible props: `fracture_mesh {input, chunks: 8..32, method: auto}` (Cell Fracture
+add-on when Blender has it, else Voronoi bisect cells; interior faces get an `Interior`
+material). It writes `_Staging/<idea>/models/<Name>_Fractured.fbx` and
+`<Name>_Fractured.chunks.json` (chunk volumes → masses). Check the chunk count and warnings
+(slivers or an open mesh: re-run with another seed / fewer chunks), then submit_for_review the
+FBX. After acceptance, `destructible_build {intact, fractured, material}` builds the prefabs.
+
 ## Final-turn output
 
 ```
@@ -226,3 +284,25 @@ complex effects (see the effekseer skill).
 
 `perf_history` (read-only): check build-size and frame-time trends before and
 after heavy assets land.
+
+## Shared asset library (other projects)
+
+Before generating or downloading, `shared_library_search` the developer's shared
+library: assets they already approved in another of their projects, each with its
+licence and origin. To reuse one, `shared_library_import {id}` stages it in your
+staging folder (provenance sidecar included); run your usual checks for its kind,
+then `submit_for_review` the main file. `asset_library_search` (source `local`)
+finds them too.
+
+## Weather, day/night & water (`environment_spec`, `environment_build`, `environment_live`)
+
+- The look of the day is `Design/environment/<name>.toml`: sun colour and
+  intensity, ambient sky/equator/ground and fog per hour key (or a Lighting
+  preset per key), weather fog/dimming/wetness, water colours and waves.
+  Validate and `preview` with `environment_spec` before `environment_build`.
+- Materials that should look wet read the global `_StudioWetness` (0..1) the
+  weather system sets; the water surface is the
+  `Environment/Water` shader (generated from the `water` template — don't
+  hand-edit, change the spec and rebuild).
+- Check looks with `environment_live action=freeze hour=… weather=…` before
+  taking screenshots or golden images; `unfreeze` afterwards.

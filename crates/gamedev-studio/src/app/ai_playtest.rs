@@ -78,7 +78,8 @@ impl StudioApp {
             self.ai_playtest_ui.settings = root.as_ref().map(|r| AiPlaytestSettings::load(r));
         }
         let st = self.ai_playtest_ui.settings.clone().unwrap_or_default();
-        let running = ai_playtest::running();
+        // this project's session only (another workspace project may be running one)
+        let running = root.as_deref().is_some_and(ai_playtest::running_in);
         let last = self.ai_playtest_ui.last.clone();
 
         let mut steps = vec![];

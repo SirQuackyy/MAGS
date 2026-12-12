@@ -1,4 +1,16 @@
-# Setting up GameDev Agent Studio
+# Setting up MAGS
+
+**MAGS — Multi Agent Game Studio.**
+
+> **Internal names.** The product is called MAGS everywhere you see it, but a few technical
+> identifiers keep their original names so existing installs, scripts and projects keep working:
+> the binaries `gamedev-studio` / `gamedev-studio-mcp` (and the release archives
+> `gamedev-studio-<platform>.zip|tar.gz`), the Rust crates, the config/data folder
+> (`%APPDATA%\gamedev-studio`, `~/Library/Application Support/gamedev-studio`,
+> `~/.config/gamedev-studio`), the Credential Manager / Keychain service name, the macOS bundle
+> identifier `dev.gamedev-studio.app`, the Unity package id `com.studio.agentbridge`, the MCP server
+> name and the `STUDIO_*` / `GDS_*` environment variables. The macOS app itself is `MAGS.app` (an
+> older `GameDev Agent Studio.app` is renamed by the next in-app update).
 
 Almost everything happens **inside the app** (Setup tab). This page lists the
 same checklist so you know in advance what you will need to provide.
@@ -31,7 +43,7 @@ signing secrets (see [RELEASING.md](RELEASING.md)); until then the app is ad-hoc
 notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or run once
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/GameDev Agent Studio.app"
+xattr -dr com.apple.quarantine "/Applications/MAGS.app"
 ```
 
 **Option B — from source:**
@@ -43,7 +55,7 @@ bash tools/install.sh
 It checks for the Xcode Command Line Tools (opens Apple's installer if missing)
 and Homebrew (https://brew.sh — paste the command shown there if you don't have
 it), installs Rust via rustup if needed, builds both executables, bundles
-`~/Applications/GameDev Agent Studio.app` (ad-hoc signed, so no Gatekeeper
+`~/Applications/MAGS.app` (ad-hoc signed, so no Gatekeeper
 prompt) and launches it.
 
 On macOS the Setup tab uses **Homebrew** where Windows uses winget (e.g. `brew

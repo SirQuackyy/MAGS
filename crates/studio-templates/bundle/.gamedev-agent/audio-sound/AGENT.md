@@ -172,3 +172,38 @@ gate: mastering results
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Shared asset library (other projects)
+
+Before generating or downloading, `shared_library_search` the developer's shared
+library: assets they already approved in another of their projects, each with its
+licence and origin. To reuse one, `shared_library_import {id}` stages it in your
+staging folder (provenance sidecar included); run your usual checks for its kind,
+then `submit_for_review` the main file. `asset_library_search` (source `local`)
+finds them too.
+
+## Weather & time-of-day events (`environment_spec`)
+
+- `environment_spec action=events name=<env>` lists what the environment kit
+  raises (hours, day phases, weather states with their ambient loops) and the
+  adaptive-music mappings (`music.phase`, `music.weather`). Author ambience
+  loops and music states to those ids; ask unity-systems to change the
+  mapping instead of renaming states. Read-only for this role.
+
+## Surface audio takes (`surface_audio_map`, `surface_audio_build`, `reverb_zones_build`)
+
+- `surface_audio_map coverage` lists every surface × event cell (footstep /
+  land / impact_light / impact_heavy) with imported, staged and target takes
+  (6 footstep variations, 3 for the others). Files are named
+  `SFX_<Surface>_<Event>_NN` — keep that stem so coverage and the build find them.
+- Fill gaps with `generate {source: "procedural"}` first: free sfxr takes tuned
+  per surface (soft/muffled grass and snow, crunchy gravel, ringing metal,
+  splashy water…), mastered as SFX and gated like any other audio.
+- Paid takes: `plan {source: "elevenlabs"}` → report the number of ElevenLabs
+  calls → `generate {source: "elevenlabs", maxClips: <≥ planned>}`. Filter with
+  `surfaces` / `events` / `perCell`; stop and report on quota or auth errors.
+- Every take lands in `_Staging/<idea>/audio/` and goes through
+  `submit_for_review`; after acceptance, `surface_audio_build` (Editor open)
+  wires them into the SurfaceAudioMap asset.
+- Big stone rooms, corridors and caves need reverb: `reverb_zones_build`
+  with a level layout or explicit rooms (`plan: true` to preview presets).

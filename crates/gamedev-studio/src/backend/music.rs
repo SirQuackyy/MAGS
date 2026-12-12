@@ -45,7 +45,7 @@ fn write_provenance(path: &Path, prompt: &str, model: &str, kind: &str) {
         side,
         serde_json::to_string_pretty(&json!({
             "generator": "elevenlabs", "kind": kind, "model": model, "prompt": prompt,
-            "date": jiff::Timestamp::now().to_string(), "tool": "GameDev Agent Studio · Music tab",
+            "date": jiff::Timestamp::now().to_string(), "tool": "MAGS · Music tab",
         }))
         .unwrap_or_default(),
     );

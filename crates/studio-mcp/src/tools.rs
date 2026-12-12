@@ -77,6 +77,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::voice_tools::list(role));
     v.extend(crate::health::list(role));
     v.extend(crate::license_tools::list(role));
+    v.extend(crate::release_tools::list(role));
     v.extend(crate::anim_vfx_tools::list(role));
     v.extend(crate::env_tools::list(role));
     v.extend(crate::qa_regress::list(role));
@@ -85,9 +86,15 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::perf_tools::list(role));
     v.extend(crate::difficulty_tools::list(role));
     v.extend(crate::asset3d::list(role));
+    v.extend(crate::extsrc_tools::list(role));
     v.extend(crate::flow_sketch::list(role));
     v.extend(crate::items_tools::list(role));
     v.extend(crate::studio_actions::list(role));
+    v.extend(crate::dressing_physics::list(role));
+    v.extend(crate::l10n_qa_tools::list(role));
+    v.extend(crate::workspace_tools::list(role));
+    v.extend(crate::world_tools::list(role));
+    v.extend(crate::audio2d_tools::list(role));
     v
 }
 
@@ -298,7 +305,11 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let secs = a.get("timeoutSec").and_then(Value::as_u64).unwrap_or(60).min(600);
             ctx.bridge().eval(code, &ctx.bridge_opts(secs)).await
         }
-        "unity_run_tests" => ctx.bridge().call("run_tests", a, &ctx.bridge_opts(1800)).await?.into_result(),
+        "unity_run_tests" => {
+            let r = ctx.bridge().call("run_tests", a.clone(), &ctx.bridge_opts(1800)).await?.into_result()?;
+            crate::release_tools::record_tests(&ctx, &a, &r);
+            Ok(r)
+        }
         "unity_input_replay" => {
             let mut args = a.clone();
             let (_, rel) = ctx.read_path(s(&a, "replayPath").context("replayPath is required")?)?;
@@ -460,6 +471,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         "unity_compile" => {
             let secs = a.get("timeoutSec").and_then(Value::as_u64).unwrap_or(180).clamp(30, 1800);
             let mut r = ctx.bridge().call("compile", json!({ "timeoutSec": secs }), &ctx.bridge_opts(secs + 30)).await?.into_result()?;
+            crate::release_tools::record_compile(&ctx, &r);
             let summary = compile_summary(&r);
             r["summary"] = json!(summary);
             Ok(r)
@@ -538,6 +550,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::voice_tools::handles(other) => crate::voice_tools::dispatch(ctx, other, a).await,
         other if crate::health::handles(other) => crate::health::dispatch(ctx, other, a).await,
         other if crate::license_tools::handles(other) => crate::license_tools::dispatch(ctx, other, a).await,
+        other if crate::release_tools::handles(other) => crate::release_tools::dispatch(ctx, other, a).await,
         other if crate::anim_vfx_tools::handles(other) => crate::anim_vfx_tools::dispatch(ctx, other, a).await,
         other if crate::env_tools::handles(other) => crate::env_tools::dispatch(ctx, other, a).await,
         other if crate::qa_regress::handles(other) => crate::qa_regress::dispatch(ctx, other, a).await,
@@ -545,10 +558,16 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::guardrail_tools::handles(other) => crate::guardrail_tools::dispatch(ctx, other, a).await,
         other if crate::perf_tools::handles(other) => crate::perf_tools::dispatch(ctx, other, a).await,
         other if crate::difficulty_tools::handles(other) => crate::difficulty_tools::dispatch(ctx, other, a).await,
+        other if crate::l10n_qa_tools::handles(other) => crate::l10n_qa_tools::dispatch(ctx, other, a).await,
+        other if crate::workspace_tools::handles(other) => crate::workspace_tools::dispatch(ctx, other, a).await,
         other if crate::asset3d::handles(other) => crate::asset3d::dispatch(ctx, other, a).await,
+        other if crate::extsrc_tools::handles(other) => crate::extsrc_tools::dispatch(ctx, other, a).await,
         other if crate::flow_sketch::handles(other) => crate::flow_sketch::dispatch(ctx, other, a).await,
         other if crate::items_tools::handles(other) => crate::items_tools::dispatch(ctx, other, a).await,
         other if crate::studio_actions::handles(other) => crate::studio_actions::dispatch(ctx, other, a).await,
+        other if crate::dressing_physics::handles(other) => crate::dressing_physics::dispatch(ctx, other, a).await,
+        other if crate::world_tools::handles(other) => crate::world_tools::dispatch(ctx, other, a).await,
+        other if crate::audio2d_tools::handles(other) => crate::audio2d_tools::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -630,6 +649,13 @@ mod tests {
         v.extend(crate::flow_sketch::names());
         v.extend(crate::items_tools::names());
         v.extend(crate::studio_actions::names());
+        v.extend(crate::release_tools::names());
+        v.extend(crate::dressing_physics::names());
+        v.extend(crate::l10n_qa_tools::names());
+        v.extend(crate::workspace_tools::names());
+        v.extend(crate::extsrc_tools::names());
+        v.extend(crate::world_tools::names());
+        v.extend(crate::audio2d_tools::names());
         if crate::knowledge::handles("knowledge_search") {
             v.push("knowledge_search");
         }
@@ -775,9 +801,16 @@ mod tests {
                         || crate::difficulty_tools::names().any(|n| n == *t)
                         || crate::voice_tools::names().any(|n| n == *t)
                         || crate::asset3d::names().any(|n| n == *t)
+                        || crate::l10n_qa_tools::names().any(|n| n == *t)
+                        || crate::workspace_tools::names().any(|n| n == *t)
+                        || crate::extsrc_tools::names().any(|n| n == *t)
                         || crate::flow_sketch::names().any(|n| n == *t)
                         || crate::items_tools::names().any(|n| n == *t)
-                        || crate::studio_actions::names().any(|n| n == *t),
+                        || crate::studio_actions::names().any(|n| n == *t)
+                        || crate::release_tools::names().any(|n| n == *t)
+                        || crate::dressing_physics::names().any(|n| n == *t)
+                        || crate::world_tools::names().any(|n| n == *t)
+                        || crate::audio2d_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

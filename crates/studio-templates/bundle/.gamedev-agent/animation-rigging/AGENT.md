@@ -139,6 +139,13 @@ without LODs) with estimated savings; apply the safe ones with
 `blender_batch decimate_lods`; `.glb` meshes via Performance → Size → Generate
 LODs (meshoptimizer capability).
 
+## Ragdolls & cloth (`ragdoll_build`, `cloth_setup`)
+
+`ragdoll_build {target | prefab, totalMass}` turns a Humanoid character into a ragdoll
+(bodies, colliders, CharacterJoints with sensible limits); `cloth_setup {target, preset:
+cape|flag|skirt|hair}` adds Unity Cloth to capes, flags, skirts and hair with colliders on
+the body bones. Verify in Play Mode (unity_screenshot) and tune maxDistance / pinFraction.
+
 ## Final-turn output
 
 ```
@@ -170,3 +177,35 @@ turns an existing controller into a spec before you change it.
 `rig_setup {name}` applies the spec's `[rig]` (presets `feet_ik`, `hands_ik`,
 `look_at`; `damped` chains for tails/hair) with Animation Rigging —
 `com.unity.animation.rigging` must be in the manifest.
+
+## Shared asset library (other projects)
+
+Before generating or downloading, `shared_library_search` the developer's shared
+library: assets they already approved in another of their projects, each with its
+licence and origin. To reuse one, `shared_library_import {id}` stages it in your
+staging folder (provenance sidecar included); run your usual checks for its kind,
+then `submit_for_review` the main file. `asset_library_search` (source `local`)
+finds them too.
+
+## 2D frame animation (`sprite_frames_generate`, `spritesheet_pack`, `spritesheet_import`, `rig2d_setup`)
+
+- A set lives in `Design/anim2d/<Name>.toml`: the base sprite (the reference for
+  every frame), actions (frames ≤ 24, fps, loop, description, holds), pivot mode,
+  pixel-art / palette-lock flags and `[pack]` options.
+  `sprite_frames_generate {action: "new", name, base, actions: [idle, walk, …]}`.
+- Generation is paid: `plan` → report the image count → `run {maxImages: <≥ plan>}`.
+  One OpenAI image edit per action strip (or per frame with `mode = "per-frame"`),
+  the base sprite as the reference image. Frames are keyed, split, scaled to the
+  base sprite's height, aligned on one shared pivot and locked to the base palette;
+  raw results stay in `_raw/` so `reprocess` (free) can redo alignment.
+- Check the returned onion-skin preview (red = previous frame, green = next):
+  feet must stay on the baseline and the silhouette must not jump. Fix timing with
+  `holds` / `fps` via `save` instead of regenerating.
+- `spritesheet_pack {name}` → submit the sheet PNG for review (keep the JSON next
+  to it) → after acceptance `spritesheet_import {sheet, controller?}` slices it with
+  per-frame pivots and creates one clip per action (+ Animator states).
+- Rigs: `rig2d_setup {mode: "template"}` adds a 10-part humanoid cut-out rig to
+  fill in (sprite, joint 0..1, position in pixels), then `mode: "cutout"` builds the
+  prefab. Mesh-deform (skeletal) rigs can't be weighted from code —
+  `mode: "skeletal"` returns the PSD Importer + Skinning Editor checklist; hand
+  it to the human.

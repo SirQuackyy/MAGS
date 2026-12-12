@@ -3,6 +3,69 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.0] - 2026-12-12
+
+### Added
+- `release_version` command (Release tab): `get` returns PlayerSettings `bundleVersion`,
+  Android `bundleVersionCode` and iOS `buildNumber`; `set` changes any of them (missing =
+  unchanged, validated) and saves the project settings. Edit Mode only for `set`.
+- `dress_scene_probe` command (scene dressing): measures an area — floor and
+  ceiling heights, walls and door openings (ray-casts along each side), host
+  surfaces (tables, shelves…), obstacles, a NavMesh walk grid (ray-cast + capsule
+  checks without a NavMesh) — and lists candidate prefabs with bounds, triangles
+  and renderer counts.
+- `dress_scene` command: instantiates a studio dressing plan under
+  `Dressing_<id>/<set>` as one Undo group, removes a group or lists groups.
+- `ragdoll_build` command: scripted Ragdoll wizard for Humanoid characters
+  (Rigidbody + Box/Capsule/Sphere collider + CharacterJoint per body from the
+  studio's bone table, scene objects or prefabs).
+- `cloth_setup` command: Unity Cloth with preset stiffness and a pinned-to-free
+  max-distance gradient, capsule/sphere colliders on Humanoid bones.
+- `destructible_build` command: intact + fractured prefab pair for the physics-fx
+  starter kit's `Destructible` (convex chunk colliders, masses from chunk volume).
+- `l10n_capture` command (localization visual QA): renders every UI Toolkit screen
+  (`.uxml`) per locale × resolution in Play Mode into a RenderTexture through a
+  temporary UIDocument + PanelSettings (theme / scale mode copied from the project's
+  first PanelSettings asset), with the studio's source-text → translation
+  substitutions applied, and measures every text element: box, available content
+  size, preferred text size (wrap-aware `MeasureTextSize`), ellipsis (`isElided`),
+  font asset and the characters it cannot draw (`HasCharacter` with fallbacks).
+  uGUI `Text` / TextMeshPro scenes (`.unity`) are loaded in Play Mode, their strings
+  replaced and measured (TextMeshPro by reflection: preferred size, overflow mode,
+  `isRightToLeftText`), and the Game view captured. With com.unity.localization the
+  selected locale is switched too. PNGs go to `out`; nothing is saved to the project.
+- `environment_build` command (weather, day/night & water — the `environment` starter
+  kit): writes an `EnvironmentProfile` from the studio's plan (JsonUtility layout:
+  sun model, colour keys, phases, weather states/transitions/schedule/random weather,
+  water, music mappings, deterministic settings), assigns weather particle prefabs and
+  ambient loops, writes the generated water shader (kept when edited, unless `force`)
+  and its material, and sets up `Environment_<name>` in the open scene (TimeOfDay,
+  WeatherSystem, a Moon light, EnvironmentMusicLink, a `Water` plane with WaterVolume,
+  UnderwaterEffect on the main camera).
+- `environment_live` command: status / set_time (also an Edit Mode preview) /
+  set_weather (Play Mode) / freeze / unfreeze for the environment kit.
+- `vehicle_profile_apply` command: creates/updates a `VehicleProfile` (the `vehicles`
+  starter kit) from the studio's vehicle tuner and can assign it to a scene vehicle's
+  Car/Boat/Hover controller.
+- `surface_audio_build` command: creates/updates the `surface-audio` starter kit's
+  `SurfaceAudioMap` asset (type looked up by name) from a studio build plan —
+  surfaces with their PhysicsMaterial / terrain-layer / tag detection keys, per-event
+  clip indices, volume/pitch ranges and the footstep/impact/occlusion settings.
+  Assets not marked `managedByStudio` are left alone unless `force`. Returns the
+  clip paths that could not be loaded.
+- `reverb_zones_build` command: replaces a named root in the active scene with one
+  `AudioReverbZone` per zone (position, preset, min/max distance). Accepts both
+  `CarpetedHallway` and the older `CarpettedHallway` preset spelling.
+- `spritesheet_import` command: slices a studio-packed sheet with per-frame rects
+  and pivots (through `sprite_slice`), creates one AnimationClip per action
+  (through `sprite_animation`, holds already expanded) and optionally adds each as
+  a state of an Animator controller. Imports the sheet first when the Editor has
+  not picked it up yet.
+- `rig2d_setup` command: builds a cut-out 2D rig prefab — one bone transform per
+  part, each with a child SpriteRenderer offset so the part's joint sits on the
+  bone, sorting order per part. Mesh-deform skinning (SpriteSkin + bone weights) has
+  no public authoring API in com.unity.2d.animation and stays a Skinning Editor step.
+
 ## [0.9.0] - 2026-12-11
 
 ### Added

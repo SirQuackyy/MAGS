@@ -75,7 +75,9 @@ pub async fn library_search(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         other => vec![Source::parse(other).context("source must be polyhaven|ambientcg|local|all")?],
     };
     let cfg = ctx.cfg.asset_library.clone();
-    let folders = cfg.search_folders(&library::local::default_folders());
+    // the machine's shared asset library (other projects' approved assets) is searched like a local pack
+    let mut folders = cfg.search_folders(&library::local::default_folders());
+    folders.extend(studio_core::workspace::shared_library_dir(&ctx.cfg.workspace).filter(|d| d.is_dir()));
     blocking(move || {
         let http = library::http::Http::new(cfg.max_download_mb << 20);
         let cache = cache_dir();
@@ -152,7 +154,7 @@ pub fn append_credit(project: &Path, credit: &library::Credit, staged: &str, ide
     let fresh = !path.exists();
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     if fresh {
-        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by GameDev Agent Studio's asset library; keep entries for assets you ship.\n\n")?;
+        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by MAGS's asset library; keep entries for assets you ship.\n\n")?;
     }
     let authors = if credit.authors.is_empty() { "unknown author".to_owned() } else { credit.authors.iter().map(|a| clean(a)).collect::<Vec<_>>().join(", ") };
     let lic = match &credit.license_url {
@@ -190,7 +192,9 @@ pub async fn library_fetch(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     if source != Source::Local && !cfg.online {
         bail!("online sources are disabled (asset_library.online = false)");
     }
-    let folders = cfg.search_folders(&library::local::default_folders());
+    // the machine's shared asset library (other projects' approved assets) is searched like a local pack
+    let mut folders = cfg.search_folders(&library::local::default_folders());
+    folders.extend(studio_core::workspace::shared_library_dir(&ctx.cfg.workspace).filter(|d| d.is_dir()));
     // local: check type before copying anything; online: one folder per asset (relative includes stay intact)
     let (dest_abs, dest_rel) = if source == Source::Local {
         let (_, _, kind) = library::local::resolve(&folders, &id)?;

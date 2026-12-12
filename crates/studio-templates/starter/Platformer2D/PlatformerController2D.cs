@@ -8,7 +8,7 @@ namespace Game.Starter.Platformer2D
     /// air jumps. Ground detection uses contact normals, so no ground layer setup is needed.
     /// Assign a <see cref="CharacterFeel"/> to drive everything from designer values (jump height,
     /// time to apex/fall, acceleration times, coyote/buffer, dash on Sprint) — tune it live in
-    /// GameDev Agent Studio's Tweak panel or design it in the Feel tuner.
+    /// MAGS's Tweak panel or design it in the Feel tuner.
     /// </summary>
     [RequireComponent(typeof(Rigidbody2D))]
     public sealed class PlatformerController2D : MonoBehaviour

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Developer ID signing for release CI (replaces bundle.sh's ad-hoc signature).
-#   MACOS_CERT_P12_BASE64=… MACOS_CERT_PASSWORD=… tools/macos/sign.sh "<path>/GameDev Agent Studio.app"
+#   MACOS_CERT_P12_BASE64=… MACOS_CERT_PASSWORD=… tools/macos/sign.sh "<path>/MAGS.app"
 # Imports the .p12 into a throw-away keychain (path written to $RUNNER_TEMP/gds-keychain for
 # cleanup), signs gamedev-studio-mcp, gamedev-studio and the bundle with the hardened runtime
 # and a secure timestamp (both required for notarization). Secrets are never printed.

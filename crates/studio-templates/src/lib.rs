@@ -1,4 +1,4 @@
-//! Embedded project bootstrap bundle for GameDev Agent Studio.
+//! Embedded project bootstrap bundle for MAGS.
 //!
 //! "Initialize Game Project" calls [`initialize_project`], which installs every
 //! file under this crate's `bundle/` directory into a Unity repository:
@@ -462,7 +462,7 @@ fn merge_lines(root: &Path, target: &Path, bundled: &[u8]) -> Result<bool> {
     if !merged.is_empty() && !merged.ends_with('\n') {
         merged.push('\n');
     }
-    merged.push_str("\n# Added by GameDev Agent Studio\n");
+    merged.push_str("\n# Added by MAGS\n");
     let mut seen = HashSet::new();
     for line in missing {
         if seen.insert(line) {
@@ -871,6 +871,52 @@ const STARTER_KITS: &[StarterKit] = &[
         dir: "Abilities",
         assembly: "Game.Starter.Abilities",
         requires: &["core"],
+        scenes: &[],
+    },    StarterKit {
+        id: "physics-fx",
+        title: "Physics FX (ragdoll, destructibles)",
+        description: "RagdollController (Animator ↔ ragdoll, impact at a hit point, blend back to animation) for ragdolls built by \
+                      the studio's ragdoll_build, and Destructible (health / impact-speed breaking, swap to the fractured prefab from \
+                      destructible_build, explosion force, pooled chunks that fade after a lifetime).",
+        dir: "PhysicsFx",
+        assembly: "Game.Starter.PhysicsFx",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "environment",
+        title: "Weather, day/night & water",
+        description: "TimeOfDay (sun by latitude/season, colour keys, ambient, fog, skybox, moon, phase/hour events), WeatherSystem \
+                      (clear/cloudy/rain/storm/snow/fog blends: particles around the camera, fog, wind, sun dimming, _StudioWetness, \
+                      ambient loops, schedule + random weather), WaterVolume + BuoyantBody (waves match the generated water shader), \
+                      UnderwaterEffect and EnvironmentMusicLink (drives the adaptive-music kit). Built by the studio's Environment tab.",
+        dir: "Environment",
+        assembly: "Game.Starter.Environment",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "vehicles",
+        title: "Vehicles (car, boat, hover)",
+        description: "CarController (WheelColliders, torque curve, automatic gearbox, open/locked differential, speed-sensitive \
+                      steering, handbrake, anti-roll bars, downforce, traction + stability control), BoatController (floats on the \
+                      environment kit's water), HoverController (spring raycasts) and VehicleCameraHook — all tuned by a [Tweakable] \
+                      VehicleProfile from the studio's Vehicles tab (top speed / 0–100 estimates, test tracks).",
+        dir: "Vehicles",
+        assembly: "Game.Starter.Vehicles",
+        requires: &["core"],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "surface-audio",
+        title: "Surface audio (footsteps & impacts)",
+        description: "SurfaceAudioMap (surfaces × footstep/land/impact clips with volume/pitch ranges, built by the studio's Surface audio \
+                      tab from Design/audio/surfaces.toml), Footsteps (distance travelled or animation events, speed-scaled, left/right, \
+                      auto landings), ImpactAudio (relative-velocity volume/pitch, light/heavy, cool-down), AudioOcclusion (listener \
+                      raycasts → low-pass), SurfaceType overrides, no-repeat variation picker and a pooled voice limit.",
+        dir: "SurfaceAudio",
+        assembly: "Game.Starter.SurfaceAudio",
+        requires: &[],
         scenes: &[],
     },
 ];

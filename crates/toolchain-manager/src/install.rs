@@ -211,7 +211,7 @@ fn winget(tool_id: &str, title: &str, id: &str) -> InstallRecipe {
         requires_confirmation: true,
         unverified: false,
         post_install_manual_steps: vec![
-            "Restart GameDev Agent Studio if the tool is still not detected (PATH changes apply to new processes).".into(),
+            "Restart MAGS if the tool is still not detected (PATH changes apply to new processes).".into(),
         ],
     }
 }

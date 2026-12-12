@@ -5,7 +5,7 @@ using UnityEngine.UIElements;
 namespace Game.Starter.UIFlow
 {
     /// <summary>
-    /// Spatial d-pad / arrow-key focus navigation — the same rule GameDev Agent Studio's UI flow
+    /// Spatial d-pad / arrow-key focus navigation — the same rule MAGS's UI flow
     /// check uses: among focusable elements whose centre lies strictly in the pressed direction,
     /// pick the smallest <c>forward distance + 2 × sideways offset</c> (document order breaks ties).
     /// </summary>

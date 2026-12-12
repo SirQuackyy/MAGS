@@ -372,7 +372,7 @@ pub fn capture_key(scene_key: &str, c: &Value) -> Option<(String, PathBuf)> {
 /// main camera, the rest are listed as comments).
 pub fn template(scenes: &[String]) -> String {
     let mut s = String::from(
-        "# Golden-image screenshot regression tests — GameDev Agent Studio (Golden tests tab).\n\
+        "# Golden-image screenshot regression tests — MAGS (Golden tests tab).\n\
          # Baselines: Tests/Golden/<scene key>/<view>@<width>x<height>.png — commit them.\n\
          [defaults]\n\
          resolutions = [\"1280x720\"]\n\

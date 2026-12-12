@@ -116,6 +116,13 @@ only when `coverage_map` reports a measured run.
    The merge gate blocks the feature otherwise.
 9. Write the report to `Docs/QA/<idea-id>.md`.
 
+## Release readiness
+
+`release_status` (refresh: true re-runs the offline checks) is the project's
+go/no-go list. When asked whether the game is ready to ship, run the checks you
+own (tests, golden images, accessibility, crash triage) and report every
+`fail` / `warn` item with the role that should fix it.
+
 ## License checks
 
 - When a feature adds packages, fonts or asset packs, run
@@ -230,3 +237,18 @@ work with `studio_job`: `playtest-replay-all`, `playtest-regression {name}`,
 `ai-playtest {goal}`, `golden-run`, `soak {mode, minutes ≤ 60}`, `build {target}`,
 `l10n-translate`, `l10n-pseudo`, `tutorial-test-ai`. `publish_plan` and
 `game_ci_preview` are dry runs — release readiness checks, never uploads.
+
+## Localization visual QA (`l10n_visual_qa`)
+
+When a feature adds or changes UI text, or translations were imported, run
+`l10n_visual_qa {action:"run"}` (add `pseudo:true` before anything is translated).
+It renders every UI screen in every locale and reports text that overflows its
+element or is cut off with "…", characters the font cannot draw, right-to-left
+text without RTL shaping and elements pushed out of their parent. Put the
+errors in the verification report; overflow and missing glyphs are failures.
+With the Editor closed it returns an offline estimate — say so.
+
+## Surface audio coverage
+
+- `surface_audio_map coverage` before sign-off: red (no takes) cells for surfaces
+  the level actually uses are a bug; amber (too few variations) is a polish note.

@@ -1,4 +1,4 @@
-//! GameDev Agent Studio harness core.
+//! MAGS harness core.
 //!
 //! * [`codex`] — Codex app-server bridge (subscription auth via `codex login`).
 //! * [`router`] — dynamic task classification and minimal agent activation.
@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`environment`] / [`vehicles`] — weather, day/night & water kit; vehicle profiles, estimates and test tracks.
 //! * [`lighting`] / [`terrain`] — lighting & post-processing mood presets, probe/bake plans, light audits; terrain heightmaps, erosion, biome painting and scatter.
 //! * [`golden`] / [`soak`] — golden-image screenshot regression (merge gate) and hours-long soak tests.
 //! * [`music`] — adaptive music: cues/stem layers/states/transitions/stingers (`Design/music/*.toml`), beat timing, intensity mixing, Unity build + live control.
@@ -33,6 +34,7 @@
 //! * [`camera_rig`] / [`abilities`] — gameplay camera rigs (Cinemachine 3/2 or the cameras kit) and the ability & weapon designer (DPS/TTK, ScriptableObjects).
 
 pub mod abilities;
+pub mod agent_review;
 pub mod ai_playtest;
 pub mod animator;
 pub mod ai_tree;
@@ -66,7 +68,9 @@ pub mod devices;
 pub mod difficulty;
 pub mod doctor;
 pub mod engine;
+pub mod environment;
 pub mod events;
+pub mod extimport;
 pub mod feel_tuner;
 pub mod forge;
 pub mod game_ci;
@@ -85,6 +89,7 @@ pub mod instructions;
 pub mod knowledge;
 pub mod jam;
 pub mod l10n;
+pub mod l10n_qa;
 pub mod local_models;
 pub mod editor_chat;
 pub mod dubbing;
@@ -102,6 +107,7 @@ pub mod perf;
 pub mod perf_fix;
 pub mod project_settings;
 pub mod publish;
+pub mod release;
 pub mod remote;
 pub mod playtest;
 pub mod plugins;
@@ -110,7 +116,11 @@ pub mod resilience;
 pub mod review;
 pub mod review_diff;
 pub mod roles;
+pub mod scene_dressing;
+pub mod physics_fx;
 pub mod steam;
+pub mod surface_audio;
+pub mod anim2d;
 pub mod system_kits;
 pub mod size_audit;
 pub mod team_review;
@@ -127,6 +137,8 @@ pub mod unity_meta;
 pub mod unity_requests;
 pub mod upgrade;
 pub mod usage;
+pub mod workspace;
+pub mod vehicles;
 pub mod vfx;
 pub mod voice;
 pub mod watchdog;

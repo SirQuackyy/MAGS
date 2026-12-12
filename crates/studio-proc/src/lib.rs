@@ -1,4 +1,4 @@
-//! Every child process spawned by GameDev Agent Studio goes through this crate.
+//! Every child process spawned by MAGS goes through this crate.
 //!
 //! On Windows each command gets `CREATE_NO_WINDOW` (`0x08000000`) so console
 //! windows never flash when the studio launches `codex.exe`, `Unity.exe`,

@@ -1315,7 +1315,7 @@ pub fn save(root: &Path, set: &AbilitySet) -> Result<String> {
     let rel = set_rel(&set.name);
     let abs = root.join(&rel);
     std::fs::create_dir_all(abs.parent().context("abilities dir")?)?;
-    let header = "# Abilities & weapons (GameDev Agent Studio — Abilities tab / ability_design). Build with \"Build in Unity\" or ability_build.\n";
+    let header = "# Abilities & weapons (MAGS — Abilities tab / ability_design). Build with \"Build in Unity\" or ability_build.\n";
     crate::unity::atomic_write(&abs, format!("{header}{}", to_toml(set)?).as_bytes())?;
     Ok(rel)
 }

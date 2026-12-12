@@ -28,7 +28,7 @@ namespace Game.Starter
     /// <see cref="TutorialProgress"/> (the save system). <see cref="Completed"/> is the hook for
     /// the rest of the first-time user experience.</item>
     /// <item>In the Editor and development builds every step event is logged as
-    /// <c>[StudioTutorial] {json}</c>; GameDev Agent Studio's playtest recordings keep these lines
+    /// <c>[StudioTutorial] {json}</c>; MAGS's playtest recordings keep these lines
     /// and turn them into the tutorial funnel (time per step, retries, where players get stuck).</item>
     /// </list>
     /// <see cref="TutorialBootstrap"/> creates one automatically for the studio-generated tutorial.
@@ -192,7 +192,7 @@ namespace Game.Starter
             if (sequence == null) sequence = Resources.Load<TutorialSequence>(TutorialBootstrap.ResourceName);
             if (sequence == null || sequence.steps == null || sequence.steps.Count == 0)
             {
-                Debug.LogWarning("[Tutorial] no tutorial steps (build the tutorial in GameDev Agent Studio or assign a TutorialSequence)");
+                Debug.LogWarning("[Tutorial] no tutorial steps (build the tutorial in MAGS or assign a TutorialSequence)");
                 return;
             }
             if (!force && TutorialProgress.IsCompleted(sequence.sequenceId)) return;

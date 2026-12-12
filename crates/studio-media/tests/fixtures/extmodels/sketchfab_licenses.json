@@ -1,0 +1,74 @@
+{
+ "results": [
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/322a749bcfa841b29dff1e8a1bb74b0b",
+   "label": "CC Attribution",
+   "slug": "by",
+   "requirements": "Author must be credited. Commercial use is allowed.",
+   "url": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/b9ddc40b93e34cdca1fc152f39b9f375",
+   "label": "CC Attribution-ShareAlike",
+   "slug": "by-sa",
+   "requirements": "Author must be credited. Modified versions must have the same license. Commercial use is allowed.",
+   "url": "http://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/72360ff1740d419791934298b8b6d270",
+   "label": "CC Attribution-NoDerivs",
+   "slug": "by-nd",
+   "requirements": "Author must be credited. Modified versions can not be distributed. Commercial use is allowed.",
+   "url": "http://creativecommons.org/licenses/by-nd/4.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/bbfe3f7dbcdd4122b966b85b9786a989",
+   "label": "CC Attribution-NonCommercial",
+   "slug": "by-nc",
+   "requirements": "Author must be credited. No commercial use.",
+   "url": "http://creativecommons.org/licenses/by-nc/4.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/2628dbe5140a4e9592126c8df566c0b7",
+   "label": "CC Attribution-NonCommercial-ShareAlike",
+   "slug": "by-nc-sa",
+   "requirements": "Author must be credited. No commercial use. Modified versions must have the same license.",
+   "url": "http://creativecommons.org/licenses/by-nc-sa/4.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/34b725081a6a4184957efaec2cb84ed3",
+   "label": "CC Attribution-NonCommercial-NoDerivs",
+   "slug": "by-nc-nd",
+   "requirements": "Author must be credited. No commercial use. Modified versions can not be distributed.",
+   "url": "http://creativecommons.org/licenses/by-nc-nd/4.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/7c23a1ba438d4306920229c12afcb5f9",
+   "label": "CC0 Public Domain",
+   "slug": "cc0",
+   "requirements": "Credit is not mandatory. Commercial use is allowed.",
+   "url": "http://creativecommons.org/publicdomain/zero/1.0/"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/72eb2b1960364637901eacce19283624",
+   "label": "Free Standard",
+   "slug": "free-st",
+   "requirements": "Under basic restrictions, use worldwide, on all types of media, commercially or not, and in all types of derivative works",
+   "url": "https://sketchfab.com/licenses"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/783b685da9bf457d81e829fa283f3567",
+   "label": "Standard",
+   "slug": "st",
+   "requirements": "Under basic restrictions, use worldwide, on all types of media, commercially or not, and in all types of derivative works",
+   "url": "https://sketchfab.com/licenses"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/licenses/5b54cf13b1a4422ca439696eb152070d",
+   "label": "Editorial",
+   "slug": "ed",
+   "requirements": "Use only in connection with events that are newsworthy or of public interest",
+   "url": "https://sketchfab.com/licenses"
+  }
+ ]
+}

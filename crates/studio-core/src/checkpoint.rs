@@ -29,7 +29,7 @@ pub fn snapshot_worktree(worktree: &Path, message: &str) -> Result<Oid> {
     index.read_tree(&repo.find_tree(staged_tree)?)?;
     index.write()?;
     let tree = repo.find_tree(snap_tree_oid)?;
-    let sig = Signature::now("GameDev Agent Studio", "studio@localhost")?;
+    let sig = Signature::now("MAGS", "studio@localhost")?;
     Ok(repo.commit(None, &sig, &sig, message, &tree, &[&head])?)
 }
 

@@ -148,6 +148,39 @@ pub struct StudioConfig {
     pub runners: crate::remote::RunnersConfig,
     /// Local model server (Ollama / LM Studio / OpenAI-compatible) for cheap routes (see `local_models`).
     pub local_models: crate::local_models::LocalModelsConfig,
+    /// Multi-project workspace: background policy, workspace daily cap, shared library folder.
+    pub workspace: crate::workspace::WorkspaceConfig,
+    /// Studio window preferences: sidebar pins/recents/workspace filter and onboarding progress.
+    pub ui: UiPrefs,
+}
+
+/// `[ui]`: how the studio window is laid out for this user (machine-level, never in a project).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// Sidebar favourites, as stable tab ids (`"review"`, `"music"`…), in pin order.
+    pub pinned_tabs: Vec<String>,
+    /// Most recently opened tabs, newest first (capped).
+    pub recent_tabs: Vec<String>,
+    /// Sidebar workspace filter: `all` (default), `design`, `code`, `art`, `audio`, `qa`, `ship`.
+    pub nav_workspace: String,
+    /// Sidebar groups the user folded.
+    pub collapsed_groups: Vec<String>,
+    /// Sidebar shows icons only.
+    pub sidebar_collapsed: bool,
+    pub onboarding: OnboardingPrefs,
+    /// Studio version whose "What's new" the user has seen (empty = first run).
+    pub last_seen_version: String,
+}
+
+/// First-run wizard progress.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OnboardingPrefs {
+    pub completed: bool,
+    pub skipped: bool,
+    /// Wizard step to resume at (stable id, e.g. `"project"`).
+    pub step: String,
 }
 
 /// `[updates]`: Settings → Updates (stable channel = the repository's latest non-prerelease release).
@@ -289,6 +322,7 @@ impl StudioConfig {
         self.voice.validate()?;
         self.runners.validate()?;
         self.local_models.validate()?;
+        self.workspace.validate()?;
         Ok(())
     }
 

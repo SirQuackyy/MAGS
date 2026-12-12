@@ -4,7 +4,9 @@
 //! against that role's allowlists. No network listener is ever opened.
 
 mod anim_vfx_tools;
+mod audio2d_tools;
 mod asset3d;
+mod extsrc_tools;
 mod assets;
 mod balance_tools;
 mod blender;
@@ -29,6 +31,8 @@ mod guardrail_tools;
 mod perf_tools;
 mod difficulty_tools;
 mod items_tools;
+mod dressing_physics;
+mod world_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;
@@ -39,6 +43,9 @@ mod unity_playtest;
 mod unity_tweak;
 mod steam;
 mod studio_actions;
+mod release_tools;
+mod l10n_qa_tools;
+mod workspace_tools;
 
 use anyhow::Result;
 use clap::Parser;
@@ -52,7 +59,7 @@ use tokio::sync::mpsc;
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "gamedev-studio-mcp", version, about = "GameDev Agent Studio MCP server (stdio)")]
+#[command(name = "gamedev-studio-mcp", version, about = "MAGS MCP server (stdio)")]
 pub struct Args {
     /// Main project root (holds .gamedev-studio/studio.db).
     #[arg(long, env = "STUDIO_PROJECT_ROOT")]
@@ -126,7 +133,7 @@ pub async fn handle(ctx: Arc<Ctx>, msg: Value) -> Option<String> {
                 json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "gamedev-studio", "title": "GameDev Agent Studio", "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": "gamedev-studio", "title": "MAGS", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": format!(
                         "Studio tools for the {} agent. Paths are relative to your worktree. Raw .unity/.prefab/.mat/.anim/.controller/.asset YAML edits are forbidden: use unity_prefab_wire / unity_live_eval.",
                         ctx.role.display_name()

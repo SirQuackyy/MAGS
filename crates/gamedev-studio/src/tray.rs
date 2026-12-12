@@ -25,7 +25,7 @@ pub fn install(backend: Arc<Backend>, cx: &mut gpui::App) {
         }
     }
     let icon = Icon::from_rgba(rgba, 32, 32).ok();
-    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("GameDev Agent Studio");
+    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("MAGS — Multi Agent Game Studio");
     if let Some(i) = icon {
         b = b.with_icon(i);
     }

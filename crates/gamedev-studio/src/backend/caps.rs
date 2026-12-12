@@ -132,6 +132,7 @@ fn tool_done(cfg: &studio_core::config::StudioConfig, c: &Capability, set: &caps
         ToolNeed::SkillSetup { .. } => effekseer_setup_done(),
         ToolNeed::RemoteTree(t) => tree_installed(t),
         ToolNeed::SourceBuild(b) => machine_path(cfg, c.id, b.option, set).is_some() || caps::source_build_exe(b).is_some_and(|p| p.is_file()),
+        ToolNeed::Bundle(b) => caps::bundle_exe(b).is_some_and(|p| p.is_file()),
     }
 }
 
@@ -198,6 +199,14 @@ impl Backend {
                     b.title.to_string(),
                     format!("{} {} @ {} + Skia (SHA-256 {}…); needs {}; ~{} min. {}", b.git_url, b.tag, &b.commit[..7], &b.dep_sha256[..12], b.needs.join(", "), b.minutes, b.license_note),
                 ),
+                ToolNeed::Bundle(b) => match b.host() {
+                    Some(z) => (
+                        "Download",
+                        format!("{} {}", b.title, b.version),
+                        format!("{} (SHA-256 {}…, {} MB, {}) → the studio's tools folder {} (shared by all projects; env {})", z.url, &z.sha256[..12], z.bytes >> 20, b.license, b.dir, b.env),
+                    ),
+                    None => ("Not available", b.title.to_string(), "no build for this platform".into()),
+                },
             };
             items.push(PlanItem { kind, label, detail, done });
         }
@@ -356,6 +365,13 @@ impl Backend {
                         recipes.push((rec, Some(After::MachinePath(format!("{}.{}", c.id, b.option), exe))));
                     }
                     ToolNeed::UserExe { title, .. } => self.log(Level::Warn, "capabilities", format!("{}: {title} — set its path in Settings → Capabilities", c.title)),
+                    ToolNeed::Bundle(b) => {
+                        let (Some(z), Some(dest)) = (b.host(), caps::bundle_dir(b)) else {
+                            self.log(Level::Warn, "capabilities", format!("{}: no build of {} for this platform", c.title, b.title));
+                            continue;
+                        };
+                        recipes.push((toolchain_manager::pinned_bundle_recipe(b.name, &format!("{} {} ({})", b.title, b.version, b.license), z.url, z.sha256, z.include, &downloads_dir(), &dest), None));
+                    }
                 }
             }
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""no-debug-log — merge gate for GameDev Agent Studio.
+"""no-debug-log — merge gate for MAGS.
 
 Runs in a role worktree before the merge queue merges a feature. stdin carries
 {"role", "idea", "worktree", "project"}; exit 0 passes, anything else blocks the merge and the

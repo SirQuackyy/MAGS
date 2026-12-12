@@ -94,7 +94,7 @@ namespace Game.Starter
 
         void Die()
         {
-            // heatmaps (GameDev Agent Studio): no-op outside the Editor / development builds
+            // heatmaps (MAGS): no-op outside the Editor / development builds
             StudioTelemetry.Event(CompareTag("Player") ? "player_death" : "death", transform.position);
             onDied.Invoke();
             Died?.Invoke();

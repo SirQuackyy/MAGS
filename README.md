@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.svg">
-  <img alt="GameDev Agent Studio — a team of AI agents that builds your Unity game with you, and you approve every step." src="docs/images/banner-dark.svg" width="100%">
+  <img alt="MAGS — Multi Agent Game Studio. Your AI game-dev crew — you call the shots." src="docs/images/banner-dark.svg" width="100%">
 </picture>
 
 <p>
@@ -13,85 +13,82 @@
   <a href="https://github.com/SirQuackyy/MAGS/actions/workflows/unity-csharp.yml"><img alt="Unity C# compile" src="https://github.com/SirQuackyy/MAGS/actions/workflows/unity-csharp.yml/badge.svg"></a>
 </p>
 <p>
-  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-5b3df5">
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-8b5cf6">
   <img alt="Unity" src="https://img.shields.io/badge/Unity-2022.3%20%7C%206000.3%20%7C%206000.7-222c37">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.100.1-b7410e">
-  <img alt="Status" src="https://img.shields.io/badge/status-early%20preview-ff8c42">
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3da639"></a>
+  <img alt="Status" src="https://img.shields.io/badge/status-early%20preview-ec4899">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-10b981"></a>
 </p>
 
-**[Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Safety](#safety) · [Docs](#docs) · [Roadmap](#roadmap)**
+**[What is MAGS?](#what-is-mags) · [Meet the crew](#crew) · [How it works](#how-it-works) · [Features](#features) · [Quick start](#quick-start) · [Safety](#safety) · [Docs](#docs)**
 
 </div>
 
----
+<a id="what-is-mags"></a>
 
-**GameDev Agent Studio** is a native desktop app for Windows, macOS and Linux that turns your
-Codex subscription into a small game studio. Describe a feature — *"add a double jump with
-dust puffs and a sound"* — and a team of specialist AI agents plans it, writes the C#,
-makes the art and audio, tests it in your Unity Editor and hands it back for review. Nothing
-lands in your project until you say so.
+## 👋 What is MAGS?
+
+**MAGS stands for _Multi Agent Game Studio_.** It's a native desktop app for Windows, macOS
+and Linux that turns your Codex subscription into a small game-dev crew for **Unity**.
+
+You describe what you want — *"add a double jump with dust puffs and a sound"* — and a team of
+specialist AI agents plans it, writes the C#, makes the art and audio, tests it in your open
+Unity Editor and hands it back for review. **Nothing lands in your project until you say so.**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/stats-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/stats-light.svg">
+  <img alt="191 agent tools (MCP), 8 agent roles, 63 studio tabs, 29 starter kits, 3 platforms, 3 Unity versions tested in CI" src="docs/images/stats-dark.svg" width="100%">
+</picture>
 
 > [!NOTE]
-> **Early preview.** CI builds and tests the app on Windows, macOS and Linux and compiles the
-> Unity C# against Unity 2022.3, 6000.3 and 6000.7 on every push. Real-world testing with live
-> projects is in progress — expect rough edges, and please [open an issue](https://github.com/SirQuackyy/MAGS/issues) when you hit one.
+> **Early preview.** CI builds and tests MAGS on Windows, macOS and Linux and compiles its Unity
+> C# against Unity 2022.3, 6000.3 and 6000.7 on every push. Hands-on testing with real projects
+> is under way — expect rough edges, and please [open an issue](https://github.com/SirQuackyy/MAGS/issues) when you hit one.
 
-## ✨ Why GameDev Agent Studio
+## ✨ Why MAGS
 
 <table>
   <tr>
     <td width="25%" valign="top" align="center">
       <img src="docs/images/icons/gates.svg" width="56" alt=""><br>
-      <b>You stay in charge</b><br>
+      <b>🛂 You call the shots</b><br>
       <sub>Two approval gates: you sign off the plan before any code is written, and every model, sprite and sound before it is imported.</sub>
     </td>
     <td width="25%" valign="top" align="center">
       <img src="docs/images/icons/team.svg" width="56" alt=""><br>
-      <b>A whole team, on demand</b><br>
-      <sub>Eight specialist agents — systems, 3D, animation, 2D/UI, audio, QA and more. Only the ones a task needs are started.</sub>
+      <b>🧑‍🤝‍🧑 A whole crew, on demand</b><br>
+      <sub>Eight specialist agents. Only the ones a task needs are started, and each works in its own git worktree.</sub>
     </td>
     <td width="25%" valign="top" align="center">
       <img src="docs/images/icons/engine.svg" width="56" alt=""><br>
-      <b>Unity-native</b><br>
-      <sub>Agents drive your open Editor through a bridge package: compile, play, screenshot, run tests, wire prefabs — no raw YAML edits.</sub>
+      <b>🎮 Unity-native</b><br>
+      <sub>Agents drive your open Editor through a bridge package: compile, play, screenshot, run tests, wire prefabs — never raw YAML.</sub>
     </td>
     <td width="25%" valign="top" align="center">
       <img src="docs/images/icons/private.svg" width="56" alt=""><br>
-      <b>Private by default</b><br>
-      <sub>No network listeners, secrets in your OS keychain, local git only, and an option to run cheap tasks on local models.</sub>
+      <b>🔒 Private by default</b><br>
+      <sub>No network listeners, secrets in your OS keychain, local git only — and cheap tasks can run on local models.</sub>
     </td>
   </tr>
 </table>
 
-<a id="how-it-works"></a>
+<a id="crew"></a>
 
-## 🧭 How it works
+## 🧑‍🚀 Meet the crew
 
-<p align="center">
-  <img src="docs/images/how-it-works.svg" width="100%" alt="Your idea goes to the Orchestrator, which drafts a Feature Blueprint. You approve it at the Tier-1 gate. Role agents then work in parallel, each in its own git worktree, using MCP tools, the Unity bridge and Blender. You review the produced assets at the Tier-2 gate, merge gates check compile, tests, code health, golden images and licenses, and the feature is merged into your project.">
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/crew-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/crew-light.svg">
+  <img alt="The eight agent roles: Orchestrator, Ideation, Unity Systems, 3D Modeling, Animation, 2D and UI, Audio, QA" src="docs/images/crew-dark.svg" width="100%">
+</picture>
 
-1. **Plan.** A router decides what kind of request it is. The Orchestrator drafts a *Feature
-   Blueprint* — tasks, roles, assets, tests — and the systems and QA agents critique it.
-2. **Approve.** You approve the blueprint, tighten its constraints, or reject it with feedback.
-3. **Build.** Agents run in parallel in isolated git worktrees, each limited to its own files
-   and tools. Assets go to a staging area and through automated checks.
-4. **Review.** You accept, reject or send back each asset with a note.
-5. **Merge.** Compile, tests, code health, golden images, licenses and save migrations are
-   checked, then the feature is merged into your project — locally, with one-click undo.
-
-For small tweaks, **Quick Edit** skips the blueprint: one agent, a compile-checked diff, *Apply* or *Discard*.
-
-## 🤝 Meet the team
-
-<p align="center">
-  <img src="docs/images/team.svg" width="100%" alt="The eight agent roles: Orchestrator, Ideation, Unity Systems, 3D Modeling, Animation, 2D and UI, Audio, QA">
-</p>
+<details>
+<summary><b>Who owns what</b> — files and example tools per role</summary>
 
 | role | owns | example tools |
 |---|---|---|
-| **Orchestrator** | the plan: blueprints, task graph, routing | `game_context_snapshot`, `gdd_and_symbol_indexer` |
+| **Orchestrator** | the plan: blueprints, task graph, routing | `game_context_snapshot`, `gdd_and_symbol_indexer`, `release_status` |
 | **Ideation** | pitches, the design doc, balance, quests, level sketches | `balance_simulate`, `level_generate`, `progression_check` |
 | **Unity Systems** | C# gameplay code, scenes, prefabs, packages | `unity_compile`, `unity_prefab_wire`, `unity_run_tests`, `tweak_set` |
 | **3D Modeling** | models, materials, shaders, lighting, terrain | `blender_batch`, `model_from_image`, `material_generate`, `terrain_build` |
@@ -101,7 +98,59 @@ For small tweaks, **Quick Edit** skips the blueprint: one agent, a compile-check
 | **QA & Telemetry** | tests, playtests, performance, accessibility | `unity_input_replay`, `unity_play_step`, `golden_capture`, `accessibility_audit` |
 
 Every role has its own instructions (`.gamedev-agent/<role>/AGENT.md`), memory, write allowlist
-and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
+and tool allowlist — see [docs/project-layout.md](docs/project-layout.md). The Orchestrator gets a
+generated catalog of every studio capability, so plans use the right specialist for each job.
+
+</details>
+
+<a id="how-it-works"></a>
+
+## 🧭 How it works
+
+<p align="center">
+  <img src="docs/images/how-it-works.svg" width="100%" alt="Your idea goes to the Orchestrator, which drafts a Feature Blueprint. You approve it at the Tier-1 gate. Role agents then work in parallel, each in its own git worktree, using MCP tools, the Unity bridge and Blender. You review the produced assets at the Tier-2 gate, merge gates check compile, tests, code health, golden images and licenses, and the feature is merged into your project.">
+</p>
+
+| | step | what happens |
+|:-:|---|---|
+| 🧠 | **Plan** | A router decides what kind of request it is; the Orchestrator drafts a *Feature Blueprint* — tasks, roles, assets, tests — and the systems and QA agents critique it. |
+| 🛂 | **Approve** | You approve the blueprint, tighten its constraints, or reject it with feedback. |
+| 🛠️ | **Build** | Agents run in parallel in isolated git worktrees, each limited to its own files and tools. Assets go to a staging area and through automated checks. |
+| 👀 | **Review** | You accept, reject or send back each asset with a note. |
+| ✅ | **Merge** | Compile, tests, code health, golden images, licenses and save migrations are checked, then the feature is merged into your project — locally, with one-click undo. |
+
+For small tweaks, **⚡ Quick Edit** skips the blueprint: one agent, a compile-checked diff, *Apply* or *Discard*.
+
+## 🎬 A day in the studio
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/day-in-the-studio-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/day-in-the-studio-light.svg">
+  <img alt="A day in the studio, in six panels: you ask, the Orchestrator plans and you approve the blueprint, the crew builds in parallel, you review art and audio, merge gates check everything, then you press Play." src="docs/images/day-in-the-studio-dark.svg" width="100%">
+</picture>
+
+<details>
+<summary><b>The same request, step by step</b> — an example of how one feature flows through MAGS</summary>
+
+> **You:** "Add a double jump with dust puffs and a sound."
+
+1. **Router → Orchestrator.** It's a full feature. The Orchestrator reads your project
+   (`game_context_snapshot`), finds your `PlayerController`, and drafts a blueprint: a
+   double-jump task for **Unity Systems**, a dust-puff effect for **2D & UI**, a jump sound for
+   **Audio**, and Play Mode tests for **QA**.
+2. **🛂 Tier-1 gate.** You read the blueprint and add a constraint — "keep coyote time working" — then approve.
+3. **The crew gets to work** in their own worktrees:
+   - Unity Systems adds the second jump, compiles in your Editor and fixes its own errors.
+   - 2D & UI picks the *dust puff* VFX preset, tunes it to your style bible and builds the prefab.
+   - Audio generates a short "whoosh" with the free procedural generator and masters it.
+4. **👀 Tier-2 gate.** The effect and the sound appear in the Review queue with previews. You
+   send the sound back with "a bit softer" and accept the effect.
+5. **QA** writes a Play Mode test, replays an input recording that double-jumps over a gap,
+   and checks the frame budget.
+6. **✅ Merge gates** run — compile, tests, code health — and you click **Merge into my project**.
+   You tweak the jump height live in the Tweak tab, then keep the value.
+
+</details>
 
 <a id="features"></a>
 
@@ -111,124 +160,112 @@ and tool allowlist — see [docs/project-layout.md](docs/project-layout.md).
   <tr>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/design.svg" width="24" alt="" align="top"> Design &amp; narrative</h3>
+      📘 living design doc &amp; decision log · 📜 ink dialogue with voices &amp; subtitles · 🗺 quest graph with soft-lock checks
+      <details><summary>more</summary>
       <ul>
-        <li>Pitches, a living design doc and a searchable decision log</li>
-        <li>ink dialogue with lints, line ids, voices and subtitles</li>
-        <li>Quest graph with soft-lock detection</li>
         <li>Balance sheets with a Monte Carlo economy simulator</li>
-        <li>UI flow designer, tutorial generator, game jam mode</li>
+        <li>UI flow designer and tutorial generator</li>
+        <li>Game jam mode with a scope cutter</li>
       </ul>
-      <a href="docs/FEATURES.md#design">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#design">Full list →</a>
     </td>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/code.svg" width="24" alt="" align="top"> Code &amp; systems</h3>
+      ⚡ Quick Edit &amp; in-Editor chat · 🧰 29 starter kits · 🎚 live tweak panel &amp; game-feel toolkit
+      <details><summary>more</summary>
       <ul>
-        <li>Quick Edit, voice prompts and a chat inside the Unity Editor</li>
-        <li>Starter kits: controllers, saves, menus, inventory, multiplayer</li>
-        <li>Live tweak panel, game-feel toolkit and a jump-arc tuner</li>
-        <li>Designers for cameras, abilities, items, enemy AI, difficulty</li>
-        <li>Plugins, per-role model routing, local models</li>
+        <li>Designers for cameras, abilities, items, enemy AI and difficulty</li>
+        <li>Jump-arc tuner, save system with migrations, multiplayer kit</li>
+        <li>Plugins, per-role model routing, local models, voice prompts</li>
       </ul>
-      <a href="docs/FEATURES.md#code">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#code">Full list →</a>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/art.svg" width="24" alt="" align="top"> Art, VFX &amp; animation</h3>
+      🆓 CC0 libraries first · 🧊 image → 3D with Blender clean-up · ✨ PBR materials, shaders &amp; VFX
+      <details><summary>more</summary>
       <ul>
-        <li>Free CC0 libraries first, generation when you want it</li>
-        <li>Concept art and textures, image → 3D with Blender clean-up</li>
-        <li>PBR materials, shaders, particle VFX presets</li>
-        <li>Auto-rig, retarget, animator controllers, cutscenes</li>
-        <li>Lip-sync from voice lines</li>
+        <li>Auto-rig, retarget, animator controllers and cutscenes</li>
+        <li>Lip-sync, 2D frame animation and spritesheets</li>
+        <li>Scene dressing, ragdolls, cloth and destructible props</li>
+        <li>Local texture upscaling; licensed models from Sketchfab &amp; Poly Pizza</li>
       </ul>
-      <a href="docs/FEATURES.md#art">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#art">Full list →</a>
     </td>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/audio.svg" width="24" alt="" align="top"> Audio &amp; music</h3>
+      🎼 adaptive music with a full Music tab · 🔊 procedural &amp; AI sound · 🎚 loudness mastering
+      <details><summary>more</summary>
       <ul>
-        <li>Adaptive music: stem layers, states, beat-synced transitions</li>
-        <li>A full Music tab with live mixing and Play Mode control</li>
-        <li>Procedural and AI sound effects, music and voice</li>
-        <li>Loudness mastering and loop checks on everything</li>
+        <li>Stem layers, music states and beat-synced transitions</li>
         <li>Localized voice dubbing</li>
+        <li>Surface-aware footsteps and impacts, reverb zones</li>
       </ul>
-      <a href="docs/FEATURES.md#audio">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#audio">Full list →</a>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/levels.svg" width="24" alt="" align="top"> Levels &amp; environment</h3>
+      🏗 level generator &amp; sketch-to-level · ⛰ terrain with erosion &amp; biomes · 🌦 weather, day/night &amp; water
+      <details><summary>more</summary>
       <ul>
-        <li>Level generator with pacing and reachability checks</li>
-        <li>Sketch a level, or import a photo of a paper drawing</li>
-        <li>Terrain builder with erosion, biomes and scatter</li>
         <li>Lighting moods, probes and bakes</li>
         <li>Playtest heatmaps over a top-down map</li>
+        <li>Vehicle kit with a live tuner</li>
       </ul>
-      <a href="docs/FEATURES.md#levels">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#levels">Full list →</a>
     </td>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/qa.svg" width="24" alt="" align="top"> QA &amp; performance</h3>
+      🤖 an AI playtester that files bugs · 🖼 golden-image &amp; soak tests · 🚀 a perf auto-fixer that measures
+      <details><summary>more</summary>
       <ul>
         <li>Record playtests and turn them into regression tests</li>
-        <li>An AI playtester that plays your game and files bugs</li>
-        <li>Golden-image tests, soak tests, crash import</li>
-        <li>Accessibility audit, code health, architecture rules</li>
-        <li>Performance history and an auto-fixer that measures</li>
+        <li>Accessibility audit, code health, architecture rules, coverage map</li>
+        <li>Crash import and localization visual QA</li>
       </ul>
-      <a href="docs/FEATURES.md#qa">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#qa">Full list →</a>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/ship.svg" width="24" alt="" align="top"> Ship &amp; publish</h3>
+      📦 desktop, Android, iOS &amp; WebGL builds · 🛫 itch.io &amp; Steam (dry run first) · ✅ release go/no-go checklist
+      <details><summary>more</summary>
       <ul>
-        <li>Desktop, Android, iOS and WebGL builds with a local preview</li>
-        <li>itch.io and Steam publishing with a dry run first</li>
         <li>Steam achievements, cloud saves and Workshop</li>
         <li>Store-page kit, devlog drafts, localization</li>
-        <li>CI for your game, license audit and credits screen</li>
+        <li>CI for your game, license audit and a credits screen</li>
       </ul>
-      <a href="docs/FEATURES.md#ship">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#ship">Full list →</a>
     </td>
     <td width="50%" valign="top">
       <h3><img src="docs/images/icons/workflow.svg" width="24" alt="" align="top"> Team &amp; workflow</h3>
+      🧭 sidebar, Ctrl/Cmd+K search &amp; a Home dashboard · 🔀 smart scene merges · 📊 budgets &amp; usage
+      <details><summary>more</summary>
       <ul>
-        <li>Backlog and autopilot that respects your gates</li>
-        <li>Smart three-way merge for scenes and prefabs</li>
-        <li>Agent run timeline with "fork from here"</li>
-        <li>Token budgets, usage dashboard, remote runners</li>
-        <li>Team review through GitHub pull requests</li>
+        <li>Backlog and autopilot that respect your gates</li>
+        <li>Agent run timeline with "fork from here", agent performance review</li>
+        <li>Team review through GitHub pull requests, remote runners</li>
+        <li>Multi-project workspace with a shared asset library</li>
       </ul>
-      <a href="docs/FEATURES.md#workflow">More →</a>
+      </details>
+      <a href="docs/FEATURES.md#workflow">Full list →</a>
     </td>
   </tr>
 </table>
 
 <p align="center"><b>→ The full catalog lives in <a href="docs/FEATURES.md">docs/FEATURES.md</a>.</b></p>
-
-## 🎬 A day in the studio
-
-*An example of how one request flows through the studio.*
-
-> **You:** "Add a double jump with dust puffs and a sound."
-
-1. **Router → Orchestrator.** It's a full feature. The Orchestrator reads your project
-   (`game_context_snapshot`), finds your `PlayerController`, and drafts a blueprint: a
-   double-jump task for **Unity Systems**, a dust-puff effect for **2D & UI**, a jump sound for
-   **Audio**, and Play Mode tests for **QA**.
-2. **🛑 Tier-1 gate.** You read the blueprint and add a constraint — "keep coyote time working" — then approve.
-3. **Agents get to work** in their own worktrees:
-   - Unity Systems adds the second jump, compiles in your Editor and fixes its own errors.
-   - 2D & UI picks the *dust puff* VFX preset, tunes it to your style bible and builds the prefab.
-   - Audio generates a short "whoosh" with the free procedural generator and masters it.
-4. **🛑 Tier-2 gate.** The effect and the sound appear in the Review queue with previews. You
-   send the sound back with "a bit softer" and accept the effect.
-5. **QA** writes a Play Mode test, replays an input recording that double-jumps over a gap,
-   and checks the frame budget.
-6. **Merge gates** run — compile, tests, code health — and you click **Merge into my project**.
-   You tweak the jump height live in the Tweak tab, then keep the value.
 
 ## 📸 Screenshots
 
@@ -238,19 +275,20 @@ Maintainers: drop real captures here and they will show up below once referenced
   docs/images/screenshots/blueprint-gate.png    (Tier-1 gate with a blueprint)
   docs/images/screenshots/review-queue.png      (Tier-2 asset review with previews)
   docs/images/screenshots/music-tab.png         (adaptive music editor)
-  docs/images/screenshots/unity-window.png      (Agent Studio window inside Unity)
+  docs/images/screenshots/unity-window.png      (MAGS Agent Studio window inside Unity)
   docs/images/screenshots/demo.gif              (30-second end-to-end demo)
 -->
 
-Screenshots and a demo GIF are coming with the first public release.
+Screenshots and a demo GIF are coming with the first public release — the pictures above are
+illustrations of the workflow, not captures of the app.
 
 <a id="quick-start"></a>
 
 ## 🚀 Quick start
 
 **Download** the latest build from [Releases](https://github.com/SirQuackyy/MAGS/releases)
-(`gamedev-studio-windows-x64.zip`, `gamedev-studio-macos-arm64.zip`, `gamedev-studio-linux-x64.tar.gz`),
-or **build from source**:
+(`gamedev-studio-windows-x64.zip`, `gamedev-studio-macos-arm64.zip` with `MAGS.app` inside,
+`gamedev-studio-linux-x64.tar.gz`), or **build from source**:
 
 ```powershell
 # Windows 10/11 — installs prerequisites, builds, adds shortcuts, launches
@@ -258,42 +296,41 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1
 ```
 
 ```sh
-bash tools/install.sh          # macOS 12+ (Apple Silicon)
+bash tools/install.sh          # macOS 12+ (Apple Silicon) → ~/Applications/MAGS.app
 bash tools/install-linux.sh    # Linux x86_64 (Wayland or X11)
 ```
 
 **You'll need**
 
-- A ChatGPT plan that includes Codex, and the Codex CLI (the app can install it and sign you in)
+- A ChatGPT plan that includes Codex, and the Codex CLI (MAGS can install it and sign you in)
 - Unity Hub and a Unity Editor — 2022.3 LTS or Unity 6
 - Git + Git LFS
 - Optional: Blender (models, rigs, LODs), ElevenLabs / OpenAI / Tripo API keys for generation,
   Ollama or LM Studio for local models
 
-**First run.** The app opens on the **Setup** tab: *Install everything missing* (every command is
-shown before it runs), sign in to ChatGPT, then create a game with **New Game Project** or point
-it at an existing Unity project and click **Initialize**. Run the **Doctor** any time to check that
-everything is connected.
+**First run.** A short **studio tour** walks you through it: sign in to ChatGPT, create a game
+with **New Game Project** (or point it at an existing Unity project and click **Initialize**), run
+the **Doctor**, pick a starter kit and, if you like, send a first feature. *Setup → Install
+everything missing* shows every command before it runs. After that MAGS opens on **Home**,
+which lists what needs you and suggests the next step; every tab has a **?** guide, and
+**Ctrl/Cmd+K** searches tabs, actions, features, docs and your project's assets.
 
-The full guide — with every file location — is in [docs/SETUP.md](docs/SETUP.md).
+The full guide — with every file location, and the few internal names that still say
+`gamedev-studio` — is in [docs/SETUP.md](docs/SETUP.md).
 
 <a id="safety"></a>
 
 ## 🔒 Safety & privacy
 
-- **No network listeners.** The Unity bridge is a file mailbox inside your project's `Library/`
-  folder, MCP runs over stdio, and Blender and local models are reached as loopback clients.
-  The only exception is the WebGL preview, which listens on 127.0.0.1 while it is open.
-- **Your keys stay in your OS keychain** (Windows Credential Manager / macOS Keychain) and are
-  never written into project files or logs.
-- **Human-only actions:** publishing, GitHub writes, secret values, installs, trusting SSH hosts
-  and destructive undo always need your click. Agents can only prepare or dry-run them.
-- **Scoped agents:** every role has its own write and tool allowlists, and outputs are
-  checked again before anything merges.
-- **Budgets:** token caps per feature, per day and per autopilot run pause agents with a banner.
-- **Consent per machine** before any third-party tool or skill is installed, with pinned
-  versions and checksums.
-- **Local git only:** merges never push. Pull requests open only when you click *Open PR*.
+| | |
+|:-:|---|
+| 🔌 | **No network listeners.** The Unity bridge is a file mailbox inside your project's `Library/` folder, MCP runs over stdio, and Blender and local models are reached as loopback clients. The only exception is the WebGL preview, which listens on 127.0.0.1 while it is open. |
+| 🔑 | **Your keys stay in your OS keychain** (Windows Credential Manager / macOS Keychain) and are never written into project files or logs. |
+| 🛂 | **Human-only actions:** publishing, GitHub writes, secret values, installs, trusting SSH hosts and destructive undo always need your click. Agents can only prepare or dry-run them. |
+| 🧱 | **Scoped agents:** every role has its own write and tool allowlists, and outputs are checked again before anything merges. |
+| 💸 | **Budgets:** token caps per feature, per day and per autopilot run pause agents with a banner. |
+| 📌 | **Consent per machine** before any third-party tool or skill is installed, with pinned versions and checksums. |
+| 🌿 | **Local git only:** merges never push. Pull requests open only when you click *Open PR*. |
 
 <a id="docs"></a>
 
@@ -304,9 +341,10 @@ The full guide — with every file location — is in [docs/SETUP.md](docs/SETUP
 | [Setup](docs/SETUP.md) | install, first run, where everything lives |
 | [Features](docs/FEATURES.md) | the full feature catalog |
 | [Project layout](docs/project-layout.md) | folders, roles, write allowlists, tools |
+| [Agent tool parity](docs/agent-tool-parity.md) | every studio action ↔ the agent tool that does it (or why it stays human-only) |
 | [Unity bridge protocol](docs/agentbridge-protocol.md) | the Editor mailbox and its commands |
 | [Shipping](docs/SHIPPING.md) | builds, WebGL preview, publishing, GitHub sync, team review |
-| [Releasing](docs/RELEASING.md) | cutting signed releases of the studio itself |
+| [Releasing](docs/RELEASING.md) | cutting signed releases of MAGS itself |
 | [Plugins](docs/plugins.md) | custom roles, tools and gates |
 | [Budgets](docs/budgets.md) · [Local models](docs/local-models.md) · [Remote runners](docs/runners.md) | cost and compute |
 | [Narrative](docs/narrative.md) · [UI flow](docs/ui-flow.md) · [Items](docs/items.md) · [Jam mode](docs/jam.md) | design tools |
@@ -320,10 +358,10 @@ The full guide — with every file location — is in [docs/SETUP.md](docs/SETUP
 ## 🗺️ Roadmap
 
 - **Now:** hands-on testing with real Unity projects, live Codex sessions, Blender and the paid
-  APIs, and fixing what that turns up.
-- **Next:** screenshots and a demo, a navigation overhaul for the growing number of tabs, a
-  guided first-run tour, a release manager with a go/no-go checklist, and more world-building kits.
-- **Later:** signed and notarized releases by default, and more engines and platforms based on feedback.
+  APIs — and fixing what that turns up.
+- **Next:** real screenshots and a demo video, signed and notarized releases by default, and
+  polish from first-user feedback.
+- **Later:** more engines and platforms, based on what people ask for.
 
 Ideas and bug reports are welcome in [Issues](https://github.com/SirQuackyy/MAGS/issues).
 
@@ -337,29 +375,31 @@ tools/win-check/check.sh --tests  # type-check every crate for Windows from Linu
 The Unity C# is checked by `tools/unity-check/` (a static API check, plus a real compile against
 three Unity versions in [`unity-csharp.yml`](.github/workflows/unity-csharp.yml)). The toolchain is
 pinned in `rust-toolchain.toml`. Please keep new features usable both from the UI and by the
-agents, and add tests for the logic behind them.
+agents (the parity tests will remind you), and add tests for the logic behind them.
 
 ## 🙏 Acknowledgements
 
 Built on [gpui](https://gpui.rs) from the Zed team and on OpenAI's
 [Codex](https://github.com/openai/codex) app-server. Free assets come from
-[Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) (CC0). The studio
+[Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) (CC0). MAGS
 integrates with [Blender](https://www.blender.org), inkle's [ink](https://www.inklestudios.com/ink/),
 Unity's Netcode for GameObjects, [GameCI](https://game.ci), [Steamworks.NET](https://steamworks.github.io),
 [meshoptimizer](https://github.com/zeux/meshoptimizer), [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
 and [Aseprite](https://www.aseprite.org), among others — see `Docs/CREDITS.md` in generated projects.
 
 Unity is a trademark of Unity Technologies. Blender is a trademark of the Blender Foundation.
-Codex and ChatGPT are trademarks of OpenAI. Steam is a trademark of Valve. This project is not
+Codex and ChatGPT are trademarks of OpenAI. Steam is a trademark of Valve. MAGS is not
 affiliated with or endorsed by any of them.
 
 ## 📄 License
 
-GameDev Agent Studio is licensed under the [Apache License 2.0](LICENSE) — see also [NOTICE](NOTICE).
+MAGS is licensed under the [Apache License 2.0](LICENSE) — see also [NOTICE](NOTICE).
 
-Code the studio copies into **your** project — the Unity bridge package (Editor-only) and the
-starter kits / generated templates (these ship in your player build) — is covered by the same
-license. The Licenses tab lists installed starter kits in your generated `Docs/LICENSES.md` and
-credits screen, so you can include the Apache-2.0 notice with your game like any other third-party
-component. Third-party tools and assets the studio downloads at your request keep their own
-licenses (also tracked by the Licenses tab).
+Code MAGS copies into **your** project — the Unity bridge package (Editor-only) and the starter
+kits / generated templates (these ship in your player build) — is covered by the same license. The
+Licenses tab lists installed starter kits in your generated `Docs/LICENSES.md` and credits screen,
+so you can include the Apache-2.0 notice with your game like any other third-party component.
+Third-party tools and assets MAGS downloads at your request keep their own licenses (also tracked
+by the Licenses tab).
+
+<p align="center"><img src="docs/images/logo.svg" width="72" alt="MAGS mascot"><br><sub><b>MAGS</b> — Multi Agent Game Studio · made with 💜 for game devs</sub></p>

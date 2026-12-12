@@ -17,15 +17,20 @@ use crate::editor_chat::{self as ec, ChatActionKind, ChatHistory, ChatMessage, C
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-/// Live writers of Edit replies, by Quick Edit idea (fed from [`tap`]).
-static TAPS: LazyLock<parking_lot::Mutex<HashMap<String, Arc<parking_lot::Mutex<StreamWriter>>>>> = LazyLock::new(Default::default);
+/// Live writers of Edit replies, by (project root, Quick Edit idea) — idea ids repeat across
+/// projects, and the workspace runs several projects' engines in one process (fed from [`tap`]).
+type TapKey = (PathBuf, String);
+static TAPS: LazyLock<parking_lot::Mutex<HashMap<TapKey, Arc<parking_lot::Mutex<StreamWriter>>>>> = LazyLock::new(Default::default);
+fn tap_key(root: &Path, idea: &str) -> TapKey {
+    (root.to_path_buf(), idea.to_owned())
+}
 /// Live writers of Ask replies, by reply id (the poller flushes text that arrived since the
 /// last throttled write).
-static ASKS: LazyLock<parking_lot::Mutex<HashMap<String, Arc<parking_lot::Mutex<StreamWriter>>>>> = LazyLock::new(Default::default);
+static ASKS: LazyLock<parking_lot::Mutex<HashMap<TapKey, Arc<parking_lot::Mutex<StreamWriter>>>>> = LazyLock::new(Default::default);
 /// One `history.json` writer at a time.
 static HISTORY: LazyLock<parking_lot::Mutex<()>> = LazyLock::new(Default::default);
 /// One Ask turn per conversation at a time (follow-ups queue behind the running answer).
-static CONVERSATIONS: LazyLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+static CONVERSATIONS: LazyLock<parking_lot::Mutex<HashMap<TapKey, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
 /// `meta` key: a running chat Edit (`{conversation, message}`), so a restart can finish it.
 fn edit_key(idea: &str) -> String {
@@ -33,9 +38,9 @@ fn edit_key(idea: &str) -> String {
 }
 
 /// Called from the engine's sink for every agent text delta.
-pub fn tap(idea: Option<&str>, delta: &str) {
+pub fn tap(root: &Path, idea: Option<&str>, delta: &str) {
     let Some(idea) = idea else { return };
-    let w = TAPS.lock().get(idea).cloned();
+    let w = TAPS.lock().get(&tap_key(root, idea)).cloned();
     if let Some(w) = w {
         let _ = w.lock().push(delta);
     }
@@ -75,7 +80,7 @@ impl Studio {
                 self.clone().handle_chat(req);
             }
             self.check_chat_edits();
-            let asks: Vec<_> = ASKS.lock().values().cloned().collect();
+            let asks: Vec<_> = ASKS.lock().iter().filter(|((r, _), _)| *r == root).map(|(_, w)| w.clone()).collect();
             for w in asks {
                 let _ = w.lock().flush(false);
             }
@@ -123,13 +128,13 @@ impl Studio {
 
     async fn chat_ask(self: Arc<Self>, req: ChatRequest, w: StreamWriter) {
         let root = self.paths.root.clone();
-        let lock = CONVERSATIONS.lock().entry(req.conversation.clone()).or_default().clone();
+        let lock = CONVERSATIONS.lock().entry(tap_key(&root, &req.conversation)).or_default().clone();
         let _turn = lock.lock().await;
         let rid = w.state.id.clone();
         let w = Arc::new(parking_lot::Mutex::new(w));
-        ASKS.lock().insert(rid.clone(), w.clone());
+        ASKS.lock().insert(tap_key(&root, &rid), w.clone());
         let result = self.chat_ask_turn(&req, &w).await;
-        ASKS.lock().remove(&rid);
+        ASKS.lock().remove(&tap_key(&root, &rid));
         let mut wl = w.lock();
         let (state, text) = match result {
             Ok(text) => (MsgState::Done, if text.trim().is_empty() { wl.state.text.clone() } else { text }),
@@ -211,7 +216,7 @@ impl Studio {
                 w.set_text(&format!("Quick Edit {idea} is working in its own worktree — your project is untouched until you apply it.\n\n"));
                 let _ = w.flush(true);
                 let _ = self.db.meta_set(&edit_key(&idea), &json!({"conversation": req.conversation, "message": rid, "user": req.id}).to_string());
-                TAPS.lock().insert(idea.clone(), Arc::new(parking_lot::Mutex::new(w)));
+                TAPS.lock().insert(tap_key(&root, &idea), Arc::new(parking_lot::Mutex::new(w)));
                 update_history(&root, |h| {
                     if let Some(m) = h.message_mut(&req.conversation, &rid) {
                         m.idea = Some(idea.clone());
@@ -241,13 +246,20 @@ impl Studio {
                 w.set_text(&s.text);
             }
             w.state.idea = Some(idea.clone());
-            TAPS.lock().insert(idea, Arc::new(parking_lot::Mutex::new(w)));
+            // Under the TAPS lock: only if the edit is still pending (finishing deletes the meta row
+            // before dropping its writer), and never replacing a writer that is already live.
+            let mut taps = TAPS.lock();
+            if self.db.meta_get(&edit_key(&idea)).ok().flatten().is_some() {
+                taps.entry(tap_key(&self.paths.root, &idea)).or_insert_with(|| Arc::new(parking_lot::Mutex::new(w)));
+            }
         }
     }
 
     /// Flush running Edit replies and finish the ones whose Quick Edit is done or failed.
     fn check_chat_edits(&self) {
-        let ideas: Vec<(String, Arc<parking_lot::Mutex<StreamWriter>>)> = TAPS.lock().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let root = self.paths.root.clone();
+        let ideas: Vec<(String, Arc<parking_lot::Mutex<StreamWriter>>)> =
+            TAPS.lock().iter().filter(|((r, _), _)| *r == root).map(|((_, i), v)| (i.clone(), v.clone())).collect();
         for (idea, w) in ideas {
             let outcome = self.chat_edit_outcome(&idea);
             let mut wl = w.lock();
@@ -275,8 +287,9 @@ impl Studio {
             wl.set_state(state);
             let _ = wl.flush(true);
             drop(wl);
-            TAPS.lock().remove(&idea);
+            // meta first, then the writer: a concurrent restore re-checks the meta row under the lock
             let _ = self.db.meta_delete(&edit_key(&idea));
+            TAPS.lock().remove(&tap_key(&self.paths.root, &idea));
             let root = self.paths.root.clone();
             update_history(&root, |h| {
                 let mut m = assistant(&rid, &user, ChatMode::Edit, state, &text);
@@ -445,25 +458,41 @@ mod tests {
         });
         let mut w = StreamWriter::new(&root, "c2", "e1-r", MsgState::Working);
         w.state.idea = Some("idea-0042-jump".into());
-        TAPS.lock().insert("idea-0042-jump".into(), Arc::new(parking_lot::Mutex::new(w)));
+        // keyed by the studio's own (canonical) root, like chat_edit does — on macOS / Windows the
+        // temp path differs from the canonical one
+        let sroot = studio.paths.root.clone();
+        TAPS.lock().insert(tap_key(&sroot, "idea-0042-jump"), Arc::new(parking_lot::Mutex::new(w)));
         studio.db.meta_set(&edit_key("idea-0042-jump"), &json!({"conversation": "c2", "message": "e1-r"}).to_string()).unwrap();
 
         // the engine's sink taps agent text into the reply
-        tap(Some("idea-0042-jump"), "Raised jumpHeight to 7.");
-        tap(Some("idea-other"), "ignored");
-        tap(None, "ignored");
+        tap(&sroot, Some("idea-0042-jump"), "Raised jumpHeight to 7.");
+        tap(&sroot, Some("idea-other"), "ignored");
+        tap(&sroot, None, "ignored");
+        tap(Path::new("/some/other/project"), Some("idea-0042-jump"), "ignored");
         studio.check_chat_edits();
         assert!(reply_of(&root, "c2", "e1").is_some_and(|m| m.state == MsgState::Working), "still running");
         // the merge queue passed → ready to review/apply
         studio.db.meta_set("merge-done:idea-0042-jump", "1").unwrap();
-        studio.check_chat_edits();
+        // the background poller may get there first — either way the reply turns Ready
+        // A late-starting background poller may restore the edit from `meta` right as it finishes;
+        // the next check finishes it again — wait until it is Ready *and* forgotten.
+        wait_until(
+            || {
+                studio.check_chat_edits();
+                reply_of(&root, "c2", "e1").is_some_and(|m| m.state == MsgState::Ready)
+                    && TAPS.lock().get(&tap_key(&sroot, "idea-0042-jump")).is_none()
+                    && studio.db.meta_get(&edit_key("idea-0042-jump")).unwrap().is_none()
+            },
+            "ready + forgotten reply",
+        )
+        .await;
         let m = reply_of(&root, "c2", "e1").unwrap();
         assert_eq!(m.state, MsgState::Ready);
         assert_eq!(m.idea.as_deref(), Some("idea-0042-jump"));
         assert!(m.text.contains("Raised jumpHeight to 7.") && m.text.contains("Apply"), "{}", m.text);
         assert!(!m.text.contains("ignored"));
         assert_eq!(ec::read_stream(&root, "e1-r").unwrap().state, MsgState::Ready);
-        assert!(TAPS.lock().get("idea-0042-jump").is_none() && studio.db.meta_get(&edit_key("idea-0042-jump")).unwrap().is_none(), "finished edits are forgotten");
+        assert!(TAPS.lock().get(&tap_key(&sroot, "idea-0042-jump")).is_none() && studio.db.meta_get(&edit_key("idea-0042-jump")).unwrap().is_none(), "finished edits are forgotten");
 
         // a broken Apply (nothing to merge) is reported in the conversation, not lost
         let apply = ChatRequest {

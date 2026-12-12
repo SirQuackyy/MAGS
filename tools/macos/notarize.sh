@@ -1,6 +1,6 @@
 #!/bin/bash
 # Notarize + staple a Developer ID-signed app (release CI).
-#   APPLE_ID=… APPLE_TEAM_ID=… APPLE_APP_PASSWORD=… tools/macos/notarize.sh "<path>/GameDev Agent Studio.app"
+#   APPLE_ID=… APPLE_TEAM_ID=… APPLE_APP_PASSWORD=… tools/macos/notarize.sh "<path>/MAGS.app"
 # APPLE_APP_PASSWORD is an app-specific password (appleid.apple.com → Sign-In and Security).
 # Fails unless Apple's verdict is "Accepted" (the notary log is printed on rejection).
 set -euo pipefail

@@ -477,7 +477,7 @@ impl DeviceCrash {
     /// Player.log-style text (managed: `Type: message` + `  at …` frames; native: the
     /// `Fatal signal` line + tombstone), so the crash importer can read it like a Player.log.
     pub fn to_log_text(&self, device: &str, package: &str) -> String {
-        let mut s = format!("# {} on {device} ({package}) at {} — captured from logcat by GameDev Agent Studio\n", self.kind.label(), self.time);
+        let mut s = format!("# {} on {device} ({package}) at {} — captured from logcat by MAGS\n", self.kind.label(), self.time);
         for l in &self.lines {
             s.push_str(l);
             s.push('\n');

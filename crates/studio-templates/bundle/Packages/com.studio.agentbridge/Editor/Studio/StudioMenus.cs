@@ -132,7 +132,7 @@ namespace Studio.AgentBridge
                 case StudioRequests.KindVariant: return "Make variant";
                 case StudioRequests.KindExplain: return "Ask the agents";
                 case StudioRequests.KindQuickEdit: return "Quick edit";
-                default: return "Agent Studio";
+                default: return "MAGS Agent Studio";
             }
         }
 
@@ -165,7 +165,7 @@ namespace Studio.AgentBridge
             _includeConsole = EditorGUILayout.ToggleLeft("Attach recent console warnings/errors", _includeConsole);
             if (!string.IsNullOrEmpty(_screenshot)) EditorGUILayout.LabelField("Screenshot", _screenshot, EditorStyles.miniLabel);
             if (!StudioRequests.StudioConnected())
-                EditorGUILayout.HelpBox("The GameDev Agent Studio app is not running; the request waits until it starts.", MessageType.Info);
+                EditorGUILayout.HelpBox("The MAGS app is not running; the request waits until it starts.", MessageType.Info);
             using (new EditorGUILayout.HorizontalScope())
             {
                 GUILayout.FlexibleSpace();

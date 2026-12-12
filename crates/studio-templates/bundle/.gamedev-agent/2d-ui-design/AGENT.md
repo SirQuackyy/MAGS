@@ -34,7 +34,11 @@ exact action names as `{ActionName}` placeholders in tutorial/onboarding text),
 `material_generate` / `material_from_textures` (tileable PBR sets for UI and
 2D surfaces into `_Staging/<idea>/sprites/materials/<Name>/`; submit
 `T_<Name>.png`, the other maps travel with it) and `material_library` (list,
-search, duplicates; create/apply with the Editor open).
+search, duplicates; create/apply with the Editor open), and `texture_upscale`
+(enlarge or clean up sprites / textures: mode `pixel` — `scale2x`, `scale3x`
+or `nearest` — for pixel art, **never** `ai` on pixel art; mode `ai` with model
+`anime` for painted art; `tileable:true` for repeating backgrounds; results
+`<stem>@<k>x.png` next to the source or in your staging folder).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**
@@ -203,3 +207,36 @@ complex effects (see the effekseer skill).
 
 `gdd_sections` (read-only) and `studio_job`: `l10n-translate`, `l10n-pseudo`
 (overflow testing) and `tutorial-test-ai` after changing tutorial screens.
+
+## Localization visual QA and the shared library
+
+- After you build or change a screen, run `l10n_visual_qa {action:"run", screens:["<screen>"]}`
+  and fix what it finds: give text room (`white-space: normal`, flexible widths,
+  `min-width` instead of fixed px) rather than shrinking fonts; missing glyphs need a
+  fallback font asset. `l10n_visual_qa {action:"report"}` shows the latest run.
+- Before drawing a new sprite / UI image, `shared_library_search` the developer's
+  shared library (assets approved in their other projects). Reuse with
+  `shared_library_import {id}` → checks → `submit_for_review`.
+
+## 2D frame animation (`sprite_frames_generate`, `spritesheet_pack`, `spritesheet_import`, `rig2d_setup`)
+
+- A set lives in `Design/anim2d/<Name>.toml`: the base sprite (the reference for
+  every frame), actions (frames ≤ 24, fps, loop, description, holds), pivot mode,
+  pixel-art / palette-lock flags and `[pack]` options.
+  `sprite_frames_generate {action: "new", name, base, actions: [idle, walk, …]}`.
+- Generation is paid: `plan` → report the image count → `run {maxImages: <≥ plan>}`.
+  One OpenAI image edit per action strip (or per frame with `mode = "per-frame"`),
+  the base sprite as the reference image. Frames are keyed, split, scaled to the
+  base sprite's height, aligned on one shared pivot and locked to the base palette;
+  raw results stay in `_raw/` so `reprocess` (free) can redo alignment.
+- Check the returned onion-skin preview (red = previous frame, green = next):
+  feet must stay on the baseline and the silhouette must not jump. Fix timing with
+  `holds` / `fps` via `save` instead of regenerating.
+- `spritesheet_pack {name}` → submit the sheet PNG for review (keep the JSON next
+  to it) → after acceptance `spritesheet_import {sheet, controller?}` slices it with
+  per-frame pivots and creates one clip per action (+ Animator states).
+- Rigs: `rig2d_setup {mode: "template"}` adds a 10-part humanoid cut-out rig to
+  fill in (sprite, joint 0..1, position in pixels), then `mode: "cutout"` builds the
+  prefab. Mesh-deform (skeletal) rigs can't be weighted from code —
+  `mode: "skeletal"` returns the PSD Importer + Skinning Editor checklist; hand
+  it to the human.

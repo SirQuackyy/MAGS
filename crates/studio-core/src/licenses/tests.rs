@@ -272,5 +272,5 @@ fn installed_studio_kits_are_credited_as_apache_software() {
     assert!(kit.shipped && kit.notes[0].contains("Core, Feel"), "{kit:?}");
     let sections = credit_sections(&a, false);
     let software = sections.iter().find(|s| s.heading == "Third-party software").expect("software section");
-    assert!(software.entries.iter().any(|e| e.name == "GameDev Agent Studio starter kits" && e.license == "Apache-2.0"));
+    assert!(software.entries.iter().any(|e| e.name == "MAGS starter kits" && e.license == "Apache-2.0"));
 }

@@ -1,6 +1,6 @@
-# Features
+# MAGS features
 
-Everything GameDev Agent Studio can do today, grouped by area. Features are built to be
+Everything **MAGS — Multi Agent Game Studio** can do today, grouped by area. Features are built to be
 used by you in the app **and** by the agents through role-scoped MCP tools; human-only actions
 (publishing, GitHub writes, secrets, installs, destructive undo) are marked as such in the
 linked docs.
@@ -70,6 +70,11 @@ linked docs.
 | **VFX generator** (VFX tab) | 11 particle presets (explosion, muzzle flash, hit spark, smoke, fire, magic, trail, dust, heal aura, rain, snow) with sliders, procedural textures, a mobile/desktop budget meter, prefab build and preview frames |
 | **Cutscenes** (Cutscenes tab, [cutscenes.md](cutscenes.md)) | shot lists in `Design/cutscenes/*.toml` → Timeline + Cinemachine cameras with blends, animation/audio/signal tracks, letterbox and fades; optional storyboard frames; Edit-Mode contact sheets |
 | **Lip-sync** ([lipsync-and-dubbing.md](lipsync-and-dubbing.md)) | viseme tracks from voice lines (free audio-only estimate, or exact timing via ElevenLabs alignment), blendshape auto-mapping (ARKit, Oculus visemes, VRM/VRoid), a `LipSyncPlayer` kit and baking to AnimationClips |
+| **Scene dressing** (Dressing tab, `dressing_*` tools) | furnish a room from a theme (tavern, sci-fi lab, forest clearing, dungeon or your own `Design/dressing/*.toml`): probe the room (walls, doors, tables, NavMesh), plan props deterministically per seed with door paths kept walkable and a triangle/draw-call budget, preview the top-down map, apply as one Undo step |
+| **Physics FX** (Physics FX tab) | Humanoid ragdolls (`ragdoll_build`), Unity Cloth for capes/flags/skirts/hair (`cloth_setup`), Blender fracturing (`fracture_mesh`) and destructible prefab pairs (`destructible_build`) with the `physics-fx` starter kit (RagdollController, Destructible) |
+| **2D animation** (2D animation tab) | frames for an action generated from a base sprite (OpenAI image edits, budget-capped), aligned to a shared pivot and palette-locked with onion skin; a spritesheet packer (padding, extrude, power-of-two) that imports sprites, clips and Animator states; cut-out 2D rigs (skeletal weights stay in Unity's Skinning Editor) |
+| **Texture upscaling & clean-up** (Materials tab, [upscale-and-external-models.md](upscale-and-external-models.md)) | local AI upscaling with Real-ESRGAN (pinned, per-machine consent), pixel-art scalers that keep the palette, tileable-aware padding, alpha handling and JPEG clean-up; provenance and licences carried over |
+| **External models** (Asset Forge, [upscale-and-external-models.md](upscale-and-external-models.md)) | search Sketchfab and Poly Pizza (your own tokens) or import a downloaded Fab file; non-commercial / no-derivatives / unknown licences are blocked; imports get attribution and go through clean-up, audit and the Review queue |
 
 <a id="audio"></a>
 
@@ -81,6 +86,7 @@ linked docs.
 | **AI sound, music & voice** | `audio_generate` (ElevenLabs sound effects, music and text-to-speech) and `voice_list`; every clip is mastered to loudness targets, music and ambience get a loop-seam check |
 | **Loudness mastering** | `audio_batch_master`: EBU R128 loudness, trim, loop crossfades, wav/ogg — used by every audio tool |
 | **Localized voice dubbing** ([lipsync-and-dubbing.md](lipsync-and-dubbing.md)) | per target locale: ElevenLabs dubbing or TTS of the translated line in the character's voice, loudness matched to the source, length checks, per-line review, a `VoiceLibrary` the game uses for the active language |
+| **Surface audio** (Surface audio tab) | footsteps, landings and impacts per surface (`Design/audio/surfaces.toml`): a coverage matrix, free procedural takes or budget-capped ElevenLabs takes, a `surface-audio` kit (detects SurfaceType → physics material → terrain layer → tag), audio occlusion and reverb zones from the level layout |
 
 <a id="levels"></a>
 
@@ -94,6 +100,8 @@ linked docs.
 | **Terrain builder** (Terrain tab) | rolling hills / mountains / island / canyon starting points; noise, erosion, water level and terraces with a live hill-shaded biome preview; ground layers painted by height / slope / moisture with one-click CC0 textures (Poly Haven, ambientCG, local packs — credited); trees, rocks and grass scattered with spacing rules that keep roads clear; instance-count warnings; *Build in Unity* makes a real Terrain with layers, trees, props and grass |
 | **Lighting assistant** (Lighting tab) | 8 mood presets (Sunny Day, Golden Hour, Overcast, Night, Horror, Neon City, Cozy Interior, Underwater) + your own in `Design/lighting/`; sliders for sun, ambient, fog, exposure, contrast, saturation, temperature, bloom, vignette; *Apply* sets the sun, ambient, fog and a URP post-processing volume, then shows before/after renders, a "what changed" heat-map, an exposure verdict and a light audit; *Place probes* and *Bake* (realtime / mixed / baked × draft / medium / high) with live progress |
 | **Playtest heatmaps** (Heatmaps tab, [cutscenes.md](cutscenes.md)) | where players spend time, die or trigger events, from playtest and AI-playtest recordings, drawn over a top-down capture of the level with hot spots in world coordinates |
+| **Weather, day/night & water** (Environment tab, [environment-and-vehicles.md](environment-and-vehicles.md)) | `Design/environment/*.toml`: sun by latitude/season, hour keys (or Lighting presets as keys), phases, weather states with blended transitions, schedule and random weather, water with buoyancy and underwater fog, music links; 24 h timeline + transition matrix; Build in Unity (`environment` kit: TimeOfDay, WeatherSystem, rain/snow particles, water shader); live set time/weather and freeze for golden images; agents: `environment_spec`, `environment_build`, `environment_live` |
+| **Vehicles** (Vehicles tab) | car / boat / hover profiles with presets (Arcade, Sim-lite, Drift, Heavy truck, Kart, Speedboat, Hover racer); torque curve and gear editor; estimated top speed, 0–100, power, weight split; Apply to Unity → `VehicleProfile` for the `vehicles` kit (all values `[Tweakable]`); oval / figure-8 / hill-climb test tracks; agents: `vehicle_profile`, `vehicle_apply`, `vehicle_test_track` |
 
 <a id="qa"></a>
 
@@ -114,6 +122,7 @@ linked docs.
 | **Crash & log import** (Crashes tab) | Player/Editor logs, Windows crash folders and macOS reports grouped by stack signature, linked to the build that produced them, *Create bug* with a suggested owner |
 | **Visual diff review** (*Review changes*) | side-by-side code diffs with word highlights, image heat-maps, model turntables, audio waveforms, and plain-language summaries of scene/prefab changes; *Revert file* |
 | **Device testing** (Devices tab, [devices-and-steam.md](devices-and-steam.md)) | Android over USB (install, run, logcat with crash capture, frame/memory sampling) and iOS on a Mac (Xcode build & run) |
+| **Localization visual QA** (Localization tab, [l10n-qa-and-workspace.md](l10n-qa-and-workspace.md)) | renders every UI screen × locale × resolution and flags overflow, cut-off text, missing glyphs and right-to-left issues; *Shorten translation*, *Widen element* and *Add font fallback* fixes, plus an offline mode with the Editor closed |
 
 <a id="ship"></a>
 
@@ -131,6 +140,7 @@ linked docs.
 | **Licenses** ([docs/game-ci-and-licenses.md](game-ci-and-licenses.md)) | third-party license inventory (packages, NuGet, asset-library downloads, generated assets, fonts, asset packs) with GPL / non-commercial / unknown-license issues, declarations, generated `Docs/LICENSES.md` + `Docs/CREDITS.md` + an in-game credits screen (starter kit `credits`); warn-only merge gate; MCP `license_audit` |
 | **Releases & updates** ([RELEASING.md](RELEASING.md)) | tagged releases for all three platforms with `SHA256SUMS`, optional signing and notarization; *Settings → Updates* installs new versions after a checksum check |
 | **Unity upgrades & dependency updates** (Upgrades tab, [UPGRADES.md](UPGRADES.md)) | upgrade the project to a newer Editor in a worktree (API Updater, package bumps, an agent for remaining errors, tests, report), and a weekly check for package updates that runs each as a reviewable feature |
+| **Release** ([release-and-agent-review.md](release-and-agent-review.md)) | go/no-go checklist that rolls up tests, golden images, soak, perf, build size, licenses, accessibility, crashes, save compatibility, localization, store settings, code health, architecture and coverage (with "Run now"); semver bumps of PlayerSettings (+ Android / iOS build numbers); notes since the last tag into `Docs/CHANGELOG.md`; local `release/<v>` branch + annotated `v<v>` tag; release build matrix; hotfix branches with cherry-picks; MCP `release_status` / `release_prepare` |
 
 <a id="workflow"></a>
 
@@ -147,20 +157,30 @@ linked docs.
 | **Team review via GitHub** ([SHIPPING.md](SHIPPING.md)) | blueprint and asset gates as GitHub PR reviews and `/approve` comments from listed reviewers; feature PRs wait for approval |
 | **GitHub Issues sync** ([SHIPPING.md](SHIPPING.md)) | import labelled issues into the backlog, comment progress, close on merge — only while you have sync turned on |
 | **Remote runners** ([runners.md](runners.md)) | builds, tests and agent work on another machine over your own SSH (host keys you trust, no forwarding, no listeners) |
-| **Command palette** (Ctrl+K) | every action; F5 run game, Ctrl+B build, Ctrl+Shift+U open in Unity, Ctrl+Shift+S save point, Ctrl+Shift+A autopilot |
+| **Command palette & global search** (Ctrl/Cmd+K) | every action, tab, feature, backlog item, doc and asset file; F5 run game, Ctrl+B build, Ctrl+Shift+U open in Unity, Ctrl+Shift+S save point, Ctrl+Shift+A autopilot |
 <a id="tabs"></a>
+| **Agent review** ([release-and-agent-review.md](release-and-agent-review.md)) | per-role success rate (8-week sparkline), retries, gate failures by gate, Tier-1 / Tier-2 rejections, tokens and time per task; failure patterns; routing advice you apply with a click; AGENT.md / GLOBAL_RULES.md improvement proposals as diffs you accept or reject, with before → after numbers; MCP `agent_stats` |
+| **Multi-project workspace** (Workspace tab, [l10n-qa-and-workspace.md](l10n-qa-and-workspace.md)) | one engine per open project with a background policy (keep running / pause / close), per-project budgets and a workspace daily cap, a shared asset library with provenance, and shared kits and plugins |
+| **Navigation, Home & search** | a grouped sidebar (Plan & design · Build & code · Art & animation · Audio · World · QA & performance · Ship · Team & studio) with pinned favourites, recent tabs and discipline workspaces; a Home dashboard with what needs you and suggested next steps; Ctrl/Cmd+K searches tabs, actions, features, backlog items, docs and your project's asset files |
+| **Studio tour & guides** | a first-run wizard (Codex sign-in → project → Doctor → starter kit → a sample feature), a short **?** guide on every tab, and *What's new* after updates |
 
 ## Tabs at a glance
 
-| area | tabs |
+| sidebar group | tabs |
 |---|---|
-| Start | Setup (incl. Doctor) · Settings · Toolchain |
-| Plan | Pitches · Backlog · Blueprint · Design doc · Knowledge · Jam |
-| Make | Asset Forge · Review · Tweak · Feel tuner · Cameras · Abilities · Items · Enemy AI · Difficulty · UI flow · Tutorial · Narrative · Progression · Balance |
-| Art & world | Animator · VFX · Materials · Cutscenes · Levels · Sketch level · Lighting · Terrain · Music |
-| Test | Playtests · Heatmaps · Golden tests · Soak · Accessibility · Performance · Code health · Architecture · Coverage · Crashes · Devices |
-| Ship | Ship · Store kit · Localization · Devlog · Game CI · Licenses · Upgrades |
-| Team | Usage · Checkpoints · Chat · one lane per active agent |
+| Home | Home |
+| Plan & design | Blueprint · Backlog · Pitches & issues · Design doc · Knowledge · Chat · Game jam · Narrative · Progression · UI flow · Tutorial · Balance · Items · Abilities · Difficulty |
+| Build & code | Checkpoints · Code health · Architecture · Coverage · Upgrades · Tweak · Feel tuner |
+| Art & animation | Review queue · Asset Forge · Materials · VFX · Animator · 2D animation · Cutscenes · Physics FX · Scene dressing |
+| Audio | Music · Surface audio |
+| World | Levels · Sketch level · Terrain · Lighting · Environment · Vehicles · Cameras · Enemy AI |
+| QA & performance | Playtests · Heatmaps · Golden tests · Soak tests · Crashes · Performance · Accessibility · Devices |
+| Ship | Release · Ship & publish · Store kit · Game CI · Licenses · Devlog · Localization |
+| Team & studio | Workspace · Usage & budgets · Agent review · Settings · Setup · Toolchain & keys |
+
+Agent transcripts open from the agent lanes in the left pane. Pin any tab (☆ in its header), pick a
+workspace (Design, Code, Art, Audio, QA, Ship) to show only the groups you need, and use
+Ctrl/Cmd+K to search everything.
 
 <a id="crates"></a>
 
@@ -170,7 +190,7 @@ linked docs.
 |---|---|
 | `crates/gamedev-studio` | the [gpui](https://gpui.rs) desktop app (DirectX 11 on Windows, Metal on macOS, Vulkan on Linux): tabs, agent lanes, DAG view, review queue with native previews, inspectors, tray icon, toasts |
 | `crates/studio-core` | the harness: Codex `app-server` client and wire types, agent turn loop, router, blueprints and critique, DAG scheduler, SQLite store, git worktrees, checkpoints, guards, watchdog, rate-limit gate, Unity bridge client, merge queue, and the engine behind every tab |
-| `crates/studio-mcp` | `gamedev-studio-mcp`, the stdio MCP server the agents call — about 150 role-scoped tools |
+| `crates/studio-mcp` | `gamedev-studio-mcp`, the stdio MCP server the agents call — 190+ role-scoped tools |
 | `crates/studio-mesh` | glTF/FBX loading, mesh budget and rig audit, animation sampling, headless wgpu renderer with CPU fallback, turntables and contact sheets |
 | `crates/studio-media` | audio analysis and mastering, playback, image tools (sprites, diffs, textures, heatmaps), UI Toolkit layout checks, generation API clients |
 | `crates/studio-templates` | the project bundle: `.gamedev-agent/` rules and per-role `AGENT.md`, the Unity package **`com.studio.agentbridge`** (bridge 0.9.0) and the starter kits |

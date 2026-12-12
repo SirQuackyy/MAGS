@@ -64,6 +64,24 @@ pub const AREAS: &[(&str, &str, &[&str])] = &[
         "audio_batch_master", "sfx_generate", "audio_generate", "music_project", "music_analyze", "music_fix", "music_build", "music_hooks",
     ]),
     ("Shipping (dry runs)", "what a publish or a CI setup would do — the user runs the real thing", &["publish_plan", "game_ci_preview"]),
+    ("Scene dressing & physics FX", "furnish rooms from the prop library; ragdolls, cloth, fractured destructibles", &[
+        "dressing_probe", "dressing_plan", "dressing_apply", "ragdoll_build", "cloth_setup", "fracture_mesh", "destructible_build",
+    ]),
+    ("Localization QA & workspace", "screens × locales visual QA; the machine-wide shared asset library and kits", &[
+        "l10n_visual_qa", "workspace_projects", "shared_library_search", "shared_library_import", "shared_kits_list", "shared_kit_install",
+    ]),
+    ("Upscaling & external models", "local texture upscaling/clean-up; licensed model search + import (Sketchfab, Poly Pizza, Fab files)", &[
+        "texture_upscale", "extmodels_search", "extmodels_import",
+    ]),
+    ("Environment & vehicles", "time of day, weather, water; vehicle profiles, estimates and test tracks", &[
+        "environment_spec", "environment_build", "environment_live", "vehicle_profile", "vehicle_apply", "vehicle_test_track",
+    ]),
+    ("Surface audio & 2D animation", "surface-aware footsteps/impacts, reverb zones; sprite frame generation, spritesheets, 2D rigs", &[
+        "surface_audio_map", "surface_audio_build", "reverb_zones_build", "sprite_frames_generate", "spritesheet_pack", "spritesheet_import", "rig2d_setup",
+    ]),
+    ("Release & agent review", "go/no-go release checklist and plan (tagging stays with the user); how each agent role performs", &[
+        "release_status", "release_prepare", "agent_stats",
+    ]),
 ];
 
 /// Actions that stay with the user on purpose (agents prepare, the user decides).
