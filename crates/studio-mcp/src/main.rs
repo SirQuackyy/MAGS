@@ -29,6 +29,7 @@ mod guardrail_tools;
 mod perf_tools;
 mod difficulty_tools;
 mod items_tools;
+mod dressing_physics;
 mod tools;
 mod accessibility;
 mod tutorial_tools;

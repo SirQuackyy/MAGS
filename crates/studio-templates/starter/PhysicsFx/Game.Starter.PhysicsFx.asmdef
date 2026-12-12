@@ -1,0 +1,14 @@
+{
+    "name": "Game.Starter.PhysicsFx",
+    "rootNamespace": "Game.Starter.PhysicsFx",
+    "references": [],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

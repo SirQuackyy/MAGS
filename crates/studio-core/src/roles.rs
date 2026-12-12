@@ -149,8 +149,9 @@ impl Role {
                 "Design/abilities/**",
                 "Assets/_Project/Abilities/**",
                 "Assets/_Project/Cameras/**",
+                "Design/dressing/**",
             ],
-            Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
+            Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**", "Design/dressing/**"],
             Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/cameras/**", "Assets/_Project/Cameras/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
@@ -177,7 +178,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "dressing_plan"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -266,6 +267,12 @@ impl Role {
                 "ability_design",
                 "ability_balance",
                 "ability_build",
+                "dressing_probe",
+                "dressing_plan",
+                "dressing_apply",
+                "ragdoll_build",
+                "cloth_setup",
+                "destructible_build",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -302,6 +309,13 @@ impl Role {
                 "material_from_textures",
                 "material_library",
                 "level_sketch",
+                "dressing_probe",
+                "dressing_plan",
+                "dressing_apply",
+                "ragdoll_build",
+                "cloth_setup",
+                "fracture_mesh",
+                "destructible_build",
             ],
             Role::AnimationRigging => &[
                 "mesh_budget_and_rig_auditor",
@@ -316,6 +330,8 @@ impl Role {
                 "submit_for_review",
                 "auto_rig",
                 "retarget",
+                "ragdoll_build",
+                "cloth_setup",
                 "build_size_report",
                 "import_fix",
                 "cutscene_script",

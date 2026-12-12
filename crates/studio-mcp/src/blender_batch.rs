@@ -27,6 +27,8 @@ pub const RECIPES: &[(&str, &str, &str)] = &[
     ("retarget", include_str!("recipes/retarget.py"), "fbx"),
     // driven by `model_postprocess` / `model_from_image` (asset3d.rs)
     ("model_postprocess", include_str!("recipes/model_postprocess.py"), "fbx"),
+    // driven by `fracture_mesh` (dressing_physics.rs): Voronoi/Cell Fracture chunks + a volume sidecar
+    ("fracture", include_str!("recipes/fracture.py"), "fbx"),
 ];
 
 pub const MODEL_INPUTS: &[&str] = &["fbx", "glb", "gltf", "obj", "blend", "dae"];
