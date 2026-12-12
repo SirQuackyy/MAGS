@@ -55,8 +55,9 @@ pub struct AgentSpec {
 pub fn studio_mcp_env_vars(role: Role) -> &'static [&'static str] {
     match role {
         // 3D also gets Tripo for `model_from_image` (image → 3D)
-        Role::Modeling3d => &["OPENAI_API_KEY", "TRIPO_API_KEY"],
-        Role::IdeationGeneralist | Role::UiDesign2d => &["OPENAI_API_KEY"],
+        Role::Modeling3d => &["OPENAI_API_KEY", "TRIPO_API_KEY", "SKETCHFAB_API_TOKEN", "POLYPIZZA_API_KEY"],
+        Role::IdeationGeneralist => &["OPENAI_API_KEY", "POLYPIZZA_API_KEY"],
+        Role::UiDesign2d => &["OPENAI_API_KEY"],
         Role::AudioSound => &["ELEVENLABS_API_KEY"],
         _ => &[],
     }

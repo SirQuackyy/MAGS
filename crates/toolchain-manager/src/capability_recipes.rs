@@ -41,6 +41,21 @@ pub fn pinned_zip_tool_recipe(tool_id: &str, title: &str, url: &str, sha256: &st
     )
 }
 
+/// Download a multi-file tool archive (SHA-256 pinned) and install the `include`d members
+/// (files, or folders ending in `/`) into `dest_dir`, replacing an older copy atomically.
+pub fn pinned_bundle_recipe(tool_id: &str, title: &str, url: &str, sha256: &str, include: &[&str], downloads: &Path, dest_dir: &Path) -> InstallRecipe {
+    let file_name = format!("{tool_id}.zip");
+    recipe(
+        tool_id,
+        title,
+        vec![
+            InstallStep::DownloadVerified { url: url.into(), sha256: sha256.into(), file_name: file_name.clone(), dest_dir: downloads.to_path_buf() },
+            InstallStep::ExtractZip { archive: downloads.join(file_name), include: include.iter().map(|s| s.to_string()).collect(), strip_root: false, dest_dir: dest_dir.to_path_buf() },
+        ],
+        vec![],
+    )
+}
+
 /// Fetch a repository folder at a pinned commit, verified by content hash.
 pub fn verified_tree_recipe(tool_id: &str, title: &str, archive_url: &str, subdir: &str, include: &[&str], tree_sha256: &str, dest: &Path) -> InstallRecipe {
     recipe(
@@ -327,6 +342,14 @@ pub fn find_vs_dev_cmd() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_recipe_downloads_verifies_and_installs_the_selection() {
+        let t = tempfile::tempdir().unwrap();
+        let r = pinned_bundle_recipe("realesrgan", "Real-ESRGAN", "https://example.invalid/r.zip", &"b".repeat(64), &["tool.exe", "models/"], t.path(), &t.path().join("tools/r"));
+        assert!(matches!(&r.steps[0], InstallStep::DownloadVerified { sha256, .. } if sha256.len() == 64));
+        assert!(matches!(&r.steps[1], InstallStep::ExtractZip { include, strip_root: false, dest_dir, .. } if include == &vec!["tool.exe".to_string(), "models/".to_string()] && dest_dir.ends_with("tools/r")));
+    }
 
     #[test]
     fn recipes_are_pinned_and_confirmable() {

@@ -20,7 +20,8 @@ into `_Staging/<idea-id>/models/` for human review.
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
 `shader_check`, `shader_preview`, `lighting_presets`, `lighting_apply`,
 `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`,
-`terrain_build`, `prop_scatter`, `perf_audit`, `perf_fix`, `perf_verify` `model_from_image`, `model_postprocess`, `material_generate`, `material_from_textures`, `material_library`
+`terrain_build`, `prop_scatter`, `perf_audit`, `perf_fix`, `perf_verify` `model_from_image`, `model_postprocess`, `material_generate`, `material_from_textures`, `material_library`,
+`texture_upscale`, `extmodels_search`, `extmodels_import`,
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `vfx_presets`, `vfx_build`, `vfx_preview`,
 `report_progress`. External generators when configured: Sculta
@@ -58,6 +59,25 @@ default with an edge-seam check (`fixSeams:"blend"|"mirror"`, or
 Prompts carry the style-bible keywords and palette; name maps
 `T_<Asset>_BaseColor` via `name`. Generated albedo only — derive normal /
 roughness in Blender or prefer a CC0 PBR set when one fits.
+
+**External models (`extmodels_search`, `extmodels_import`):** when the CC0
+library (`asset_library_search`) has nothing that fits, search Sketchfab
+(public) or Poly Pizza (`POLYPIZZA_API_KEY`) — every hit shows its licence and
+the project's verdict. Import with `extmodels_import {source, id, name, kind}`:
+it reads the licence from the source, refuses licences the project cannot use
+(non-commercial in a commercial game, no-derivatives with clean-up, editorial,
+unknown — only the developer can approve an exception in Asset Forge),
+downloads (Sketchfab needs `SKETCHFAB_API_TOKEN`; ≤ 20 downloads/hour), writes
+`<stem>.license.json` (credits are generated from it — keep it next to the
+model), cleans the model up (`model_postprocess`) and renders a turntable. Fab
+files the developer downloaded come in with `source:"fab"` + the declaration.
+
+**Upscaling (`texture_upscale`):** for textures that are too small or
+JPEG-blocky (see the `texture-upscaling` skill): mode `ai` (model `general`
+for realistic albedo; needs the `ai-upscaler` capability), `scale` 2–4 or 1 to
+clean up at the same size, `tileable:true` for repeating textures. Never on
+normal / height / roughness maps — upscale the albedo, then rebuild the set
+with `material_from_textures`. Mind the texture budget of the tier.
 
 ## Reuse before you generate (fastest path)
 

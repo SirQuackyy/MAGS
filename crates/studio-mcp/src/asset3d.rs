@@ -161,7 +161,7 @@ fn now_ms() -> i64 {
     studio_core::db::now_ms()
 }
 
-fn blender() -> Result<PathBuf> {
+pub(crate) fn blender() -> Result<PathBuf> {
     bb::resolve_blender(studio_core::config::studio_config_dir().map(|d| d.join("toolchain.toml")).as_deref(), &bb::default_program_files())
         .context("Blender not found — install it from the Setup tab or set [paths] blender in the studio's toolchain.toml")
 }
@@ -244,7 +244,7 @@ fn models_dir(ctx: &Ctx) -> Result<String> {
     Ok(format!("_Staging/{idea}/models"))
 }
 
-async fn audit_model(path: PathBuf, tier: &'static str, budget: u64, max_tex: u32) -> Value {
+pub(crate) async fn audit_model(path: PathBuf, tier: &'static str, budget: u64, max_tex: u32) -> Value {
     blocking(move || {
         let b = crate::gate::budget(Some(tier), Some(&json!({"maxTris": budget, "maxTexturePx": max_tex})))?;
         Ok(serde_json::to_value(studio_mesh::audit::audit(&path, &b)?)?)
@@ -253,7 +253,7 @@ async fn audit_model(path: PathBuf, tier: &'static str, budget: u64, max_tex: u3
     .unwrap_or_else(|e| json!({"error": format!("{e:#}")}))
 }
 
-async fn turntable(model: PathBuf, out_dir: PathBuf) -> Result<Vec<PathBuf>> {
+pub(crate) async fn turntable(model: PathBuf, out_dir: PathBuf) -> Result<Vec<PathBuf>> {
     blocking(move || {
         std::fs::create_dir_all(&out_dir)?;
         let opts = studio_mesh::contact_sheet::ContactSheetOptions::default();

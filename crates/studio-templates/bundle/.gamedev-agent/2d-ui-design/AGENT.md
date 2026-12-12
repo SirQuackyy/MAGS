@@ -34,7 +34,11 @@ exact action names as `{ActionName}` placeholders in tutorial/onboarding text),
 `material_generate` / `material_from_textures` (tileable PBR sets for UI and
 2D surfaces into `_Staging/<idea>/sprites/materials/<Name>/`; submit
 `T_<Name>.png`, the other maps travel with it) and `material_library` (list,
-search, duplicates; create/apply with the Editor open).
+search, duplicates; create/apply with the Editor open), and `texture_upscale`
+(enlarge or clean up sprites / textures: mode `pixel` — `scale2x`, `scale3x`
+or `nearest` — for pixel art, **never** `ai` on pixel art; mode `ai` with model
+`anime` for painted art; `tileable:true` for repeating backgrounds; results
+`<stem>@<k>x.png` next to the source or in your staging folder).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**

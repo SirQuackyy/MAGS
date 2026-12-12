@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// Hosts the generation tools may call (exact match).
-pub const API_HOSTS: &[&str] = &["api.openai.com", "api.elevenlabs.io", "openapi.tripo3d.ai"];
+pub const API_HOSTS: &[&str] = &["api.openai.com", "api.elevenlabs.io", "openapi.tripo3d.ai", "api.sketchfab.com", "api.poly.pizza"];
 
 /// Most redirects an unauthenticated result download may follow (each hop re-checked).
 pub const MAX_DOWNLOAD_REDIRECTS: usize = 3;
@@ -29,12 +29,17 @@ pub enum Auth<'a> {
     Bearer(&'a str),
     /// A custom header, e.g. `xi-api-key: <key>` (ElevenLabs).
     Header(&'static str, &'a str),
+    /// `Authorization: Token <key>` (Sketchfab API tokens).
+    Token(&'a str),
+    /// No credentials (public endpoints such as Sketchfab search).
+    None,
 }
 
 impl Auth<'_> {
     fn secret(&self) -> &str {
         match self {
-            Auth::Bearer(k) | Auth::Header(_, k) => k,
+            Auth::Bearer(k) | Auth::Header(_, k) | Auth::Token(k) => k,
+            Auth::None => "",
         }
     }
 }
@@ -144,6 +149,8 @@ impl ApiClient {
         match auth {
             Auth::Bearer(k) => rb.header("Authorization", format!("Bearer {k}")),
             Auth::Header(h, k) => rb.header(*h, *k),
+            Auth::Token(k) => rb.header("Authorization", format!("Token {k}")),
+            Auth::None => rb,
         }
     }
 

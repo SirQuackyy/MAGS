@@ -617,6 +617,7 @@ pub fn studio_tool_items(caps: &ProjectCapabilities) -> Vec<Item> {
                 },
                 ToolNeed::RemoteTree(r) => (r.name.to_owned(), r.commit.chars().take(12).collect(), r.license.to_owned()),
                 ToolNeed::SourceBuild(b) => (b.title.to_owned(), b.tag.to_owned(), b.license_note.to_owned()),
+                ToolNeed::Bundle(b) => (b.title.to_owned(), b.version.to_owned(), b.license.to_owned()),
                 ToolNeed::System(s) => (s.title.to_owned(), String::new(), "system package (its own license)".to_owned()),
                 _ => continue,
             };
