@@ -1,4 +1,4 @@
-# Releasing GameDev Agent Studio
+# Releasing MAGS
 
 Releases are built by [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 when a `v*` tag is pushed. It builds and tests on Windows, macOS and Linux, signs when the
@@ -7,7 +7,7 @@ signing secrets exist, writes `SHA256SUMS` and publishes a GitHub release with:
 | Asset | Contents |
 |---|---|
 | `gamedev-studio-windows-x64.zip` | `gamedev-studio.exe`, `gamedev-studio-mcp.exe`, `README.md`, `SETUP.md` |
-| `gamedev-studio-macos-arm64.zip` | `GameDev Agent Studio.app` (both binaries inside `Contents/MacOS`) |
+| `gamedev-studio-macos-arm64.zip` | `MAGS.app` (both binaries inside `Contents/MacOS`) |
 | `gamedev-studio-linux-x64.tar.gz` | `gamedev-studio-linux-x64/`: both binaries, `gamedev-studio.desktop`, `install.sh`, docs |
 | `SHA256SUMS` | `sha256sum` lines for the three archives |
 
@@ -109,8 +109,8 @@ is a plain tarball — and every archive is covered by `SHA256SUMS`.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing                       # Linux / macOS (shasum -a 256 -c on older macOS)
-codesign -dv --verbose=2 "GameDev Agent Studio.app"            # macOS: Authority=Developer ID Application …
-spctl --assess --type execute -vv "GameDev Agent Studio.app"   # macOS: accepted, source=Notarized Developer ID
+codesign -dv --verbose=2 "MAGS.app"            # macOS: Authority=Developer ID Application …
+spctl --assess --type execute -vv "MAGS.app"   # macOS: accepted, source=Notarized Developer ID
 ```
 
 ```powershell

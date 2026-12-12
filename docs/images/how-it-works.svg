@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="How GameDev Agent Studio works: idea, blueprint, your approval, agents in isolated worktrees, asset review, merge gates, merged into your project">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="How MAGS works: idea, blueprint, your approval, agents in isolated worktrees, asset review, merge gates, merged into your project">
 <title>How it works</title>
 <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#6b74b8"/></marker><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1024"/><stop offset="1" stop-color="#171c40"/></linearGradient></defs>
 <rect width="1200" height="640" rx="24" fill="url(#bg)"/>

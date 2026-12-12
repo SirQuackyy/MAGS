@@ -1,6 +1,6 @@
-# Features
+# MAGS features
 
-Everything GameDev Agent Studio can do today, grouped by area. Features are built to be
+Everything **MAGS — Multi Agent Game Studio** can do today, grouped by area. Features are built to be
 used by you in the app **and** by the agents through role-scoped MCP tools; human-only actions
 (publishing, GitHub writes, secrets, installs, destructive undo) are marked as such in the
 linked docs.
