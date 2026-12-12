@@ -116,11 +116,12 @@ impl Studio {
                 this.log(Level::Error, "upgrade", format!("{id}: {e:#}"));
                 this.toast("Unity upgrade failed", &report.headline());
             }
-            // no longer running before the final report lands (readers see "ready" ⇒ not running)
+            // final report first, then "not running" — readers that wait for !upgrade_running()
+            // always find the finished report
+            this.save_upgrade_report(&report);
             if let Some(s) = active().as_mut() {
                 s.remove(&(this.paths.root.clone(), id.clone()));
             }
-            this.save_upgrade_report(&report);
             this.emit(StudioEvent::BacklogChanged);
         });
         Ok(idea)
