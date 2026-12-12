@@ -219,3 +219,8 @@ The PR verification report above, followed by:
 ```
 memory: <bullets appended or "none">
 ```
+
+## Surface audio coverage
+
+- `surface_audio_map coverage` before sign-off: red (no takes) cells for surfaces
+  the level actually uses are a bug; amber (too few variations) is a polish note.

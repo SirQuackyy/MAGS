@@ -124,6 +124,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Setup), "System kits — settings / pause / main menu / save slots / photo mode / inventory (Setup → Starter kits)", ""),
         e(Cmd::Tab(Tab::Cameras), "Go to Cameras — gameplay camera rigs, presets, live tuning", ""),
         e(Cmd::Tab(Tab::Abilities), "Go to Abilities — abilities & weapons, DPS / time-to-kill, build ScriptableObjects", ""),
+        e(Cmd::Tab(Tab::SurfaceAudio), "Go to Surface audio — footsteps & impacts per surface, coverage, generate takes, reverb zones", ""),
+        e(Cmd::Tab(Tab::Anim2d), "Go to 2D animation — sprite frames from a base sprite, onion skin, spritesheets, 2D rigs", ""),
         e(Cmd::Tab(Tab::Devices), "Go to Devices — run on an Android phone (USB) / iPhone, logcat, crashes, device performance", ""),
         e(Cmd::Tab(Tab::Devlog), "Write a devlog — draft from this week's features, fixes and GIFs; copy for Steam / itch.io", ""),
         e(Cmd::SceneConflicts, "Resolve scene conflicts — pick yours / theirs for overlapping scene & prefab changes", ""),

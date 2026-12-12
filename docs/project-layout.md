@@ -32,6 +32,8 @@ and the Unity bridge. Change it here first.
 ├── Design/items/*.toml            # items, recipes, loot tables, vendors (items_design / Items tab → items_build)
 ├── Design/cameras/<set>.toml      # gameplay camera rigs + blends (camera_rig; built as CameraRig_<set>)
 ├── Design/abilities/<set>.toml    # abilities & weapons, statuses, archetypes (ability_design / ability_balance)
+├── Design/audio/surfaces.toml     # surface audio map: surfaces × footstep/land/impact takes, detection keys (surface_audio_map → SurfaceAudioMap)
+├── Design/anim2d/<Name>.toml      # 2D frame-animation sets (sprite_frames_generate); frames in Design/anim2d/<Name>/<action>/, raw results in _raw/
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -258,6 +260,25 @@ tint/texture/blend choices and a live budget meter.
 | `ability_build` | unity-systems | writes `Assets/_Project/Abilities/<set>/` (AbilityDefinition / StatusEffectDefinition / ResistanceProfile / `<set>_Database`) as Unity YAML for the `abilities` kit (paths recorded for the merge gate), then bridge `ability_build` imports them and links spawn prefabs |
 
 The same actions are the Cameras and Abilities tabs in the studio (see docs/cameras-and-abilities.md).
+
+## Surface audio & 2D animation (bridge 0.10.0)
+
+Write globs added: `Design/audio/**` (unity-systems, audio-sound) and `Design/anim2d/**`
+(2d-ui-design, animation-rigging).
+
+| tool | roles | what it does |
+|---|---|---|
+| `surface_audio_map` | audio-sound, unity-systems (read-write; `plan`/`generate` takes: audio-sound only); orchestrator, qa (get / coverage / plan) | `Design/audio/surfaces.toml` (8 default surfaces: grass, gravel, wood, metal, stone, water, snow, carpet): get, coverage (surfaces × footstep / land / impact_light / impact_heavy — imported, staged, target takes, missing\|thin\|ok, stem `SFX_<Surface>_<Event>`), default, save, plan, generate (`procedural` free sfxr takes tuned per surface, or `elevenlabs` paid takes capped by `maxClips`) into `_Staging/<idea>/audio/` |
+| `surface_audio_build` | audio-sound, unity-systems | bridge `surface_audio_build`: the `surface-audio` kit's SurfaceAudioMap asset (detection SurfaceType → PhysicsMaterial → dominant terrain layer → tag → default; clips, volume/pitch, footstep/impact/occlusion settings) |
+| `reverb_zones_build` | audio-sound, unity-systems | AudioReverbZones per room (explicit rooms or a level layout; preset from size/shape/material); `plan: true` previews |
+| `sprite_frames_generate` | 2d-ui-design, animation-rigging (read-write); orchestrator (list / get / plan) | `Design/anim2d/<Name>.toml` sets: list, get, new, save, plan (paid image count), run (OpenAI image edits with the base sprite as reference, capped by `maxImages`; split → scale → align on a shared pivot → palette lock), reprocess (free, from `_raw/`); returns an onion-skin preview |
+| `spritesheet_pack` | 2d-ui-design, animation-rigging | grid sheet (padding / extrude / power-of-two) + `<Name>_sheet.json` (rects, Unity rects, per-frame pivots, animations with holds expanded) into staging |
+| `spritesheet_import` | 2d-ui-design, animation-rigging | bridge `spritesheet_import`: slice an accepted sheet with per-frame pivots, one AnimationClip per action, optional Animator states |
+| `rig2d_setup` | 2d-ui-design, animation-rigging | `template` (humanoid cut-out [rig]), `cutout` (bridge `rig2d_setup` prefab: bone transforms + offset SpriteRenderers), `skeletal` (PSD Importer + Skinning Editor checklist — mesh-deform weights have no public API) |
+
+The same actions are the Surface audio and 2D animation tabs in the studio. Runtime kit:
+`surface-audio` (`Game.Starter.SurfaceAudio`: Footsteps, ImpactAudio, AudioOcclusion,
+SurfaceType, SurfaceAudioMap).
 
 ## Generation tools (paid APIs / Blender)
 

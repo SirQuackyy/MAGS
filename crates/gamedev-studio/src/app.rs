@@ -61,6 +61,8 @@ mod timeline;
 mod tutorial;
 mod cameras;
 mod abilities;
+mod surface_audio;
+mod anim2d;
 mod setup;
 mod steam;
 mod size_panel;
@@ -150,6 +152,8 @@ pub enum Tab {
     Tutorial,
     Cameras,
     Abilities,
+    SurfaceAudio,
+    Anim2d,
     Devices,
     CodeHealth,
     Devlog,
@@ -220,6 +224,8 @@ pub struct StudioApp {
     tutorial_ui: tutorial::TutorialUi,
     cameras_ui: cameras::CamerasUi,
     abilities_ui: abilities::AbilitiesUi,
+    surface_ui: surface_audio::SurfaceAudioUi,
+    anim2d_ui: anim2d::Anim2dUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
@@ -532,6 +538,8 @@ impl StudioApp {
             tutorial_ui: Default::default(),
             cameras_ui: Default::default(),
             abilities_ui: Default::default(),
+            surface_ui: Default::default(),
+            anim2d_ui: Default::default(),
             budget_ui,
             team,
             design_doc_ui: Default::default(),
@@ -1254,6 +1262,8 @@ impl StudioApp {
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-cam", "Cameras".into(), Tab::Cameras, self.tab))
             .child(tab_btn("t-abl", "Abilities".into(), Tab::Abilities, self.tab))
+            .child(tab_btn("t-sfa", "Surface audio".into(), Tab::SurfaceAudio, self.tab))
+            .child(tab_btn("t-a2d", "2D animation".into(), Tab::Anim2d, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
             .child(tab_btn("t-dl", "Devlog".into(), Tab::Devlog, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
@@ -1323,6 +1333,8 @@ impl StudioApp {
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Cameras => self.cameras_tab(cx).into_any_element(),
             Tab::Abilities => self.abilities_tab(cx).into_any_element(),
+            Tab::SurfaceAudio => self.surface_audio_tab(cx).into_any_element(),
+            Tab::Anim2d => self.anim2d_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),

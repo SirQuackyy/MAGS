@@ -149,9 +149,11 @@ impl Role {
                 "Design/abilities/**",
                 "Assets/_Project/Abilities/**",
                 "Assets/_Project/Cameras/**",
+                // surface audio map (footsteps / impacts)
+                "Design/audio/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/cameras/**", "Assets/_Project/Cameras/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/cameras/**", "Assets/_Project/Cameras/**", "Design/anim2d/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
                 "_Staging/{idea}/ui/**",
@@ -166,8 +168,10 @@ impl Role {
                 // UI flow designer: the flow + generated UXML/USS (controllers are Unity Systems')
                 "Design/ui/**",
                 "Assets/_Project/UI/Flow/**",
+                // 2D animation sets: specs, frames, raw generations
+                "Design/anim2d/**",
             ],
-            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
+            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Tests/Golden/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
@@ -176,7 +180,7 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "surface_audio_map", "sprite_frames_generate"],
             Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
@@ -266,6 +270,9 @@ impl Role {
                 "ability_design",
                 "ability_balance",
                 "ability_build",
+                "surface_audio_map",
+                "surface_audio_build",
+                "reverb_zones_build",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -333,6 +340,10 @@ impl Role {
                 "camera_rig_build",
                 "camera_rig_live",
                 "camera_rig_preview",
+                "sprite_frames_generate",
+                "spritesheet_pack",
+                "spritesheet_import",
+                "rig2d_setup",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -369,6 +380,10 @@ impl Role {
                 "items_design",
                 "items_icons",
                 "system_kits_list",
+                "sprite_frames_generate",
+                "spritesheet_pack",
+                "spritesheet_import",
+                "rig2d_setup",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -391,6 +406,9 @@ impl Role {
                 "lipsync_bake",
                 "voice_dub",
                 "voice_dub_status",
+                "surface_audio_map",
+                "surface_audio_build",
+                "reverb_zones_build",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -440,6 +458,7 @@ impl Role {
                 "loot_simulate",
                 "camera_rig_live",
                 "ability_balance",
+                "surface_audio_map",
             ],
         }
     }

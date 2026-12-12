@@ -87,6 +87,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::asset3d::list(role));
     v.extend(crate::flow_sketch::list(role));
     v.extend(crate::items_tools::list(role));
+    v.extend(crate::audio2d_tools::list(role));
     v
 }
 
@@ -547,6 +548,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::asset3d::handles(other) => crate::asset3d::dispatch(ctx, other, a).await,
         other if crate::flow_sketch::handles(other) => crate::flow_sketch::dispatch(ctx, other, a).await,
         other if crate::items_tools::handles(other) => crate::items_tools::dispatch(ctx, other, a).await,
+        other if crate::audio2d_tools::handles(other) => crate::audio2d_tools::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -659,7 +661,8 @@ mod tests {
                         || crate::voice_tools::names().any(|n| n == *t)
                         || crate::asset3d::names().any(|n| n == *t)
                         || crate::flow_sketch::names().any(|n| n == *t)
-                        || crate::items_tools::names().any(|n| n == *t),
+                        || crate::items_tools::names().any(|n| n == *t)
+                        || crate::audio2d_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

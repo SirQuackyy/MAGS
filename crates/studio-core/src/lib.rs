@@ -107,6 +107,8 @@ pub mod review;
 pub mod review_diff;
 pub mod roles;
 pub mod steam;
+pub mod surface_audio;
+pub mod anim2d;
 pub mod system_kits;
 pub mod size_audit;
 pub mod team_review;

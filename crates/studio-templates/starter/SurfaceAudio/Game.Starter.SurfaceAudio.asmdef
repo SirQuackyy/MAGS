@@ -1,0 +1,16 @@
+{
+    "name": "Game.Starter.SurfaceAudio",
+    "rootNamespace": "Game.Starter.SurfaceAudio",
+    "references": [
+        "Studio.AgentBridge.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
