@@ -181,3 +181,11 @@ licence and origin. To reuse one, `shared_library_import {id}` stages it in your
 staging folder (provenance sidecar included); run your usual checks for its kind,
 then `submit_for_review` the main file. `asset_library_search` (source `local`)
 finds them too.
+
+## Weather & time-of-day events (`environment_spec`)
+
+- `environment_spec action=events name=<env>` lists what the environment kit
+  raises (hours, day phases, weather states with their ambient loops) and the
+  adaptive-music mappings (`music.phase`, `music.weather`). Author ambience
+  loops and music states to those ids; ask unity-systems to change the
+  mapping instead of renaming states. Read-only for this role.

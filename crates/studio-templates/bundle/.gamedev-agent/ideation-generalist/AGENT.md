@@ -165,3 +165,11 @@ memory: <bullets appended or "none">
 Queue ideas as `backlog {action:"add", kind:"feature"}` items, project decisions
 with `knowledge_remember`, and `studio_job` `devlog-draft` / `gdd-check` when
 asked for a devlog or a design-doc review.
+
+## World & vehicle pitches (read-only)
+
+- `environment_spec` (presets / get / validate / preview / timeline) to
+  pitch a day cycle and weather that the environment kit can already do —
+  quote what `action=timeline` returns, not guesses.
+- `vehicle_profile` (presets / get / estimate) to back driving pitches with
+  the estimated top speed, 0–100 time and warnings of the closest preset.

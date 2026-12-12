@@ -73,6 +73,9 @@ pub const AREAS: &[(&str, &str, &[&str])] = &[
     ("Upscaling & external models", "local texture upscaling/clean-up; licensed model search + import (Sketchfab, Poly Pizza, Fab files)", &[
         "texture_upscale", "extmodels_search", "extmodels_import",
     ]),
+    ("Environment & vehicles", "time of day, weather, water; vehicle profiles, estimates and test tracks", &[
+        "environment_spec", "environment_build", "environment_live", "vehicle_profile", "vehicle_apply", "vehicle_test_track",
+    ]),
     ("Release & agent review", "go/no-go release checklist and plan (tagging stays with the user); how each agent role performs", &[
         "release_status", "release_prepare", "agent_stats",
     ]),

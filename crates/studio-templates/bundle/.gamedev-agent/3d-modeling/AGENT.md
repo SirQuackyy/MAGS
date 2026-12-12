@@ -293,3 +293,16 @@ licence and origin. To reuse one, `shared_library_import {id}` stages it in your
 staging folder (provenance sidecar included); run your usual checks for its kind,
 then `submit_for_review` the main file. `asset_library_search` (source `local`)
 finds them too.
+
+## Weather, day/night & water (`environment_spec`, `environment_build`, `environment_live`)
+
+- The look of the day is `Design/environment/<name>.toml`: sun colour and
+  intensity, ambient sky/equator/ground and fog per hour key (or a Lighting
+  preset per key), weather fog/dimming/wetness, water colours and waves.
+  Validate and `preview` with `environment_spec` before `environment_build`.
+- Materials that should look wet read the global `_StudioWetness` (0..1) the
+  weather system sets; the water surface is the
+  `Environment/Water` shader (generated from the `water` template — don't
+  hand-edit, change the spec and rebuild).
+- Check looks with `environment_live action=freeze hour=… weather=…` before
+  taking screenshots or golden images; `unfreeze` afterwards.

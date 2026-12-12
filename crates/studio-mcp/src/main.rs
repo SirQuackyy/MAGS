@@ -31,6 +31,7 @@ mod perf_tools;
 mod difficulty_tools;
 mod items_tools;
 mod dressing_physics;
+mod world_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;

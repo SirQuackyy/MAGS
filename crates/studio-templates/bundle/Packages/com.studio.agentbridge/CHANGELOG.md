@@ -34,6 +34,19 @@ All notable changes to this package are documented here. The format follows
   replaced and measured (TextMeshPro by reflection: preferred size, overflow mode,
   `isRightToLeftText`), and the Game view captured. With com.unity.localization the
   selected locale is switched too. PNGs go to `out`; nothing is saved to the project.
+- `environment_build` command (weather, day/night & water — the `environment` starter
+  kit): writes an `EnvironmentProfile` from the studio's plan (JsonUtility layout:
+  sun model, colour keys, phases, weather states/transitions/schedule/random weather,
+  water, music mappings, deterministic settings), assigns weather particle prefabs and
+  ambient loops, writes the generated water shader (kept when edited, unless `force`)
+  and its material, and sets up `Environment_<name>` in the open scene (TimeOfDay,
+  WeatherSystem, a Moon light, EnvironmentMusicLink, a `Water` plane with WaterVolume,
+  UnderwaterEffect on the main camera).
+- `environment_live` command: status / set_time (also an Edit Mode preview) /
+  set_weather (Play Mode) / freeze / unfreeze for the environment kit.
+- `vehicle_profile_apply` command: creates/updates a `VehicleProfile` (the `vehicles`
+  starter kit) from the studio's vehicle tuner and can assign it to a scene vehicle's
+  Car/Boat/Hover controller.
 
 ## [0.9.0] - 2026-12-11
 

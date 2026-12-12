@@ -512,3 +512,29 @@ project (inventory systems, menus, tools …). If one covers the task, install i
 `shared_kit_install {id}` (→ `Assets/_Project/Scripts/Shared/<id>/`, never
 overwrites edited files), compile, and adapt it instead of writing the system again.
 `shared_library_search` finds reusable assets from those projects.
+
+## Weather, day/night & water; vehicles (bridge 0.10.0)
+
+- World atmosphere is data, not code: `environment_spec action=presets`
+  (Temperate, Tropical Coast, Arctic) → edit → `environment_spec
+  action=validate` → `save` (`Design/environment/<name>.toml`). Day keys can
+  reuse Lighting presets (`lighting_preset = "Golden Hour"`); check the
+  result with `action=preview` (sun angle and colours per hour) and
+  `action=timeline` (weather changes the schedule / random weather will
+  make). Install the `environment` starter kit first
+  (`unity_starter_kit_install kit=environment`); `environment_build` then
+  writes the profile, rain/snow particles, the water shader and an
+  `Environment_<name>` object in the open scene.
+  `environment_live` sets the hour / weather in Play Mode and
+  `freeze` / `unfreeze` holds a fixed hour + weather for golden images.
+  Gameplay code listens to `TimeOfDay.HourChanged` / `PhaseChanged` and
+  `WeatherSystem.WeatherChanged`; floating objects use `BuoyantBody`
+  (reads `WaterVolume`). Never animate the sun or fog by hand.
+- Vehicles: start from `vehicle_profile action=presets` (Arcade, Sim-lite,
+  Drift, Heavy truck, Kart, Speedboat, Hover racer), try changes with
+  `action=estimate` + `overrides` (top speed and what limits it, 0–100,
+  per-gear speeds, warnings must be empty or explained), `save`, then
+  `vehicle_apply` (VehicleProfile asset; `assignTo` puts it on a scene
+  vehicle's Car/Boat/HoverController). Drive-test on `vehicle_test_track`
+  (oval / figure-8 / hill-climb, `build=true`). Explain changes in driver
+  terms ("final drive 3.9 → 4.3: 0–100 6.8 s → 6.1 s, top speed 231 → 214").
