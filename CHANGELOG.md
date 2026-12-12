@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to GameDev Agent Studio. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The Unity bridge package has its own
+changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHANGELOG.md`.
+
+## [Unreleased]
+
+## [0.1.0] - early preview
+
+- **New navigation**: a grouped sidebar (Plan & design, Build & code, Art & animation, Audio, World, QA & performance, Ship, Team & studio), pinned favourites, recent tabs and discipline workspaces.
+- **Home dashboard**: what needs you (blueprints, reviews, scene conflicts, release checks) and suggested next steps with one-click jumps.
+- **Global search** (Ctrl/Cmd+K): tabs, actions, features, backlog items, docs and your project's assets in one list.
+- **Studio tour**: a first-run wizard (Codex sign-in, project, Doctor, starter kit, a first feature) and a short "?" guide on every tab.
+- **Release manager** with a go/no-go checklist, version bumps, release tags and hotfix branches; **agent review** with per-role stats and instruction proposals.
+- **Scene dressing**, **ragdolls / cloth / destruction**, **weather, day/night & water**, **vehicles**, **surface-aware audio** and a **2D animation suite**.
+- **Texture upscaling**, **external model sources** with licence tracking, **localization visual QA** and a **multi-project workspace**.
+- **Architecture guardrails**, **test coverage map**, **performance auto-fixer**, **dynamic difficulty**, **UI flow designer**, **sketch-to-level**, **image → 3D**, **PBR materials**, **gameplay cameras**, **abilities**, **inventory & system kits**, **lip-sync** and **voice dubbing**.
+- **Adaptive music** with a full Music tab, **animator & VFX generators**, **lighting & terrain**, **enemy AI** behaviour trees, **feel tuner**, **golden-image** and **soak** tests, **Game CI**, **licence audit**, **local models**, **in-Editor chat**, **scene merge** and **devlogs**.
+- Agents can use every studio capability through tools; publishing, GitHub writes, secrets and installs stay with you.
+- Licensed under the Apache License 2.0.
