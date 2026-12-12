@@ -94,6 +94,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::l10n_qa_tools::list(role));
     v.extend(crate::workspace_tools::list(role));
     v.extend(crate::world_tools::list(role));
+    v.extend(crate::audio2d_tools::list(role));
     v
 }
 
@@ -566,6 +567,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::studio_actions::handles(other) => crate::studio_actions::dispatch(ctx, other, a).await,
         other if crate::dressing_physics::handles(other) => crate::dressing_physics::dispatch(ctx, other, a).await,
         other if crate::world_tools::handles(other) => crate::world_tools::dispatch(ctx, other, a).await,
+        other if crate::audio2d_tools::handles(other) => crate::audio2d_tools::dispatch(ctx, other, a).await,
         other => {
             if let Some(r) = crate::accessibility::dispatch(ctx.clone(), other, a.clone()).await {
                 return r;
@@ -653,6 +655,7 @@ mod tests {
         v.extend(crate::workspace_tools::names());
         v.extend(crate::extsrc_tools::names());
         v.extend(crate::world_tools::names());
+        v.extend(crate::audio2d_tools::names());
         if crate::knowledge::handles("knowledge_search") {
             v.push("knowledge_search");
         }
@@ -806,7 +809,8 @@ mod tests {
                         || crate::studio_actions::names().any(|n| n == *t)
                         || crate::release_tools::names().any(|n| n == *t)
                         || crate::dressing_physics::names().any(|n| n == *t)
-                        || crate::world_tools::names().any(|n| n == *t),
+                        || crate::world_tools::names().any(|n| n == *t)
+                        || crate::audio2d_tools::names().any(|n| n == *t),
                     "{t} ({r}) has no ToolDef"
                 );
             }

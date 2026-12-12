@@ -153,9 +153,11 @@ impl Role {
                 // weather, day/night & water specs + vehicle profiles (assets are written by the bridge)
                 "Design/environment/**",
                 "Design/vehicles/**",
+                // surface audio map (footsteps / impacts)
+                "Design/audio/**",
             ],
             Role::Modeling3d => &["_Staging/{idea}/models/**", "Assets/_Project/Shaders/**", "Design/vfx/**", "Design/lighting/**", "Design/terrain/**", "Design/dressing/**", "Design/environment/**"],
-            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/cameras/**", "Assets/_Project/Cameras/**"],
+            Role::AnimationRigging => &["_Staging/{idea}/animations/**", "Design/cutscenes/**", "Design/animation/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/cameras/**", "Assets/_Project/Cameras/**", "Design/anim2d/**"],
             Role::UiDesign2d => &[
                 "_Staging/{idea}/sprites/**",
                 "_Staging/{idea}/ui/**",
@@ -170,8 +172,10 @@ impl Role {
                 // UI flow designer: the flow + generated UXML/USS (controllers are Unity Systems')
                 "Design/ui/**",
                 "Assets/_Project/UI/Flow/**",
+                // 2D animation sets: specs, frames, raw generations
+                "Design/anim2d/**",
             ],
-            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**"],
+            Role::AudioSound => &["_Staging/{idea}/audio/**", "Assets/_Project/Scripts/Audio/**", "Design/music/**", "Assets/_Project/Audio/**/*.visemes.json", "Design/lipsync/**", "Design/audio/**"],
             Role::QaTelemetry => &["Assets/_Project/Tests/**", "Assets/_Project/Localization/**", "Tests/Replays/**", "Tests/Saves/**", "Tests/Golden/**", "Docs/QA/**", "Docs/ACCESSIBILITY.md"],
         }
     }
@@ -180,7 +184,7 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "studio_status", "usage_report", "backlog", "studio_job", "jam_status", "doctor_quick", "scene_merge_status", "playtest_list", "gdd_sections", "knowledge_remember", "perf_history", "publish_plan", "game_ci_preview", "release_prepare", "agent_stats", "workspace_projects", "shared_library_search", "shared_kits_list"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "studio_status", "usage_report", "backlog", "studio_job", "jam_status", "doctor_quick", "scene_merge_status", "playtest_list", "gdd_sections", "knowledge_remember", "perf_history", "publish_plan", "game_ci_preview", "release_prepare", "agent_stats", "workspace_projects", "shared_library_search", "shared_kits_list", "surface_audio_map", "sprite_frames_generate"],
             Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "studio_status", "backlog", "studio_job", "jam_status", "playtest_list", "gdd_sections", "knowledge_remember", "agent_stats", "dressing_plan", "extmodels_search", "environment_spec", "vehicle_profile"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
@@ -294,6 +298,9 @@ impl Role {
                 "vehicle_profile",
                 "vehicle_apply",
                 "vehicle_test_track",
+                "surface_audio_map",
+                "surface_audio_build",
+                "reverb_zones_build",
             ],
             Role::Modeling3d => &[
                 "mesh_budget_and_rig_auditor",
@@ -381,6 +388,10 @@ impl Role {
                 "camera_rig_preview",
                 "shared_library_search",
                 "shared_library_import",
+                "sprite_frames_generate",
+                "spritesheet_pack",
+                "spritesheet_import",
+                "rig2d_setup",
             ],
             Role::UiDesign2d => &[
                 "ui_resolution_matrix_renderer",
@@ -423,6 +434,10 @@ impl Role {
                 "shared_library_import",
                 "l10n_visual_qa",
                 "texture_upscale",
+                "sprite_frames_generate",
+                "spritesheet_pack",
+                "spritesheet_import",
+                "rig2d_setup",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",
@@ -448,6 +463,9 @@ impl Role {
                 "shared_library_search",
                 "shared_library_import",
                 "environment_spec",
+                "surface_audio_map",
+                "surface_audio_build",
+                "reverb_zones_build",
             ],
             Role::QaTelemetry => &[
                 "unity_input_replay",
@@ -508,6 +526,7 @@ impl Role {
                 "publish_plan",
                 "game_ci_preview",
                 "l10n_visual_qa",
+                "surface_audio_map",
             ],
         }
     }

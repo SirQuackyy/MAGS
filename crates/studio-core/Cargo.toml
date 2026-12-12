@@ -11,6 +11,8 @@ studio-proc.workspace = true
 studio-templates.workspace = true
 # golden-image comparison (`golden` merge gate) — studio-media has no studio-core dependency.
 studio-media.workspace = true
+# 2D animation frame processing (`anim2d`), same version studio-media uses.
+image.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -56,4 +58,3 @@ tauri-winrt-notification.workspace = true
 # Validates our wire messages against the official app-server JSON Schema (tests only).
 jsonschema = { version = "0.65", default-features = false }
 tempfile.workspace = true
-image.workspace = true

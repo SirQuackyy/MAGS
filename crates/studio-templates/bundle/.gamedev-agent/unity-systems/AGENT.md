@@ -538,3 +538,23 @@ overwrites edited files), compile, and adapt it instead of writing the system ag
   vehicle's Car/Boat/HoverController). Drive-test on `vehicle_test_track`
   (oval / figure-8 / hill-climb, `build=true`). Explain changes in driver
   terms ("final drive 3.9 → 4.3: 0–100 6.8 s → 6.1 s, top speed 231 → 214").
+
+## Surface audio (`surface_audio_map`, `surface_audio_build`, `reverb_zones_build`)
+
+- Footsteps, landings and impacts come from the `surface-audio` starter kit
+  (`unity_starter_kit_install kit=surface-audio`): `Footsteps` on the player
+  (animation events `Footstep("L"/"R")` / `Land()`, or distance travelled),
+  `ImpactAudio` on props with a Rigidbody, `AudioOcclusion` on loud sources,
+  `SurfaceType` on objects whose surface isn't obvious from their collider.
+- Surfaces are detected in this order: `SurfaceType` component → collider
+  PhysicsMaterial name → dominant terrain layer → tag → the default surface.
+  Add the project's physics materials / terrain layers / tags to
+  `Design/audio/surfaces.toml` (`surface_audio_map get` → edit → `save`).
+- `surface_audio_map coverage` shows the surfaces × events matrix; ask the
+  audio-sound agent for missing takes instead of shipping silent cells.
+- `surface_audio_build` writes the SurfaceAudioMap asset from the map + imported
+  clips; assign it to `Footsteps.map` / `ImpactAudio.map`. Rebuild after new takes
+  are accepted.
+- `reverb_zones_build {layout: "Assets/_Project/Levels/<Name>.level.json"}`
+  (or explicit `rooms`) places one AudioReverbZone per room; `plan: true` first
+  to check presets. Save the scene afterwards.

@@ -76,6 +76,9 @@ pub const AREAS: &[(&str, &str, &[&str])] = &[
     ("Environment & vehicles", "time of day, weather, water; vehicle profiles, estimates and test tracks", &[
         "environment_spec", "environment_build", "environment_live", "vehicle_profile", "vehicle_apply", "vehicle_test_track",
     ]),
+    ("Surface audio & 2D animation", "surface-aware footsteps/impacts, reverb zones; sprite frame generation, spritesheets, 2D rigs", &[
+        "surface_audio_map", "surface_audio_build", "reverb_zones_build", "sprite_frames_generate", "spritesheet_pack", "spritesheet_import", "rig2d_setup",
+    ]),
     ("Release & agent review", "go/no-go release checklist and plan (tagging stays with the user); how each agent role performs", &[
         "release_status", "release_prepare", "agent_stats",
     ]),

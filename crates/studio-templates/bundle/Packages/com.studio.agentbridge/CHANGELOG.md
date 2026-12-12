@@ -47,6 +47,24 @@ All notable changes to this package are documented here. The format follows
 - `vehicle_profile_apply` command: creates/updates a `VehicleProfile` (the `vehicles`
   starter kit) from the studio's vehicle tuner and can assign it to a scene vehicle's
   Car/Boat/Hover controller.
+- `surface_audio_build` command: creates/updates the `surface-audio` starter kit's
+  `SurfaceAudioMap` asset (type looked up by name) from a studio build plan —
+  surfaces with their PhysicsMaterial / terrain-layer / tag detection keys, per-event
+  clip indices, volume/pitch ranges and the footstep/impact/occlusion settings.
+  Assets not marked `managedByStudio` are left alone unless `force`. Returns the
+  clip paths that could not be loaded.
+- `reverb_zones_build` command: replaces a named root in the active scene with one
+  `AudioReverbZone` per zone (position, preset, min/max distance). Accepts both
+  `CarpetedHallway` and the older `CarpettedHallway` preset spelling.
+- `spritesheet_import` command: slices a studio-packed sheet with per-frame rects
+  and pivots (through `sprite_slice`), creates one AnimationClip per action
+  (through `sprite_animation`, holds already expanded) and optionally adds each as
+  a state of an Animator controller. Imports the sheet first when the Editor has
+  not picked it up yet.
+- `rig2d_setup` command: builds a cut-out 2D rig prefab — one bone transform per
+  part, each with a child SpriteRenderer offset so the part's joint sits on the
+  bone, sorting order per part. Mesh-deform skinning (SpriteSkin + bone weights) has
+  no public authoring API in com.unity.2d.animation and stays a Skinning Editor step.
 
 ## [0.9.0] - 2026-12-11
 

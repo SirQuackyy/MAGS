@@ -204,3 +204,11 @@ already made there. When a pitch or blueprint needs something that exists in the
 shared library or as a shared kit, plan a reuse task (asset roles:
 `shared_library_import`; Unity Systems: `shared_kit_install`) instead of building it
 again, and say so in the blueprint. Never plan work in another project.
+
+## Surface audio & 2D animation
+
+- Before scoping footsteps/impacts work, read `surface_audio_map coverage`
+  (audio-sound generates takes, unity-systems builds the map asset and reverb zones).
+- Before scoping 2D character animation, `sprite_frames_generate plan` gives the
+  paid image count per set; put it on the Blueprint Card. 2d-ui-design /
+  animation-rigging run it.

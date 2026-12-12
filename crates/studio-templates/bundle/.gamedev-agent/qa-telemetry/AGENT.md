@@ -247,3 +247,8 @@ element or is cut off with "…", characters the font cannot draw, right-to-left
 text without RTL shaping and elements pushed out of their parent. Put the
 errors in the verification report; overflow and missing glyphs are failures.
 With the Editor closed it returns an offline estimate — say so.
+
+## Surface audio coverage
+
+- `surface_audio_map coverage` before sign-off: red (no takes) cells for surfaces
+  the level actually uses are a bug; amber (too few variations) is a polish note.

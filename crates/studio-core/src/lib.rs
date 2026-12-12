@@ -119,6 +119,8 @@ pub mod roles;
 pub mod scene_dressing;
 pub mod physics_fx;
 pub mod steam;
+pub mod surface_audio;
+pub mod anim2d;
 pub mod system_kits;
 pub mod size_audit;
 pub mod team_review;

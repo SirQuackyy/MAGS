@@ -907,6 +907,18 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &[],
     },
+    StarterKit {
+        id: "surface-audio",
+        title: "Surface audio (footsteps & impacts)",
+        description: "SurfaceAudioMap (surfaces × footstep/land/impact clips with volume/pitch ranges, built by the studio's Surface audio \
+                      tab from Design/audio/surfaces.toml), Footsteps (distance travelled or animation events, speed-scaled, left/right, \
+                      auto landings), ImpactAudio (relative-velocity volume/pitch, light/heavy, cool-down), AudioOcclusion (listener \
+                      raycasts → low-pass), SurfaceType overrides, no-repeat variation picker and a pooled voice limit.",
+        dir: "SurfaceAudio",
+        assembly: "Game.Starter.SurfaceAudio",
+        requires: &[],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.
