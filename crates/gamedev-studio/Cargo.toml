@@ -42,8 +42,10 @@ tray-icon.workspace = true
 
 # macOS: Metal backend; compile its shaders at run time so building from source needs only the
 # Xcode Command Line Tools (the offline `metal` compiler ships with full Xcode only).
+# `font-kit` is REQUIRED: without it gpui_platform_macos falls back to a no-op text system and the
+# window renders with no text at all (buttons, labels and titles all blank).
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
 
 [dev-dependencies]
 tempfile.workspace = true
