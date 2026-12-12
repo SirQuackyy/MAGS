@@ -61,6 +61,8 @@ mod timeline;
 mod tutorial;
 mod cameras;
 mod abilities;
+mod environment;
+mod vehicles;
 mod setup;
 mod steam;
 mod size_panel;
@@ -150,6 +152,8 @@ pub enum Tab {
     Tutorial,
     Cameras,
     Abilities,
+    Environment,
+    Vehicles,
     Devices,
     CodeHealth,
     Devlog,
@@ -266,6 +270,9 @@ pub struct StudioApp {
     enemy_ai_ui: enemy_ai::EnemyAiUi,
     /// Feel tuner tab (designer jump/move values → CharacterFeel).
     feel_ui: feel_tuner::FeelTunerUi,
+    /// Environment tab (day/night, weather, water) and Vehicles tab (profile tuner, test tracks).
+    env_ui: environment::EnvironmentUi,
+    veh_ui: vehicles::VehiclesUi,
     /// Asset Forge → Image → 3D options + job list.
     img3d: img3d::Img3dUi,
     /// Materials tab (PBR generator + library).
@@ -566,6 +573,8 @@ impl StudioApp {
             terrain: terrain::TerrainUi::new(cx),
             enemy_ai_ui: enemy_ai::EnemyAiUi::new(cx),
             feel_ui: feel_tuner::FeelTunerUi::new(cx),
+            env_ui: environment::EnvironmentUi::new(cx),
+            veh_ui: vehicles::VehiclesUi::new(cx),
             img3d: Default::default(),
             materials: materials::MaterialsUi::new(cx),
             sketch: sketch::SketchUi::new(cx),
@@ -1254,6 +1263,8 @@ impl StudioApp {
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
             .child(tab_btn("t-cam", "Cameras".into(), Tab::Cameras, self.tab))
             .child(tab_btn("t-abl", "Abilities".into(), Tab::Abilities, self.tab))
+            .child(tab_btn("t-env", "Environment".into(), Tab::Environment, self.tab))
+            .child(tab_btn("t-veh", "Vehicles".into(), Tab::Vehicles, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
             .child(tab_btn("t-dl", "Devlog".into(), Tab::Devlog, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
@@ -1323,6 +1334,8 @@ impl StudioApp {
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
             Tab::Cameras => self.cameras_tab(cx).into_any_element(),
             Tab::Abilities => self.abilities_tab(cx).into_any_element(),
+            Tab::Environment => self.environment_tab(cx).into_any_element(),
+            Tab::Vehicles => self.vehicles_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),

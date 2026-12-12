@@ -873,6 +873,30 @@ const STARTER_KITS: &[StarterKit] = &[
         requires: &["core"],
         scenes: &[],
     },
+    StarterKit {
+        id: "environment",
+        title: "Weather, day/night & water",
+        description: "TimeOfDay (sun by latitude/season, colour keys, ambient, fog, skybox, moon, phase/hour events), WeatherSystem \
+                      (clear/cloudy/rain/storm/snow/fog blends: particles around the camera, fog, wind, sun dimming, _StudioWetness, \
+                      ambient loops, schedule + random weather), WaterVolume + BuoyantBody (waves match the generated water shader), \
+                      UnderwaterEffect and EnvironmentMusicLink (drives the adaptive-music kit). Built by the studio's Environment tab.",
+        dir: "Environment",
+        assembly: "Game.Starter.Environment",
+        requires: &[],
+        scenes: &[],
+    },
+    StarterKit {
+        id: "vehicles",
+        title: "Vehicles (car, boat, hover)",
+        description: "CarController (WheelColliders, torque curve, automatic gearbox, open/locked differential, speed-sensitive \
+                      steering, handbrake, anti-roll bars, downforce, traction + stability control), BoatController (floats on the \
+                      environment kit's water), HoverController (spring raycasts) and VehicleCameraHook — all tuned by a [Tweakable] \
+                      VehicleProfile from the studio's Vehicles tab (top speed / 0–100 estimates, test tracks).",
+        dir: "Vehicles",
+        assembly: "Game.Starter.Vehicles",
+        requires: &["core"],
+        scenes: &[],
+    },
 ];
 
 /// Every bundled starter kit.

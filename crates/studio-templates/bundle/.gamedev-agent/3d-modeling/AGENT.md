@@ -221,3 +221,16 @@ textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
 sheet before you report the effect done. Do not author VFX Graph assets; when
 the Effekseer capability is on, Effekseer (.efk) is the alternative for
 complex effects (see the effekseer skill).
+
+## Weather, day/night & water (`environment_spec`, `environment_build`, `environment_live`)
+
+- The look of the day is `Design/environment/<name>.toml`: sun colour and
+  intensity, ambient sky/equator/ground and fog per hour key (or a Lighting
+  preset per key), weather fog/dimming/wetness, water colours and waves.
+  Validate and `preview` with `environment_spec` before `environment_build`.
+- Materials that should look wet read the global `_StudioWetness` (0..1) the
+  weather system sets; the water surface is the
+  `Environment/Water` shader (generated from the `water` template — don't
+  hand-edit, change the spec and rebuild).
+- Check looks with `environment_live action=freeze hour=… weather=…` before
+  taking screenshots or golden images; `unfreeze` afterwards.

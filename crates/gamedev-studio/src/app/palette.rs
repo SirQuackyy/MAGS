@@ -142,6 +142,8 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Tab(Tab::Soak), "Go to Soak — hours-long leak / drift / crash tests", ""),
         e(Cmd::Tab(Tab::EnemyAi), "Go to Enemy AI — behaviour trees, build, live debugger", ""),
         e(Cmd::Tab(Tab::FeelTuner), "Go to Feel tuner — jump arc, acceleration, coyote time → CharacterFeel", ""),
+        e(Cmd::Tab(Tab::Environment), "Go to Environment — day/night timeline, weather states & transitions, water, live preview", ""),
+        e(Cmd::Tab(Tab::Vehicles), "Go to Vehicles — car/boat/hover tuner, torque curve, gears, 0–100, test tracks", ""),
         e(Cmd::Multiplayer(1), "Multiplayer test: launch host + 1 client (last build, 127.0.0.1)", ""),
         e(Cmd::Multiplayer(2), "Multiplayer test: launch host + 2 clients (last build, 127.0.0.1)", ""),
     ];

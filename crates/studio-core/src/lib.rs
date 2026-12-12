@@ -19,6 +19,7 @@
 //!   launch plan, static Netcode for GameObjects checks.
 //! * [`crashes`] — player log / crash report ingestion, dedupe, build linking, backlog bugs.
 //! * [`levelgen`] / [`shader`] — deterministic level layouts; shader templates, lint and budgets.
+//! * [`environment`] / [`vehicles`] — weather, day/night & water kit; vehicle profiles, estimates and test tracks.
 //! * [`lighting`] / [`terrain`] — lighting & post-processing mood presets, probe/bake plans, light audits; terrain heightmaps, erosion, biome painting and scatter.
 //! * [`golden`] / [`soak`] — golden-image screenshot regression (merge gate) and hours-long soak tests.
 //! * [`music`] — adaptive music: cues/stem layers/states/transitions/stingers (`Design/music/*.toml`), beat timing, intensity mixing, Unity build + live control.
@@ -62,6 +63,7 @@ pub mod devices;
 pub mod difficulty;
 pub mod doctor;
 pub mod engine;
+pub mod environment;
 pub mod events;
 pub mod feel_tuner;
 pub mod forge;
@@ -123,6 +125,7 @@ pub mod unity_meta;
 pub mod unity_requests;
 pub mod upgrade;
 pub mod usage;
+pub mod vehicles;
 pub mod vfx;
 pub mod voice;
 pub mod watchdog;

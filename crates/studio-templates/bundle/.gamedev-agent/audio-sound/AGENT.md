@@ -172,3 +172,11 @@ gate: mastering results
 risks: <bullets or "none">
 memory: <bullets appended or "none">
 ```
+
+## Weather & time-of-day events (`environment_spec`)
+
+- `environment_spec action=events name=<env>` lists what the environment kit
+  raises (hours, day phases, weather states with their ambient loops) and the
+  adaptive-music mappings (`music.phase`, `music.weather`). Author ambience
+  loops and music states to those ids; ask unity-systems to change the
+  mapping instead of renaming states. Read-only for this role.

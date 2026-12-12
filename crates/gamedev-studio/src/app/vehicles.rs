@@ -1,0 +1,568 @@
+//! Vehicles tab: tune a `VehicleProfile` (vehicles starter kit) in designer terms.
+//!
+//! * presets (Arcade, Sim-lite, Drift, Heavy truck, Kart, Speedboat, Hover racer) and saved
+//!   profiles (`Design/vehicles/<name>.toml`)
+//! * kind / drivetrain / differential toggles and slider rows for every value of the kind
+//! * a torque-curve editor (click a column to move the nearest point; add / remove points) with
+//!   the derived power curve, and the gear list (− / + per ratio, add / remove gears)
+//! * derived numbers: top speed (and what limits it), 0–100 km/h, peak power, kW/t, front/rear
+//!   weight, top speed per gear, plus review warnings
+//! * Save, Apply to Unity (`vehicle_profile_apply`, optionally onto a scene object's controller)
+//! * a test-track generator (oval / figure-8 / hill-climb) with an ASCII preview and Build
+//!   (`level_build` blockout)
+//!
+//! Every action is also an agent tool (`vehicle_profile`, `vehicle_apply`, `vehicle_test_track`).
+
+use super::StudioApp;
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
+use studio_core::vehicles::{self as veh, Differential, Drivetrain, TrackKind, VehicleKind, VehicleProfile, FIELDS};
+
+const CELLS: usize = 24;
+const CURVE_W: f32 = 420.0;
+const CURVE_H: f32 = 140.0;
+/// Columns of the clickable torque-curve grid (rpm fraction steps) and rows (torque steps).
+const GRID_X: usize = 20;
+const GRID_Y: usize = 10;
+
+pub struct VehiclesUi {
+    profile: VehicleProfile,
+    saved: Vec<String>,
+    loaded: bool,
+    name: Entity<TextInput>,
+    assign_to: Entity<TextInput>,
+    selected_point: usize,
+    track: TrackKind,
+    track_scale: usize,
+    track_width: usize,
+    status: Option<(String, u32)>,
+    busy: bool,
+}
+
+impl VehiclesUi {
+    pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        Self {
+            profile: veh::preset("Sim-lite").unwrap_or_default(),
+            saved: vec![],
+            loaded: false,
+            name: cx.new(|cx| TextInput::new(cx, "Profile name (e.g. PlayerCar)", false)),
+            assign_to: cx.new(|cx| TextInput::new(cx, "Assign to scene object (optional, e.g. Player/Car)", false)),
+            selected_point: 0,
+            track: TrackKind::Oval,
+            track_scale: 1,
+            track_width: 3,
+            status: None,
+            busy: false,
+        }
+    }
+}
+
+fn sid(parts: &[&dyn std::fmt::Display]) -> SharedString {
+    SharedString::from(parts.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-"))
+}
+
+fn f2(v: f32) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Move the curve point nearest to `x` (rpm fraction) to `(x, y)`, keeping the curve sorted and
+/// the ends pinned to 0 / 1 rpm. Returns the index of the moved point.
+pub fn move_curve_point(curve: &mut Vec<[f32; 2]>, x: f32, y: f32) -> usize {
+    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    if curve.is_empty() {
+        curve.push([x, y]);
+        return 0;
+    }
+    let i = curve.iter().enumerate().min_by(|a, b| (a.1[0] - x).abs().total_cmp(&(b.1[0] - x).abs())).map(|(i, _)| i).unwrap_or(0);
+    curve[i] = [x, y];
+    curve.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    curve.iter().position(|p| p[0] == x && p[1] == y).unwrap_or(i)
+}
+
+/// Insert a point halfway between `i` and its right neighbour (or before it, at the end).
+pub fn add_curve_point(curve: &mut Vec<[f32; 2]>, i: usize) -> usize {
+    if curve.len() < 2 {
+        curve.push([1.0, curve.first().map(|p| p[1]).unwrap_or(1.0)]);
+        curve.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        return curve.len() - 1;
+    }
+    let i = i.min(curve.len() - 1);
+    let (a, b) = if i + 1 < curve.len() { (curve[i], curve[i + 1]) } else { (curve[i - 1], curve[i]) };
+    let p = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    let at = if i + 1 < curve.len() { i + 1 } else { i };
+    curve.insert(at, p);
+    at
+}
+
+impl StudioApp {
+    fn veh_reload(&mut self) {
+        if let Some(s) = self.backend.studio() {
+            self.veh_ui.saved = veh::list(&s.paths.root);
+        }
+    }
+
+    fn veh_set_profile(&mut self, p: VehicleProfile, cx: &mut Context<Self>) {
+        let name = p.name.clone();
+        self.veh_ui.name.update(cx, |t, _| t.text = name);
+        self.veh_ui.profile = p;
+        self.veh_ui.selected_point = 0;
+        self.veh_ui.status = None;
+    }
+
+    fn veh_current(&self, cx: &Context<Self>) -> VehicleProfile {
+        let mut p = self.veh_ui.profile.clone();
+        let n = self.veh_ui.name.read(cx).text.trim().to_owned();
+        if !n.is_empty() {
+            p.name = n;
+        }
+        p
+    }
+
+    fn veh_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let p = self.veh_current(cx);
+        let target = self.veh_ui.assign_to.read(cx).text.trim().to_owned();
+        self.veh_ui.busy = true;
+        self.veh_ui.status = Some(("applying in Unity…".into(), MUTED));
+        let handle = self.backend.rt.spawn(async move { s.vehicle_profile_apply(&p, None, if target.is_empty() { None } else { Some(target.as_str()) }).await });
+        cx.spawn(async move |this, cx| {
+            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let _ = this.update(cx, |app, cx| {
+                app.veh_ui.busy = false;
+                app.veh_ui.status = Some(match r {
+                    Ok(v) => {
+                        let unknown = v["unknown"].as_array().map(|a| a.len()).unwrap_or(0);
+                        let assigned = v["assigned"]["component"].as_str().map(|c| format!(" — assigned to {} ({c})", v["assigned"]["object"].as_str().unwrap_or_default())).unwrap_or_default();
+                        (
+                            format!("{} {}{assigned}{}", if v["created"] == true { "created" } else { "updated" }, v["path"].as_str().unwrap_or_default(), if unknown > 0 { format!(" — the kit doesn't know {}: update the vehicles kit", v["unknown"]) } else { String::new() }),
+                            if unknown > 0 { WARN } else { OK },
+                        )
+                    }
+                    Err(e) => (format!("apply failed: {e:#}"), ERR),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn veh_build_track(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let t = match veh::test_track(self.veh_ui.track, self.veh_ui.track_scale, self.veh_ui.track_width) {
+            Ok(t) => t,
+            Err(e) => {
+                self.veh_ui.status = Some((format!("{e:#}"), ERR));
+                return;
+            }
+        };
+        self.veh_ui.busy = true;
+        self.veh_ui.status = Some((format!("building the {} test track…", t.kind.label()), MUTED));
+        let handle = self.backend.rt.spawn(async move { s.vehicle_test_track_build(&t, None).await });
+        cx.spawn(async move |this, cx| {
+            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let _ = this.update(cx, |app, cx| {
+                app.veh_ui.busy = false;
+                app.veh_ui.status = Some(match r {
+                    Ok(v) => (format!("track built: {}", v["root"].as_str().or(v["name"].as_str()).unwrap_or("TestTrack")), OK),
+                    Err(e) => (format!("track build failed: {e:#}"), ERR),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn vehicles_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.veh_ui.loaded {
+            self.veh_ui.loaded = true;
+            self.veh_reload();
+            let n = self.veh_ui.profile.name.clone();
+            self.veh_ui.name.update(cx, |t, _| t.text = n);
+        }
+        let p = self.veh_ui.profile.clone();
+        let est = veh::estimate(&p);
+        let has_project = self.backend.studio().is_some();
+        let busy = self.veh_ui.busy;
+        let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
+            "Tune cars, boats and hovercraft. The numbers on the right are estimates from the same physics the kit uses (torque curve × gears, grip, drag). Apply to Unity writes a VehicleProfile asset (vehicles starter kit) — every value is [Tweakable], so keep tuning in Play Mode from the Tweak tab. Docs: docs/environment-and-vehicles.md.",
+        ));
+
+        // ------------------------------------------------------------ presets + saved + actions
+        let mut presets = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Start from:"));
+        for (i, pr) in veh::presets().into_iter().enumerate() {
+            let label = format!("{} ({})", pr.name, pr.kind.as_str());
+            presets = presets.child(button(sid(&[&"veh-pre", &i]), label, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                this.veh_set_profile(pr.clone(), cx);
+                cx.notify();
+            })));
+        }
+        for (i, n) in self.veh_ui.saved.clone().into_iter().enumerate() {
+            presets = presets.child(button(sid(&[&"veh-saved", &i]), format!("📄 {n}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(s) = this.backend.studio() {
+                    match veh::load(&s.paths.root, &n) {
+                        Ok(p) => this.veh_set_profile(p, cx),
+                        Err(e) => this.veh_ui.status = Some((format!("{e:#}"), ERR)),
+                    }
+                }
+                cx.notify();
+            })));
+        }
+        root = root.child(presets);
+        root = root.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .items_center()
+                .child(div().w(px(220.)).child(self.veh_ui.name.clone()))
+                .child(div().w(px(300.)).child(self.veh_ui.assign_to.clone()))
+                .child(button("veh-save", "Save", OK).on_click(cx.listener(|this, _, _, cx| {
+                    let p = this.veh_current(cx);
+                    if let Some(s) = this.backend.studio() {
+                        this.veh_ui.status = Some(match veh::save(&s.paths.root, &p) {
+                            Ok(rel) => (format!("saved {rel}"), OK),
+                            Err(e) => (format!("{e:#}"), ERR),
+                        });
+                        this.veh_ui.profile.name = p.name;
+                        this.veh_reload();
+                    }
+                    cx.notify();
+                })))
+                .child(primary("veh-apply", if busy { "Working…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    if !this.veh_ui.busy {
+                        this.veh_apply(cx);
+                    }
+                    cx.notify();
+                })))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(veh::asset_path(&self.veh_current(cx).name))),
+        );
+        if let Some((m, c)) = &self.veh_ui.status {
+            root = root.child(div().text_xs().text_color(rgb(*c)).child(m.clone()));
+        }
+        if !has_project {
+            root = root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project to save or apply (the estimates work without one)."));
+        }
+
+        // ------------------------------------------------------------ kind / drivetrain toggles
+        let mut kinds = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Kind:"));
+        for k in VehicleKind::ALL {
+            kinds = kinds.child(button(sid(&[&"veh-kind", &k.as_str()]), k.as_str(), if p.kind == k { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                this.veh_ui.profile.kind = k;
+                cx.notify();
+            })));
+        }
+        if p.kind == VehicleKind::Car {
+            kinds = kinds.child(div().text_xs().text_color(rgb(MUTED)).child("  Drive:"));
+            for d in [Drivetrain::Fwd, Drivetrain::Rwd, Drivetrain::Awd] {
+                kinds = kinds.child(button(sid(&[&"veh-dt", &d.as_str()]), d.as_str().to_uppercase(), if p.drivetrain == d { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.veh_ui.profile.drivetrain = d;
+                    cx.notify();
+                })));
+            }
+            kinds = kinds.child(button("veh-diff", if p.differential == Differential::Locked { "diff: locked" } else { "diff: open" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                let d = &mut this.veh_ui.profile.differential;
+                *d = if *d == Differential::Open { Differential::Locked } else { Differential::Open };
+                cx.notify();
+            })));
+        }
+        root = root.child(kinds);
+
+        // ------------------------------------------------------------ fields | derived
+        let mut inputs = div().flex().flex_col().gap_0p5().w(px(470.));
+        let mut group = "";
+        for f in veh::fields_for(p.kind) {
+            if f.group != group {
+                group = f.group;
+                inputs = inputs.child(section(f.group.to_uppercase()));
+            }
+            inputs = inputs.child(self.veh_row(f.key, cx));
+        }
+
+        let mut right = div().flex().flex_col().gap_1();
+        let rows: Vec<(&str, String)> = match p.kind {
+            VehicleKind::Car => vec![
+                ("Top speed", format!("{} km/h ({}{})", f2(est.top_speed_kmh), est.limited_by, est.top_speed_gear.map(|g| format!(", gear {}", g + 1)).unwrap_or_default())),
+                ("0–100 km/h", est.zero_to_100_s.map(|s| format!("{} s{}", f2(s), if est.launch_traction_limited { " (wheelspin-limited launch)" } else { "" })).unwrap_or_else(|| "doesn't reach 100 km/h".into())),
+                ("Peak power", format!("{} kW at {} rpm · {} N·m peak torque", f2(est.peak_power_kw), f2(est.peak_power_rpm), f2(est.peak_torque_nm))),
+                ("Power to weight", format!("{} kW/t", f2(est.kw_per_tonne))),
+                ("Weight front / rear", format!("{} kg / {} kg ({}% front)", f2(est.front_kg), f2(est.rear_kg), f2(p.weight_front * 100.0))),
+                ("Gear top speeds", est.speed_per_gear_kmh.iter().enumerate().map(|(i, s)| format!("{}: {}", i + 1, f2(*s))).collect::<Vec<_>>().join(" · ")),
+            ],
+            _ => vec![
+                ("Top speed", format!("{} km/h ({})", f2(est.top_speed_kmh), est.limited_by)),
+                ("90% of top speed", est.time_to_90pct_top_s.map(|s| format!("{} s", f2(s))).unwrap_or_else(|| "—".into())),
+                ("Power to weight", format!("{} kW/t", f2(est.kw_per_tonne))),
+                ("Mass", format!("{} kg", f2(p.mass))),
+            ],
+        };
+        let mut table = div().flex().flex_col().gap_0p5().child(section("DERIVED NUMBERS"));
+        for (k, v) in rows {
+            table = table.child(div().flex().gap_2().child(div().w(px(140.)).text_xs().text_color(rgb(MUTED)).child(k)).child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(v)));
+        }
+        right = right.child(table);
+
+        if p.kind == VehicleKind::Car {
+            // torque curve editor
+            right = right.child(section(format!("TORQUE CURVE — {} N·m peak at {} rpm max (click a cell to move the selected point there)", f2(p.max_torque), f2(p.max_rpm))));
+            right = right.child(self.veh_curve_editor(&p, cx));
+            let sel = self.veh_ui.selected_point.min(p.torque_curve.len().saturating_sub(1));
+            let mut pts = div().flex().flex_wrap().gap_1().items_center();
+            for (i, pt) in p.torque_curve.iter().enumerate() {
+                pts = pts.child(button(sid(&[&"veh-pt", &i]), format!("{} rpm → {}%", f2(pt[0] * p.max_rpm), f2(pt[1] * 100.0)), if i == sel { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.veh_ui.selected_point = i;
+                    cx.notify();
+                })));
+            }
+            pts = pts
+                .child(button("veh-pt-add", "+ point", OK).on_click(cx.listener(move |this, _, _, cx| {
+                    this.veh_ui.selected_point = add_curve_point(&mut this.veh_ui.profile.torque_curve, sel);
+                    cx.notify();
+                })))
+                .child(button("veh-pt-del", "− point", ERR).on_click(cx.listener(move |this, _, _, cx| {
+                    let c = &mut this.veh_ui.profile.torque_curve;
+                    if c.len() > 2 && sel < c.len() {
+                        c.remove(sel);
+                        this.veh_ui.selected_point = sel.saturating_sub(1);
+                    }
+                    cx.notify();
+                })));
+            right = right.child(pts);
+
+            // gears
+            let mut gears = div().flex().flex_wrap().gap_1().items_center().child(section("GEARS"));
+            for (i, g) in p.gears.iter().enumerate() {
+                gears = gears.child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .items_center()
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{}:", i + 1)))
+                        .child(button(sid(&[&"veh-gd", &i]), "−", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(g) = this.veh_ui.profile.gears.get_mut(i) {
+                                *g = ((*g - 0.05).max(0.3) * 100.0).round() / 100.0;
+                            }
+                            cx.notify();
+                        })))
+                        .child(div().min_w(px(30.)).text_xs().text_color(rgb(ACCENT)).child(f2(*g)))
+                        .child(button(sid(&[&"veh-gi", &i]), "+", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(g) = this.veh_ui.profile.gears.get_mut(i) {
+                                *g = ((*g + 0.05).min(8.0) * 100.0).round() / 100.0;
+                            }
+                            cx.notify();
+                        }))),
+                );
+            }
+            gears = gears
+                .child(button("veh-g-add", "+ gear", OK).on_click(cx.listener(|this, _, _, cx| {
+                    let g = &mut this.veh_ui.profile.gears;
+                    if g.len() < 10 {
+                        let last = g.last().copied().unwrap_or(1.0);
+                        g.push(((last * 0.8).max(0.3) * 100.0).round() / 100.0);
+                    }
+                    cx.notify();
+                })))
+                .child(button("veh-g-del", "− gear", ERR).on_click(cx.listener(|this, _, _, cx| {
+                    if this.veh_ui.profile.gears.len() > 1 {
+                        this.veh_ui.profile.gears.pop();
+                    }
+                    cx.notify();
+                })));
+            right = right.child(gears);
+        }
+
+        let issues = veh::review(&p);
+        right = right.child(section("NOTES"));
+        if issues.is_empty() {
+            right = right.child(chip("no warnings", OK));
+        }
+        for i in issues {
+            right = right.child(div().text_xs().text_color(rgb(WARN)).child(format!("• {i}")));
+        }
+
+        // test track
+        right = right.child(section("TEST TRACK (level_build blockout in the open scene)"));
+        let mut tk = div().flex().flex_wrap().gap_1().items_center();
+        for k in TrackKind::ALL {
+            tk = tk.child(button(sid(&[&"veh-tk", &k.as_str()]), k.label(), if self.veh_ui.track == k { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                this.veh_ui.track = k;
+                cx.notify();
+            })));
+        }
+        let (scale, width) = (self.veh_ui.track_scale, self.veh_ui.track_width);
+        tk = tk
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("size {scale}")))
+            .child(button("veh-ts-d", "−", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.veh_ui.track_scale = this.veh_ui.track_scale.saturating_sub(1).max(1);
+                cx.notify();
+            })))
+            .child(button("veh-ts-i", "+", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.veh_ui.track_scale = (this.veh_ui.track_scale + 1).min(3);
+                cx.notify();
+            })))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("road {width} cells")))
+            .child(button("veh-tw-d", "−", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.veh_ui.track_width = this.veh_ui.track_width.saturating_sub(1).max(2);
+                cx.notify();
+            })))
+            .child(button("veh-tw-i", "+", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.veh_ui.track_width = (this.veh_ui.track_width + 1).min(6);
+                cx.notify();
+            })))
+            .child(primary("veh-track-build", if busy { "Working…" } else { "Build track" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                if !this.veh_ui.busy {
+                    this.veh_build_track(cx);
+                }
+                cx.notify();
+            })));
+        right = right.child(tk);
+        match veh::test_track(self.veh_ui.track, scale, width) {
+            Ok(t) => {
+                right = right.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} × {} cells of {} m · lap ≈ {} m", t.sketch.rows.first().map(|r| r.chars().count()).unwrap_or(0), t.sketch.rows.len(), f2(t.cell_size), f2(t.lap_cells as f32 * t.cell_size))));
+                right = right.child(div().font_family(MONO).text_xs().text_color(rgb(TEXT)).flex().flex_col().children(t.sketch.rows.iter().map(|r| div().child(r.clone()))));
+            }
+            Err(e) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("{e:#}"))),
+        }
+
+        root.child(div().flex().gap_3().items_start().child(inputs).child(right.flex_1()))
+    }
+
+    fn veh_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let spec = FIELDS.iter().find(|f| f.key == key).expect("known field");
+        let v = self.veh_ui.profile.get(key).unwrap_or(spec.min);
+        let frac = ((v - spec.min) / (spec.max - spec.min)).clamp(0.0, 1.0);
+        let set = |x: f32| {
+            cx.listener(move |this: &mut StudioApp, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<StudioApp>| {
+                let _ = this.veh_ui.profile.set(key, x);
+                cx.notify();
+            })
+        };
+        let mut bar = div().flex().flex_1().h(px(14.)).gap(px(1.));
+        for i in 0..CELLS {
+            let at = (i as f32 + 0.5) / CELLS as f32;
+            let target = spec.min + (spec.max - spec.min) * at;
+            bar = bar.child(div().id(sid(&[&"veh-c", &key, &i])).flex_1().h_full().rounded_xs().bg(rgb(if at <= frac + 1e-6 { ACCENT } else { BORDER })).cursor_pointer().on_click(set(target)));
+        }
+        div()
+            .flex()
+            .gap_1()
+            .items_center()
+            .child(div().w(px(150.)).text_xs().text_color(rgb(TEXT)).child(spec.label))
+            .child(button(sid(&[&"veh-d", &key]), "−", MUTED).on_click(set(v - spec.step)))
+            .child(bar)
+            .child(button(sid(&[&"veh-i", &key]), "+", MUTED).on_click(set(v + spec.step)))
+            .child(div().w(px(90.)).text_xs().text_color(rgb(ACCENT)).child(format!("{} {}", f2(v), spec.unit)))
+    }
+
+    fn veh_curve_editor(&self, p: &VehicleProfile, cx: &mut Context<Self>) -> impl IntoElement {
+        let torque: Vec<(f32, f32)> = (0..=60)
+            .map(|i| {
+                let x = i as f32 / 60.0;
+                (x * CURVE_W, CURVE_H - veh::curve(&p.torque_curve, x).clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)
+            })
+            .collect();
+        // power = torque × rpm, normalised to its own peak
+        let pw: Vec<f32> = (0..=60).map(|i| i as f32 / 60.0).map(|x| veh::curve(&p.torque_curve, x) * x).collect();
+        let peak = pw.iter().copied().fold(1e-6f32, f32::max);
+        let power: Vec<(f32, f32)> = pw.iter().enumerate().map(|(i, v)| (i as f32 / 60.0 * CURVE_W, CURVE_H - v / peak * (CURVE_H - 6.0) - 3.0)).collect();
+        let points: Vec<(f32, f32)> = p.torque_curve.iter().map(|q| (q[0] * CURVE_W, CURVE_H - q[1].clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)).collect();
+        let shift = (p.shift_up_rpm / p.max_rpm.max(1.0)).clamp(0.0, 1.0) * CURVE_W;
+        let sel = self.veh_ui.selected_point;
+        let mut grid = div().absolute().size_full().flex().flex_col();
+        for r in 0..GRID_Y {
+            let y = 1.0 - r as f32 / (GRID_Y - 1) as f32;
+            let mut row = div().flex().flex_1();
+            for c in 0..GRID_X {
+                let x = c as f32 / (GRID_X - 1) as f32;
+                row = row.child(div().id(sid(&[&"veh-cg", &r, &c])).flex_1().h_full().cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    let curve = &mut this.veh_ui.profile.torque_curve;
+                    let i = this.veh_ui.selected_point.min(curve.len().saturating_sub(1));
+                    // move the selected point; keep its rpm if it is an end point
+                    let x = if curve.is_empty() || (i != 0 && i + 1 != curve.len()) { x } else { curve[i][0] };
+                    if let Some(pt) = curve.get_mut(i) {
+                        *pt = [x, y];
+                        curve.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                        this.veh_ui.selected_point = curve.iter().position(|q| q[0] == x && q[1] == y).unwrap_or(i);
+                    } else {
+                        this.veh_ui.selected_point = move_curve_point(curve, x, y);
+                    }
+                    cx.notify();
+                })));
+            }
+            grid = grid.child(row);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .relative()
+                    .w(px(CURVE_W))
+                    .h(px(CURVE_H))
+                    .bg(rgb(BG))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |b: Bounds<Pixels>, _, window, _| {
+                                let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                                let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
+                                    if pts.len() < 2 {
+                                        return;
+                                    }
+                                    let mut pb = PathBuilder::stroke(px(width));
+                                    pb.move_to(at(pts[0]));
+                                    for q in &pts[1..] {
+                                        pb.line_to(at(*q));
+                                    }
+                                    if let Ok(path) = pb.build() {
+                                        window.paint_path(path, rgb(color));
+                                    }
+                                };
+                                for i in 1..4 {
+                                    let x = CURVE_W * i as f32 / 4.0;
+                                    line(&[(x, 0.0), (x, CURVE_H)], 1.0, PANEL2);
+                                }
+                                line(&[(shift, 0.0), (shift, CURVE_H)], 1.0, ERR);
+                                line(&power, 1.5, WARN);
+                                line(&torque, 2.0, ACCENT);
+                                for (i, q) in points.iter().enumerate() {
+                                    let r = if i == sel { 5.0 } else { 3.0 };
+                                    line(&[(q.0 - r, q.1), (q.0 + r, q.1)], 2.0, if i == sel { OK } else { TEXT });
+                                    line(&[(q.0, q.1 - r), (q.0, q.1 + r)], 2.0, if i == sel { OK } else { TEXT });
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(grid),
+            )
+            .child(div().flex().gap_2().child(div().text_xs().text_color(rgb(ACCENT)).child("━ torque")).child(div().text_xs().text_color(rgb(WARN)).child("━ power (relative)")).child(div().text_xs().text_color(rgb(ERR)).child("| shift-up rpm")).child(div().text_xs().text_color(rgb(OK)).child("+ selected point")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_point_editing_keeps_the_curve_sorted() {
+        let mut c = vec![[0.0, 0.5], [0.5, 1.0], [1.0, 0.7]];
+        let i = move_curve_point(&mut c, 0.4, 0.9);
+        assert_eq!(c[i], [0.4, 0.9]);
+        assert!(c.windows(2).all(|w| w[0][0] <= w[1][0]));
+        let j = add_curve_point(&mut c, 0);
+        assert_eq!(c.len(), 4);
+        assert!((c[j][0] - 0.2).abs() < 1e-6);
+        let k = add_curve_point(&mut c, 3);
+        assert_eq!(c.len(), 5);
+        assert!(c.windows(2).all(|w| w[0][0] <= w[1][0]), "{c:?} (k={k})");
+        let mut e = vec![];
+        assert_eq!(move_curve_point(&mut e, 2.0, -1.0), 0);
+        assert_eq!(e, vec![[1.0, 0.0]]);
+    }
+}

@@ -142,3 +142,11 @@ pitches: <ids or "none">
 files: <changed Docs paths or "none">
 memory: <bullets appended or "none">
 ```
+
+## World & vehicle pitches (read-only)
+
+- `environment_spec` (presets / get / validate / preview / timeline) to
+  pitch a day cycle and weather that the environment kit can already do —
+  quote what `action=timeline` returns, not guesses.
+- `vehicle_profile` (presets / get / estimate) to back driving pitches with
+  the estimated top speed, 0–100 time and warnings of the closest preset.
