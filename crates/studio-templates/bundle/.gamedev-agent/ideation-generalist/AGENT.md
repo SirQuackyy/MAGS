@@ -64,6 +64,11 @@ data ("70 % of deaths are at the second bridge") instead of guesses.
 materials, studio-generated sets and CC0 matches (`includeLibrary:true`)
 before pitching new surfaces — reuse an existing look where it fits.
 
+**External models (`extmodels_search`, read-only):** check Sketchfab / Poly
+Pizza for ready-made props before a pitch asks for new ones — each hit shows
+its licence and whether this project may use it; name good candidates (id +
+licence) in the pitch's asset list so the 3D agent can import them.
+
 **UI flow & level sketches:** `ui_flow {action:"get"}` (read-only) shows the
 game's screens and how players move between them — pitches that add screens
 name where they hang off the flow. `level_sketch` drafts a level layout by

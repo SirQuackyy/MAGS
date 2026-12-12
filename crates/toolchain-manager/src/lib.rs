@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 pub use capability_recipes::{
-    aseprite_build_recipe, aseprite_build_recipe_for, find_build_toolchain, find_macos_sdk, find_vs_dev_cmd, pinned_zip_tool_recipe,
+    aseprite_build_recipe, aseprite_build_recipe_for, find_build_toolchain, find_macos_sdk, find_vs_dev_cmd, pinned_bundle_recipe, pinned_zip_tool_recipe,
     skia_prebuilt, skill_setup_recipe, verified_tree_recipe, winget_tool_recipe, SourceBuildSpec,
 };
 pub use codex_config::{

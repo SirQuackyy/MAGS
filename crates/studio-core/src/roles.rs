@@ -178,7 +178,7 @@ impl Role {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
             Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "studio_status", "usage_report", "backlog", "studio_job", "jam_status", "doctor_quick", "scene_merge_status", "playtest_list", "gdd_sections", "knowledge_remember", "perf_history", "publish_plan", "game_ci_preview", "release_prepare", "agent_stats", "workspace_projects", "shared_library_search", "shared_kits_list"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "studio_status", "backlog", "studio_job", "jam_status", "playtest_list", "gdd_sections", "knowledge_remember", "agent_stats", "dressing_plan"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "studio_status", "backlog", "studio_job", "jam_status", "playtest_list", "gdd_sections", "knowledge_remember", "agent_stats", "dressing_plan", "extmodels_search"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",
@@ -320,6 +320,9 @@ impl Role {
                 "material_generate",
                 "material_from_textures",
                 "material_library",
+                "texture_upscale",
+                "extmodels_search",
+                "extmodels_import",
                 "level_sketch",
                 "perf_history",
                 "dressing_probe",
@@ -407,6 +410,7 @@ impl Role {
                 "shared_library_search",
                 "shared_library_import",
                 "l10n_visual_qa",
+                "texture_upscale",
             ],
             Role::AudioSound => &[
                 "audio_batch_master",

@@ -42,6 +42,8 @@ mod l10n;
 mod l10n_qa;
 mod workspace;
 mod materials;
+mod extmodels_panel;
+mod upscale_panel;
 mod models;
 mod levelgen;
 mod lighting;
@@ -290,6 +292,8 @@ pub struct StudioApp {
     img3d: img3d::Img3dUi,
     /// Materials tab (PBR generator + library).
     materials: materials::MaterialsUi,
+    upscale_ui: upscale_panel::UpscaleUi,
+    extmodels_ui: extmodels_panel::ExtModelsUi,
     /// Sketch level tab (paint / import a level, validate, build, decorate).
     sketch: sketch::SketchUi,
     /// UI flow tab (screen graph, wireframes, generated UI Toolkit screens).
@@ -595,6 +599,8 @@ impl StudioApp {
             feel_ui: feel_tuner::FeelTunerUi::new(cx),
             img3d: Default::default(),
             materials: materials::MaterialsUi::new(cx),
+            upscale_ui: Default::default(),
+            extmodels_ui: extmodels_panel::ExtModelsUi::new(cx),
             sketch: sketch::SketchUi::new(cx),
             ui_flow: ui_flow::UiFlowUi::new(cx),
             palette_pending_blur: false,

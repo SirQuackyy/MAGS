@@ -5,6 +5,7 @@
 
 mod anim_vfx_tools;
 mod asset3d;
+mod extsrc_tools;
 mod assets;
 mod balance_tools;
 mod blender;

@@ -231,6 +231,7 @@ impl StudioApp {
             )
             .child(chip("Tip: every request still goes through the Tier-1 blueprint gate and per-asset Tier-2 review.", MUTED))
             .child(img3d_jobs)
+            .child(self.extmodels_section(cx))
     }
 }
 

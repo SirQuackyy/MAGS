@@ -530,6 +530,7 @@ impl StudioApp {
             .child(tags)
             .children(dup_note)
             .child(if hits.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("Nothing here yet — open the project in Unity and press Refresh to list its materials.") } else { grid })
+            .child(self.upscale_section(cx))
     }
 }
 

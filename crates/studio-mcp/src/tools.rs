@@ -86,6 +86,7 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::perf_tools::list(role));
     v.extend(crate::difficulty_tools::list(role));
     v.extend(crate::asset3d::list(role));
+    v.extend(crate::extsrc_tools::list(role));
     v.extend(crate::flow_sketch::list(role));
     v.extend(crate::items_tools::list(role));
     v.extend(crate::studio_actions::list(role));
@@ -558,6 +559,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         other if crate::l10n_qa_tools::handles(other) => crate::l10n_qa_tools::dispatch(ctx, other, a).await,
         other if crate::workspace_tools::handles(other) => crate::workspace_tools::dispatch(ctx, other, a).await,
         other if crate::asset3d::handles(other) => crate::asset3d::dispatch(ctx, other, a).await,
+        other if crate::extsrc_tools::handles(other) => crate::extsrc_tools::dispatch(ctx, other, a).await,
         other if crate::flow_sketch::handles(other) => crate::flow_sketch::dispatch(ctx, other, a).await,
         other if crate::items_tools::handles(other) => crate::items_tools::dispatch(ctx, other, a).await,
         other if crate::studio_actions::handles(other) => crate::studio_actions::dispatch(ctx, other, a).await,
@@ -647,6 +649,7 @@ mod tests {
         v.extend(crate::dressing_physics::names());
         v.extend(crate::l10n_qa_tools::names());
         v.extend(crate::workspace_tools::names());
+        v.extend(crate::extsrc_tools::names());
         if crate::knowledge::handles("knowledge_search") {
             v.push("knowledge_search");
         }
@@ -794,6 +797,7 @@ mod tests {
                         || crate::asset3d::names().any(|n| n == *t)
                         || crate::l10n_qa_tools::names().any(|n| n == *t)
                         || crate::workspace_tools::names().any(|n| n == *t)
+                        || crate::extsrc_tools::names().any(|n| n == *t)
                         || crate::flow_sketch::names().any(|n| n == *t)
                         || crate::items_tools::names().any(|n| n == *t)
                         || crate::studio_actions::names().any(|n| n == *t)

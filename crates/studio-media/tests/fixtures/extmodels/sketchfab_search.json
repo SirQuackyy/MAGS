@@ -1,0 +1,271 @@
+{
+ "cursors": {
+  "next": "3",
+  "previous": null
+ },
+ "next": "https://api.sketchfab.com/v3/search?count=3&cursor=3&downloadable=true&license=by&q=lowpoly+barrel&type=models",
+ "previous": null,
+ "results": [
+  {
+   "uri": "https://api.sketchfab.com/v3/models/b885c4163d6f458ba484f55149fdf8a3",
+   "uid": "b885c4163d6f458ba484f55149fdf8a3",
+   "name": "LowPoly SciFi Containers Pack",
+   "user": {
+    "uid": "8a384ba2231b43baa68c54ba22b514f1",
+    "username": "Raoul_in_Red",
+    "displayName": "Raoul_in_Red",
+    "profileUrl": "https://sketchfab.com/Raoul_in_Red"
+   },
+   "license": {
+    "uid": "322a749bcfa841b29dff1e8a1bb74b0b",
+    "label": "CC Attribution"
+   },
+   "faceCount": 36788,
+   "vertexCount": 20090,
+   "isDownloadable": true,
+   "viewerUrl": "https://sketchfab.com/3d-models/none-b885c4163d6f458ba484f55149fdf8a3",
+   "thumbnails": {
+    "images": [
+     {
+      "uid": "90c973d18d6e4ad18733e10f17416b7b",
+      "size": 9951,
+      "width": 256,
+      "url": "https://media.sketchfab.com/models/b885c4163d6f458ba484f55149fdf8a3/thumbnails/8e45a1cdf59a4e3cb53ef3773c176945/7317ce1f31f041d89fdccda80320fa67.jpeg",
+      "height": 144
+     },
+     {
+      "uid": "7d8638986c3d4927840751d8de314078",
+      "size": 56248,
+      "width": 720,
+      "url": "https://media.sketchfab.com/models/b885c4163d6f458ba484f55149fdf8a3/thumbnails/8e45a1cdf59a4e3cb53ef3773c176945/d6f8abcca71a48e8b83332b0d637111a.jpeg",
+      "height": 405
+     }
+    ]
+   },
+   "archives": {
+    "glb": {
+     "textureCount": 25,
+     "size": 221874460,
+     "type": "glb",
+     "textureMaxResolution": 4096,
+     "faceCount": 36780,
+     "vertexCount": 39155
+    },
+    "gltf": {
+     "textureCount": 25,
+     "size": 220338701,
+     "type": "gltf",
+     "textureMaxResolution": 4096,
+     "faceCount": 36780,
+     "vertexCount": 39155
+    },
+    "source": {
+     "textureCount": null,
+     "size": 288461152,
+     "type": "source",
+     "textureMaxResolution": null,
+     "faceCount": null,
+     "vertexCount": null
+    },
+    "usdz": {
+     "textureCount": null,
+     "size": 9817216,
+     "type": "usdz",
+     "textureMaxResolution": null,
+     "faceCount": null,
+     "vertexCount": null
+    }
+   },
+   "tags": [
+    {
+     "name": "kit"
+    },
+    {
+     "name": "cage"
+    },
+    {
+     "name": "sci"
+    },
+    {
+     "name": "fi"
+    }
+   ],
+   "animationCount": 0,
+   "publishedAt": "2020-11-03T16:08:54.073369"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/models/18860cfaa1054b33a5c99bca9250e8da",
+   "uid": "18860cfaa1054b33a5c99bca9250e8da",
+   "name": "FREE Lowpoly Barrels Set",
+   "user": {
+    "uid": "b11421678f01477ca3ab2cedc7cf9936",
+    "username": "step",
+    "displayName": "Gamefruit",
+    "profileUrl": "https://sketchfab.com/step"
+   },
+   "license": {
+    "uid": "322a749bcfa841b29dff1e8a1bb74b0b",
+    "label": "CC Attribution"
+   },
+   "faceCount": 3848,
+   "vertexCount": 2000,
+   "isDownloadable": true,
+   "viewerUrl": "https://sketchfab.com/3d-models/none-18860cfaa1054b33a5c99bca9250e8da",
+   "thumbnails": {
+    "images": [
+     {
+      "uid": "b3ea83271039499f9f01ee727db0ecb1",
+      "size": 5400,
+      "width": 256,
+      "url": "https://media.sketchfab.com/models/18860cfaa1054b33a5c99bca9250e8da/thumbnails/9daa4a85326b41c2885266520eeffa9d/cbb8018013c04b939a35eaa7063fc82a.jpeg",
+      "height": 144
+     },
+     {
+      "uid": "c11e5623ffc74803a0b33ebf7e54306e",
+      "size": 29362,
+      "width": 720,
+      "url": "https://media.sketchfab.com/models/18860cfaa1054b33a5c99bca9250e8da/thumbnails/9daa4a85326b41c2885266520eeffa9d/8541b3a48ed242d49dbdd1696e50c082.jpeg",
+      "height": 405
+     }
+    ]
+   },
+   "archives": {
+    "glb": {
+     "textureCount": 12,
+     "size": 67917956,
+     "type": "glb",
+     "textureMaxResolution": 2048,
+     "faceCount": 3848,
+     "vertexCount": 2384
+    },
+    "gltf": {
+     "textureCount": 12,
+     "size": 67774341,
+     "type": "gltf",
+     "textureMaxResolution": 2048,
+     "faceCount": 3848,
+     "vertexCount": 2384
+    },
+    "source": {
+     "textureCount": null,
+     "size": 64731924,
+     "type": "source",
+     "textureMaxResolution": null,
+     "faceCount": null,
+     "vertexCount": null
+    },
+    "usdz": {
+     "textureCount": null,
+     "size": 6124175,
+     "type": "usdz",
+     "textureMaxResolution": null,
+     "faceCount": null,
+     "vertexCount": null
+    }
+   },
+   "tags": [
+    {
+     "name": "explosives"
+    },
+    {
+     "name": "red"
+    },
+    {
+     "name": "barrel"
+    },
+    {
+     "name": "assets"
+    }
+   ],
+   "animationCount": 0,
+   "publishedAt": "2020-12-03T11:12:17.714392"
+  },
+  {
+   "uri": "https://api.sketchfab.com/v3/models/47f8d03371f741b183cc7b020b8fee5a",
+   "uid": "47f8d03371f741b183cc7b020b8fee5a",
+   "name": "Old Bourbon Barrels",
+   "user": {
+    "uid": "9d5e09ae6e9f40b1a439c84c71e51179",
+    "username": "Mad_Lobster_Workshop",
+    "displayName": "Mad_Lobster_Workshop",
+    "profileUrl": "https://sketchfab.com/Mad_Lobster_Workshop"
+   },
+   "license": {
+    "uid": "322a749bcfa841b29dff1e8a1bb74b0b",
+    "label": "CC Attribution"
+   },
+   "faceCount": 7660,
+   "vertexCount": 3840,
+   "isDownloadable": true,
+   "viewerUrl": "https://sketchfab.com/3d-models/none-47f8d03371f741b183cc7b020b8fee5a",
+   "thumbnails": {
+    "images": [
+     {
+      "uid": "e4ec7e4348654b85aea06cbef441866a",
+      "size": 6823,
+      "width": 256,
+      "url": "https://media.sketchfab.com/models/47f8d03371f741b183cc7b020b8fee5a/thumbnails/1b5fb3cc3bae4d5c9772506e2057c030/355b4aec61d74b46846599af985fd66a.jpeg",
+      "height": 144
+     },
+     {
+      "uid": "ff2f0b091efb4021a099a938ca228184",
+      "size": 36613,
+      "width": 720,
+      "url": "https://media.sketchfab.com/models/47f8d03371f741b183cc7b020b8fee5a/thumbnails/1b5fb3cc3bae4d5c9772506e2057c030/4ca2864836b64ab98009591e35c96fcc.jpeg",
+      "height": 405
+     }
+    ]
+   },
+   "archives": {
+    "glb": {
+     "textureCount": 15,
+     "size": 182430272,
+     "type": "glb",
+     "textureMaxResolution": 4096,
+     "faceCount": 7660,
+     "vertexCount": 5180
+    },
+    "gltf": {
+     "textureCount": 15,
+     "size": 181939268,
+     "type": "gltf",
+     "textureMaxResolution": 4096,
+     "faceCount": 7660,
+     "vertexCount": 5180
+    },
+    "source": {
+     "textureCount": null,
+     "size": 378614680,
+     "type": "source",
+     "textureMaxResolution": null,
+     "faceCount": null,
+     "vertexCount": null
+    },
+    "usdz": {
+     "textureCount": null,
+     "size": 15693898,
+     "type": "usdz",
+     "textureMaxResolution": null,
+     "faceCount": null,
+     "vertexCount": null
+    }
+   },
+   "tags": [
+    {
+     "name": "wooden"
+    },
+    {
+     "name": "barrel"
+    },
+    {
+     "name": "oak"
+    },
+    {
+     "name": "bourbon"
+    }
+   ],
+   "animationCount": 0,
+   "publishedAt": "2021-10-17T19:36:00.960079"
+  }
+ ]
+}

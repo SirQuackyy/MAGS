@@ -70,6 +70,9 @@ pub const AREAS: &[(&str, &str, &[&str])] = &[
     ("Localization QA & workspace", "screens × locales visual QA; the machine-wide shared asset library and kits", &[
         "l10n_visual_qa", "workspace_projects", "shared_library_search", "shared_library_import", "shared_kits_list", "shared_kit_install",
     ]),
+    ("Upscaling & external models", "local texture upscaling/clean-up; licensed model search + import (Sketchfab, Poly Pizza, Fab files)", &[
+        "texture_upscale", "extmodels_search", "extmodels_import",
+    ]),
     ("Release & agent review", "go/no-go release checklist and plan (tagging stays with the user); how each agent role performs", &[
         "release_status", "release_prepare", "agent_stats",
     ]),

@@ -68,6 +68,7 @@ pub mod difficulty;
 pub mod doctor;
 pub mod engine;
 pub mod events;
+pub mod extimport;
 pub mod feel_tuner;
 pub mod forge;
 pub mod game_ci;
