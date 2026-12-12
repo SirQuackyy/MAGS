@@ -1,0 +1,16 @@
+{
+    "name": "Game.Starter.Abilities",
+    "rootNamespace": "Game.Starter.Abilities",
+    "references": [
+        "Game.Starter.Core"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

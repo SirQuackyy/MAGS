@@ -1,0 +1,153 @@
+/* Inventory & crafting screen. Colours, sizes and fonts come from StarterTheme.uss (--studio-* variables). */
+.inv-panel {
+    width: 1100px;
+    height: 720px;
+}
+
+.inv-body {
+    flex-direction: row;
+    flex-grow: 1;
+}
+
+.inv-grid {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-content: flex-start;
+}
+
+.inv-slot {
+    width: var(--studio-slot-size);
+    height: var(--studio-slot-size);
+    margin: 4px;
+    border-radius: var(--studio-radius-small);
+    border-width: 2px;
+    border-color: var(--studio-border);
+    background-color: var(--studio-panel-alt);
+    justify-content: flex-end;
+    align-items: flex-end;
+}
+
+.inv-slot:hover {
+    border-color: var(--studio-accent);
+}
+
+.inv-slot:focus {
+    border-color: var(--studio-focus);
+}
+
+.inv-slot.inv-selected {
+    border-color: var(--studio-focus);
+    background-color: var(--studio-panel);
+}
+
+.inv-rarity-common {
+    border-color: var(--studio-rarity-common);
+}
+
+.inv-rarity-uncommon {
+    border-color: var(--studio-rarity-uncommon);
+}
+
+.inv-rarity-rare {
+    border-color: var(--studio-rarity-rare);
+}
+
+.inv-rarity-epic {
+    border-color: var(--studio-rarity-epic);
+}
+
+.inv-rarity-legendary {
+    border-color: var(--studio-rarity-legendary);
+}
+
+.inv-icon {
+    position: absolute;
+    left: 6px;
+    top: 6px;
+    right: 6px;
+    bottom: 6px;
+    -unity-background-scale-mode: scale-to-fit;
+}
+
+.inv-count {
+    font-size: var(--studio-font-size-small);
+    color: var(--studio-text);
+    -unity-font-style: bold;
+    margin: 2px 6px;
+}
+
+.inv-ghost {
+    position: absolute;
+    width: 64px;
+    height: 64px;
+    -unity-background-scale-mode: scale-to-fit;
+    opacity: 0.85;
+}
+
+.inv-side {
+    width: 340px;
+    margin-left: 16px;
+    padding: 12px;
+    background-color: var(--studio-panel-alt);
+    border-radius: var(--studio-radius-small);
+}
+
+.inv-crafting {
+    flex-grow: 1;
+}
+
+.inv-recipe {
+    padding: 8px 12px;
+    margin-bottom: 8px;
+    background-color: var(--studio-panel-alt);
+    border-radius: var(--studio-radius-small);
+}
+
+.inv-name {
+    font-size: var(--studio-font-size);
+    -unity-font-style: bold;
+    color: var(--studio-text);
+    white-space: normal;
+}
+
+.inv-desc {
+    white-space: normal;
+    color: var(--studio-text);
+    margin-top: 6px;
+    margin-bottom: 6px;
+}
+
+.inv-heading {
+    margin-top: 16px;
+    color: var(--studio-text-dim);
+    -unity-font-style: bold;
+}
+
+.inv-text-common {
+    color: var(--studio-rarity-common);
+}
+
+.inv-text-uncommon {
+    color: var(--studio-rarity-uncommon);
+}
+
+.inv-text-rare {
+    color: var(--studio-rarity-rare);
+}
+
+.inv-text-epic {
+    color: var(--studio-rarity-epic);
+}
+
+.inv-text-legendary {
+    color: var(--studio-rarity-legendary);
+}
+
+.inv-footer {
+    justify-content: space-between;
+    margin-top: 12px;
+}
+
+.inv-footer .studio-button {
+    width: 220px;
+}

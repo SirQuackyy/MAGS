@@ -24,7 +24,7 @@ namespace Studio.AgentBridge
     internal static class LevelBuildCommand
     {
         const int MaxCells = 40000;
-        static readonly string[] Kinds = { "floor", "wall", "ramp", "hazard", "spawn", "goal", "enemy", "pickup" };
+        static readonly string[] Kinds = { "floor", "wall", "ramp", "hazard", "spawn", "goal", "enemy", "pickup", "door", "water" };
 
         [CliCommand("level_build", Description = "Build a generated level layout as 3D blockout/ProBuilder geometry or a 2D Tilemap and check marker reachability on a temporary NavMesh.")]
         public static object Run(JObject args)
@@ -190,13 +190,26 @@ namespace Studio.AgentBridge
                 case 'P':
                 case 'C': return "pickup";
                 case '^':
-                case 'H':
-                case '~': return "hazard";
+                case 'H': return "hazard";
+                case 'D': return "door";
+                case '~': return "water";
                 default: return "empty";
             }
         }
 
         static bool IsMarker(string k) => k == "spawn" || k == "goal" || k == "enemy" || k == "pickup";
+
+        static bool IsWall(LevelLayout l, int x, int y) => x >= 0 && y >= 0 && x < l.Width && y < l.Height && KindOf(l.At(x, y)) == "wall";
+
+        /// <summary>Water volumes: trigger colliders, so the NavMesh check and players treat them as not walkable.</summary>
+        static void MakeTrigger(GameObject go)
+        {
+            foreach (Collider c in go.GetComponents<Collider>())
+            {
+                if (c is MeshCollider mc) mc.convex = true;
+                c.isTrigger = true;
+            }
+        }
 
         static string Capitalize(string s) => string.IsNullOrEmpty(s) ? s : char.ToUpperInvariant(s[0]) + s.Substring(1);
 
@@ -284,10 +297,11 @@ namespace Studio.AgentBridge
                     int start = x;
                     while (x < l.Width && BlockKey(l, o, x, y, out string t2, out float top2) && t2 == tile && Mathf.Approximately(top2, top)) x++;
                     int run = x - start;
-                    float bottom = tile == "wall" ? 0f : -0.2f;
+                    float bottom = tile == "wall" ? 0f : tile == "water" ? top - 1f : -0.2f;
                     var size = new Vector3(run * cs, Mathf.Max(0.05f, top - bottom), cs);
                     var center = new Vector3((start + run * 0.5f) * cs, (top + bottom) * 0.5f, (rows - 1 - y + 0.5f) * cs);
                     GameObject go = CreateBlock(b, Capitalize(tile) + (run > 1 ? "_x" + run : ""), center, size, Quaternion.identity, Mat(tile, s, b), pb);
+                    if (tile == "water") MakeTrigger(go);
                     if (tile == "hazard")
                     {
                         var trigger = new GameObject("HazardVolume");
@@ -302,6 +316,29 @@ namespace Studio.AgentBridge
             }
 
             foreach (LevelLayout.Ramp r in l.Ramps.Values) CreateRamp(l, o, s, b, r, pb);
+
+            // doors: a lintel above head height across the passage (walkable underneath), or the door prefab
+            for (int y = 0; y < rows; y++)
+            {
+                for (int x = 0; x < l.Width; x++)
+                {
+                    if (KindOf(l.At(x, y)) != "door") continue;
+                    int level = l.Level(x, y);
+                    if (prefabs["door"] != null)
+                    {
+                        b.Blocks.Add(Place(prefabs["door"], b.Root.transform, CellCenter(l, o, x, y, level)));
+                        b.Count("door");
+                        continue;
+                    }
+                    bool wallsEastWest = IsWall(l, x - 1, y) && IsWall(l, x + 1, y);
+                    float doorHeight = Mathf.Min(2.4f, Mathf.Max(0.5f, o.WallHeight - 0.3f));
+                    float lintel = Mathf.Max(0.1f, Mathf.Min(0.4f, o.WallHeight - doorHeight));
+                    Vector3 c = CellCenter(l, o, x, y, level) + new Vector3(0, doorHeight + lintel * 0.5f, 0);
+                    Vector3 size = wallsEastWest ? new Vector3(cs, lintel, 0.3f) : new Vector3(0.3f, lintel, cs);
+                    CreateBlock(b, "Door", c, size, Quaternion.identity, Mat("door", s, b), pb);
+                    b.Count("door");
+                }
+            }
 
             // markers stand on their cell's floor level
             var holders = new Dictionary<int, Transform>();
@@ -358,6 +395,13 @@ namespace Studio.AgentBridge
                 }
                 tile = "wall";
                 top = max * o.StepHeight + o.WallHeight;
+                return true;
+            }
+            if (k == "water")
+            {
+                // sunken, non-walkable water volume (trigger collider: not on the NavMesh, players fall in)
+                tile = "water";
+                top = l.Level(x, y) * o.StepHeight - 0.3f;
                 return true;
             }
             tile = k == "hazard" ? "hazard" : "floor";
@@ -420,12 +464,14 @@ namespace Studio.AgentBridge
             Tilemap floor = CreateTilemap(b.Root.transform, "Floor", 0, false, false);
             Tilemap walls = CreateTilemap(b.Root.transform, "Walls", 1, true, false);
             Tilemap hazards = CreateTilemap(b.Root.transform, "Hazards", 2, true, true);
+            Tilemap water = null;
             TileBase floorTile = TileFor("floor", o, s, Tile.ColliderType.None, b);
             TileBase wallTile = TileFor("wall", o, s, Tile.ColliderType.Grid, b);
             TileBase hazardTile = TileFor("hazard", o, s, Tile.ColliderType.Grid, b);
             var fp = new List<Vector3Int>();
             var wp = new List<Vector3Int>();
             var hp = new List<Vector3Int>();
+            var wtp = new List<Vector3Int>();
             int rows = l.Height;
             for (int y = 0; y < rows; y++)
             {
@@ -434,6 +480,7 @@ namespace Studio.AgentBridge
                     string k = KindOf(l.At(x, y));
                     var cell = new Vector3Int(x, rows - 1 - y, 0);
                     if (k == "wall") wp.Add(cell);
+                    else if (k == "water") wtp.Add(cell);
                     else if (k == "empty") continue;
                     else
                     {
@@ -445,6 +492,14 @@ namespace Studio.AgentBridge
             SetTiles(floor, fp, floorTile);
             SetTiles(walls, wp, wallTile);
             SetTiles(hazards, hp, hazardTile);
+            if (wtp.Count > 0)
+            {
+                // water blocks walking: solid collider, drawn below the floor layer's markers
+                water = CreateTilemap(b.Root.transform, "Water", 1, true, false);
+                SetTiles(water, wtp, TileFor("water", o, s, Tile.ColliderType.Grid, b));
+                b.Counts["waterTiles"] = wtp.Count;
+                b.Objects += 1;
+            }
             b.Counts["floorTiles"] = fp.Count;
             b.Counts["wallTiles"] = wp.Count;
             b.Counts["hazardTiles"] = hp.Count;

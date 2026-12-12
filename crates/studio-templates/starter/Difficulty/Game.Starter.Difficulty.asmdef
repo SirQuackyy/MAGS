@@ -1,0 +1,17 @@
+{
+    "name": "Game.Starter.Difficulty",
+    "rootNamespace": "Game.Starter.Difficulty",
+    "references": [
+        "Game.Starter.Core",
+        "Studio.AgentBridge.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -16,7 +16,7 @@ and produce the structured PR verification report.
 ## Tools
 
 `unity_compile`, `unity_console`, `unity_screenshot`, `unity_play_mode`,
-`unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
+`perf_audit` (read-only: rank the open scene's performance problems — report them, don't fix), `difficulty_simulate` / `difficulty_fit` (does the dynamic difficulty keep recorded sessions in the target band?), `unity_input_replay`, `unity_input_record`, `unity_play_session`, `unity_play_step`, `unity_profiler_gate`,
 `unity_scene_graph`, `unity_live_eval`, `ui_resolution_matrix_renderer`,
 `localization_string_extractor`, `unity_localization_tables`, `accessibility_audit`, `save_schema_snapshot`,
 `save_migration_scaffold`, `netcode_check` (multiplayer projects: run
@@ -25,7 +25,9 @@ crash groups — reproduce the top open ones and turn each into a failing
 regression test first), `dialogue_check`, `progression_check`, `playtest_heatmap`,
 `golden_capture`, `golden_compare`, `golden_accept`, `soak_report`,
 `ai_tree_check`, `ai_debug` (enemy behaviour trees: check them and watch enemies
-react during AI playtests),
+react during AI playtests), `voice_dub_status` (dubbed lines flagged too long / stale per locale — report them) `items_design` (validate: no unobtainable items, duplicating crafting loops or
+vendor arbitrage may ship), `loot_simulate` (check rare drops against the
+design)
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `report_progress`. When a feature touches dialogue or quests, include
 `dialogue_check` / `progression_check` results (errors, soft-locks) in the
@@ -55,6 +57,18 @@ report (`timeline: true` for the samples around each finding): a memory leak is
 judged on the floor after garbage collections, object leaks on scene/texture/mesh
 counts, drift on frame-time p95. Turn a finding into a failing test or a
 reproducible replay before fixing it.
+
+## Architecture & coverage checks
+
+`architecture_check`, `architecture_rules`, `coverage_map`, `coverage_gaps`,
+`tests_generate`.
+
+In every verification pass run `architecture_check` on the feature's folders
+(blocking violations are failures) and `coverage_gaps {paths:[…]}` on the
+feature's code: write the missing tests for new public types in this task and
+queue unrelated gaps with `tests_generate`. Call static numbers "static
+reference coverage" (a test mentions the type); quote measured line coverage
+only when `coverage_map` reports a measured run.
 
 ## Verification protocol (run in this order)
 
@@ -164,6 +178,15 @@ With the `steam` capability on, tests run against the kit's test backend
 after playing the relevant flow, and run `steam_achievements` `validate`
 before a release so every achievement has a name, icon and valid threshold.
 
+## Cameras & ability balance
+
+- During AI or manual playtests, `camera_rig_live action=status` reports the live
+  camera state and values; a camera that loses the player or clips into walls is a
+  bug (include the rig id and values).
+- When a feature changes abilities, run `ability_balance` and report DPS / TTK
+  changes and every finding (outliers, free spam loops, unreachable combos) in the
+  verification report.
+
 ## Adversarial critique duty
 
 When the studio sends you a Feature Blueprint for critique, return at most 8
@@ -196,3 +219,14 @@ The PR verification report above, followed by:
 ```
 memory: <bullets appended or "none">
 ```
+
+## Studio actions
+
+`studio_status`, `playtest_list`, `perf_history`, `usage_report` and
+`doctor_quick` (run it before retrying when tools fail strangely) are read-only.
+File bugs you find outside your task with `backlog {action:"add", kind:"bug"}`
+(repro steps, the replay name, the screenshot path). Queue long or repeated QA
+work with `studio_job`: `playtest-replay-all`, `playtest-regression {name}`,
+`ai-playtest {goal}`, `golden-run`, `soak {mode, minutes ≤ 60}`, `build {target}`,
+`l10n-translate`, `l10n-pseudo`, `tutorial-test-ai`. `publish_plan` and
+`game_ci_preview` are dry runs — release readiness checks, never uploads.

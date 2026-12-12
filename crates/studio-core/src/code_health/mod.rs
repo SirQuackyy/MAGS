@@ -12,6 +12,7 @@
 
 pub mod arch;
 pub mod gate;
+pub mod guardrails;
 pub mod lints;
 pub mod refs;
 

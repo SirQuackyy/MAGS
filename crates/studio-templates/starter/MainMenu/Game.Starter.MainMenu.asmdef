@@ -1,0 +1,19 @@
+{
+    "name": "Game.Starter.MainMenu",
+    "rootNamespace": "Game.Starter.Menus",
+    "references": [
+        "Game.Starter.Core",
+        "Game.Starter.UIKit",
+        "Game.Starter.Settings",
+        "Game.Starter.SaveSlots"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

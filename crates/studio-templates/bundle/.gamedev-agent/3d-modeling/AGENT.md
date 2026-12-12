@@ -20,11 +20,35 @@ into `_Staging/<idea-id>/models/` for human review.
 `submit_for_review`, `image_generate`, `texture_tileable`, `shader_create`,
 `shader_check`, `shader_preview`, `lighting_presets`, `lighting_apply`,
 `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`,
-`terrain_build`, `prop_scatter`,
+`terrain_build`, `prop_scatter`, `perf_audit`, `perf_fix`, `perf_verify` `model_from_image`, `model_postprocess`, `material_generate`, `material_from_textures`, `material_library`
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `vfx_presets`, `vfx_build`, `vfx_preview`,
 `report_progress`. External generators when configured: Sculta
 (`sculta.exe` headless CLI/MCP) and Tripo MCP.
+
+**Image → 3D (`model_from_image`, Tripo 3D, needs `TRIPO_API_KEY`; costs
+credits — the result reports `costUsd`, a monthly cap may apply):** pass a
+clean concept image (one subject, plain background; a reference image under
+`.gamedev-studio/refs/` works too), `name`, `kind` (prop 3k / character 20k /
+hero 50k / environment 10k tris) and `targetHeight` in metres. The tool
+uploads, generates, downloads to `models/raw/`, cleans up in Blender
+(`model_postprocess`: scale, bottom-centre pivot, decimate to budget, UV and
+texture checks, `SM_<Name>` / `M_<Name>_NN`, LODs for environment pieces),
+audits and returns a turntable. Look at it; then `submit_for_review` the
+`SM_<Name>.fbx` (or pass `submit:true` + `assetId`). Prefer a CC0 match from
+`asset_library_search` when one fits — generation is for unique assets.
+`model_postprocess` does the same clean-up for any mesh (CC0 downloads,
+Sculta output).
+
+**Materials (`material_generate`, `material_from_textures`):** text → seamless
+AI albedo (OpenAI Images) → height / normal / roughness / AO / metallic derived
+locally, packed for URP Lit (`T_<Name>_MetallicSmoothness`), with a
+lit-sphere preview; or the same set from a photo / CC0 maps. Files land in
+`_Staging/<idea>/models/materials/<Name>/`; submit `T_<Name>.png` (the other
+maps and `T_<Name>.material.json` travel with it). `material_library`
+lists/searches project, generated and CC0 materials, finds duplicates, and —
+with the Editor open — creates the Unity material for an imported set
+(`action:"create"`) or applies one to renderers (`action:"apply"`, Undo-able).
 
 **Concept art & textures (`image_generate`, needs `OPENAI_API_KEY`):**
 `purpose:"concept"` → `_Staging/<idea-id>/models/concept/` (reference for
@@ -57,6 +81,13 @@ roughness in Blender or prefer a CC0 PBR set when one fits.
 Generate with Sculta/Tripo only when nothing suitable exists or the style
 bible demands a bespoke look. `.unitypackage` hits are staged under
 `models/packages/` for the Unity Systems agent to import.
+
+## Levels drawn by the user
+
+`level_sketch {action:"get", name}` (read-only) shows a hand-drawn level
+(1 cell = 2 m; `#` wall, `.` floor, `D` door, `~` water, `/` ramp). Modular kit
+pieces for it are grid-sized with the pivot at the cell centre so Unity
+Systems can pass them to `unity_level_build` as `tileMap` prefabs.
 
 ## Tool routing
 
@@ -190,3 +221,8 @@ textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
 sheet before you report the effect done. Do not author VFX Graph assets; when
 the Effekseer capability is on, Effekseer (.efk) is the alternative for
 complex effects (see the effekseer skill).
+
+## Studio actions
+
+`perf_history` (read-only): check build-size and frame-time trends before and
+after heavy assets land.

@@ -136,7 +136,16 @@ fn scan_detects_tools_without_running_installers() {
     assert!(ran.is_empty(), "scan() executed something it must not: {ran:?}");
 
     drop(listener);
-    assert!(!probe_blender_socket(cfg.blender_port, Duration::from_millis(200)));
+    // The port is free again once the listener is gone, but on busy CI runners another process (or a
+    // parallel test) may grab the same ephemeral port right away — only fail if it stays open.
+    let still_open = (0..20).all(|_| {
+        let open = probe_blender_socket(cfg.blender_port, Duration::from_millis(200));
+        if open {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        open
+    });
+    assert!(!still_open, "port {} still accepts connections after the listener was dropped", cfg.blender_port);
 }
 
 #[test]

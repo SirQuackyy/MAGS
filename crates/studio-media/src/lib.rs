@@ -26,6 +26,10 @@
 //! | [`vfx_textures`] | VFX generator: procedural particle textures, offline effect sketches, preview GIF args |
 //! | [`exposure`] | lighting assistant: luminance histogram, clipped/crushed %, exposure verdict |
 //! | [`golden`] | golden-image screenshot regression (ΔE / SSIM / AA tolerance / masks) |
+//! | [`lipsync`], [`dubbing`] | `lipsync_generate` viseme tracks; `voice_dub` (ElevenLabs dubbing / timestamped TTS, forced alignment) |
+//! | [`tripo`] | `model_from_image` (Tripo 3D image → model API v3: upload, task, poll, signed download) |
+//! | [`pbr`] | `material_generate` / `material_from_textures` (albedo → height/normal/roughness/AO/metallic, URP packing) |
+//! | [`color_cluster`] | `level_sketch` image import (cell colours → k-means palette) |
 //!
 //! Every report type serialises to camelCase JSON for MCP responses.
 
@@ -33,17 +37,21 @@ pub mod a11y;
 pub mod a11y_audit;
 pub mod audio;
 pub mod audiogen;
+pub mod color_cluster;
 pub mod contact_sheet;
 pub mod exposure;
+pub mod dubbing;
 pub mod genapi;
 pub mod golden;
 pub mod heatmap;
 pub mod image_diff;
 pub mod imagegen;
 pub mod library;
+pub mod lipsync;
 pub mod localization;
 pub mod loop_seam;
 pub mod music;
+pub mod pbr;
 pub mod player;
 pub mod sfx;
 pub mod sprite;
@@ -52,6 +60,7 @@ pub mod store_kit;
 pub mod style;
 pub mod tile;
 pub mod trailer;
+pub mod tripo;
 pub mod uxml;
 pub mod voice;
 pub mod voice_batch;

@@ -1,0 +1,13 @@
+/* Pause menu. Colours, sizes and fonts come from StarterTheme.uss (--studio-* variables). */
+.pause-panel {
+    width: 520px;
+    border-color: var(--studio-accent);
+}
+
+.pause-panel .studio-button {
+    width: 100%;
+}
+
+.pause-panel .studio-hint {
+    color: var(--studio-text-dim);
+}

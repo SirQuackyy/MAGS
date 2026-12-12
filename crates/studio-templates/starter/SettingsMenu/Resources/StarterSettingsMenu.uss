@@ -1,0 +1,32 @@
+/* Settings menu. Colours, sizes and fonts come from StarterTheme.uss (--studio-* variables). */
+.settings-panel {
+    width: 900px;
+    height: 720px;
+}
+
+.settings-content {
+    flex-grow: 1;
+    background-color: var(--studio-panel-alt);
+    border-radius: var(--studio-radius-small);
+    padding: 12px 16px;
+}
+
+.settings-slider {
+    flex-grow: 1;
+}
+
+.settings-value {
+    width: 72px;
+    -unity-text-align: middle-right;
+    color: var(--studio-text-dim);
+    font-size: var(--studio-font-size-small);
+}
+
+.settings-footer {
+    justify-content: space-between;
+    margin-top: 12px;
+}
+
+.settings-footer .studio-button {
+    width: 260px;
+}

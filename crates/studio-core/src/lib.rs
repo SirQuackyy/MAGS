@@ -22,13 +22,17 @@
 //! * [`lighting`] / [`terrain`] — lighting & post-processing mood presets, probe/bake plans, light audits; terrain heightmaps, erosion, biome painting and scatter.
 //! * [`golden`] / [`soak`] — golden-image screenshot regression (merge gate) and hours-long soak tests.
 //! * [`music`] — adaptive music: cues/stem layers/states/transitions/stingers (`Design/music/*.toml`), beat timing, intensity mixing, Unity build + live control.
+//! * [`ui_flow`] / [`level_sketch`] — UI screen-flow designer (wireframe → UI Toolkit screens) and sketch-to-level.
 //! * [`upgrade`] / [`deps_update`] — Unity upgrade assistant and the dependency update bot.
 //! * [`tweak`] — live tweak panel (`[Tweakable]` fields, keep/discard after Play Mode, presets) and game feel (feel_apply, polish pass).
 //! * [`narrative`] / [`progression`] — ink dialogue lints, line ids, voice/subtitle planning; the quest & progression graph analyzer.
 //! * [`devices`] / [`steam`] — Android/iOS device testing (adb over USB, devicectl) and Steamworks achievements/cloud/workshop.
 //! * [`animator`] / [`vfx`] — Animator Controller specs (layers, blend trees, sub-machines, rigging) and Shuriken VFX presets/specs with budgets.
 //! * [`code_health`] / [`size_audit`] — Unity C# lints, architecture map, unused assets; import-settings audit, build size reports, auto-LOD.
+//! * [`items`] / [`system_kits`] — inventory, crafting & loot designer (validation, loot simulation, build plan); the common systems kits catalog (settings, photo mode, save slots, pause, main menu).
+//! * [`camera_rig`] / [`abilities`] — gameplay camera rigs (Cinemachine 3/2 or the cameras kit) and the ability & weapon designer (DPS/TTK, ScriptableObjects).
 
+pub mod abilities;
 pub mod ai_playtest;
 pub mod animator;
 pub mod ai_tree;
@@ -37,9 +41,14 @@ pub mod balance;
 pub mod data_table;
 pub mod save_schema;
 pub mod soak;
+/// Studio jobs agents queue through the backlog (`studio_job` MCP tool).
+pub mod agent_jobs;
+/// Generated "Studio capabilities" catalog for planner agents.
+pub mod capability_catalog;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;
+pub mod camera_rig;
 pub mod capabilities;
 pub mod bootstrap;
 pub mod checkpoint;
@@ -48,11 +57,13 @@ pub mod codex;
 pub mod config;
 pub mod crashes;
 pub mod context;
+pub mod coverage;
 pub mod cutscene;
 pub mod dag;
 pub mod db;
 pub mod deps_update;
 pub mod devices;
+pub mod difficulty;
 pub mod doctor;
 pub mod engine;
 pub mod events;
@@ -67,21 +78,28 @@ pub mod golden;
 pub mod guard;
 pub mod health;
 pub mod heatmap;
+pub mod img3d;
 pub mod index;
+pub mod items;
 pub mod instructions;
 pub mod knowledge;
 pub mod jam;
 pub mod l10n;
 pub mod local_models;
 pub mod editor_chat;
+pub mod dubbing;
+pub mod lipsync;
+pub mod materials;
 pub mod models;
 pub mod netcode;
 pub mod netcode_check;
 pub mod levelgen;
+pub mod level_sketch;
 pub mod narrative;
 pub mod music;
 pub mod notify;
 pub mod perf;
+pub mod perf_fix;
 pub mod project_settings;
 pub mod publish;
 pub mod remote;
@@ -93,6 +111,7 @@ pub mod review;
 pub mod review_diff;
 pub mod roles;
 pub mod steam;
+pub mod system_kits;
 pub mod size_audit;
 pub mod team_review;
 pub mod terrain;
@@ -102,6 +121,7 @@ pub mod router;
 pub mod timeline;
 pub mod tweak;
 pub mod tutorial;
+pub mod ui_flow;
 pub mod unity;
 pub mod unity_meta;
 pub mod unity_requests;

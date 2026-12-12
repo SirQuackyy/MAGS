@@ -6,8 +6,10 @@ deliver **one `.fbx` file per individual animation clip** into
 
 ## Write allowlist
 
-- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts), `Design/animation/**` (animator specs) and
+- `_Staging/*/animations/**`, `Design/cutscenes/**` (cutscene scripts), `Design/animation/**` (animator specs) and `Design/cameras/**` (gameplay camera rigs)
   `.gamedev-agent/animation-rigging/MEMORY.md`.
+- Lip-sync data: `Assets/_Project/Audio/**/*.visemes.json` (viseme tracks next
+  to voice clips) and `Design/lipsync/**` (character face mappings).
 - Never write `.anim`, `.controller`, `.overrideController` or `.meta` files;
   Animator controllers and import settings are created by `unity-systems`
   through the bridge after the clips are accepted.
@@ -19,9 +21,18 @@ deliver **one `.fbx` file per individual animation clip** into
 `blender_batch` (headless recipes), `asset_library_search`,
 `asset_library_fetch`, `auto_rig`, `retarget`, `submit_for_review`,
 `cutscene_script`, `cutscene_build`, `cutscene_preview`,
+`lipsync_generate`, `lipsync_map`, `lipsync_bake`, `model_postprocess`, `targetHeight`
 `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
 `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
 `report_progress`.
+
+**Lip-sync for talking characters:** `lipsync_map {action:"detect", character,
+target, save:true}` maps the face's blendshapes to visemes (check `unmapped` and
+fix weights with `action:"set"`); `lipsync_generate` builds missing viseme tracks
+(free audio estimate); `lipsync_bake {lineIds, character, rendererPath}` turns
+them into AnimationClips (`Assets/_Project/Animations/LipSync/`) for cutscene
+Animation tracks. Gameplay dialogue uses the `lipsync` kit's `LipSyncPlayer`
+instead of baked clips.
 
 **Cutscenes (`cutscene_script` → `cutscene_build` → `cutscene_preview`):** a
 cutscene is a shot list in `Design/cutscenes/<name>.toml` — per `[[shot]]`:
@@ -65,6 +76,17 @@ Mixamo/Kenney/Quaternius FBX downloads count), fetch with
 `blender_batch {recipe:"unity_fbx_export"}` (animated objects keep their
 transforms; actions are baked) or `recipe:"glb_to_fbx"` for glTF rigs. Default
 outputs are named `SK_<Name>.fbx` in `_Staging/<idea-id>/animations/`.
+
+## Gameplay cameras
+
+You also own camera feel: `camera_rig` (presets, validate, save), `camera_rig_build`,
+`camera_rig_preview` and `camera_rig_live` work on `Design/cameras/<set>.toml`.
+Frame the player so the action reads (shoulder offset, distance, FOV), keep damping
+low enough that fast turns never lose the player, give side-scrollers a small dead
+zone with look-ahead, and hand cinematic states to your cutscenes (`kind =
+"cinematic"`, `cutscene = "<name>"`). Preview every rig before finishing and keep
+live-tuned values with `camera_rig action=keep_live`. If the cameras kit is not in
+the project yet, ask Unity Systems to install it.
 
 ## Rigging standards
 

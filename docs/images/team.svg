@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="The eight agent roles">
+<title>Meet the team</title>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1024"/><stop offset="1" stop-color="#171c40"/></linearGradient></defs>
+<rect width="1200" height="300" rx="24" fill="url(#bg)"/>
+<text x="40" y="50" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="800" fill="#ffffff">Meet the team</text>
+<text x="40" y="74" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#8d95cf">Eight specialist agents — only the ones a task needs are started.</text>
+<circle cx="85" cy="152" r="44" fill="#7c5cff" fill-opacity="0.18"/>
+<circle cx="85" cy="152" r="32" fill="#7c5cff"/>
+<g transform="translate(85,152)"><path d="M0 -14l4 9 10 1-7 7 2 10-9-5-9 5 2-10-7-7 10-1z" fill="#fff"/></g>
+<text x="85" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Orchestrator</text>
+<text x="85" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">plans the feature,</text>
+<text x="85" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">splits it into tasks</text>
+<circle cx="232" cy="152" r="44" fill="#ffd166" fill-opacity="0.18"/>
+<circle cx="232" cy="152" r="32" fill="#ffd166"/>
+<g transform="translate(232,152)"><circle cx="0" cy="-4" r="10" fill="none" stroke="#fff" stroke-width="3"/><path d="M-4 6v4h8v-4M-3 14h6" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M-3 -6a4 4 0 0 1 4 -3" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></g>
+<text x="232" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Ideation</text>
+<text x="232" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">pitches, GDD,</text>
+<text x="232" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">balance, quests</text>
+<circle cx="379" cy="152" r="44" fill="#22c3ee" fill-opacity="0.18"/>
+<circle cx="379" cy="152" r="32" fill="#22c3ee"/>
+<g transform="translate(379,152)"><path d="M-6 -9l-8 9 8 9M6 -9l8 9-8 9" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="379" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Unity Systems</text>
+<text x="379" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">C#, scenes, prefabs,</text>
+<text x="379" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">gameplay systems</text>
+<circle cx="526" cy="152" r="44" fill="#ff8c42" fill-opacity="0.18"/>
+<circle cx="526" cy="152" r="32" fill="#ff8c42"/>
+<g transform="translate(526,152)"><path d="M0 -14l13 7v14L0 14l-13-7V-7z M-13 -7L0 0l13-7M0 0v14" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></g>
+<text x="526" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">3D Modeling</text>
+<text x="526" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">models, materials,</text>
+<text x="526" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">lighting, terrain</text>
+<circle cx="673" cy="152" r="44" fill="#ff5c8a" fill-opacity="0.18"/>
+<circle cx="673" cy="152" r="32" fill="#ff5c8a"/>
+<g transform="translate(673,152)"><circle cx="-9" cy="-8" r="4" fill="#fff"/><circle cx="2" cy="1" r="4" fill="#fff"/><circle cx="10" cy="11" r="4" fill="#fff"/><path d="M-9 -8L2 1l8 10" stroke="#fff" stroke-width="3"/></g>
+<text x="673" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Animation</text>
+<text x="673" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">rigs, clips, animators,</text>
+<text x="673" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">cutscenes, lip-sync</text>
+<circle cx="820" cy="152" r="44" fill="#4ade80" fill-opacity="0.18"/>
+<circle cx="820" cy="152" r="32" fill="#4ade80"/>
+<g transform="translate(820,152)"><rect x="-13" y="-11" width="26" height="22" rx="4" fill="none" stroke="#fff" stroke-width="3"/><path d="M-13 -4h26M-8 3h9M-8 7h5" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></g>
+<text x="820" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">2D &amp; UI</text>
+<text x="820" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">sprites, UI screens,</text>
+<text x="820" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">icons, VFX</text>
+<circle cx="967" cy="152" r="44" fill="#c084fc" fill-opacity="0.18"/>
+<circle cx="967" cy="152" r="32" fill="#c084fc"/>
+<g transform="translate(967,152)"><path d="M-4 9V-11l12-3v18" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><circle cx="-8" cy="9" r="4" fill="#fff"/><circle cx="4" cy="5" r="4" fill="#fff"/></g>
+<text x="967" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Audio</text>
+<text x="967" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">SFX, music, voice,</text>
+<text x="967" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">mastering, dubbing</text>
+<circle cx="1114" cy="152" r="44" fill="#38bdf8" fill-opacity="0.18"/>
+<circle cx="1114" cy="152" r="32" fill="#38bdf8"/>
+<g transform="translate(1114,152)"><path d="M0 -14l11 4v8c0 8-5 13-11 16-6-3-11-8-11-16v-8z" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><path d="M-5 0l4 4 7-8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="1114" y="222" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">QA</text>
+<text x="1114" y="246" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">tests, playtests,</text>
+<text x="1114" y="264" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b9bfe6">perf, accessibility</text>
+</svg>

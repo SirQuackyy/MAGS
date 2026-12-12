@@ -56,6 +56,11 @@ fn kind_color(kind: &str) -> u32 {
         "entry" | "exit" => OK,
         "any" => 0xcba6f7,
         k if k.starts_with("blend") => WARN,
+        // UI flow screens
+        "start" => OK,
+        "screen" => ACCENT,
+        "modal" => 0xcba6f7,
+        "hud" => WARN,
         _ => MUTED,
     }
 }

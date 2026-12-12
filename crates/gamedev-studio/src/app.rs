@@ -14,6 +14,10 @@ mod balance;
 pub const BUILD_LABEL: &str = if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" };
 mod capabilities;
 mod code_health;
+mod architecture;
+mod coverage;
+mod difficulty;
+mod perf_fixer;
 mod crashes;
 mod design_doc;
 mod devices;
@@ -31,23 +35,32 @@ mod licenses;
 mod graph_view;
 mod golden;
 mod heatmaps;
+mod img3d;
 mod l10n;
+mod materials;
 mod models;
 mod levelgen;
 mod lighting;
 mod terrain;
 mod enemy_ai;
 mod feel_tuner;
+mod sketch;
+mod ui_flow;
 pub mod palette;
 mod perf;
 mod playtest;
 mod plugins;
 mod narrative;
+mod lipsync;
+mod dubbing;
+mod items;
 mod progression;
 mod settings;
 mod soak;
 mod timeline;
 mod tutorial;
+mod cameras;
+mod abilities;
 mod setup;
 mod steam;
 mod size_panel;
@@ -121,6 +134,9 @@ pub enum Tab {
     Terrain,
     EnemyAi,
     FeelTuner,
+    Materials,
+    SketchLevel,
+    UiFlow,
     DesignDoc,
     Knowledge,
     Chat,
@@ -129,13 +145,19 @@ pub enum Tab {
     Tweak,
     Music,
     Narrative,
+    Items,
     Progression,
     Tutorial,
+    Cameras,
+    Abilities,
     Devices,
     CodeHealth,
     Devlog,
     GameCi,
     Licenses,
+    Architecture,
+    Coverage,
+    Difficulty,
     Lane(Role),
 }
 
@@ -178,6 +200,12 @@ pub struct StudioApp {
     code_health: code_health::HealthUi,
     game_ci: game_ci::GameCiUi,
     licenses: licenses::LicensesUi,
+    /// Architecture tab: guardrail rules (`.gamedev-agent/architecture.toml`).
+    arch: architecture::ArchUi,
+    /// Coverage tab: test coverage map.
+    cov: coverage::CoverageUi,
+    perf_fixer: perf_fixer::PerfFixerUi,
+    difficulty_ui: difficulty::DifficultyUi,
     size_ui: size_panel::SizeUi,
     ship: ship::ShipUi,
     playtest_ui: playtest::PlaytestUi,
@@ -190,6 +218,8 @@ pub struct StudioApp {
     ai_playtest_ui: ai_playtest::AiPlaytestUi,
     l10n_ui: l10n::L10nUi,
     tutorial_ui: tutorial::TutorialUi,
+    cameras_ui: cameras::CamerasUi,
+    abilities_ui: abilities::AbilitiesUi,
     budget_ui: budget::BudgetUi,
     team: team::TeamUi,
     design_doc_ui: design_doc::DesignDocUi,
@@ -204,6 +234,9 @@ pub struct StudioApp {
     tweak_ui: tweak::TweakUi,
     music_ui: music::MusicUi,
     narrative_ui: narrative::NarrativeUi,
+    lipsync_ui: lipsync::LipsyncUi,
+    dub_ui: dubbing::DubUi,
+    items_ui: items::ItemsUi,
     progression_ui: progression::ProgressionUi,
     devices: devices::DevicesUi,
     steam: steam::SteamUi,
@@ -233,6 +266,14 @@ pub struct StudioApp {
     enemy_ai_ui: enemy_ai::EnemyAiUi,
     /// Feel tuner tab (designer jump/move values → CharacterFeel).
     feel_ui: feel_tuner::FeelTunerUi,
+    /// Asset Forge → Image → 3D options + job list.
+    img3d: img3d::Img3dUi,
+    /// Materials tab (PBR generator + library).
+    materials: materials::MaterialsUi,
+    /// Sketch level tab (paint / import a level, validate, build, decorate).
+    sketch: sketch::SketchUi,
+    /// UI flow tab (screen graph, wireframes, generated UI Toolkit screens).
+    ui_flow: ui_flow::UiFlowUi,
     palette_input: Entity<TextInput>,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
@@ -291,6 +332,7 @@ impl StudioApp {
         let balance = balance::BalanceUi::new(cx);
         let runners_ui = runners::RunnersUi::new(cx);
         let jam_ui = jam::JamUi::new(cx);
+        let arch = architecture::ArchUi::new(cx);
         let upgrades_ui = upgrades::UpgradesUi::new(cx);
         let tweak_ui = tweak::TweakUi::new(cx);
         let music_ui = music::MusicUi::new(cx);
@@ -472,6 +514,10 @@ impl StudioApp {
             code_health: Default::default(),
             game_ci,
             licenses,
+            arch,
+            cov: Default::default(),
+            perf_fixer: Default::default(),
+            difficulty_ui: Default::default(),
             size_ui: Default::default(),
             ship,
             playtest_ui: Default::default(),
@@ -484,6 +530,8 @@ impl StudioApp {
             ai_playtest_ui: Default::default(),
             l10n_ui: Default::default(),
             tutorial_ui: Default::default(),
+            cameras_ui: Default::default(),
+            abilities_ui: Default::default(),
             budget_ui,
             team,
             design_doc_ui: Default::default(),
@@ -496,6 +544,9 @@ impl StudioApp {
             tweak_ui,
             music_ui,
             narrative_ui: Default::default(),
+            lipsync_ui: Default::default(),
+            dub_ui: Default::default(),
+            items_ui: Default::default(),
             progression_ui: Default::default(),
             devices,
             steam,
@@ -515,6 +566,10 @@ impl StudioApp {
             terrain: terrain::TerrainUi::new(cx),
             enemy_ai_ui: enemy_ai::EnemyAiUi::new(cx),
             feel_ui: feel_tuner::FeelTunerUi::new(cx),
+            img3d: Default::default(),
+            materials: materials::MaterialsUi::new(cx),
+            sketch: sketch::SketchUi::new(cx),
+            ui_flow: ui_flow::UiFlowUi::new(cx),
             palette_pending_blur: false,
             palette_input,
             palette_sel: 0,
@@ -1167,6 +1222,9 @@ impl StudioApp {
             .child(tab_btn("t-tr", "Terrain".into(), Tab::Terrain, self.tab))
             .child(tab_btn("t-eai", "Enemy AI".into(), Tab::EnemyAi, self.tab))
             .child(tab_btn("t-ft", "Feel tuner".into(), Tab::FeelTuner, self.tab))
+            .child(tab_btn("t-mat", "Materials".into(), Tab::Materials, self.tab))
+            .child(tab_btn("t-skl", "Sketch level".into(), Tab::SketchLevel, self.tab))
+            .child(tab_btn("t-uf", "UI flow".into(), Tab::UiFlow, self.tab))
             .child(tab_btn("t-bp", "Blueprint".into(), Tab::Blueprint, self.tab))
             .child(tab_btn("t-bl", {
                 let q = self.backlog.iter().filter(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running)).count();
@@ -1191,8 +1249,11 @@ impl StudioApp {
             .child(tab_btn("t-tw", "Tweak".into(), Tab::Tweak, self.tab))
             .child(tab_btn("t-mu", "Music".into(), Tab::Music, self.tab))
             .child(tab_btn("t-nv", "Narrative".into(), Tab::Narrative, self.tab))
+            .child(tab_btn("t-it", "Items".into(), Tab::Items, self.tab))
             .child(tab_btn("t-pg", "Progression".into(), Tab::Progression, self.tab))
             .child(tab_btn("t-tu", "Tutorial".into(), Tab::Tutorial, self.tab))
+            .child(tab_btn("t-cam", "Cameras".into(), Tab::Cameras, self.tab))
+            .child(tab_btn("t-abl", "Abilities".into(), Tab::Abilities, self.tab))
             .child(tab_btn("t-dv", "Devices".into(), Tab::Devices, self.tab))
             .child(tab_btn("t-dl", "Devlog".into(), Tab::Devlog, self.tab))
             .child(tab_btn("t-tc", "Toolchain".into(), Tab::Toolchain, self.tab))
@@ -1202,6 +1263,9 @@ impl StudioApp {
             .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
             .child(tab_btn("t-gci", "Game CI".into(), Tab::GameCi, self.tab))
             .child(tab_btn("t-lic", "Licenses".into(), Tab::Licenses, self.tab))
+            .child(tab_btn("t-arch", "Architecture".into(), Tab::Architecture, self.tab))
+            .child(tab_btn("t-cov", "Coverage".into(), Tab::Coverage, self.tab))
+            .child(tab_btn("t-dd", "Difficulty".into(), Tab::Difficulty, self.tab))
             .child(tab_btn("t-a11y", "Accessibility".into(), Tab::Accessibility, self.tab))
             .child(tab_btn("t-sk", "Store kit".into(), Tab::StoreKit, self.tab))
             .child(tab_btn("t-ba", "Balance".into(), Tab::Balance, self.tab))
@@ -1223,12 +1287,18 @@ impl StudioApp {
             Tab::Terrain => self.terrain_tab(cx).into_any_element(),
             Tab::EnemyAi => self.enemy_ai_tab(cx).into_any_element(),
             Tab::FeelTuner => self.feel_tuner_tab(cx).into_any_element(),
+            Tab::Materials => self.materials_tab(cx).into_any_element(),
+            Tab::SketchLevel => self.sketch_tab(cx).into_any_element(),
+            Tab::UiFlow => self.ui_flow_tab(cx).into_any_element(),
             Tab::Backlog => self.backlog_tab(cx).into_any_element(),
             Tab::Usage => div().flex().flex_col().gap_2().child(self.budget_section(cx)).child(self.usage_tab(cx)).into_any_element(),
             Tab::Performance => self.perf_tab(cx).into_any_element(),
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::GameCi => self.game_ci_tab(cx).into_any_element(),
             Tab::Licenses => self.licenses_tab(cx).into_any_element(),
+            Tab::Architecture => self.architecture_tab(cx).into_any_element(),
+            Tab::Coverage => self.coverage_tab(cx).into_any_element(),
+            Tab::Difficulty => self.difficulty_tab(cx).into_any_element(),
             Tab::Playtests => self.playtest_tab(cx).into_any_element(),
             Tab::Heatmaps => self.heatmaps_tab(cx).into_any_element(),
             Tab::Golden => self.golden_tab(cx).into_any_element(),
@@ -1236,7 +1306,7 @@ impl StudioApp {
             Tab::Cutscenes => self.cutscenes_tab(cx).into_any_element(),
             Tab::Animator => self.animator_tab(cx).into_any_element(),
             Tab::Vfx => self.vfx_tab(cx).into_any_element(),
-            Tab::Localization => self.l10n_tab(cx).into_any_element(),
+            Tab::Localization => div().flex().flex_col().gap_2().child(self.l10n_tab(cx)).child(self.dubbing_section(cx)).into_any_element(),
             Tab::Accessibility => self.accessibility_tab(cx).into_any_element(),
             Tab::StoreKit => self.store_kit_tab(cx).into_any_element(),
             Tab::Crashes => self.crashes_tab(cx).into_any_element(),
@@ -1247,9 +1317,12 @@ impl StudioApp {
             Tab::Upgrades => self.upgrades_tab(cx).into_any_element(),
             Tab::Tweak => self.tweak_tab(cx).into_any_element(),
             Tab::Music => self.music_tab(cx).into_any_element(),
-            Tab::Narrative => self.narrative_tab(cx).into_any_element(),
+            Tab::Narrative => div().flex().flex_col().gap_2().child(self.narrative_tab(cx)).child(self.lipsync_section(cx)).into_any_element(),
+            Tab::Items => self.items_tab(cx).into_any_element(),
             Tab::Progression => self.progression_tab(cx).into_any_element(),
             Tab::Tutorial => self.tutorial_tab(cx).into_any_element(),
+            Tab::Cameras => self.cameras_tab(cx).into_any_element(),
+            Tab::Abilities => self.abilities_tab(cx).into_any_element(),
             Tab::Devices => self.devices_tab(cx).into_any_element(),
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),

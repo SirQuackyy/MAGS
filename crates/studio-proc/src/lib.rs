@@ -128,3 +128,38 @@ mod tests {
         assert!(out.success());
     }
 }
+
+/// `ETXTBSY` ("Text file busy"): on Linux, exec fails while any process still has the program
+/// open for writing — e.g. a tool that was just downloaded/extracted, or (in tests) a script
+/// written a moment ago while another thread forked. It clears within milliseconds.
+fn text_file_busy(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(26)
+}
+
+/// [`std::process::Command::spawn`] that retries a transient `ETXTBSY` (Linux) a few times.
+pub fn spawn_std(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let mut attempt = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if text_file_busy(&e) && attempt < 40 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// [`tokio::process::Command::spawn`] that retries a transient `ETXTBSY` (Linux) a few times.
+pub async fn spawn_tokio(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    let mut attempt = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if text_file_busy(&e) && attempt < 40 => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            r => return r,
+        }
+    }
+}

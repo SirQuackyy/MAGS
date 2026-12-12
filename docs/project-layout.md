@@ -22,10 +22,16 @@ and the Unity bridge. Change it here first.
 ├── Tests/Saves/                   # shipped save formats: schema_v<N>.json + sample save_v<N>.json (migration fixtures)
 ├── Design/balance/                # balance models (<name>.toml) + tables/<Type>.csv ScriptableObject sheets
 ├── Design/characters/<name>.md    # character bibles (voice, vocabulary, goals, ElevenLabs voiceId)
+├── Design/difficulty/<name>.toml  # dynamic difficulty profiles (difficulty_profile → DifficultyProfile asset)
 ├── Design/progression.toml        # quest & progression graph (progression_check)
 ├── Design/lighting/<name>.toml    # lighting moods (sun, ambient, fog, reflections, URP post) — lighting_presets / Lighting tab
 ├── Design/terrain/<name>.toml     # terrain specs; Design/terrain/<name>/ holds the exports (heights.r16, splat.bin, detail_<i>.bin, scatter.json)
 ├── Design/music/<name>.toml       # adaptive music project: cues, stem layers, states, transitions, stingers (Music tab)
+├── Design/ui/flow.toml            # UI screen flow + wireframes (UI flow tab, ui_flow)
+├── Design/levels/<name>.sketch.json  # hand-drawn level sketches (Sketch level tab, level_sketch)
+├── Design/items/*.toml            # items, recipes, loot tables, vendors (items_design / Items tab → items_build)
+├── Design/cameras/<set>.toml      # gameplay camera rigs + blends (camera_rig; built as CameraRig_<set>)
+├── Design/abilities/<set>.toml    # abilities & weapons, statuses, archetypes (ability_design / ability_balance)
 ├── Packages/com.studio.agentbridge/   # Unity Editor bridge package (embedded package)
 ├── Assets/_Project/
 │   ├── Scripts/<Module>/          # C# runtime code, one .asmdef per module
@@ -33,6 +39,9 @@ and the Unity bridge. Change it here first.
 │   ├── Tests/PlayMode/            # UTF Play Mode tests (.asmdef)
 │   ├── Tests/EditMode/
 │   ├── Art/Models/  Art/Animations/  Art/Sprites/  Audio/  UI/  Data/  Localization/ (extracted string tables, CSV)
+│   ├── Data/Items/                # items_build output: Items/ Recipes/ Loot/ + Resources/ItemDatabase.asset (inventory kit)
+│   ├── Art/Icons/Items/<id>.png   # item icons (found by id)
+│   ├── Scripts/Starter/<Kit>/     # starter kits incl. the system kits (UIKit, SettingsMenu, SaveSlots, GamePause, MainMenu, PhotoMode, Inventory)
 │   ├── Narrative/                 # ink scripts (main.ink + one .ink per scene; #speaker / #id line tags)
 │   ├── Audio/Voice/<lineId>.wav   # voice clips made by the studio's "Generate voices" (agents' clips: Audio/<idea-id>/voice/)
 │   └── Prefabs/  Scenes/
@@ -51,24 +60,41 @@ Every role may also write its own `.gamedev-agent/<role>/MEMORY.md`.
 Globally **denied for every role** (raw YAML law): `**/*.unity`, `**/*.prefab`,
 `**/*.mat`, `**/*.anim`, `**/*.controller`, `**/*.overrideController`,
 `**/*.asset`, `**/*.meta`, `ProjectSettings/**`, `Library/**`, `.git/**`,
-`.gamedev-agent/GLOBAL_RULES.md`, `.gamedev-agent/*/AGENT.md`.
+`.gamedev-agent/GLOBAL_RULES.md`, `.gamedev-agent/*/AGENT.md`, `.gamedev-agent/architecture.toml`.
 
 | role dir | writes | primary MCP tools |
 |---|---|---|
-| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search |
-| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap, terrain_generate (preview only) |
-| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/animation/**`, `Design/lighting/**`, `Design/terrain/**`, `Design/ai/**`, `Design/feel/**`, `Assets/_Project/AI/**`, `Assets/_Project/Settings/Feel/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, animator_spec, animator_build, animator_inspect, rig_setup, lighting_presets/apply/probes/bake/snapshot, terrain_generate, terrain_build, prop_scatter, music_hooks, music_project, ai_tree_check, ai_tree_build, ai_debug, feel_profile |
-| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**`, `Design/vfx/**`, `Design/lighting/**`, `Design/terrain/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, vfx_presets, vfx_build, vfx_preview, lighting_presets/apply/probes/bake/snapshot, terrain_generate, terrain_build, prop_scatter |
-| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**`, `Design/animation/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview, animator_spec, animator_build, animator_inspect, rig_setup |
-| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**`, `Design/vfx/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, vfx_presets, vfx_build, vfx_preview |
-| `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**`, `Design/music/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate`, music_project, music_analyze, music_fix, music_build |
-| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**`, `Tests/Golden/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap, golden_capture, golden_compare, golden_accept, soak_report, ai_tree_check, ai_debug |
+| `orchestrator` | `Docs/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, perf_audit (read-only), voice_dub_status, ui_flow (read), items_design (read), system_kits_list, studio_status, usage_report, backlog, studio_job, jam_status, doctor_quick, scene_merge_status, playtest_list, gdd_sections, knowledge_remember, perf_history, publish_plan (dry run), game_ci_preview |
+| `ideation-generalist` | `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**`, `Design/cutscenes/**`, `Design/difficulty/**`, `Design/levels/**` | game_context_snapshot, gdd_and_symbol_indexer, asset_library_search, image_generate (concept only), balance_simulate, data_table (types/export), level_generate, `dialogue_check`, `progression_check`, tutorial_mechanics, cutscene_script, playtest_heatmap, terrain_generate (preview only), difficulty_profile, difficulty_simulate, difficulty_fit, material_library (read-only), ui_flow (read), level_sketch, items_design (read), loot_simulate, system_kits_list, camera_rig (read/validate), ability_design (read/validate), ability_balance, studio_status, backlog, studio_job, jam_status, playtest_list, gdd_sections, knowledge_remember |
+| `unity-systems` | `Assets/_Project/Scripts/**`, `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Packages/manifest.json`, `Design/balance/**`, `Tests/Saves/**`, `Assets/_Project/Levels/**`, `Design/progression.toml`, `Design/animation/**`, `Design/lighting/**`, `Design/terrain/**`, `Design/ai/**`, `Design/feel/**`, `Assets/_Project/AI/**`, `Assets/_Project/Settings/Feel/**`, `Design/ui/**`, `Assets/_Project/UI/Flow/**`, `Design/levels/**`, `Design/items/**`, `Assets/_Project/Data/Items/**`, `Design/cameras/**`, `Design/abilities/**`, `Assets/_Project/Abilities/**` (tool-written), `Assets/_Project/Cameras/**` | unity_scene_graph, unity_prefab_wire, unity_live_eval, unity_run_tests, gdd_and_symbol_indexer, localization_string_extractor, asset_library_search, input_rebind_ui_create, balance_simulate, data_table, save_schema_snapshot, save_migration_scaffold, netcode_check, unity_multiplayer_scene, crash_list, level_generate, unity_level_build, tweak_list, tweak_set, feel_apply, `progression_check`, animator_spec, animator_build, animator_inspect, rig_setup, lighting_presets/apply/probes/bake/snapshot, terrain_generate, terrain_build, prop_scatter, music_hooks, music_project, ai_tree_check, ai_tree_build, ai_debug, feel_profile, perf_audit, perf_fix, perf_verify, difficulty_profile, difficulty_simulate, difficulty_fit, ui_flow, ui_screen_generate, level_sketch, items_design, loot_simulate, items_build, items_icons, system_kits_list, unity_system_kit_hookup, camera_rig, camera_rig_build, camera_rig_live, camera_rig_preview, ability_design, ability_balance, ability_build, studio_status, backlog, studio_job, doctor_quick, scene_merge_status, playtest_list, gdd_sections, perf_history, game_ci_preview |
+| `3d-modeling` | `_Staging/*/models/**`, `Assets/_Project/Shaders/**`, `Design/vfx/**`, `Design/lighting/**`, `Design/terrain/**` | asset_library_search/fetch, blender_batch, image_generate (concept, texture), texture_tileable, mesh_budget_and_rig_auditor, style_bible_checker, blender_queue_lock, submit_for_review, shader_create/check/preview, vfx_presets, vfx_build, vfx_preview, lighting_presets/apply/probes/bake/snapshot, terrain_generate, terrain_build, prop_scatter, perf_audit, perf_fix, perf_verify, model_from_image, model_postprocess, material_generate, material_from_textures, material_library, level_sketch (read), perf_history |
+| `animation-rigging` | `_Staging/*/animations/**`, `Design/cutscenes/**`, `Design/animation/**`, `Assets/_Project/Audio/**/*.visemes.json`, `Design/lipsync/**`, `Design/cameras/**`, `Assets/_Project/Cameras/**` | asset_library_search/fetch, blender_batch, auto_rig, retarget, mesh_budget_and_rig_auditor, animation_contact_sheet_renderer, blender_queue_lock, submit_for_review, cutscene_script, cutscene_build, cutscene_preview, animator_spec, animator_build, animator_inspect, rig_setup, lipsync_generate, lipsync_map, lipsync_bake, model_postprocess, camera_rig, camera_rig_build, camera_rig_live, camera_rig_preview |
+| `2d-ui-design` | `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Assets/_Project/Localization/**`, `Assets/_Project/Shaders/UI/**`, `Assets/_Project/Localization/**`; narrative mode: `Assets/_Project/Narrative/**`, `Design/characters/**`, `Design/vfx/**`, `Design/characters/**`; UI flow: `Design/ui/**`, `Assets/_Project/UI/Flow/**` | sprite_tool, image_generate, texture_tileable, asset_library_search/fetch, ui_resolution_matrix_renderer, accessibility_audit, style_bible_checker, localization_string_extractor, submit_for_review, shader_create/check/preview, `dialogue_check`, `dialogue_lines`, tutorial_mechanics, vfx_presets, vfx_build, vfx_preview, material_generate, material_from_textures, material_library, ui_flow, ui_screen_generate (UXML/USS), items_design (read), items_icons, system_kits_list, studio_job, gdd_sections |
+| `audio-sound` | `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**`, `Design/music/**`, `Assets/_Project/Audio/**/*.visemes.json`, `Design/lipsync/**` | sfx_generate, audio_generate, voice_list, asset_library_search/fetch, audio_batch_master, submit_for_review, `voice_lines_generate`, music_project, music_analyze, music_fix, music_build, voice_dub, voice_dub_status, lipsync_generate, lipsync_map, lipsync_bake |
+| `qa-telemetry` | `Assets/_Project/Tests/**`, `Assets/_Project/Localization/**`, `Tests/Replays/**`, `Docs/QA/**`, `Docs/ACCESSIBILITY.md`, `Tests/Saves/**`, `Tests/Golden/**` | unity_input_replay, unity_profiler_gate, unity_run_tests, unity_scene_graph, unity_live_eval, ui_resolution_matrix_renderer, accessibility_audit, localization_string_extractor, save_schema_snapshot, save_migration_scaffold, netcode_check, crash_list, `dialogue_check`, `progression_check`, playtest_heatmap, golden_capture, golden_compare, golden_accept, soak_report, ai_tree_check, ai_debug, perf_audit, difficulty_profile (read), difficulty_simulate, difficulty_fit, voice_dub_status, items_design (validate), loot_simulate, camera_rig_live, ability_balance, studio_status, usage_report, backlog, studio_job, doctor_quick, playtest_list, gdd_sections, perf_history, publish_plan (dry run), game_ci_preview |
 
 Tools available to every role: `memory_append`, `report_progress`,
 `gdd_and_symbol_indexer`, `game_context_snapshot`, `knowledge_search`.
 
 Scene/prefab/ScriptableObject-asset mutations happen **only** through
 `unity_prefab_wire` / `unity_live_eval` / `tweak_set` / `feel_apply` / `ai_tree_build` / `feel_profile` (which run inside the Editor).
+
+## Lip-sync & localized voice (bridge 0.9.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `lipsync_generate` | audio-sound, animation-rigging | viseme tracks `<lineId>.visemes.json` (rest/AA/E/I/O/U/MBP/FV/L/WQ keys + word timings) next to every voice clip whose track is missing or stale (clip hash); free audio estimate, or `alignment:"forced"` → ElevenLabs `/v1/forced-alignment` (audio-sound; billed per second) |
+| `lipsync_map` | audio-sound, animation-rigging | `Design/lipsync/<character>.json`: viseme → blendshapes + blink shapes, auto-detected from the face mesh (`lipsync_blendshapes` bridge call) for Oculus `viseme_*`, ARKit 52, VRM / VRoid `A I U E O`, custom names |
+| `lipsync_bake` | audio-sound, animation-rigging | bridge `lipsync_bake`: tracks → AnimationClips with `blendShape.*` curves in `Assets/_Project/Animations/LipSync/` (Timeline cutscenes) |
+| `voice_dub` | audio-sound | per target locale: `tts` (Dialogue-table translation in the character's voice, `/with-timestamps` → exact lip-sync) or `dub` (ElevenLabs Dubbing of the source clip); mastered to the source loudness, length check (`[dubbing] max_growth_pct`, default 25 %), provenance (`kind:"dub"`) + viseme sidecars in `_Staging/<idea>/audio/voice/<locale>/`; plan/estimate first, `maxChars` / `maxMinutes` caps |
+| `voice_dub_status` | audio-sound, qa-telemetry, orchestrator | read-only lines × locales matrix (missing / needs translation / no source clip / needs review / ready / too long / stale / failed) |
+
+The studio's own runs (Narrative tab → LIP-SYNC, Localization tab → VOICE DUBBING) stage dubs in
+`.gamedev-studio/dubbing/staged/<locale>/` with a review queue (`.gamedev-studio/dubbing/pending.json`,
+A/B playback against the source, Accept / Reject per line or locale); accepted dubs live in
+`Assets/_Project/Audio/Voice/<locale>/<lineId>.wav`. "Update voice library" fills the `lipsync` starter kit's
+`VoiceLibrary` asset and the `VoiceLines` Asset Table (com.unity.localization) so runtime playback picks the
+active locale's clip (`VoiceLocale.Current`). See [lipsync-and-dubbing.md](lipsync-and-dubbing.md).
 
 ## Tier-2 review flow
 
@@ -107,6 +133,45 @@ and logs the findings the branch introduced. `[code_health]` in
 `disabled_rules = [...]`, `god_class_lines = 600`, `god_class_methods = 40`,
 `keep_paths = ["Assets/Art/Source/"]` (never reported as unused).
 
+## Architecture guardrails & test coverage
+
+| tool | roles | what it does |
+|---|---|---|
+| `architecture_check` | unity-systems, qa-telemetry, orchestrator | checks the worktree against `.gamedev-agent/architecture.toml` (read from the user's project root): layer dependencies (may use / events only), asmdef references, forbidden and release-only APIs per layer, singletons, UnityEditor in runtime code, namespace ↔ folder, asmdef name prefix, file/class size; each violation is `block` or `warn` with a fix hint |
+| `architecture_rules` | unity-systems, qa-telemetry, orchestrator | `get` (layers + rule actions + the instruction summary), `suggest` (rules inferred from the code — a proposal, never saved), `presets` |
+| `coverage_map` | unity-systems, qa-telemetry, orchestrator | static reference coverage per type / folder / assembly (a test class references the type, names the method), tests found (EditMode/PlayMode), plus measured line coverage when the Code Coverage package has a run |
+| `coverage_gaps` | unity-systems, qa-telemetry, orchestrator | untested public API ranked by risk (complexity × git churn × how untested) |
+| `tests_generate` | unity-systems, qa-telemetry, orchestrator | queues a `tests-generate:` backlog item; the studio runs it as a QA quick task with the project's test conventions |
+
+`.gamedev-agent/architecture.toml` (Architecture tab; presets *Clean layers*, *Event-driven*,
+*Small team*, or "Suggest from current code"): `mode = "enforce" | "warn" | "off"`, `[[layer]]`
+tables (`paths` folder prefixes or globs, `asmdefs`, `namespaces`, `may_use`, `events_only`,
+`forbidden_apis`, `release_forbidden_apis`, `allow_singletons`, `runtime`), `[events]
+type_patterns`, `[naming]`, `[limits]`, `[rules] <rule> = "off" | "warn" | "block"`. It is in
+every role's deny list (agents cannot relax their rules) and its summary is appended to the
+Unity Systems, QA and orchestrator instructions. The merge queue checks the changed `.cs` /
+`.asmdef` files and fails on violations the branch *introduced* by `block` rules.
+
+`[coverage]` in `.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block"` | `"off"`
+— new public classes/structs need at least one referencing test; `churn_days = 90`;
+`include_editor = false`. Measured runs (Coverage tab) use Unity batch mode with
+`-enableCodeCoverage -debugCodeOptimization` and write OpenCover XML to
+`.gamedev-studio/coverage/run-<ms>/` (the Editor must be closed for the project).
+## Perf fixer & dynamic difficulty (bridge 0.9.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `perf_audit` | unity-systems, 3D, QA, orchestrator | bridge `perf_scene_audit` (+ optional `perf_capture_detail` Play Mode capture) + C# scans → findings ranked by estimated ms: static batching, GPU instancing, duplicate materials, SRP Batcher-breaking project shaders (shader lint), missing LODs, tiny shadow casters, realtime shadow lights, colliders, Instantiate/Destroy churn (pooling), per-frame lookups (code health), GC pressure, physics cost, Update() counts. Each finding: fix plan (editor / code / tool / manual), estimated gain, `safe`, stable id. Cached in `.gamedev-studio/perf-audit.json` |
+| `perf_fix` | unity-systems, 3D | applies editor fixes by finding id (or explicit ops) through the bridge `perf_fix` (Undo group, scenes/materials saved, previous values journaled in `.gamedev-studio/perf-fixes.jsonl`; `revert:"last"` undoes); code/tool findings return the plan |
+| `perf_verify` | unity-systems, 3D | baseline capture, then per fix kind apply → capture → keep only when the kind's metric (batches / frame time / physics time) improved beyond noise and frame p95 didn't regress, else revert |
+| `difficulty_profile` | unity-systems, ideation (write), QA (read) | `Design/difficulty/<name>.toml` profiles (target deaths/10 min ± band, director gain / hysteresis / step / window, assist cap, signal weights, level-driven parameter curves); `apply` (unity-systems) writes `Assets/_Project/Settings/Difficulty/<name>.asset` via bridge `difficulty_profile_apply` |
+| `difficulty_simulate` | unity-systems, ideation, QA | Monte Carlo of the director rule (mirrored from the `difficulty` kit) over recorded playtests (`player_death` / `player_damage` / `difficulty` telemetry events): level over time, time in band, oscillations |
+| `difficulty_fit` | unity-systems, ideation, QA | grid search of gain × hysteresis × initial level for time in band; `save:true` writes the fitted profile |
+
+The studio UI has the same actions: Performance → Perf fixer (Audit, Apply / Apply all safe
+with confirmation, Verify with before/after bars, Fix code with agent, Undo last) and the
+Difficulty tab (presets, director steppers, curve editor, Simulate, Fit, Apply to Unity).
+
 ## Multiplayer & crash tools
 
 | tool | roles | what it does |
@@ -118,6 +183,16 @@ and logs the findings the branch introduced. `[code_health]` in
 The multiplayer test launcher (Crashes tab / palette) starts the last build as
 `-mpHost` + `-mpClient <i>` instances on 127.0.0.1 with `-logFile
 Logs/Multiplayer/instance-<i>.log`; the studio itself opens no sockets.
+
+## UI flow designer & sketch-to-level
+
+| tool | roles | what it does |
+|---|---|---|
+| `ui_flow` | 2D/UI, Unity Systems (edit); Ideation, Orchestrator (read) | `Design/ui/flow.toml`: screens (full / modal / hud / overlay, transition, back), wireframes on a 32×18 grid, edges (`action:` / `event:` / `timer:` / `button:`); checks unreachable screens, dead ends, missing back/close, broken targets, overlaps, d-pad reachability |
+| `ui_screen_generate` | 2D/UI (UXML/USS), Unity Systems (everything) | wireframe → `Assets/_Project/UI/Flow/Screens/<Name>.uxml/.uss` (style tokens from the project's USS / style bible), controllers `Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs` (written once), `flow.json` + `UIFlowConfig.asset` for the `ui-flow` kit's router; resolution matrix on every screen; `image` shows a sketch to read; `wireScene` → bridge `ui_flow_build` |
+| `level_sketch` | Unity Systems, Ideation (edit); 3D Modeling (read) | `Design/levels/<Name>.sketch.json`: paint ops, image import (k-means colours → tiles), export to the levelgen layout for `unity_level_build` with reachability + pacing |
+
+See [ui-flow.md](ui-flow.md). Both are also tabs in the studio (UI flow, Sketch level).
 
 ## Level generator & shader assistant
 
@@ -170,6 +245,20 @@ The Animator tab draws each layer's state graph with an inspector and findings;
 the VFX tab has a preset gallery with offline sketch thumbnails, sliders,
 tint/texture/blend choices and a live budget meter.
 
+## Cameras & abilities (bridge 0.9.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `camera_rig` | unity-systems, animation-rigging (read-write); ideation (read/validate) | camera sets in `Design/cameras/<set>.toml`: list, get (plan with components per Cinemachine 3 / 2.x / fallback, diagram numbers: view size, dead/soft zone in world units, camera travel inside bounds), presets (`action-3rd-person`, `cozy-isometric`, `tight-platformer`, `twin-stick`), validate/save, from_preset, keep_live (write a value tuned in Play Mode back) |
+| `camera_rig_build` | unity-systems, animation-rigging | bridge `camera_rig_build`: `CameraRig_<set>` with `Rig_<id>` per state (`StudioCameraRig`, Cinemachine camera when installed), `StudioCameraDirector`, brain custom blends (`Assets/_Project/Cameras/<set>_Blends.asset`), feel `CameraShake`; installs the `cameras` kit when missing |
+| `camera_rig_live` | unity-systems, animation-rigging, qa | Play Mode status / set (fov, orthoSize, distance, damping, aimDamping, shoulderOffset, cameraSide, deadZone, softZone, lookAhead, framingSize, noiseAmplitude) / state switch |
+| `camera_rig_preview` | unity-systems, animation-rigging | main-camera render from each rig (Edit Mode) → contact sheet |
+| `ability_design` | unity-systems (read-write); ideation (read/validate) | ability sets in `Design/abilities/<set>.toml`: list, get (plain-language line per ability), template, validate/save |
+| `ability_balance` | unity-systems, ideation, qa | sustained DPS (direct + DoT), TTK matrix vs archetypes at a level, DPS by level, findings (outliers > 3× median, free spam loops, unreachable combos, combo loops) |
+| `ability_build` | unity-systems | writes `Assets/_Project/Abilities/<set>/` (AbilityDefinition / StatusEffectDefinition / ResistanceProfile / `<set>_Database`) as Unity YAML for the `abilities` kit (paths recorded for the merge gate), then bridge `ability_build` imports them and links spawn prefabs |
+
+The same actions are the Cameras and Abilities tabs in the studio (see docs/cameras-and-abilities.md).
+
 ## Generation tools (paid APIs / Blender)
 
 | tool | roles | what it does |
@@ -180,6 +269,18 @@ tint/texture/blend choices and a live budget meter.
 | `voice_list` | audio | ElevenLabs `GET /v2/voices` (id, name, labels, preview URL) |
 | `auto_rig` | animation | headless Blender + Rigify: metarig fitted to the mesh bounds → generated rig → automatic weights → clean deform-only armature with Unity Humanoid names (or Rigify `DEF-*` + `<stem>.humanoid.json`), weight coverage + missing humanoid bones reported, `Rigify_<stem>.blend` kept |
 | `retarget` | animation | headless Blender: Mixamo-named (or `boneMap`) source clips → target rig via Copy Rotation/Location constraints after rest-pose alignment, NLA bake, one `SK_<Name>@<Clip>.fbx` per clip in `animations/clips/`, each audited |
+
+## Image → 3D and materials (bridge 0.9.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `model_from_image` | 3D | Tripo 3D API v3 (`openapi.tripo3d.ai`, `TRIPO_API_KEY`; paid, cost reported, optional monthly cap `[generation] tripo_monthly_usd_cap` in `project.toml`): upload image → `image-to-model` task (H series `v3.1-20260211`, PBR) → poll → signed download (no auth header, `tripo3d.ai` hosts only) into `models/raw/` → Blender `model_postprocess` → `models/SM_<Name>.fbx` + provenance → budget audit + style check → turntable; optional `submit`. Stages are a job in db meta `img3d:<idea>:<job>` (Asset Forge shows them) |
+| `model_postprocess` | 3D, animation | headless Blender: bake transforms, scale to `targetHeight` m, bottom-centre pivot, decimate to the triangle budget, add missing UVs, report UV overlap / stretch / outside-0..1 %, textures over budget, `SM_<Name>` / `M_<Name>_NN` names, optional `_LOD1/_LOD2`, export with texture sidecars, audit + turntable |
+| `material_generate` | 3D, 2D/UI | OpenAI Images seamless albedo (preset + style bible) → seam check / blend fix → locally derived height, normal (OpenGL +Y), roughness, AO, metallic, packed `T_<Name>_MetallicSmoothness` (R metal, A smoothness) → `…/materials/<Name>/T_<Name>*.png` + `T_<Name>.material.json` + lit-sphere preview |
+| `material_from_textures` | 3D, 2D/UI | the same set from existing images (albedo + any supplied normal/roughness/metallic/ao/height; the rest derived) |
+| `material_library` | 3D, 2D/UI (ideation: list/search/duplicates only) | project materials (bridge `material_list`, thumbnails), generated sets and CC0 matches; tags, search, duplicate detection (same shader + texture set); with the Editor: `create` a Unity material from an imported set (`material_pbr_create`: importer types, tiling, packed smoothness) and `apply` it to renderers (`material_apply`, Undo) |
+
+Humans: **Asset Forge → Image → 3D model** (pick or drop an image, options, live stage list, turntable, Open review) and the **Materials** tab (generate or derive a set into `Assets/_Project/Materials/Generated/<Name>/`, live map + sphere previews, Create in Unity, Apply to selection, library grid with search/tags/duplicates).
 
 ## Cutscenes and heatmaps (bridge 0.7.0)
 
@@ -239,6 +340,20 @@ snapshot step `vN → vN+1` has an `ISaveMigration`, and every snapshot has its
 | `soak_report` | qa-telemetry: soak findings (leaks on post-GC memory floors, object counts, frame-time drift, error bursts, crashes) |
 
 See [golden-and-soak.md](golden-and-soak.md).
+
+## Items, crafting & system kits
+
+| tool | roles | what it does |
+|---|---|---|
+| `items_design` | unity-systems (all actions), ideation / 2D-UI / QA / orchestrator (get, validate) | `Design/items/*.toml` (items, recipes, loot tables, vendors — docs/items.md): `get`, `validate` (unobtainable recipe inputs, item-duplicating crafting loops, buy-craft-sell arbitrage, never-obtainable items, nested loot cycles, pity rarities nothing drops, stack/weight mistakes), `template`, `set` (whole file, parsed before writing), `upsert` (one entry) |
+| `loot_simulate` | unity-systems, ideation, QA | seeded loot simulation with the inventory kit's `LootRoller` rules: per drop the average per kill, chance per kill, kills to first (p10…p90), share of players who never got one; rarity shares, empty kills, pity triggers, value per kill |
+| `items_build` | unity-systems | builds the TOML into `ItemDefinition` / `RecipeDefinition` / `LootTable` / `ItemDatabase` assets via the bridge (`items_build`); refuses on validation errors; created/updated paths recorded for the sweep/merge gate |
+| `items_icons` | unity-systems, 2D-UI | items without an icon + a ready `image_generate` prompt (one `<item id>.png` each) |
+| `system_kits_list` | unity-systems, ideation, 2D-UI, orchestrator | the common systems kits (ui-kit, settings-menu, save-slots-ui, pause-menu, main-menu, photo-mode, inventory): what each provides, dependencies, components the hookup adds, string-key prefix, gameplay API, installed? |
+| `unity_system_kit_hookup` | unity-systems | bridge `system_kit_hookup`: adds an installed kit's components to the open scene (`Systems` object or the Player) plus the screens it opens |
+
+The Items tab runs the same check, graph, simulator (with live weight edits) and
+build; Setup → Starter kits has **Add to scene** next to each system kit.
 
 ## Staging kind → destination on accept
 
@@ -322,3 +437,26 @@ reports values whose object/field no longer exists.
 | `Design/feel/<name>.toml` | Feel tuner designs (`feel_profile save`) — docs/feel-tuner.md |
 | `Assets/_Project/Settings/Feel/CharacterFeel_<name>.asset` | `CharacterFeel` written by `feel_profile apply` / the Feel tuner's "Apply to Unity" |
 | `ai_debug` | live debugger: running enemies and snapshots (running path, node results, blackboard) |
+
+## Studio actions & jobs (agent parity)
+
+| tool | roles | what it does |
+|---|---|---|
+| `studio_status` | orchestrator, ideation, unity-systems, qa | features in flight, backlog, pending reviews, token use + rate limits, perf alerts, scene merges, jam |
+| `usage_report` | orchestrator, qa | token usage per feature / role / top tasks (24 h, 7 d, all) |
+| `perf_history` | orchestrator, unity-systems, 3d-modeling, qa | profiler runs per scene, builds per target, regression alerts |
+| `backlog` | orchestrator, ideation, unity-systems, qa | list / add feature, quick or bug items (max 15 queued per role; normal gates apply) |
+| `studio_job` | per job (see `crates/studio-core/src/agent_jobs.rs`) | queue replays, AI playtests, golden runs, soak (≤ 60 min), translations, builds, devlog drafts, GDD checks, conventions |
+| `knowledge_remember` | orchestrator, ideation | queue a decision record (Docs/decisions) |
+| `playtest_list` | orchestrator, ideation, unity-systems, qa | recorded playtests under Tests/Replays |
+| `gdd_sections` | orchestrator, ideation, unity-systems, 2d-ui, qa | GDD section ids, links, stale marks; one section's text |
+| `scene_merge_status` | orchestrator, unity-systems | scene/prefab merges waiting for the user |
+| `jam_status` | orchestrator, ideation | active jam, time left, milestones |
+| `doctor_quick` | orchestrator, unity-systems, qa | project / bridge / git / disk checks with fixes |
+| `publish_plan` | orchestrator, qa | dry run of a release (nothing uploaded) + draft notes |
+| `game_ci_preview` | orchestrator, unity-systems, qa | the GameCI workflows the Game CI tab would write (nothing written) |
+
+The full action ↔ tool inventory, including what stays human-only, is
+[agent-tool-parity.md](agent-tool-parity.md). The orchestrator and ideation
+agents get a generated *Studio capabilities* catalog (`capability_catalog.rs`)
+appended to their instructions.

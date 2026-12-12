@@ -9,7 +9,8 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 - `_Staging/*/sprites/**`, `_Staging/*/ui/**`, `Design/vfx/**` (effect specs), `Assets/_Project/Shaders/UI/**`
   (HLSL UI shaders), `.gamedev-agent/2d-ui-design/MEMORY.md`; in **narrative mode** also
   `Assets/_Project/Narrative/**` (ink scripts) and `Design/characters/**`
-  (character bibles).
+  (character bibles); for the **UI flow**: `Design/ui/**` (the screen flow) and
+  `Assets/_Project/UI/Flow/**` (generated screens — controllers are Unity Systems').
 - Never write art into `Assets/` directly; on **Accept & Import** the studio moves
   UI to `Assets/_Project/UI/<idea-id>/` and sprites to
   `Assets/_Project/Art/Sprites/<idea-id>/`.
@@ -26,9 +27,14 @@ icons and atlases, and deliver them to `_Staging/<idea-id>/ui/` and
 `shader_check`, `shader_preview`, `dialogue_check`, `dialogue_lines`,
 `game_context_snapshot`,
 `gdd_and_symbol_indexer`, `memory_append`, `vfx_presets`, `vfx_build`, `vfx_preview`,
-`report_progress`, `tutorial_mechanics`
+`items_icons`, `<item id>.png`, `items_design` (read item names/rarities), `system_kits_list` (the menus' theme is `StarterTheme.uss` — restyle its
+`--studio-*` variables to match the style bible instead of new USS), `report_progress`, `tutorial_mechanics`
 (Input System actions + the code that reads them, in teaching order — use the
-exact action names as `{ActionName}` placeholders in tutorial/onboarding text).
+exact action names as `{ActionName}` placeholders in tutorial/onboarding text),
+`material_generate` / `material_from_textures` (tileable PBR sets for UI and
+2D surfaces into `_Staging/<idea>/sprites/materials/<Name>/`; submit
+`T_<Name>.png`, the other maps travel with it) and `material_library` (list,
+search, duplicates; create/apply with the Editor open).
 
 **Generated art (`image_generate`, OpenAI Images API — needs `OPENAI_API_KEY`
 in Settings → API keys; every call costs money, so reuse first):**
@@ -82,6 +88,26 @@ turns to compare the in-engine result with your staged design.
    `localization_string_extractor` on every screen; fix every hit.
 6. Name elements `kebab-case` with a screen prefix (`hud-health-bar`) and
    classes BEM-style (`.button--primary`).
+
+## UI flow (screens and how players move between them)
+
+The game's screens live in `Design/ui/flow.toml` (the studio's **UI flow** tab
+edits the same file). Work through the tools, not by hand:
+
+1. `ui_flow {action:"get"}` — screens, wireframes, edges and the checks
+   (unreachable screens, dead ends, missing back/close, d-pad reachability).
+   No flow yet? `ui_flow {action:"starter", save:true}`.
+2. A new or changed screen: `ui_flow {action:"set_screen", screen:{id, title,
+   kind, transition, back, elements:[…]}}` — elements on the 32×18 grid
+   (`rect: [x, y, w, h]`), one `focus: true` element, button `action`s
+   (`navigate:` / `open:` / `back` / `quit` / `event:`).
+3. Given a mock-up or sketch image: `ui_screen_generate {screen, image}` shows
+   it to you; read it and call `ui_screen_generate {screen, wireframe:[…]}`.
+4. `ui_screen_generate {screens:[…]}` writes the UXML/USS (percentage-anchored
+   absolute layout — allowed for generated screens) and runs the resolution
+   matrix; fix overlaps/overflow in the wireframe, not in the generated USS
+   (it is rebuilt every time). Then run `localization_string_extractor` on
+   the screens. Unity Systems wires the router and the controllers.
 
 ## UI & sprite shaders
 
@@ -172,3 +198,8 @@ textures; `vfx_preview {name, gif:true}` renders frames — look at the contact
 sheet before you report the effect done. Do not author VFX Graph assets; when
 the Effekseer capability is on, Effekseer (.efk) is the alternative for
 complex effects (see the effekseer skill).
+
+## Studio actions
+
+`gdd_sections` (read-only) and `studio_job`: `l10n-translate`, `l10n-pseudo`
+(overflow testing) and `tutorial-test-ai` after changing tutorial screens.

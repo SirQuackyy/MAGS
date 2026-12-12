@@ -14,7 +14,8 @@
         "Unity.Recorder",
         "Unity.Recorder.Editor",
         "Unity.Timeline",
-        "Unity.Cinemachine"
+        "Unity.Cinemachine",
+        "Cinemachine"
     ],
     "includePlatforms": [
         "Editor"
@@ -68,6 +69,11 @@
             "name": "com.unity.cinemachine",
             "expression": "3.0.0",
             "define": "STUDIO_HAS_CINEMACHINE3"
+        },
+        {
+            "name": "com.unity.cinemachine",
+            "expression": "[2.6.0,3.0.0)",
+            "define": "STUDIO_HAS_CINEMACHINE2"
         }
     ],
     "noEngineReferences": false

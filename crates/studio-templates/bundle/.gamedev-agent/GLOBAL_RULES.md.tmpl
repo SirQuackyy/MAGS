@@ -85,6 +85,10 @@ compiler errors is treated as failed.
   `report_progress`.
 - Read `Docs/GDD.md` and `.gamedev-agent/style-bible/STYLE_BIBLE.md` before
   creating anything player-facing.
+- Out-of-scope work you notice goes to the queue, not into your diff:
+  `backlog` (if your role has it), `tests_generate`, `studio_job` — or a line in
+  your final NOTES for the orchestrator. Approvals, merges, publishing, GitHub,
+  settings and installs are human-only; never try to work around that.
 - Call `report_progress` at meaningful milestones (at least every few minutes
   of work). The stall watchdog nudges any task that shows no progress for
   **3 minutes** or repeats the **same compiler error twice**.

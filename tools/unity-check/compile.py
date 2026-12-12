@@ -152,11 +152,13 @@ def _extract_package_tgz(tgz: Path, dest: Path):
 
 
 class PackageIndex:
-    def __init__(self, unity: Path, work: Path, unity_version: str = "6000.0", registry: bool = False):
+    def __init__(self, unity: Path, work: Path, unity_version: str = "6000.0", registry: bool = False, pins: dict | None = None):
         self.unity = unity
         self.work = work
         self.unity_version = unity_version
         self.registry = registry
+        # name -> exact registry version (e.g. Cinemachine 2.x for 2022.3 projects)
+        self.pins = dict(pins or {})
         self.builtin = unity / "Resources/PackageManager/BuiltInPackages"
         self.tgz = unity / "Resources/PackageManager/Editor"
         self.cache: dict[str, Package] = {}
@@ -166,7 +168,9 @@ class PackageIndex:
             return self.cache[name]
         pkg = None
         d = self.builtin / name
-        if d.is_dir():
+        if name in self.pins and self.registry:
+            pkg = self.from_registry(name)
+        elif d.is_dir():
             pkg = load_package(d)
         else:
             hits = sorted(self.tgz.glob(f"{name}-*.tgz"))
@@ -192,7 +196,12 @@ class PackageIndex:
             return None
         ed = parse_ver(self.unity_version)[:2]
         best = None
-        for v, m in meta.get("versions", {}).items():
+        if name in self.pins:
+            v = self.pins[name]
+            if v not in meta.get("versions", {}):
+                raise SystemExit(f"{name}@{v}: no such version on packages.unity.com")
+            best = (v, meta["versions"][v])
+        for v, m in ({} if best else meta.get("versions", {})).items():
             if "-" in v:
                 continue
             need = parse_ver(m.get("unity", "2018.1"))[:2]
@@ -402,6 +411,8 @@ def main() -> int:
     ap.add_argument("--registry", action="store_true", help="fetch packages the Editor does not bundle from packages.unity.com")
     ap.add_argument("--with", dest="with_packages", action="append", default=[], metavar="PACKAGE",
                     help="extra manifest package (bundled, or the newest compatible one from the registry with --registry), e.g. com.unity.netcode.gameobjects")
+    ap.add_argument("--pin", action="append", default=[], metavar="NAME=VERSION",
+                    help="use exactly this registry version of a package (needs --registry), e.g. com.unity.cinemachine=2.10.7")
     ap.add_argument("--warn-as-error", default="CS0618,CS0619,CS0612", help="warning codes that fail target assemblies")
     args = ap.parse_args()
 
@@ -416,7 +427,13 @@ def main() -> int:
     if not uver:
         m = re.search(r"Unity-(\d+\.\d+\.\d+\w*)", str(unity)) or re.search(r"unity-(\d+\.\d+)", str(unity))
         uver = m.group(1) if m else "6000.0.0f1"
-    idx = PackageIndex(unity, work, uver, args.registry)
+    pins = {}
+    for pin in args.pin:
+        n, _, v = pin.partition("=")
+        if not n or not v:
+            print(f"--pin expects NAME=VERSION, got {pin!r}"); return 2
+        pins[n.strip()] = v.strip()
+    idx = PackageIndex(unity, work, uver, args.registry, pins)
     targets = [load_package(p.resolve()) for p in args.package]
     if any(t is None for t in targets):
         print("a --package has no package.json"); return 2

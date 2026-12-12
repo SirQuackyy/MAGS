@@ -4,12 +4,15 @@
 //! against that role's allowlists. No network listener is ever opened.
 
 mod anim_vfx_tools;
+mod asset3d;
 mod assets;
 mod balance_tools;
 mod blender;
 mod blender_batch;
 mod design_tools;
 mod env_tools;
+mod flow_sketch;
+mod gameplay_design;
 mod gate;
 mod gen;
 mod plugin_tools;
@@ -18,9 +21,14 @@ mod knowledge;
 mod narrative_tools;
 mod qa_regress;
 mod music_tools;
+mod voice_tools;
 mod health;
 mod license_tools;
 mod ai_feel_tools;
+mod guardrail_tools;
+mod perf_tools;
+mod difficulty_tools;
+mod items_tools;
 mod tools;
 mod accessibility;
 mod tutorial_tools;
@@ -30,6 +38,7 @@ mod unity_cinematics;
 mod unity_playtest;
 mod unity_tweak;
 mod steam;
+mod studio_actions;
 
 use anyhow::Result;
 use clap::Parser;

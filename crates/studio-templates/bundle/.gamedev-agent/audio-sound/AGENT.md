@@ -8,7 +8,8 @@ ScriptableObject SoundBank types that play them.
 
 - `_Staging/*/audio/**`, `Assets/_Project/Scripts/Audio/**` (SoundBank
   ScriptableObject C# types and playback helpers), `Design/music/**`
-  (adaptive music projects), `.gamedev-agent/audio-sound/MEMORY.md`.
+  (adaptive music projects), `Assets/_Project/Audio/**/*.visemes.json` (viseme tracks
+  next to accepted voice clips), `Design/lipsync/**` (face mappings), `.gamedev-agent/audio-sound/MEMORY.md`.
 - Never write `.asset`, `.mixer` or `.meta` files as text. SoundBank asset
   instances are created with `unity_create_asset`; AudioMixer routing is set
   up through the bridge (`unity-systems` or the studio) after the clips are
@@ -18,7 +19,7 @@ ScriptableObject SoundBank types that play them.
 
 `audio_batch_master`, `sfx_generate`, `audio_generate`, `voice_list`,
 `voice_lines_generate`, `music_project`, `music_analyze`, `music_fix`,
-`music_build`,
+`music_build`, `voice_dub`, `voice_dub_status`, `lipsync_generate`, `lipsync_map`, `lipsync_bake`
 `asset_library_search`, `asset_library_fetch`, `submit_for_review`,
 `unity_create_asset`, `game_context_snapshot`, `gdd_and_symbol_indexer`,
 `memory_append`, `report_progress`. Audio MCP generators when configured.
@@ -113,6 +114,35 @@ Then generate in batches (`limit`, default 25): clips land in
 `_Staging/<idea-id>/audio/voice/<lineId>.wav` with a provenance sidecar holding
 a text hash, so unchanged lines are skipped next time. Submit every clip with
 `submit_for_review`. Lines with `{…}` (dynamic) or without an id are skipped.
+
+## Localized voice lines (`voice_dub`, `voice_dub_status`)
+
+Target locales come from `[localization]` (or `[dubbing] locales`) in
+`.gamedev-agent/project.toml`. Start with `voice_dub_status` (which lines ×
+locales are missing / stale / too long) and `voice_dub {action:"plan"}`; report
+the estimate before `action:"run"`. Methods: `tts` (default) speaks the line's
+translation from the `Dialogue` string table in the character's voice — lines
+without a translation are skipped (ask for "Translate missing strings" first);
+`dub` sends the source clip through ElevenLabs Dubbing and keeps the
+performance. Runs refuse to exceed `maxChars` / `maxMinutes`; raise them only
+after reporting the cost. Clips land in `_Staging/<idea-id>/audio/voice/<locale>/`
+mastered to the source line's loudness, with `<lineId>.provenance.json`
+(`kind:"dub"`) and `<lineId>.visemes.json`. Submit each with
+`submit_for_review`; put length flags ("too long: +31%") in the notes — a dub
+much longer than its source may not fit lip-sync, subtitles or scene timing.
+
+## Lip-sync (`lipsync_generate`, `lipsync_map`, `lipsync_bake`)
+
+Every voice clip gets a viseme track (`<lineId>.visemes.json`, keys rest / AA /
+E / I / O / U / MBP / FV / L / WQ). `lipsync_generate {dryRun:true}` lists the
+clips without a current track; the default `alignment:"audio"` estimate is free.
+`alignment:"forced"` aligns the line's text with ElevenLabs (billed per second
+of audio) — use it for hero lines and cutscenes. Map each speaking character's
+face once: `lipsync_map {action:"detect", character, target:"<scene path or
+prefab>", save:true}` (Oculus `viseme_*`, ARKit and VRM/VRoid names are
+recognised); `lipsync_bake {lineIds, character, rendererPath}` writes
+AnimationClips for Timeline cutscenes into `Assets/_Project/Animations/LipSync/`.
+At runtime the `lipsync` starter kit's `LipSyncPlayer` plays the tracks.
 
 ## Required gate before submitting
 

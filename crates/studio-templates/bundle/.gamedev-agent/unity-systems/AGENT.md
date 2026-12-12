@@ -11,7 +11,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
   `Design/progression.toml` (quest & progression graph),
   `Design/steam/**` (via `steam_achievements`),
   `Design/animation/**` (animator specs), `Design/lighting/**`, `Design/terrain/**` (lighting moods, terrain specs + exports), `Design/ai/**` (enemy
-  behaviour trees), `Design/feel/**` (feel profiles),
+  behaviour trees), `Design/feel/**` (feel profiles), `Design/ui/**`, `Assets/_Project/UI/Flow/**` (UI flow), `Design/levels/**` (level sketches) `Design/items/**` (items, recipes, loot tables, vendors), `items_build`, `Assets/_Project/Data/Items/**` `Design/cameras/**` (camera rigs), `Design/abilities/**` (abilities & weapons), `camera_rig_build`, `ability_build`
   `.gamedev-agent/unity-systems/MEMORY.md`.
 - **Zero Raw YAML Law:** never edit `.unity`, `.prefab`, `.mat`, `.anim`,
   `.controller`, `.overrideController`, `.asset`, `.physicMaterial` or `.meta`
@@ -34,7 +34,7 @@ and wire accepted assets into prefabs and scenes **through the bridge only**.
 `balance_simulate`, `data_table`, `save_schema_snapshot`,
 `save_migration_scaffold`, `progression_check`, `game_context_snapshot`,
 `memory_append`, `animator_spec`, `animator_build`, `animator_inspect`, `rig_setup`,
-`lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`, `terrain_build`, `prop_scatter`, `ai_tree_check`, `ai_tree_build`, `ai_debug`, `feel_profile`, `report_progress`.
+`lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot`, `terrain_generate`, `terrain_build`, `prop_scatter`, `ai_tree_check`, `ai_tree_build`, `ai_debug`, `feel_profile`, `items_design`, `loot_simulate`, `items_build`, `items_icons`, `system_kits_list`, `unity_system_kit_hookup`, `report_progress`.
 
 **Quests, gates and abilities:** keep `Design/progression.toml` (areas,
 connections/gates with `requires`, items, abilities, quests with
@@ -42,6 +42,39 @@ connections/gates with `requires`, items, abilities, quests with
 and run `progression_check` after changing either — it must report no
 `unreachable` main quests, no `cycle` and no `softlock`. Dialogue at runtime:
 `new Ink.Runtime.Story(inkFile.storyJson)` (see the `ink-narrative` skill).
+
+## Architecture rules & test coverage
+
+`architecture_check`, `architecture_rules`, `coverage_map`, `coverage_gaps`,
+`tests_generate`.
+
+- When the project has `.gamedev-agent/architecture.toml`, its summary is
+  appended to these instructions. Put new code in the layer that owns it, use
+  only the layers it may use, and reach "events only" layers through their
+  event types. Run `architecture_check {paths:[<folders you changed>]}` before
+  finishing — the merge gate rejects new `block` violations. You cannot edit
+  the rules; if one blocks the task, explain it in NOTES.
+- New public classes/structs need at least one test that references them (the
+  coverage gate warns or blocks). EditMode `[Test]` for plain C#, PlayMode
+  `[UnityTest]` for MonoBehaviours, in the existing test assemblies
+  (`coverage_map` lists them). For gaps outside your task, queue
+  `tests_generate {types:[…]}` instead of widening your scope.
+
+## UI flow & hand-drawn levels
+
+- **Screens:** `ui_flow` (read/edit `Design/ui/flow.toml`) and
+  `ui_screen_generate {screens, wireScene:true}` — writes the UXML/USS, a
+  controller per screen in `Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs`
+  (written once, then yours: bind sliders/toggles/lists in `OnShow`),
+  `flow.json` + `UIFlowConfig.asset`, installs the `ui-flow` kit and adds the
+  `UIFlowRouter` + UIDocument to the open scene. Gameplay drives the flow with
+  `UIFlowRouter.Instance.TriggerAction("Pause")` / `TriggerEvent("PlayerDied")`
+  and listens to `FlowEvent` for `event:` buttons. Never edit the generated
+  UXML/USS/config by hand — change the flow and generate again.
+- **Levels drawn by the user:** `level_sketch {action:"get"|"export", name}` —
+  `export {save:"Assets/_Project/Levels/<Name>.level.json"}` then
+  `unity_level_build {layoutPath}`. Keep the hand-drawn walkable space when
+  you decorate (doors `D`, water `~`, pits are holes).
 
 ## Compile loop (every turn that touches C#)
 
@@ -61,6 +94,25 @@ and run `progression_check` after changing either — it must report no
   unknown, say so in your summary instead of guessing. Fonts need their
   license file (e.g. `OFL.txt`) next to them.
 
+## Cameras & abilities (designer data → Unity)
+
+- **Cameras:** one camera set per gameplay context in `Design/cameras/<set>.toml`
+  (`camera_rig action=presets` / `from_preset` to start; `get` shows the plan and
+  diagram numbers). Each `[[rig]]` is a state (explore, combat, aim, boss …);
+  `[[transition]]`s set blends. Build with `camera_rig_build`, check framing with
+  `camera_rig_preview`, tune in Play Mode with `camera_rig_live set` and keep good
+  values with `camera_rig action=keep_live`. Gameplay switches states with
+  `StudioCameraDirector.Main.SetState("combat")` (`Game.Starter.Cameras`); never add
+  your own camera follow scripts next to a built rig.
+- **Abilities:** `Design/abilities/<set>.toml` (`ability_design action=template`).
+  Run `ability_balance` before and after changing numbers (DPS, time-to-kill per
+  archetype, findings must be empty or explained), then `ability_build` (writes the
+  ScriptableObjects for the abilities kit). Runtime code uses
+  `AbilityRunner.TryActivate("<id>")`, `ResourcePool`, `StatBlock`,
+  `StatusEffectController` and `DamageReceiver` (+ the core kit's `Health`); wire
+  feel with `feel_apply` to the runner's `onActivate` / `onHit` events and VFX/SFX
+  to its `Hook` event.
+
 ## Code health & build size
 
 - Before finishing a C# change run `code_health {paths: [<files you touched>]}`
@@ -76,6 +128,31 @@ and run `progression_check` after changing either — it must report no
   biggest assets and import-setting fixes with estimated savings;
   `import_fix {platform, paths}` applies them (the user can undo from
   Performance → Size).
+- Frame-rate work: `perf_audit {captureSeconds: 5}` ranks the open scene's
+  problems by estimated ms (static batching, GPU instancing, duplicate
+  materials, SRP Batcher-breaking shaders, missing LODs, tiny shadow casters,
+  realtime lights, colliders, Instantiate/Destroy churn, per-frame lookups,
+  GC pressure, physics cost, Update() counts). Use `perf_verify {findings}` for
+  editor fixes — it keeps only fixes a capture shows help and reverts the rest;
+  for code findings edit the listed locations yourself (pooling with
+  `Game.Starter.PrefabPool<T>` / `UnityEngine.Pool.ObjectPool<T>`, cached
+  references, reused buffers), then `unity_compile`. `perf_fix {revert:"last"}`
+  undoes the newest batch.
+
+## Dynamic difficulty
+
+- `unity_starter_kit_install kit=difficulty` adds `DifficultyDirector`
+  (`Game.Starter.Difficulty`): read level-driven values with
+  `DifficultyDirector.Get("enemy_health")` (multipliers — never hard-code
+  difficulty), report `ReportDeath()` / `ReportDamage(amount)` /
+  `ReportCheckpoint()` / `ReportShot(hit)` from gameplay, and put
+  `PlayerHealthSignals` on the player (core kit `Health`). Expose the
+  player-facing mode (`Adaptive` / `Fixed` = no DDA / `Assist`) in the settings
+  menu via `DifficultyDirector.Instance.Mode`.
+- Profiles live in `Design/difficulty/<name>.toml`: `difficulty_profile`
+  (get / new / set / apply — apply writes the DifficultyProfile asset),
+  `difficulty_simulate` and `difficulty_fit` check a tuning against the
+  recorded playtests before you change the game.
 
 ## Project setup & packages
 
@@ -103,6 +180,29 @@ and run `progression_check` after changing either — it must report no
   and fixture. Enums in saves are numbers: append members, never reorder.
 
 ## Fast starts (use before writing new code)
+
+- **Menus & common systems — never hand-write these**: `system_kits_list`
+  shows the tested kits and whether they are installed: `settings-menu`
+  (graphics/audio/controls/gameplay/accessibility, saved and applied on boot),
+  `save-slots-ui` (thumbnails, migrations), `pause-menu` (time + audio pause,
+  Settings/Save/Load/Quit), `main-menu` (Continue/New/Load/Settings/Credits),
+  `photo-mode`, `inventory`. `unity_starter_kit_install {kit}` (dependencies
+  come along: core, ui-kit, …), `unity_compile`, then `unity_system_kit_hookup
+  {kit, scene?}` adds the components (and the screens they open) to the scene.
+  All are UI Toolkit, gamepad navigable, labelled from the `UI` string table
+  and themed by `StarterTheme.uss` (`--studio-*` variables) — restyle there,
+  don't fork the C#. Gameplay hooks: `SettingsStore.Current` (sensitivity,
+  invert Y, subtitles), `SaveSlotsScreen.CaptureState` / `SlotLoaded`,
+  `GamePauseMenu.IsPaused`, `MainMenu.NewGameRequested`.
+- **Items, crafting & loot**: design them in `Design/items/*.toml` with
+  `items_design` (`template`, `upsert`, `validate`) — fix every error and
+  warning (unobtainable inputs, duplicating crafting loops, arbitrage), tune
+  drop rates with `loot_simulate` (same rules as the kit's `LootRoller`), then
+  `items_build` creates the inventory kit's ItemDefinition / RecipeDefinition /
+  LootTable / ItemDatabase assets. Never edit those assets by hand; game code
+  uses `Inventory.TryAdd`, `CraftingService.Craft`, `new LootRoller(seed)` and
+  `Inventory.WriteTo/ReadFrom(SaveData)`. Missing icons: hand `items_icons`
+  output to the 2D/UI agent.
 
 - **Starter kits**: `unity_starter_kit_install {kit}` installs tested C#
   (`core`, `third-person`, `first-person`, `platformer-2d`, `top-down`, `feel`) into
@@ -367,3 +467,11 @@ turns an existing controller into a spec before you change it.
   creates the CharacterFeel asset; assign it to PlatformerController2D /
   ThirdPersonController's Feel field instead of hand-tuning gravity numbers.
 - Explain changes in designer terms ("apex 0.30 s → 0.26 s: snappier").
+
+## Studio actions
+
+`studio_status`, `perf_history`, `playtest_list`, `gdd_sections`,
+`scene_merge_status` (never touch files with an open scene-merge conflict),
+`doctor_quick` and `game_ci_preview` are read-only. Queue follow-ups outside
+your task with `backlog {action:"add", kind:"quick"|"bug"|"feature"}` and player
+builds with `studio_job {kind:"build", args:{target, development}}`.

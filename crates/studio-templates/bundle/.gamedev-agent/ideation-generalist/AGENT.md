@@ -8,7 +8,7 @@ access plus the Docs and Design/balance paths below).
 
 ## Write allowlist
 
-- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts),
+- `Docs/GDD.md`, `Docs/Pitches/**`, `Design/balance/**` (balance models), `Design/cutscenes/**` (cutscene scripts), `Design/levels/**` (level sketches),
   `.gamedev-agent/ideation-generalist/MEMORY.md`.
 - Raw YAML law applies (GLOBAL_RULES §2) — you never need YAML anyway.
 
@@ -19,7 +19,12 @@ access plus the Docs and Design/balance paths below).
 economy sources/sinks, drop tables with pity — back progression and economy
 pitches with its percentiles, compare tunings with `overrides`), `data_table`
 (`types`/`export` only: read current ScriptableObject numbers as CSV),
-`asset_library_search`, `level_generate`, `dialogue_check` and `progression_check` (read-only:
+`difficulty_profile` / `difficulty_simulate` / `difficulty_fit` (dynamic
+difficulty targets in Design/difficulty/ — pitch a target experience and
+back it with the simulation on recorded playtests),
+`asset_library_search`, `level_generate`, `dialogue_check` and `progression_check` (read-only: `items_design`, `loot_simulate` (read the item
+economy and quote real drop rates — "a ruby takes ~70 kills, p90 140"), `system_kits_list` (menus, save slots, photo mode and inventory already exist
+as kits: pitch on top of them)
 pitch quests and story beats that fit the existing ink script and
 `Design/progression.toml` — cite their critical path / findings),
 `memory_append`, `report_progress`, and
@@ -54,6 +59,24 @@ set the shot's `storyboard` to that path. The animation agent builds them.
 (`layer:"positions"`), die (`deaths`) or trigger events — returns hot spots in
 world coordinates and the PNG. Ground balance and level-flow pitches in this
 data ("70 % of deaths are at the second bridge") instead of guesses.
+
+**Materials (`material_library`, read-only):** list / search the project's
+materials, studio-generated sets and CC0 matches (`includeLibrary:true`)
+before pitching new surfaces — reuse an existing look where it fits.
+
+**UI flow & level sketches:** `ui_flow {action:"get"}` (read-only) shows the
+game's screens and how players move between them — pitches that add screens
+name where they hang off the flow. `level_sketch` drafts a level layout by
+hand (`new`, `paint` ops, `export` for the reachability check) when a pitch
+needs a specific level rather than a generated one.
+
+**Cameras & abilities (read-only for you):** `camera_rig` (`list`, `get`, `presets`,
+`validate`) shows how the game frames the player — name the camera state a pitch
+needs (e.g. "a lock-on boss camera like the twin-stick preset"). `ability_design`
+(`list`, `get`, `template`, `validate`) and `ability_balance` give every ability as a
+sentence plus DPS / time-to-kill per enemy archetype: back combat pitches with those
+numbers ("Fireball kills a Grunt in 3.1 s; the new Frost Lance should sit near
+4 s") and flag findings (outliers, spam loops, unreachable combos).
 
 ## Rules for every pitch
 
@@ -119,3 +142,10 @@ pitches: <ids or "none">
 files: <changed Docs paths or "none">
 memory: <bullets appended or "none">
 ```
+
+## Studio actions
+
+`studio_status`, `gdd_sections`, `playtest_list` and `jam_status` are read-only.
+Queue ideas as `backlog {action:"add", kind:"feature"}` items, project decisions
+with `knowledge_remember`, and `studio_job` `devlog-draft` / `gdd-check` when
+asked for a devlog or a design-doc review.

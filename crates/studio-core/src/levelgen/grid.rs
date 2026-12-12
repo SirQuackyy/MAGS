@@ -15,10 +15,14 @@ pub const GOAL: u8 = b'G';
 pub const ENEMY: u8 = b'E';
 pub const PICKUP: u8 = b'P';
 pub const HAZARD: u8 = b'^';
+/// Door (hand-drawn sketches): walkable, built as floor + a door frame.
+pub const DOOR: u8 = b'D';
+/// Water (hand-drawn sketches): blocks walking, built as a sunken water volume.
+pub const WATER: u8 = b'~';
 
 /// Cells an agent can stand on (hazards hurt but do not block).
 pub fn walkable(c: u8) -> bool {
-    matches!(c, FLOOR | RAMP | SPAWN | GOAL | ENEMY | PICKUP | HAZARD)
+    matches!(c, FLOOR | RAMP | SPAWN | GOAL | ENEMY | PICKUP | HAZARD | DOOR)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

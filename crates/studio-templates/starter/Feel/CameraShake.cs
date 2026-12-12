@@ -57,6 +57,7 @@ namespace Game.Starter.Feel
 
         public void AddTrauma(float amount)
         {
+            amount *= Mathf.Clamp01(FeelAccessibility.ScreenShakeScale); // player's screen-shake setting
             if (amount > 0f) trauma = Mathf.Clamp01(trauma + amount);
         }
 

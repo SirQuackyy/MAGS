@@ -1,0 +1,35 @@
+{
+    "name": "Game.Starter.UIKit",
+    "rootNamespace": "Game.Starter.UI",
+    "references": [
+        "Game.Starter.Core",
+        "Unity.InputSystem",
+        "Unity.Localization",
+        "UnityEngine.UI"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.1.0",
+            "define": "STARTER_INPUT_SYSTEM"
+        },
+        {
+            "name": "com.unity.localization",
+            "expression": "1.4.0",
+            "define": "STARTER_UIKIT_LOCALIZATION"
+        },
+        {
+            "name": "com.unity.ugui",
+            "expression": "1.0.0",
+            "define": "STARTER_UGUI"
+        }
+    ],
+    "noEngineReferences": false
+}

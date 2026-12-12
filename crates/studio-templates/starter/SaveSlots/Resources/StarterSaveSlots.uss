@@ -1,0 +1,45 @@
+/* Save slots. Colours, sizes and fonts come from StarterTheme.uss (--studio-* variables). */
+.saveslots-panel {
+    width: 900px;
+    max-height: 90%;
+}
+
+.saveslots-scroll {
+    flex-grow: 1;
+    margin-bottom: 12px;
+}
+
+.saveslots-card {
+    flex-direction: row;
+    height: 112px;
+    padding: 8px;
+    -unity-text-align: middle-left;
+}
+
+.saveslots-thumb {
+    width: 170px;
+    height: 96px;
+    border-radius: var(--studio-radius-small);
+    background-color: var(--studio-panel);
+    -unity-background-scale-mode: scale-and-crop;
+    margin-right: 16px;
+}
+
+.saveslots-text {
+    flex-grow: 1;
+    justify-content: center;
+}
+
+.saveslots-name {
+    font-size: var(--studio-font-size);
+    -unity-font-style: bold;
+    color: var(--studio-text);
+}
+
+.saveslots-delete {
+    height: 34px;
+    align-self: flex-end;
+    width: 160px;
+    margin-top: 0;
+    font-size: var(--studio-font-size-small);
+}

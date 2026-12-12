@@ -1,0 +1,32 @@
+{
+    "name": "Game.Starter.PhotoMode",
+    "rootNamespace": "Game.Starter.Photo",
+    "references": [
+        "Game.Starter.Core",
+        "Game.Starter.UIKit",
+        "Game.Starter.Settings",
+        "Unity.InputSystem",
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.RenderPipelines.Universal.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.1.0",
+            "define": "STARTER_INPUT_SYSTEM"
+        },
+        {
+            "name": "com.unity.render-pipelines.universal",
+            "expression": "12.0.0",
+            "define": "STARTER_URP"
+        }
+    ],
+    "noEngineReferences": false
+}

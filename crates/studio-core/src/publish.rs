@@ -429,7 +429,7 @@ async fn run_streaming(mut cmd: tokio::process::Command, secrets: &[&str], log: 
     use tokio::io::{AsyncBufReadExt, BufReader};
     // stdin closed: a tool that wants interactive input (login prompt) fails instead of hanging.
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().context("starting the upload tool")?;
+    let mut child = studio_proc::spawn_tokio(&mut cmd).await.context("starting the upload tool")?;
     let out = child.stdout.take().context("no stdout")?;
     let err = child.stderr.take().context("no stderr")?;
     let mut lines = futures::stream::select(

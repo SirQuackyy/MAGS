@@ -1,0 +1,17 @@
+{
+    "name": "Game.Starter.SaveSlots",
+    "rootNamespace": "Game.Starter.SaveSlots",
+    "references": [
+        "Game.Starter.Core",
+        "Game.Starter.UIKit"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

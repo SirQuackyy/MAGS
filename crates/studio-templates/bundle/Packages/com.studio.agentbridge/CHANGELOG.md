@@ -3,6 +3,30 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- `perf_scene_audit` command (Perf fixer facts): every enabled renderer of the open
+  scene(s) or `scenePath` — GlobalObjectId, hierarchy path, mesh + triangle count,
+  materials, Batching Static flag, whether something probably moves it (Rigidbody,
+  Animator, NavMeshAgent, PlayableDirector or a project script on it or a parent),
+  shadow casting, bounds size, LODGroup — plus materials (shader, project shader
+  path, GPU instancing, a property/keyword signature for duplicate detection, user
+  count), lights (realtime/mixed/baked, shadows) and rigidbodies (colliders,
+  non-convex mesh colliders), the render pipeline and SRP Batcher state.
+- `perf_capture_detail` command: Play Mode capture like `profiler_capture` with
+  render thread time, batches, SetPass / draw calls, triangles, GC alloc, physics,
+  animation and script (Update/FixedUpdate/LateUpdate) time from the profiler
+  counters/markers available in this Editor (`markers` lists them), plus the
+  active MonoBehaviour types that implement Update() with instance counts.
+- `perf_fix` command: Undo-able Editor fixes addressed by GlobalObjectId —
+  `static_batching`, `enable_instancing` (material paths), `shadows_off`,
+  `convex_colliders` — that save the touched scenes/materials and return every
+  previous value; `{revert: [items]}` restores them (`dryRun` validates targets).
+- `difficulty_profile_apply` command: creates/updates the `difficulty` starter
+  kit's DifficultyProfile asset from a studio difficulty profile (fields set via
+  SerializedObject; parameter curves as Vector2 points).
+
 ## [0.8.0] - 2026-12-11
 
 ### Added
@@ -114,6 +138,69 @@ All notable changes to this package are documented here. The format follows
   ticked, the blackboard). Watches stop by themselves after 30 s without a poll.
 - `feel_profile_apply {path, values}`: creates or updates a `Game.Starter.CharacterFeel`
   (core starter kit) from the studio's Feel tuner (float fields only; unknown names reported).
+- `lipsync_blendshapes`: blendshape names of every SkinnedMeshRenderer under a scene
+  object or prefab / model asset (input for the studio's viseme auto-mapping: Oculus
+  `viseme_*`, ARKit, VRM / VRoid).
+- `lipsync_bake`: bakes studio viseme tracks (`<lineId>.visemes.json`) to AnimationClips
+  with `blendShape.*` curves for a face mesh (for Timeline cutscenes); existing clips are
+  updated in place.
+- `voice_library_build`: registers every voice line clip (source lines + localized dubs
+  under `Voice/<locale>/`) with its viseme track in the `lipsync` starter kit's
+  `VoiceLibrary` asset and, with com.unity.localization, in the `VoiceLines` Asset Table.
+- `material_pbr_create`: a URP Lit / Standard material from a studio PBR texture
+  set (`baseMap`, `normalMap`, `metallicMap` = metallic R + smoothness A,
+  `occlusionMap`, optional `heightMap` with `useHeight`), with the texture
+  importers configured first (normal-map type, linear data maps, repeat wrap),
+  smoothness read from the metallic map's alpha, and `tiling`.
+- `material_list`: every material under `Assets/` (or `folder`) with shader,
+  texture slots (path + GUID) and, with `thumbnails`, cached preview PNGs in
+  `Library/AgentBridge/thumbs/<guid>.png` (`thumbnailsPending` while Unity is
+  still rendering previews).
+- `material_apply`: assign a material to the renderers of hierarchy paths or
+  the current Selection (all slots or `slot`), one Undo group.
+- `ui_flow_build` command: imports the UI flow the studio generated
+  (`Assets/_Project/UI/Flow/UIFlowConfig.asset`, the screens' UXML/USS,
+  `flow.json`), reports screens whose UXML is missing, and with
+  `addToScene: true` adds or updates a "UI Flow" GameObject (UIDocument +
+  the `ui-flow` starter kit's UIFlowRouter pointing at the config; an existing
+  PanelSettings, or a new 1920×1080 scale-with-screen-size one). The kit is
+  reached by type name, so the bridge compiles without it. Returns
+  `pending: true` while Unity is still compiling.
+- `level_build`: `D` door cells (floor + a lintel above head height across the
+  passage, or `tileMap.door` prefabs) and `~` water cells (a sunken trigger
+  volume — not on the NavMesh; a solid `Water` tilemap in 2D) for hand-drawn
+  level sketches.
+
+### Changed
+- `level_build`: `~` is water now (it was an alias for hazard); use `^` or `H`
+  for hazards.
+- `items_build` command: builds the studio's items plan (from `Design/items/*.toml`)
+  into the inventory starter kit's `ItemDefinition`, `RecipeDefinition`, `LootTable`
+  and `ItemDatabase` assets through SerializedObject — two passes so references
+  resolve, existing assets updated in place (GUIDs kept), assets no longer in the plan
+  reported as `orphans` (never deleted), icons loaded as Sprites (textures switched to
+  Sprite import when `fixIconImport`), `dryRun` lists what would be created.
+- `system_kit_hookup` command: adds a system kit's components (settings menu, save
+  slots, pause menu, main menu, photo mode, inventory) to the open scene — on a
+  `Systems` GameObject or the `Player`-tagged object — plus companion screens the kit
+  opens when the scene has none. Undo-recorded; saves the scene when it has a path.
+- `camera_rig_build` command: executes a studio camera-rig plan (Design/cameras/<set>.toml →
+  `studio-core/src/camera_rig.rs`) in the open or given scene — `CameraRig_<set>` with one
+  `Rig_<id>` per camera state (the cameras starter kit's `StudioCameraRig` holding the settings),
+  `StudioCameraDirector` (state switching, blend table, cinematic hand-off to `Cutscene_<name>`)
+  and, with Cinemachine 3 (`Unity.Cinemachine`, new define-free path) or Cinemachine 2.x
+  (`Cinemachine`, new `STUDIO_HAS_CINEMACHINE2` define for `[2.6.0,3.0.0)`), a Cinemachine
+  camera per rig: ThirdPersonFollow / OrbitalFollow, HardLockToTarget + PanTilt, Follow
+  (world-space offset), PositionComposer (+ Confiner2D for level bounds), TargetGroup +
+  GroupFraming (lock-on), BasicMultiChannelPerlin noise, CinemachineBrain custom blends asset.
+  Optional feel-kit `CameraShake` on the main camera. Kit types are resolved by name.
+- `camera_rig_live` (allowed while playing): `status` (live state + tunable values per rig),
+  `set {rig, field, value}` (rig settings and its Cinemachine components), `state {state}`.
+- `camera_rig_preview`: renders the main camera's view of each rig in Edit Mode (Cinemachine
+  brain manual update, or the fallback rig's pose) and restores the scene.
+- `ability_build` command: imports the studio-written ability ScriptableObjects
+  (`AbilityDefinition`, `StatusEffectDefinition`, `ResistanceProfile`, `AbilityDatabase`),
+  links spawn-effect prefabs from `spawnPrefabPath` and verifies every asset's type.
 
 ## [0.7.0] - 2026-12-11
 

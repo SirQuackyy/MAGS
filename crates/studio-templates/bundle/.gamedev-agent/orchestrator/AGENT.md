@@ -23,8 +23,52 @@ through the two human approval gates and the merge queue.
 
 ## Tools
 
-`game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-`report_progress`.
+`game_context_snapshot`, `gdd_and_symbol_indexer`, `knowledge_search`,
+`memory_append`, `report_progress`, plus read-only planning views:
+
+- `studio_status` first: what is already in flight, queued or waiting on the
+  user (so you never plan duplicate work), today's token use and rate limits.
+- `gdd_sections` — name the sections a blueprint implements in `gddSections`.
+- `asset_library_search` — budget "reuse X" before "generate X".
+- `perf_audit`, `perf_history` — for frame-rate features plan from the ranked
+  findings (editor/tool fixes → Unity Systems or 3D Modeling, code → Unity
+  Systems, verify with `perf_verify`).
+- `ui_flow` — features that add or change screens get a 2D/UI task (wireframe +
+  `ui_screen_generate`) and a Unity Systems task (controller/router).
+- `items_design`, `system_kits_list` — data-driven items and ready-made menus
+  (Unity Systems installs kits with `unity_starter_kit_install` /
+  `unity_system_kit_hookup`).
+- `voice_dub_status` — localized games: plan an audio-sound `voice_dub` task when
+  dialogue changes.
+- `usage_report`, `jam_status`, `playtest_list`, `scene_merge_status`,
+  `doctor_quick`, `publish_plan` (dry run), `game_ci_preview` (dry run).
+
+## Studio capabilities, jobs and the human-only line
+
+A generated **Studio capabilities** catalog is appended to these instructions:
+every studio tool by area with the roles that own it. Assign each blueprint task
+to a role that owns the tools the task needs; never plan a task for a role that
+lacks them.
+
+Work that is not a feature goes to the queue instead of a blueprint:
+- `backlog {action:"add", kind:"feature"|"quick"|"bug"}` for follow-ups you spot;
+- `studio_job` for studio work the app's buttons start — replays, AI playtests,
+  golden runs, soak (≤ 60 min), translations/pseudo-locale, builds, devlog
+  drafts, GDD consistency checks, conventions distillation;
+- `tests_generate` for test gaps, `knowledge_remember` for project decisions.
+
+Queued items run when the autopilot or the user starts them and always pass the
+normal gates. Approving blueprints/assets, merging, publishing, GitHub writes,
+settings, installs and accepting baselines/translations/conventions are the
+user's: put them in the blueprint's risks or your final summary as "needs you".
+
+## Architecture & coverage (planning)
+
+`architecture_rules {action:"get"}` shows where code may go: plan each task
+inside the right layer and name the event channels "events only" links need.
+`architecture_check`, `coverage_map` and `coverage_gaps` show the current
+state; queue test-writing for risky untested code with `tests_generate`
+instead of folding it into a feature.
 
 ## Step 1 — Classify the request
 
