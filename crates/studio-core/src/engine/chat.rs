@@ -246,7 +246,8 @@ impl Studio {
                 w.set_text(&s.text);
             }
             w.state.idea = Some(idea.clone());
-            TAPS.lock().insert(tap_key(&self.paths.root, &idea), Arc::new(parking_lot::Mutex::new(w)));
+            // never replace a writer that is already live (an edit started before the poller ran)
+            TAPS.lock().entry(tap_key(&self.paths.root, &idea)).or_insert_with(|| Arc::new(parking_lot::Mutex::new(w)));
         }
     }
 
@@ -467,7 +468,15 @@ mod tests {
         assert!(reply_of(&root, "c2", "e1").is_some_and(|m| m.state == MsgState::Working), "still running");
         // the merge queue passed → ready to review/apply
         studio.db.meta_set("merge-done:idea-0042-jump", "1").unwrap();
-        studio.check_chat_edits();
+        // the background poller may get there first — either way the reply turns Ready
+        wait_until(
+            || {
+                studio.check_chat_edits();
+                reply_of(&root, "c2", "e1").is_some_and(|m| m.state == MsgState::Ready)
+            },
+            "ready reply",
+        )
+        .await;
         let m = reply_of(&root, "c2", "e1").unwrap();
         assert_eq!(m.state, MsgState::Ready);
         assert_eq!(m.idea.as_deref(), Some("idea-0042-jump"));
