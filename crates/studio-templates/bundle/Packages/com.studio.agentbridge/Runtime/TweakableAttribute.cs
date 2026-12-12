@@ -4,7 +4,7 @@ namespace Studio.Tweaks
 {
     /// <summary>
     /// Marks a serialized field (public, or private with <c>[SerializeField]</c>) of a
-    /// MonoBehaviour or ScriptableObject as live-tweakable from GameDev Agent Studio's Tweak
+    /// MonoBehaviour or ScriptableObject as live-tweakable from MAGS's Tweak
     /// panel and the agents' <c>tweak_list</c> / <c>tweak_set</c> tools.
     /// <para>
     /// Supported field types: float, int, bool, enum, Color, Vector2/3/4 (and string).

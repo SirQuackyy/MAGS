@@ -162,7 +162,7 @@ fn append_credit(root: &Path, c: &library::Credit, staged: &str) -> Result<()> {
     let fresh = !path.exists();
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     if fresh {
-        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by GameDev Agent Studio's asset library; keep entries for assets you ship.\n\n")?;
+        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by MAGS's asset library; keep entries for assets you ship.\n\n")?;
     }
     let clean = |s: &str| s.chars().map(|c| if c.is_control() || matches!(c, '|' | '`' | '*' | '[' | ']') { ' ' } else { c }).collect::<String>();
     let authors = if c.authors.is_empty() { "unknown author".to_string() } else { c.authors.iter().map(|a| clean(a)).collect::<Vec<_>>().join(", ") };

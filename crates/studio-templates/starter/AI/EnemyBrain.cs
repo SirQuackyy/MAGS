@@ -9,7 +9,7 @@ namespace Game.Starter.AI
     /// tree's rate (no allocation per tick), keeps the reserved blackboard keys up to date from its
     /// perception (sight cone + line of sight, hearing radius, reported noises) and its Health, and
     /// moves through <see cref="EnemyMover"/> (NavMeshAgent when present, simple steering otherwise).
-    /// GameDev Agent Studio's Enemy AI tab can watch any running brain live (bridge ai_debug).
+    /// MAGS's Enemy AI tab can watch any running brain live (bridge ai_debug).
     /// </summary>
     [DisallowMultipleComponent]
     [AddComponentMenu("Game/AI/Enemy Brain")]

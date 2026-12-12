@@ -5,7 +5,7 @@ using UnityEngine;
 namespace Game.Starter.Cameras
 {
     /// <summary>
-    /// One gameplay camera state (explore, combat, aim …) built by GameDev Agent Studio from
+    /// One gameplay camera state (explore, combat, aim …) built by MAGS from
     /// <c>Design/cameras/&lt;set&gt;.toml</c>. With Cinemachine installed it only holds the settings (the
     /// Cinemachine camera on the same object does the work and the studio's live tuning writes
     /// both); without Cinemachine it computes the camera pose itself and

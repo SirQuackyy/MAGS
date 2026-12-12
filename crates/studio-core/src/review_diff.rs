@@ -1321,7 +1321,7 @@ pub fn revert_paths(worktree: &Path, base: &str, files: &[&FileReview], message:
     if staged.trim().is_empty() {
         bail!("{} already match the base — nothing to revert", touched.join(", "));
     }
-    git(worktree, &["-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost", "commit", "-q", "-m", message])?;
+    git(worktree, &["-c", "user.name=MAGS", "-c", "user.email=studio@localhost", "commit", "-q", "-m", message])?;
     Ok(git(worktree, &["rev-parse", "HEAD"])?.trim().to_owned())
 }
 

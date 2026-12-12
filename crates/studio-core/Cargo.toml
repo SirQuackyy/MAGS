@@ -1,6 +1,6 @@
 [package]
 name = "studio-core"
-description = "GameDev Agent Studio harness: Codex app-server bridge, dynamic routing, DAG scheduling, approval gates, worktrees, checkpoints, guardrails, watchdog, Unity bridge client"
+description = "MAGS harness: Codex app-server bridge, dynamic routing, DAG scheduling, approval gates, worktrees, checkpoints, guardrails, watchdog, Unity bridge client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

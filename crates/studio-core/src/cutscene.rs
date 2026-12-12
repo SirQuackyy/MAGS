@@ -836,7 +836,7 @@ pub fn save(root: &Path, s: &CutsceneScript) -> Result<String> {
     let rel = script_rel(&s.name);
     let abs = root.join(&rel);
     std::fs::create_dir_all(abs.parent().context("script dir")?)?;
-    let header = "# Cutscene script (GameDev Agent Studio, docs/cutscenes.md). Build it in the studio's Cutscenes tab or with cutscene_build.\n";
+    let header = "# Cutscene script (MAGS, docs/cutscenes.md). Build it in the studio's Cutscenes tab or with cutscene_build.\n";
     std::fs::write(&abs, format!("{header}{}", to_toml(s)?))?;
     Ok(rel)
 }

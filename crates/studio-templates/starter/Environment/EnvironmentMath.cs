@@ -17,7 +17,7 @@ namespace Game.Starter.Environment
     }
 
     /// <summary>
-    /// The environment kit's formulas. GameDev Agent Studio implements exactly the same maths
+    /// The environment kit's formulas. MAGS implements exactly the same maths
     /// (studio-core <c>environment.rs</c>) for its previews, so what the Environment tab shows is
     /// what the game does.
     /// </summary>

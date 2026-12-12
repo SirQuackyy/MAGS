@@ -1198,7 +1198,7 @@ pub fn save(root: &Path, set: &CameraSet) -> Result<String> {
     let rel = set_rel(&set.name);
     let abs = root.join(&rel);
     std::fs::create_dir_all(abs.parent().context("camera dir")?)?;
-    let header = "# Camera rigs (GameDev Agent Studio — Cameras tab / camera_rig). Build with \"Build in Unity\" or camera_rig_build.\n";
+    let header = "# Camera rigs (MAGS — Cameras tab / camera_rig). Build with \"Build in Unity\" or camera_rig_build.\n";
     crate::unity::atomic_write(&abs, format!("{header}{}", to_toml(set)?).as_bytes())?;
     Ok(rel)
 }

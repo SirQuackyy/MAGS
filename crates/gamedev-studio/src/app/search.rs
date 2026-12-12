@@ -153,13 +153,13 @@ pub fn rank(items: &[Item], query: &str, per_kind: usize, total: usize) -> Vec<H
 /// Studio documentation shipped in the repo (title per file). A test keeps this in step with
 /// `docs/*.md`.
 pub const DOCS: &[(&str, &str)] = &[
-    ("SETUP.md", "Setting up GameDev Agent Studio"),
+    ("SETUP.md", "Setting up MAGS"),
     ("FEATURES.md", "Features — the full catalog"),
     ("project-layout.md", "Project layout & role ownership"),
     ("agentbridge-protocol.md", "Unity bridge protocol"),
     ("agent-tool-parity.md", "Agent tool parity"),
     ("SHIPPING.md", "Shipping: builds, WebGL preview, publishing, GitHub sync"),
-    ("RELEASING.md", "Releasing GameDev Agent Studio"),
+    ("RELEASING.md", "Releasing MAGS"),
     ("plugins.md", "Plugins"),
     ("budgets.md", "Token budgets"),
     ("local-models.md", "Local models"),

@@ -190,7 +190,7 @@ impl Redactor {
 pub fn report(checks: &[Check], redactor: &Redactor) -> String {
     let (p, w, f, s) = counts(checks);
     let mut out = format!(
-        "GameDev Agent Studio — Doctor report\nstudio {} · {} {} · {}\nsummary: {p} pass, {w} warn, {f} fail{}\n\n",
+        "MAGS — Doctor report\nstudio {} · {} {} · {}\nsummary: {p} pass, {w} warn, {f} fail{}\n\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,

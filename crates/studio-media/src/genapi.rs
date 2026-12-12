@@ -85,7 +85,7 @@ pub fn api_key(name: &str) -> Result<String> {
     match std::env::var(name) {
         Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_owned()),
         _ => bail!(
-            "{name} is not set. Add it in GameDev Agent Studio → Settings → API keys (stored in Windows Credential Manager / macOS Keychain); the studio passes it to agents on their next start. It is a separate API key, not your ChatGPT sign-in."
+            "{name} is not set. Add it in MAGS → Settings → API keys (stored in Windows Credential Manager / macOS Keychain); the studio passes it to agents on their next start. It is a separate API key, not your ChatGPT sign-in."
         ),
     }
 }

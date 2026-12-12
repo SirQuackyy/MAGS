@@ -1,6 +1,6 @@
 [package]
 name = "studio-proc"
-description = "Windows-hygienic child process construction (CREATE_NO_WINDOW) shared by every GameDev Agent Studio crate"
+description = "Windows-hygienic child process construction (CREATE_NO_WINDOW) shared by every MAGS crate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

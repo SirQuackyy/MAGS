@@ -26,12 +26,12 @@ jobs:
         run: |
           set -o pipefail
           cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
-      - name: Bundle "GameDev Agent Studio.app" (ad-hoc signed)
+      - name: Bundle "MAGS.app" (ad-hoc signed)
         shell: bash
         run: |
           mkdir -p dist
           tools/macos/bundle.sh target/release dist
-          cd dist && ditto -c -k --keepParent "GameDev Agent Studio.app" ../gamedev-studio-macos-arm64.zip
+          cd dist && ditto -c -k --keepParent "MAGS.app" ../gamedev-studio-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: gamedev-studio-macos-arm64

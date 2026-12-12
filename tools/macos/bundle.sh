@@ -1,10 +1,10 @@
 #!/bin/bash
-# Wrap the release binaries into "GameDev Agent Studio.app" (ad-hoc signed, not notarized).
+# Wrap the release binaries into "MAGS.app" (ad-hoc signed, not notarized).
 #   tools/macos/bundle.sh <dir with gamedev-studio + gamedev-studio-mcp> <output dir>
 set -euo pipefail
 BIN="${1:?bin dir}"
 OUT="${2:?output dir}"
-APP="$OUT/GameDev Agent Studio.app"
+APP="$OUT/MAGS.app"
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$(dirname "$0")/../../Cargo.toml" | head -1)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -16,8 +16,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>GameDev Agent Studio</string>
-  <key>CFBundleDisplayName</key><string>GameDev Agent Studio</string>
+  <key>CFBundleName</key><string>MAGS</string>
+  <key>CFBundleDisplayName</key><string>MAGS</string>
   <key>CFBundleIdentifier</key><string>dev.gamedev-studio.app</string>
   <key>CFBundleExecutable</key><string>gamedev-studio</string>
   <key>CFBundlePackageType</key><string>APPL</string>

@@ -1,6 +1,6 @@
 [package]
 name = "gamedev-studio"
-description = "GameDev Agent Studio — GPU-accelerated (gpui: DirectX on Windows, Metal on macOS) multi-agent Unity game-dev studio driving the Codex app-server"
+description = "MAGS — GPU-accelerated (gpui: DirectX on Windows, Metal on macOS) multi-agent Unity game-dev studio driving the Codex app-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

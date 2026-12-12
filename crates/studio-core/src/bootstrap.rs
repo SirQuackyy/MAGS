@@ -73,8 +73,8 @@ pub fn commit_bundle(root: &Path) -> Result<Option<String>> {
         return Ok(None);
     }
     let mut commit = vec![
-        "-c", "user.name=GameDev Agent Studio", "-c", "user.email=studio@localhost",
-        "commit", "-q", "-m", "Add GameDev Agent Studio bundle (.gamedev-agent, Unity bridge, codex config)", "--",
+        "-c", "user.name=MAGS", "-c", "user.email=studio@localhost",
+        "commit", "-q", "-m", "Add MAGS bundle (.gamedev-agent, Unity bridge, codex config)", "--",
     ];
     commit.extend(present.iter().copied());
     crate::worktree::git(root, &commit)?;

@@ -154,7 +154,7 @@ pub fn append_credit(project: &Path, credit: &library::Credit, staged: &str, ide
     let fresh = !path.exists();
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     if fresh {
-        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by GameDev Agent Studio's asset library; keep entries for assets you ship.\n\n")?;
+        f.write_all(b"# Credits\n\nThird-party assets used in this project. Lines are appended automatically by MAGS's asset library; keep entries for assets you ship.\n\n")?;
     }
     let authors = if credit.authors.is_empty() { "unknown author".to_owned() } else { credit.authors.iter().map(|a| clean(a)).collect::<Vec<_>>().join(", ") };
     let lic = match &credit.license_url {

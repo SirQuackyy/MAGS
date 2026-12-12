@@ -1,5 +1,5 @@
 #!/bin/bash
-# GameDev Agent Studio — install on Linux (x86_64, Wayland or X11).
+# MAGS — install on Linux (x86_64, Wayland or X11).
 #   bash tools/install-linux.sh            # source checkout: check deps, cargo build --release, install, launch
 #   bash install.sh                        # extracted gamedev-studio-linux-x64.tar.gz: install the prebuilt binaries
 #   … --no-launch                          # don't start the app afterwards
@@ -123,6 +123,6 @@ if [ "$LAUNCH" = 1 ]; then
     step "Launching"
     nohup "$EXE" >/dev/null 2>&1 &
   else
-    echo "    No graphical session detected; start GameDev Agent Studio from the app menu."
+    echo "    No graphical session detected; start MAGS from the app menu."
   fi
 fi

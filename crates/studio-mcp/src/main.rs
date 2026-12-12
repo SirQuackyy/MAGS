@@ -59,7 +59,7 @@ use tokio::sync::mpsc;
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "gamedev-studio-mcp", version, about = "GameDev Agent Studio MCP server (stdio)")]
+#[command(name = "gamedev-studio-mcp", version, about = "MAGS MCP server (stdio)")]
 pub struct Args {
     /// Main project root (holds .gamedev-studio/studio.db).
     #[arg(long, env = "STUDIO_PROJECT_ROOT")]
@@ -133,7 +133,7 @@ pub async fn handle(ctx: Arc<Ctx>, msg: Value) -> Option<String> {
                 json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "gamedev-studio", "title": "GameDev Agent Studio", "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": "gamedev-studio", "title": "MAGS", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": format!(
                         "Studio tools for the {} agent. Paths are relative to your worktree. Raw .unity/.prefab/.mat/.anim/.controller/.asset YAML edits are forbidden: use unity_prefab_wire / unity_live_eval.",
                         ctx.role.display_name()

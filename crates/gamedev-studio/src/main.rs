@@ -1,4 +1,4 @@
-//! GameDev Agent Studio — Windows desktop app (gpui on DirectX 11).
+//! MAGS — Windows desktop app (gpui on DirectX 11).
 //!
 //! Hosts the multi-agent harness (`studio-core`) on a tokio runtime and
 //! renders the 3-pane studio UI with gpui.
@@ -55,7 +55,7 @@ fn main() -> anyhow::Result<()> {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some(SharedString::from("GameDev Agent Studio")), ..Default::default() }),
+                titlebar: Some(TitlebarOptions { title: Some(SharedString::from("MAGS — Multi Agent Game Studio")), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {

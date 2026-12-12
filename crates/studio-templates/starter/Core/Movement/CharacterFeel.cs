@@ -7,7 +7,7 @@ namespace Game.Starter
     /// Character movement described in designer terms — jump height, time to apex, time to fall,
     /// acceleration times, forgiveness windows — with the physics derived from them. Assign it to
     /// <c>PlatformerController2D</c> or <c>ThirdPersonController</c> (it overrides their own values),
-    /// tune it live in GameDev Agent Studio's Tweak panel, or design it in the Feel tuner tab and press
+    /// tune it live in MAGS's Tweak panel, or design it in the Feel tuner tab and press
     /// "Apply to Unity". Formulas (same as the studio's preview, docs/feel-tuner.md):
     /// g_up = 2h/t_apex², v0 = 2h/t_apex, g_down = 2h/t_fall², accel = maxSpeed/accelTime,
     /// air accel = accel × airControl, shortest hop = h × jumpCut².

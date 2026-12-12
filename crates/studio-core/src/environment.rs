@@ -1021,7 +1021,7 @@ pub fn parse(text: &str) -> Result<EnvSpec> {
 }
 
 pub fn to_toml(spec: &EnvSpec) -> Result<String> {
-    Ok(format!("# Weather, day/night & water (GameDev Agent Studio → Environment tab; docs/environment-and-vehicles.md)\n{}", toml::to_string_pretty(spec).context("serializing the environment spec")?))
+    Ok(format!("# Weather, day/night & water (MAGS → Environment tab; docs/environment-and-vehicles.md)\n{}", toml::to_string_pretty(spec).context("serializing the environment spec")?))
 }
 
 pub fn save(root: &Path, spec: &EnvSpec) -> Result<String> {

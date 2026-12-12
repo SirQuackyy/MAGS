@@ -15,7 +15,7 @@ using Debug = UnityEngine.Debug;
 namespace Studio.AgentBridge
 {
     /// <summary>
-    /// The Editor side of the GameDev Agent Studio mailbox (see docs/agentbridge-protocol.md).
+    /// The Editor side of the MAGS mailbox (see docs/agentbridge-protocol.md).
     /// Requests arrive as files in <c>Library/AgentBridge/inbox</c>, responses are written to
     /// <c>outbox</c>. There is no socket, pipe or HTTP listener.
     /// </summary>

@@ -1,4 +1,4 @@
-//! Embedded project bootstrap bundle for GameDev Agent Studio.
+//! Embedded project bootstrap bundle for MAGS.
 //!
 //! "Initialize Game Project" calls [`initialize_project`], which installs every
 //! file under this crate's `bundle/` directory into a Unity repository:
@@ -462,7 +462,7 @@ fn merge_lines(root: &Path, target: &Path, bundled: &[u8]) -> Result<bool> {
     if !merged.is_empty() && !merged.ends_with('\n') {
         merged.push('\n');
     }
-    merged.push_str("\n# Added by GameDev Agent Studio\n");
+    merged.push_str("\n# Added by MAGS\n");
     let mut seen = HashSet::new();
     for line in missing {
         if seen.insert(line) {

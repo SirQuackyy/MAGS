@@ -751,7 +751,7 @@ pub fn save(root: &Path, p: &VehicleProfile) -> Result<String> {
     let rel = design_path(&p.name);
     let abs = root.join(&rel);
     std::fs::create_dir_all(abs.parent().expect("has parent"))?;
-    let body = format!("# Vehicle profile (GameDev Agent Studio → Vehicles tab; docs/environment-and-vehicles.md)\n{}", toml::to_string_pretty(p).context("serializing the vehicle profile")?);
+    let body = format!("# Vehicle profile (MAGS → Vehicles tab; docs/environment-and-vehicles.md)\n{}", toml::to_string_pretty(p).context("serializing the vehicle profile")?);
     std::fs::write(&abs, body)?;
     Ok(rel)
 }

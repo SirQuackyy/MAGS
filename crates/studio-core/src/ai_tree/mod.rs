@@ -330,7 +330,7 @@ impl TreeDef {
     /// Serialize as the flat TOML form (comments in the original are not kept).
     pub fn to_toml(&self) -> Result<String> {
         let body = toml::to_string_pretty(self).context("serializing the tree")?;
-        Ok(format!("# Behaviour tree for the ai-behaviour starter kit — see docs/enemy-ai.md.\n# Edited in GameDev Agent Studio (Enemy AI tab); comments are not preserved.\n\n{body}"))
+        Ok(format!("# Behaviour tree for the ai-behaviour starter kit — see docs/enemy-ai.md.\n# Edited in MAGS (Enemy AI tab); comments are not preserved.\n\n{body}"))
     }
 }
 

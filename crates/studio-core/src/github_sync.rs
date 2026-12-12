@@ -45,9 +45,9 @@ impl Stage {
 
     pub fn comment(&self) -> String {
         match self {
-            Stage::Approved { title } => format!("🛠️ **GameDev Agent Studio**: blueprint approved — agents are working on *{}*.", title.trim()),
-            Stage::PrOpened { url } => format!("🔀 **GameDev Agent Studio**: pull request opened: {url}"),
-            Stage::Merged { commit } => format!("✅ **GameDev Agent Studio**: merged into the project ({}). Closing this issue.", &commit[..commit.len().min(10)]),
+            Stage::Approved { title } => format!("🛠️ **MAGS**: blueprint approved — agents are working on *{}*.", title.trim()),
+            Stage::PrOpened { url } => format!("🔀 **MAGS**: pull request opened: {url}"),
+            Stage::Merged { commit } => format!("✅ **MAGS**: merged into the project ({}). Closing this issue.", &commit[..commit.len().min(10)]),
         }
     }
 }
@@ -196,7 +196,7 @@ pub fn issue_from_prompt(prompt: &str) -> (String, String) {
     let p = p.trim();
     let first = p.lines().next().unwrap_or("").trim();
     let title: String = if first.chars().count() > 80 { format!("{}…", first.chars().take(79).collect::<String>()) } else { first.to_owned() };
-    let body = format!("{p}\n\n_Created from the GameDev Agent Studio backlog._");
+    let body = format!("{p}\n\n_Created from the MAGS backlog._");
     (if title.is_empty() { "Backlog item".into() } else { title }, body)
 }
 

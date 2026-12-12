@@ -418,7 +418,7 @@ pub fn save(root: &Path, d: &FeelDesign) -> Result<String> {
     let abs = root.join(&rel);
     std::fs::create_dir_all(abs.parent().expect("has parent"))?;
     let body = format!(
-        "# Character feel (GameDev Agent Studio → Feel tuner). Derived physics: see docs/feel-tuner.md.\n{}",
+        "# Character feel (MAGS → Feel tuner). Derived physics: see docs/feel-tuner.md.\n{}",
         toml::to_string_pretty(d).context("serializing the feel design")?
     );
     std::fs::write(&abs, body)?;

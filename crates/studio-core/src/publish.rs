@@ -340,7 +340,7 @@ pub fn make_plan(settings: &PublishSettings, build_dir: &Path, staging: &Path, r
             if !depots.is_empty() {
                 let app_vdf = staging.join(format!("app_build_{}.vdf", st.appid));
                 let set_live = Some(st.branch.as_str()).filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("default"));
-                let desc = format!("{} — {}", req.version, req.notes.lines().map(|l| l.trim_start_matches(['#', '-', ' '])).filter(|l| !l.is_empty()).nth(1).unwrap_or("GameDev Agent Studio build"));
+                let desc = format!("{} — {}", req.version, req.notes.lines().map(|l| l.trim_start_matches(['#', '-', ' '])).filter(|l| !l.is_empty()).nth(1).unwrap_or("MAGS build"));
                 vdfs.push((app_vdf.clone(), app_build_vdf(st.appid, &desc, &staging.join("output"), &depots, set_live, false)));
                 let user = steam_user.filter(|u| !u.is_empty()).unwrap_or("<STEAM_USERNAME from secret store>");
                 let args = steamcmd_args(user, Some("<password typed at publish>"), Some("<Steam Guard code>"), &app_vdf);

@@ -755,7 +755,7 @@ impl StudioApp {
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
-            .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(ACCENT)).child("GameDev Agent Studio"))
+            .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(ACCENT)).child("MAGS"))
             .child(self.workspace_switcher(cx))
             .child(div().flex_1())
             .when_some(paused, |d, until| {
