@@ -314,6 +314,29 @@ Engine methods: 241 — added 37, covered 72, human-only 80, n/a 52. Tabs/surfac
 | VFX: build | `vfx_build` (vfx.rs) | `vfx_build` | covered |  |
 | VFX: preview | `vfx_preview` (vfx.rs) | `vfx_preview` | covered |  |
 | VFX tab | `vfx_specs` (vfx.rs) | `vfx_presets` | covered |  |
+| Agent review tab | `agent_review` (agent_review.rs) | `agent_stats` | covered |  |
+| Agent review: routing advice | `agent_review_routes` (agent_review.rs) | `agent_stats` | covered | applying routes is human-only |
+| Agent review: before/after metrics | `agent_review_after` (agent_review.rs) | `agent_stats` | covered |  |
+| Agent review: pending proposals | `agent_review_pending` (agent_review.rs) | — | human-only | proposals are reviewed by the user |
+| Agent review: generate proposals | `agent_review_generate` (agent_review.rs) | — | human-only | the user starts the proposal turn |
+| Agent review: accept proposal | `agent_review_accept` (agent_review.rs) | — | human-only | edits AGENT.md / GLOBAL_RULES |
+| Agent review: reject proposal | `agent_review_reject` (agent_review.rs) | — | human-only |  |
+| Release: go/no-go checklist | `release_checklist` (release.rs) | `release_status` | covered |  |
+| Release: Run now | `release_run_check` (release.rs) | — | human-only | agents read cached results via release_status |
+| Release: plan | `release_plan` (release.rs) | `release_prepare` | covered | plan only |
+| Release: notes draft | `release_draft_notes` (release.rs) | `release_prepare` | covered |  |
+| Release: suggested version | `release_suggested_version` (release.rs) | `release_status` | covered |  |
+| Release: current version | `release_version` (release.rs) | `release_status` | covered |  |
+| Release: tags | `release_tags` (release.rs) | `release_status` | covered |  |
+| Release: build targets | `release_targets` (release.rs) | `release_status` | covered |  |
+| Release: settings | `release_settings` (release.rs) | `release_status` | covered |  |
+| Release: hotfix candidates | `release_hotfix_candidates` (release.rs) | `release_prepare` | covered |  |
+| Release: hotfix plan | `release_hotfix_plan` (release.rs) | `release_prepare` | covered | plan only |
+| Release: set version | `release_set_version` (release.rs) | — | human-only |  |
+| Release: create branch + tag | `release_create` (release.rs) | — | human-only | local tag; pushing/publishing stays manual |
+| Release: build all targets | `release_build` (release.rs) | — | human-only |  |
+| Release: create hotfix | `release_hotfix_create` (release.rs) | — | human-only |  |
+| Release: save settings | `release_save_settings` (release.rs) | — | human-only |  |
 
 ## Studio jobs (`studio_job`)
 

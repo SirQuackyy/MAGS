@@ -33,6 +33,7 @@
 //! * [`camera_rig`] / [`abilities`] — gameplay camera rigs (Cinemachine 3/2 or the cameras kit) and the ability & weapon designer (DPS/TTK, ScriptableObjects).
 
 pub mod abilities;
+pub mod agent_review;
 pub mod ai_playtest;
 pub mod animator;
 pub mod ai_tree;
@@ -102,6 +103,7 @@ pub mod perf;
 pub mod perf_fix;
 pub mod project_settings;
 pub mod publish;
+pub mod release;
 pub mod remote;
 pub mod playtest;
 pub mod plugins;

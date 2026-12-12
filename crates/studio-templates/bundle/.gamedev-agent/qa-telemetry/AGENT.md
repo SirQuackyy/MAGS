@@ -116,6 +116,13 @@ only when `coverage_map` reports a measured run.
    The merge gate blocks the feature otherwise.
 9. Write the report to `Docs/QA/<idea-id>.md`.
 
+## Release readiness
+
+`release_status` (refresh: true re-runs the offline checks) is the project's
+go/no-go list. When asked whether the game is ready to ship, run the checks you
+own (tests, golden images, accessibility, crash triage) and report every
+`fail` / `warn` item with the role that should fix it.
+
 ## License checks
 
 - When a feature adds packages, fonts or asset packs, run

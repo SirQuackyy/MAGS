@@ -355,6 +355,25 @@ See [golden-and-soak.md](golden-and-soak.md).
 The Items tab runs the same check, graph, simulator (with live weight edits) and
 build; Setup → Starter kits has **Add to scene** next to each system kit.
 
+## Release manager & agent review (bridge 0.10.0)
+
+| tool | roles | what it does |
+|---|---|---|
+| `release_status` | every role (shared) | the go/no-go checklist of the user's project from recorded results: tests, C# compile, golden images, soak (window `[release] soak_days`), perf p95 budget, build size delta, licenses, accessibility, crash groups, save-data compatibility, localization completeness, store settings, code health, architecture, coverage — pass / warn / fail / not configured with age and verdict; `refresh: true` re-runs the offline checks |
+| `release_prepare` | orchestrator | the release plan only: version (default suggested), tag `v<version>`, branch `release/<version>`, commit, targets, draft notes since the last tag, blocking + warning items, plan errors (tag exists, dirty tree) |
+| `agent_stats` | orchestrator, ideation | per role: task success rate, retries, attempts, gate failures by gate (compile, tests, code health, architecture, coverage, golden, asset style, license, write scope, save data, conflicts), Tier-1 / Tier-2 rejections, tokens and minutes per task, model route; failure patterns (TF-IDF keyword clusters of feedback); routing advice; A/B outcomes |
+
+Human-only (Release / Agent review tabs): setting the version (bridge
+`release_version`, or ProjectSettings.asset while Unity is closed), creating the
+release branch + annotated tag (local, never pushed; the notes go to
+`Docs/CHANGELOG.md` first), release builds, hotfix branches (cherry-picks in a
+throw-away worktree under `.gamedev-studio/hotfix/`), accepting AGENT.md /
+GLOBAL_RULES.md proposals (written + committed alone) and applying routing
+advice (Settings → Models). Checklist answers are cached in `meta`
+(`release-check:<id>`); `unity_run_tests` / `unity_compile` on the project record
+telemetry (`unity_tests`, `unity_compile`), the merge queue records `merge_gate`
+and Tier-1 decisions `tier1_decision`. See [release-and-agent-review.md](release-and-agent-review.md).
+
 ## Staging kind → destination on accept
 
 | kind | staging dir | destination |

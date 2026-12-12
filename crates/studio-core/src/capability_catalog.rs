@@ -64,6 +64,9 @@ pub const AREAS: &[(&str, &str, &[&str])] = &[
         "audio_batch_master", "sfx_generate", "audio_generate", "music_project", "music_analyze", "music_fix", "music_build", "music_hooks",
     ]),
     ("Shipping (dry runs)", "what a publish or a CI setup would do — the user runs the real thing", &["publish_plan", "game_ci_preview"]),
+    ("Release & agent review", "go/no-go release checklist and plan (tagging stays with the user); how each agent role performs", &[
+        "release_status", "release_prepare", "agent_stats",
+    ]),
 ];
 
 /// Actions that stay with the user on purpose (agents prepare, the user decides).

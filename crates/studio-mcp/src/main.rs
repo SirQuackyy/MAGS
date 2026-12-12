@@ -39,6 +39,7 @@ mod unity_playtest;
 mod unity_tweak;
 mod steam;
 mod studio_actions;
+mod release_tools;
 
 use anyhow::Result;
 use clap::Parser;

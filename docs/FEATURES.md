@@ -223,3 +223,10 @@ Contracts: [project-layout.md](project-layout.md) (folders, roles, write allowli
 * Text input is minimal (no IME composition yet).
 * UI layout checks approximate UI Toolkit's Yoga layout with taffy.
 * Native crash stacks are not symbolicated.
+
+## More features
+
+| Feature | What it does |
+|---|---|
+| **Release** ([docs/release-and-agent-review.md](release-and-agent-review.md)) | go/no-go checklist that rolls up tests, golden images, soak, perf, build size, licenses, accessibility, crashes, save compatibility, localization, store settings, code health, architecture and coverage (with "Run now"); semver bumps of PlayerSettings (+ Android / iOS build numbers); notes since the last tag into `Docs/CHANGELOG.md`; local `release/<v>` branch + annotated `v<v>` tag; release build matrix; hotfix branches with cherry-picks; MCP `release_status` / `release_prepare` |
+| **Agent review** ([docs/release-and-agent-review.md](release-and-agent-review.md)) | per-role success rate (8-week sparkline), retries, gate failures by gate, Tier-1 / Tier-2 rejections, tokens and time per task; failure patterns; routing advice you apply with a click; AGENT.md / GLOBAL_RULES.md improvement proposals as diffs you accept or reject, with before → after numbers; MCP `agent_stats` |

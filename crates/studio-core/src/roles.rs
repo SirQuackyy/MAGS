@@ -57,7 +57,7 @@ pub const GLOBAL_DENY: &[&str] = &[
 
 /// Tools every role may call.
 pub const COMMON_TOOLS: &[&str] =
-    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot", "knowledge_search"];
+    &["memory_append", "report_progress", "gdd_and_symbol_indexer", "game_context_snapshot", "knowledge_search", "release_status"];
 
 impl Role {
     /// Folder name under `.gamedev-agent/`.
@@ -176,8 +176,8 @@ impl Role {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             // read-only CC0/local library search lets planners budget "reuse X" instead of "generate X"
-            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "studio_status", "usage_report", "backlog", "studio_job", "jam_status", "doctor_quick", "scene_merge_status", "playtest_list", "gdd_sections", "knowledge_remember", "perf_history", "publish_plan", "game_ci_preview"],
-            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "studio_status", "backlog", "studio_job", "jam_status", "playtest_list", "gdd_sections", "knowledge_remember"],
+            Role::Orchestrator => &["asset_library_search", "architecture_check", "architecture_rules", "coverage_map", "coverage_gaps", "tests_generate", "perf_audit", "voice_dub_status", "ui_flow", "items_design", "system_kits_list", "studio_status", "usage_report", "backlog", "studio_job", "jam_status", "doctor_quick", "scene_merge_status", "playtest_list", "gdd_sections", "knowledge_remember", "perf_history", "publish_plan", "game_ci_preview", "release_prepare", "agent_stats"],
+            Role::IdeationGeneralist => &["asset_library_search", "image_generate", "balance_simulate", "data_table", "level_generate", "dialogue_check", "progression_check", "tutorial_mechanics", "cutscene_script", "playtest_heatmap", "terrain_generate", "difficulty_profile", "difficulty_simulate", "difficulty_fit", "material_library", "ui_flow", "level_sketch", "items_design", "loot_simulate", "system_kits_list", "camera_rig", "ability_design", "ability_balance", "studio_status", "backlog", "studio_job", "jam_status", "playtest_list", "gdd_sections", "knowledge_remember", "agent_stats"],
             Role::UnitySystems => &[
                 "unity_scene_graph",
                 "unity_prefab_wire",

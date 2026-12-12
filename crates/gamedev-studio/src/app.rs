@@ -32,6 +32,8 @@ mod doctor;
 mod forge;
 mod game_ci;
 mod licenses;
+mod release;
+mod agent_review;
 mod graph_view;
 mod golden;
 mod heatmaps;
@@ -155,6 +157,8 @@ pub enum Tab {
     Devlog,
     GameCi,
     Licenses,
+    Release,
+    AgentReview,
     Architecture,
     Coverage,
     Difficulty,
@@ -200,6 +204,8 @@ pub struct StudioApp {
     code_health: code_health::HealthUi,
     game_ci: game_ci::GameCiUi,
     licenses: licenses::LicensesUi,
+    release_ui: release::ReleaseUi,
+    agent_review_ui: agent_review::AgentReviewUi,
     /// Architecture tab: guardrail rules (`.gamedev-agent/architecture.toml`).
     arch: architecture::ArchUi,
     /// Coverage tab: test coverage map.
@@ -340,6 +346,7 @@ impl StudioApp {
         let steam = steam::SteamUi::new(cx);
         let game_ci = game_ci::GameCiUi::new(cx);
         let licenses = licenses::LicensesUi::new(cx);
+        let release_ui = release::ReleaseUi::new(cx);
         let settings = settings::SettingsForm::new(&backend.config(), cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
@@ -514,6 +521,8 @@ impl StudioApp {
             code_health: Default::default(),
             game_ci,
             licenses,
+            release_ui,
+            agent_review_ui: agent_review::AgentReviewUi::new(),
             arch,
             cov: Default::default(),
             perf_fixer: Default::default(),
@@ -1263,6 +1272,8 @@ impl StudioApp {
             .child(tab_btn("t-ch", "Code health".into(), Tab::CodeHealth, self.tab))
             .child(tab_btn("t-gci", "Game CI".into(), Tab::GameCi, self.tab))
             .child(tab_btn("t-lic", "Licenses".into(), Tab::Licenses, self.tab))
+            .child(tab_btn("t-rel", "Release".into(), Tab::Release, self.tab))
+            .child(tab_btn("t-arv", "Agent review".into(), Tab::AgentReview, self.tab))
             .child(tab_btn("t-arch", "Architecture".into(), Tab::Architecture, self.tab))
             .child(tab_btn("t-cov", "Coverage".into(), Tab::Coverage, self.tab))
             .child(tab_btn("t-dd", "Difficulty".into(), Tab::Difficulty, self.tab))
@@ -1296,6 +1307,8 @@ impl StudioApp {
             Tab::CodeHealth => self.code_health_tab(cx).into_any_element(),
             Tab::GameCi => self.game_ci_tab(cx).into_any_element(),
             Tab::Licenses => self.licenses_tab(cx).into_any_element(),
+            Tab::Release => self.release_tab(cx).into_any_element(),
+            Tab::AgentReview => self.agent_review_tab(cx).into_any_element(),
             Tab::Architecture => self.architecture_tab(cx).into_any_element(),
             Tab::Coverage => self.coverage_tab(cx).into_any_element(),
             Tab::Difficulty => self.difficulty_tab(cx).into_any_element(),

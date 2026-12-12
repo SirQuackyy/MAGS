@@ -64,6 +64,10 @@ pub mod devlog;
 pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
+/// Release manager: version, go/no-go checklist, release branch + tag, hotfix branches.
+pub mod release;
+/// Agent performance review: per-role stats, failure patterns, routing advice, AGENT.md proposals.
+pub mod agent_review;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -1474,6 +1478,7 @@ impl Studio {
         }
         self.team_on_gate_decision(&idea, &team_decision);
         self.docs_on_gate_decision(&idea, &team_decision);
+        self.agent_review_on_gate(&idea, &team_decision);
         Ok(())
     }
 
@@ -2035,6 +2040,7 @@ impl Studio {
                 self.license_gate(idea, &base);
                 self.golden_gate(idea, &base, &mut r).await;
                 self.guardrail_gates(idea, &base, &mut r);
+                self.agent_review_record_merge(idea, &order, &r);
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",
