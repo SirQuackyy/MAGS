@@ -3,6 +3,13 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.0] - 2026-12-12
+
+### Added
+- `release_version` command (Release tab): `get` returns PlayerSettings `bundleVersion`,
+  Android `bundleVersionCode` and iOS `buildNumber`; `set` changes any of them (missing =
+  unchanged, validated) and saves the project settings. Edit Mode only for `set`.
+
 ## [0.9.0] - 2026-12-11
 
 ### Added

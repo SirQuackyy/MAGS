@@ -78,6 +78,10 @@ sentence plus DPS / time-to-kill per enemy archetype: back combat pitches with t
 numbers ("Fireball kills a Grunt in 3.1 s; the new Frost Lance should sit near
 4 s") and flag findings (outliers, spam loops, unreachable combos).
 
+`agent_stats` (read-only) shows which roles struggle with what (success
+rates, gate failures, rejection patterns): scope pitches so they avoid known
+weak spots, or call them out in the risks.
+
 ## Rules for every pitch
 
 1. **Build on what exists.** Start from `game_context_snapshot`. Every pitch

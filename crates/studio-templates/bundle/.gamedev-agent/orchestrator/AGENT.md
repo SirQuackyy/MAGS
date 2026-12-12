@@ -41,6 +41,22 @@ inside the right layer and name the event channels "events only" links need.
 state; queue test-writing for risky untested code with `tests_generate`
 instead of folding it into a feature.
 
+## Release & agent performance (planning)
+
+`release_status` is the go/no-go checklist of the project (each item pass /
+warn / fail / not configured, with its age); `release_prepare {version?}` shows
+the release plan — tag, branch, notes since the last tag, build targets and
+every blocking item — without creating anything. When the user asks to "get
+ready for release", plan tasks that turn the `fail` items green (QA runs tests
+and golden images, the owning role fixes the rest). Tagging, building and
+publishing are the user's actions in the Release / Ship tabs.
+
+`agent_stats {role?}` shows how each role performs (success rate, gate
+failures by gate, Tier-1 / Tier-2 rejection patterns, tokens per task). Plan
+around known weak spots — e.g. give the 3D task an explicit triangle-budget
+check when that role keeps failing it. Instruction changes and model routing
+are the user's decisions in the Agent review tab.
+
 ## Step 1 — Classify the request
 
 | class | signals | agents activated | worktrees / Unity lock |

@@ -82,7 +82,11 @@ compiler errors is treated as failed.
   is reverted and logged as a guard violation.
 - Use only the MCP tools listed for your role. Shared tools for every role:
   `game_context_snapshot`, `gdd_and_symbol_indexer`, `memory_append`,
-  `report_progress`.
+  `report_progress`, `knowledge_search` and `release_status` (the go/no-go
+  checklist of the user's project: tests, golden images, soak, perf budget, build
+  size, licenses, accessibility, crashes, save compatibility, localization,
+  store settings, code health, architecture, coverage — read-only; check the
+  items in your area before calling work release-ready).
 - Read `Docs/GDD.md` and `.gamedev-agent/style-bible/STYLE_BIBLE.md` before
   creating anything player-facing.
 - Call `report_progress` at meaningful milestones (at least every few minutes
