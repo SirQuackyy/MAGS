@@ -390,14 +390,14 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section(format!("JAM — {} (theme \"{}\")", v.state.plan.title, v.state.settings.theme)))
+            .child(self.nav.sections.heading("Jam", format!("JAM — {} (theme \"{}\")", v.state.plan.title, v.state.settings.theme)))
             .child(div().text_xs().text_color(rgb(TEXT)).child(v.state.plan.pitch.clone()))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} left of {} h", fmt_left(v.state.ends_ms - now), v.state.settings.duration_hours)))
             .child(marks)
             .child(ms_labels)
             .child(div().text_xs().text_color(rgb(if st.behind { WARN } else { MUTED })).child(status_line))
             .when(!proposals.is_empty(), |d| {
-                d.child(section("SCOPE CUTTER — proposed cuts (nothing is cut until you click)"))
+                d.child(self.nav.sections.heading("Scope", "SCOPE CUTTER — proposed cuts (nothing is cut until you click)"))
                     .children(proposals)
                     .child(button("jam-cut-all", "Cut all proposed", WARN).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = this.backend.studio() {
@@ -409,10 +409,10 @@ impl StudioApp {
                         cx.notify();
                     })))
             })
-            .child(section("PLAN"))
+            .child(self.nav.sections.heading("Plan", "PLAN"))
             .children(items)
             .when(!v.state.plan.cut_list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("Left out on purpose: {}", v.state.plan.cut_list.join(" · ")))))
-            .child(section("SUBMISSION CHECKLIST"))
+            .child(self.nav.sections.heading("Submission", "SUBMISSION CHECKLIST"))
             .children(checks)
             .child(
                 div()

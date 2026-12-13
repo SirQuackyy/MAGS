@@ -4,7 +4,7 @@
 //! shared kits / plugins. The top bar's project switcher lives here too.
 
 use super::{StudioApp, Tab};
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::path::PathBuf;
 use studio_core::events::Level;
@@ -13,7 +13,7 @@ use studio_core::workspace::{BackgroundPolicy, ProjectStatus, SharedAsset, Share
 #[derive(Default)]
 pub struct WorkspaceUi {
     statuses: Vec<ProjectStatus>,
-    drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String)>,
+    drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String, super::path::ModulePath, super::desk::Notes)>,
     totals: Totals,
     shared: Vec<SharedAsset>,
     kits: Vec<SharedKit>,
@@ -94,6 +94,8 @@ impl StudioApp {
                     self.prompt.update(cx, |p, _| p.take()),
                     std::mem::take(&mut self.attachments),
                     self.backlog_input.update(cx, |p, _| p.take()),
+                    std::mem::take(&mut self.nav.modules),
+                    std::mem::take(&mut self.nav.notes),
                 ));
                 self.constraints.update(cx, |p, _| p.text.clear());
                 self.feedback.update(cx, |p, _| p.text.clear());
@@ -107,15 +109,18 @@ impl StudioApp {
                 self.checkpoints.clear();
                 self.backlog.clear();
                 self.nav.event_detail = None;
+                self.nav.page_key = None;
                 self.filtered_len_at = usize::MAX;
                 self.asset_index = (0, vec![]);
                 self.nav.filter = Default::default();
                 self.nav.show_graph = false;
                 self.tab = Tab::Home;
             }
-            if let Some((text, refs, backlog)) = cur.as_ref().and_then(|root| self.workspace_ui.drafts.remove(root)) {
+            if let Some((text, refs, backlog, modules, notes)) = cur.as_ref().and_then(|root| self.workspace_ui.drafts.remove(root)) {
                 self.prompt.update(cx, |p, _| p.text = text);
                 self.attachments = refs;
+                self.nav.modules = modules;
+                self.nav.notes = notes;
                 self.backlog_input.update(cx, |p, _| p.text = backlog);
             }
             self.workspace_ui.loaded_ms = 0;
@@ -149,6 +154,7 @@ impl StudioApp {
     }
 
     pub(super) fn workspace_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.refresh_workspace(false, cx);
         let ui = &self.workspace_ui;
         let cfg = self.backend.config();
@@ -176,7 +182,7 @@ impl StudioApp {
                         MUTED,
                     )),
             )
-            .child(section("WHEN YOU SWITCH AWAY FROM A PROJECT"))
+            .child(desk.heading("Background", "Background"))
             .child(div().flex().gap_1().children([BackgroundPolicy::KeepRunning, BackgroundPolicy::Pause, BackgroundPolicy::Close].into_iter().enumerate().map(|(i, p)| {
                 let on = cfg.workspace.background == p;
                 button(("ws-policy", i as u64), format!("{} {}", if on { "●" } else { "○" }, p.label()), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -189,7 +195,7 @@ impl StudioApp {
                 BackgroundPolicy::Pause => "No new agent turns start in the project you leave; it resumes when you switch back.",
                 BackgroundPolicy::Close => "The project you leave is shut down completely and reopens when you switch back.",
             }))
-            .child(section("PROJECTS"));
+            .child(desk.heading("Projects", "Projects"));
         for (i, st) in ui.statuses.iter().enumerate() {
             let root = st.root.clone();
             let (r2, r3) = (root.clone(), root.clone());
@@ -279,7 +285,7 @@ impl StudioApp {
         let filter = ui.filter.as_ref().map(|e| e.read(cx).text.trim().to_ascii_lowercase()).unwrap_or_default();
         let lib = self.backend.shared_library();
         out = out
-            .child(section(SharedString::from(format!("SHARED ASSET LIBRARY ({} asset(s){})", ui.shared.len(), lib.as_ref().map(|d| format!(" · {}", d.display())).unwrap_or_default()))))
+            .child(desk.heading("Shared assets", SharedString::from(format!("SHARED ASSET LIBRARY ({} asset(s){})", ui.shared.len(), lib.as_ref().map(|d| format!(" · {}", d.display())).unwrap_or_default()))))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Assets you approved in one project, reusable in all of them. Each keeps its licence and origin. Importing goes through the normal review: the asset agent stages it and you Accept it in Review. Agents can search it too (asset_library_search, shared_library_search)."))
             .when_some(ui.filter.clone(), |d, f| d.child(f));
         for (i, a) in ui.shared.iter().filter(|a| filter.is_empty() || format!("{} {} {}", a.name, a.tags.join(" "), a.provenance.source_project).to_ascii_lowercase().contains(&filter)).take(60).enumerate() {
@@ -328,7 +334,7 @@ impl StudioApp {
 
         // shared kits + plugins
         out = out
-            .child(section(SharedString::from(format!("SHARED KITS ({})", ui.kits.len()))))
+            .child(desk.heading("Shared kits", SharedString::from(format!("SHARED KITS ({})", ui.kits.len()))))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Your own scripts / UI folders, reusable across projects. Installing copies them into {}/<kit>/ and never overwrites files you edited.", studio_core::workspace::KIT_INSTALL_DIR)));
         for (i, k) in ui.kits.iter().enumerate() {
             let id = k.id.clone();

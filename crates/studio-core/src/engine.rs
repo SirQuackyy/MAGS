@@ -133,6 +133,7 @@ fn main_merge_key(idea: &str) -> String {
 }
 
 fn title_from(prompt: &str) -> String {
+    let prompt = prompt.strip_prefix(crate::module_path::PREFIX).unwrap_or(prompt);
     let first = prompt.lines().next().unwrap_or(prompt);
     let words: Vec<&str> = first.split_whitespace().take(8).collect();
     let t = words.join(" ");
@@ -1414,6 +1415,11 @@ impl Studio {
                 }
                 Err(e) => self.log(Level::Warn, "orchestrator", format!("revision failed, keeping first draft: {e:#}")),
             }
+        }
+        let warnings = crate::module_path::review(&row.prompt, bp.tasks.iter().map(|t|
+            (t.id.as_str(), t.title.as_str(), t.detail.as_str(), t.deps.as_slice())));
+        for warning in warnings {
+            if !bp.risks.contains(&warning) { bp.risks.push(warning); }
         }
         bp.constraints = row.constraints.clone();
         self.db.set_blueprint(idea, &bp)?;

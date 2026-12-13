@@ -4,7 +4,7 @@
 //! Entry points: the Playtests tab section, the feature card (after a merge) and the palette.
 
 use super::StudioApp;
-use crate::widgets::{button, primary, section, theme::*};
+use crate::widgets::{button, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, Stateful};
 use studio_core::ai_playtest::{self, AiPlaytestOutcome, AiPlaytestSettings};
 use studio_core::events::Level;
@@ -25,9 +25,9 @@ pub fn feature_goal(title: &str, summary: &str) -> String {
     }
 }
 
-/// "🤖 Playtest with AI" on the feature card (plays your project, so only after the merge).
+/// "Start automated test" on the feature card (plays your project, so only after the merge).
 pub(super) fn feature_button(cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> {
-    button("ai-playtest-feature", "🤖 Playtest with AI", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+    button("ai-playtest-feature", "Start automated test", ACCENT).on_click(cx.listener(|this, _, _, cx| {
         let goal = this.model.selected_idea.as_ref().and_then(|i| this.model.ideas.get(i)).and_then(|v| v.blueprint.as_ref()).map(|b| feature_goal(&b.title, &b.summary)).unwrap_or_default();
         this.start_ai_playtest(goal, cx);
         cx.notify();
@@ -128,9 +128,8 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("AI PLAYTESTER"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "The QA agent plays your open Editor (Play Mode, Input System), looks at a screenshot after every step and reports bugs with repro steps, soft-locks, confusing moments, fun notes and difficulty spikes. The run is recorded like a playtest (replayable), the report goes to Tests/Playtests/<date>-ai/report.md and bugs land in the backlog. It only plays and observes — no edits.",
+                "Open Unity in Play Mode with the Input System enabled. The QA agent records its run and adds reproducible bugs to the backlog. It cannot edit the project.",
             ))
             .child(
                 div()
@@ -146,7 +145,7 @@ impl StudioApp {
                             cx.notify();
                         }))
                     } else {
-                        primary("ai-start", "🤖 Playtest with AI", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        primary("ai-start", "Start automated test", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                             this.start_ai_playtest(String::new(), cx);
                             cx.notify();
                         }))

@@ -331,6 +331,8 @@ impl StudioApp {
     }
 
     pub(super) fn terrain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         if self.terrain.view.is_none() && !self.terrain.busy {
             self.terrain_regenerate(cx);
         }
@@ -397,7 +399,7 @@ impl StudioApp {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(primary("tr-new", "🎲 New seed", OK).on_click(cx.listener(|this, _, _, cx| {
+            .child(primary("tr-new", "New seed", OK).on_click(cx.listener(|this, _, _, cx| {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
                 this.terrain.spec.seed = studio_core::levelgen::rng::Rng::new(this.terrain.spec.seed ^ t).next_u64() % 1_000_000;
                 this.terrain_regenerate(cx);
@@ -570,7 +572,7 @@ impl StudioApp {
                 this.terrain.dedicated_scene = !this.terrain.dedicated_scene;
                 cx.notify();
             })))
-            .child(button("tr-save", "💾 Save spec", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("tr-save", "Save spec", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                 this.terrain_save();
                 cx.notify();
             })))
@@ -580,26 +582,28 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Shape a landscape, check it in the preview, then build a real Unity Terrain with painted ground layers, trees, rocks and grass. Same seed, same terrain. Agents use the same generator via terrain_generate and terrain_build.",
             ))
-            .child(presets)
-            .child(section("SHAPE"))
-            .child(kinds)
-            .child(sizes)
-            .child(seed_row)
-            .child(sliders)
-            .child(section("PREVIEW"))
-            .child(body)
-            .child(section("GROUND LAYERS"))
-            .child(layers)
-            .child(section("TREES, PROPS & GRASS"))
-            .child(rules)
-            .child(rule_detail)
-            .child(section("BUILD"))
-            .child(build_row)
-            .when_some(ui.status.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Landscape")
+                .child(presets)
+                .child(section("SHAPE"))
+                .child(kinds)
+                .child(sizes)
+                .child(seed_row)
+                .child(sliders),
+                sections.panel("Preview")
+                .child(body)))
+            .child(sections.panel("Ground materials")
+                .child(layers))
+            .child(sections.panel("Vegetation and props")
+                .child(rules)
+                .child(rule_detail))
+            .child(sections.panel("Build in Unity")
+                .child(build_row)
+                .when_some(ui.status.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m))))
     }
 }
 

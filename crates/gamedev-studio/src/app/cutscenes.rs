@@ -359,7 +359,7 @@ impl StudioApp {
             .flex_col()
             .gap_1()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Cutscenes are shot lists in Design/cutscenes/<name>.toml (camera preset, subject, look-at, dialogue lines with voice clips, animations, triggers, fades, letterbox). \"Build in Unity\" creates a Timeline with Cinemachine cameras in the open scene; agents use cutscene_script / cutscene_build / cutscene_preview.",
+                "Select a shot list to edit its script. Build in Unity creates a Timeline in the open scene.",
             ))
             .child(
                 div()
@@ -376,9 +376,11 @@ impl StudioApp {
                     })))
                     .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
             )
-            .child(section(SharedString::from(format!("SCRIPTS ({})", ui.list.len()))))
-            .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No scripts under Design/cutscenes/ yet — click New cutscene, or ask the ideation agent to write one.")))
-            .children(list)
-            .child(detail)
+            .child(crate::app::desk::pair(
+                self.nav.window_width >= 1200.,
+                self.nav.sections.panel("Scripts")
+                    .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No scripts under Design/cutscenes/ yet — click New cutscene, or ask the ideation agent to write one.")))
+                    .children(list), self.nav.sections.panel("Shot editor").child(detail),
+            ))
     }
 }

@@ -7,6 +7,7 @@ use crate::roles::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskKind {
@@ -173,6 +174,10 @@ pub fn classify(prompt: &str, labels: &[String]) -> Classification {
 
 /// Like [`classify`]; with `quick_auto`, prompts that [`looks_like_quick_edit`] route to Quick Edit too.
 pub fn classify_opts(prompt: &str, labels: &[String], quick_auto: bool) -> Classification {
+    // Keep ordered drafts on the blueprint path, even if quick edits are automatic.
+    if prompt.starts_with(crate::module_path::PREFIX) {
+        return classify_full(prompt, &["feature".to_owned()]);
+    }
     if strip_quick_prefix(prompt).is_some() {
         return quick(vec!["explicit quick: prefix".into()], 95, true);
     }

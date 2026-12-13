@@ -89,6 +89,8 @@ mod devlog;
 mod scene_merge;
 mod music;
 mod nav;
+mod path;
+mod desk;
 mod search;
 mod onboarding;
 mod home;
@@ -1044,6 +1046,12 @@ impl StudioApp {
 
     fn workspace_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.tab_header(cx);
+        let connections = self.connections(cx);
+        let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
+        let id = SharedString::from(format!("content-{}-{key}", nav::meta(self.tab).id));
+        let changed = self.nav.page_key.as_ref() != Some(&id);
+        self.nav.page_key = Some(id.clone());
+        self.nav.sections.begin(changed);
         let guide = self.guide_panel(cx);
         let body = match self.tab {
             Tab::Home => self.home_tab(cx).into_any_element(),
@@ -1115,19 +1123,17 @@ impl StudioApp {
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         let page = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
-            .children(self.paint_marker()).child(header).children(guide);
+            .children(self.paint_marker()).child(header).children(connections).children(guide);
         if self.tab == Tab::Activity {
             return page.child(body);
         }
-        let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
-        let id = SharedString::from(format!("content-{}-{key}", nav::meta(self.tab).id));
-        let compact = matches!(self.tab, Tab::Home | Tab::Workflows | Tab::Tools);
-        page.child(div().id(id).flex_1().min_h_0().overflow_scroll()
-            .child(div().w_full().min_w(px(if compact { 360. } else { 560. }))
-                .p_3().child(body)))
+        page.children(self.nav.sections.links(cx))
+            .child(div().id(id).flex_1().min_h_0().overflow_scroll().track_scroll(&self.nav.sections.scroll)
+                .child(div().w_full().min_w(px(320.)).p_3().child(body)))
     }
 
     fn blueprint_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let Some(idea) = self.model.selected_idea.clone() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Choose a workflow to see its plan and progress, or start a request on Home.");
         };
@@ -1164,14 +1170,14 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(section("PLAN SUMMARY"))
-            .child(div().text_sm().text_color(rgb(TEXT)).child(bp.summary.clone()))
-            .when(!bp.risks.is_empty(), |d| d.child(section("RISKS")).children(bp.risks.iter().map(|r| div().text_sm().text_color(rgb(WARN)).child(format!("• {r}")))))
-            .when(awaiting && uncommitted > 0, |d| {
+            .gap_3()
+            .child(sections.panel("Plan")
+                .child(div().text_sm().text_color(rgb(TEXT)).child(bp.summary.clone()))
+                .when(!bp.risks.is_empty(), |d| d.child(section("RISKS")).children(bp.risks.iter().map(|r| div().text_sm().text_color(rgb(WARN)).child(format!("• {r}")))))
+                .when(awaiting && uncommitted > 0, |d| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(format!("{uncommitted} uncommitted change(s) in your project are invisible to agents (they start from your last commit). Use “Save point & approve” to include them.")))
             })
-            .when(awaiting, |d| {
+                .when(awaiting, |d| {
                 d.child(section("PLAN APPROVAL"))
                     .children(estimate)
                     .child(
@@ -1195,7 +1201,7 @@ impl StudioApp {
                     .child(self.constraints.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
             })
-            .when_some(merge, |d, (msg, ok)| {
+                .when_some(merge, |d, (msg, ok)| {
                 d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).child(plugins::gate_results(&plugin_gates, !ok, cx)).when(ok, |d| {
                     d.when_some(diff.clone(), |d, diff| d.child(diff_view(&diff)))
                         .child(
@@ -1230,18 +1236,18 @@ impl StudioApp {
                         .when_some(main_merge.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
                 })
             })
-            .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url)))
-            .child(section("ACTIVATED AGENTS"))
-            .child(div().flex().flex_wrap().gap_1().children(bp.activated_agents.iter().map(|r| chip(r.display_name(), r.color()))))
-            .child(section("C# ARCHITECTURE"))
-            .children(bp.architecture.modules.iter().map(|m| {
+                .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url))))
+            .child(sections.panel("Agents")
+                .child(div().flex().flex_wrap().gap_1().children(bp.activated_agents.iter().map(|r| chip(r.display_name(), r.color())))))
+            .child(sections.panel("Architecture")
+                .children(bp.architecture.modules.iter().map(|m| {
                 div()
                     .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{} · {} · asmdef {}", m.name, m.namespace, m.asmdef)))
                     .children(m.classes.iter().map(|c| div().pl_2().text_xs().text_color(rgb(TEXT)).child(format!("{} [{}] — {}", c.name, c.kind, c.responsibility))))
             }))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Event channels: {} · Save data: {}", bp.architecture.event_channels.join(", "), bp.architecture.save_data_impact)))
-            .child(section("ASSET & ANIMATION MANIFEST"))
-            .children(bp.assets.iter().map(|a| {
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Event channels: {} · Save data: {}", bp.architecture.event_channels.join(", "), bp.architecture.save_data_impact))))
+            .child(sections.panel("Assets and animation")
+                .children(bp.assets.iter().map(|a| {
                 div().text_xs().text_color(rgb(TEXT)).child(format!(
                     "{:?} · {} — {} [{}]{}",
                     a.kind,
@@ -1250,15 +1256,15 @@ impl StudioApp {
                     a.budget,
                     if a.clips.is_empty() { String::new() } else { format!(" clips: {}", a.clips.join(", ")) }
                 ))
-            }))
-            .child(section("UTF TEST PLAN"))
-            .children(bp.test_plan.iter().map(|t| div().text_xs().text_color(rgb(TEXT)).child(format!("[{}] {} — {}", t.kind, t.name, t.asserts))))
-            .child(section("SCOPE"))
-            .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
+            })))
+            .child(sections.panel("Tests")
+                .children(bp.test_plan.iter().map(|t| div().text_xs().text_color(rgb(TEXT)).child(format!("[{}] {} — {}", t.kind, t.name, t.asserts)))))
+            .child(sections.panel("Scope")
+                .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
                 "{} scripts · {} models · {} animations · {} UI screens · {} SFX",
                 bp.scope.scripts, bp.scope.models, bp.scope.animations, bp.scope.ui_screens, bp.scope.sfx
             )))
-            .when(!bp.critique.is_empty(), |d| {
+                .when(!bp.critique.is_empty(), |d| {
                 d.child(section("ADVERSARIAL CRITIQUE (Unity Systems + QA)")).children(bp.critique.iter().map(|c| {
                     div()
                         .p_1()
@@ -1269,16 +1275,16 @@ impl StudioApp {
                         .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} → {}", c.detail, c.suggestion)))
                 }))
             })
-            .when(!bp.constraints.is_empty(), |d| d.child(section("HUMAN CONSTRAINTS")).children(bp.constraints.iter().map(|r| div().text_xs().text_color(rgb(WARN)).child(format!("• {r}")))))
-            .child(self.team_panel(&idea, cx))
-            .when(gate == Some(GateState::Approved), |d| {
+                .when(!bp.constraints.is_empty(), |d| d.child(section("HUMAN CONSTRAINTS")).children(bp.constraints.iter().map(|r| div().text_xs().text_color(rgb(WARN)).child(format!("• {r}")))))
+                .child(self.team_panel(&idea, cx))
+                .when(gate == Some(GateState::Approved), |d| {
                 d.child(button("open-feature", "Open this feature in Unity (integration worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
                     if let (Some(s), Some(idea)) = (this.backend.studio(), this.model.selected_idea.clone()) {
                         this.backend.spawn("unity", async move { s.open_in_unity(Some(idea), None).await.map(|_| ()) });
                     }
                 })))
             })
-            .children(timeline)
+                .children(timeline))
     }
 
     fn quick_card(&mut self, idea: String, cx: &mut Context<Self>) -> gpui::Div {
@@ -1364,15 +1370,16 @@ impl StudioApp {
     }
 
     fn review_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let items = self.review.clone();
         let selected = self.selected_review;
         let sel_item = items.iter().find(|i| Some(i.id) == selected).cloned();
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Every generated model, animation clip, sprite, UI screen and audio cue lands in _Staging/<idea>/ and waits here before Unity may wire it. Accepting imports it with the right import preset and a stable GUID."))
-            .when(self.review.iter().any(|i| i.status == ReviewStatus::Pending && i.auto_pass), |d| {
+            .gap_3()
+            .child(sections.panel("Review queue")
+                .when(self.review.iter().any(|i| i.status == ReviewStatus::Pending && i.auto_pass), |d| {
                 d.child(button("accept-all", "✔ Accept all items that passed the automated checks", OK).on_click(cx.listener(|this, _, _, cx| {
                     let ids: Vec<i64> = this.review.iter().filter(|i| i.status == ReviewStatus::Pending && i.auto_pass && Some(&i.idea_id) == this.model.selected_idea.as_ref().or(Some(&i.idea_id))).map(|i| i.id).collect();
                     for id in ids {
@@ -1380,7 +1387,7 @@ impl StudioApp {
                     }
                 })))
             })
-            .children(items.into_iter().take(80).map(|it| {
+                .children(items.into_iter().take(80).map(|it| {
                 let id = it.id;
                 let c = match it.status {
                     ReviewStatus::Pending => WARN,
@@ -1412,8 +1419,9 @@ impl StudioApp {
                         }
                         cx.notify();
                     }))
-            }))
-            .when_some(sel_item, |d, it| {
+            })))
+            .child(sections.panel("Selection")
+                .when_some(sel_item, |d, it| {
                 let pending = it.status == ReviewStatus::Pending;
                 let id = it.id;
                 d.child(section("INSPECTOR"))
@@ -1440,17 +1448,19 @@ impl StudioApp {
                                 }))),
                         )
                     })
-            })
+            }))
     }
 
     fn pitches_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let latest = self.model.ideation.last().map(|(t, _)| t.clone());
         let issues = self.issues.clone();
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(button("issues", "Load GitHub issues", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .gap_3()
+            .child(sections.panel("Ideas and issues")
+                .child(button("issues", "Load GitHub issues", MUTED).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = this.backend.studio() {
                             let entity = cx.entity().downgrade();
                             let tx = this.backend.tx.clone();
@@ -1473,9 +1483,9 @@ impl StudioApp {
                             .detach();
                         }
                     })))
-            .when_some(latest, |d, t| d.child(section("IDEATION")).child(div().text_xs().text_color(rgb(TEXT)).child(t)))
-            .child(section("PITCHES"))
-            .children(self.pitches.iter().take(30).map(|p| {
+                .when_some(latest, |d, t| d.child(section("IDEATION")).child(div().text_xs().text_color(rgb(TEXT)).child(t))))
+            .child(sections.panel("Pitches")
+                .children(self.pitches.iter().take(30).map(|p| {
                 let id = p.id;
                 let fresh = p.status == "new";
                 div()
@@ -1511,9 +1521,10 @@ impl StudioApp {
                                 }))),
                         )
                     })
-            }))
-            .child(self.feedback.clone())
-            .when(!issues.is_empty(), |d| {
+            })))
+            .child(sections.panel("Feedback")
+                .child(self.feedback.clone())
+                .when(!issues.is_empty(), |d| {
                 d.child(section("OPEN ISSUES (gh / glab)")).children(issues.into_iter().map(|i| {
                     let n = i.number;
                     let issue = i.clone();
@@ -1529,16 +1540,18 @@ impl StudioApp {
                             }
                         })))
                 }))
-            })
+            }))
     }
 
     fn checkpoints_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Git snapshot + agent thread state before/after every step. Rewind restores files and reverts the Codex thread (thread/revert)."))
-            .children(self.checkpoints.iter().rev().take(100).map(|c| {
+            .gap_3()
+            .child(sections.panel("Restore points")
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Git snapshot + agent thread state before/after every step. Rewind restores files and reverts the Codex thread (thread/revert)."))
+                .children(self.checkpoints.iter().rev().take(100).map(|c| {
                 let id = c.id;
                 div()
                     .flex()
@@ -1551,18 +1564,20 @@ impl StudioApp {
                             this.backend.spawn("rewind", async move { s.rewind(id).await });
                         }
                     })))
-            }))
+            })))
     }
 
     fn toolchain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let status = self.toolchain.clone();
         let confirm = self.confirm_install.clone();
         let vault_persistent = self.backend.vault.is_persistent();
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
+            .gap_3()
+            .child(sections.panel("Installed tools")
+                .child(
                 div()
                     .flex()
                     .gap_1()
@@ -1581,7 +1596,7 @@ impl StudioApp {
                         }
                     }))),
             )
-            .when_some(status, |d, st| {
+                .when_some(status, |d, st| {
                 d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("Codex login: {:?}", st.codex_login))).children(st.items.into_iter().map(|it| {
                     let (c, label) = match &it.status {
                         toolchain_manager::ToolStatus::Ready => (OK, "ready".to_string()),
@@ -1646,14 +1661,14 @@ impl StudioApp {
                                 )
                         })
                 }))
-            })
-            .child(section("SECRETS VAULT"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(if vault_persistent {
+            }))
+            .child(sections.panel("Credentials")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(if vault_persistent {
                 format!("Stored in {}; injected as env vars into codex app-server only.", toolchain_manager::Platform::current().secret_store_name())
             } else {
                 "In-memory only on this OS (Windows: Credential Manager, macOS: Keychain).".to_owned()
             }))
-            .child(div().flex().gap_1().children(toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| {
+                .child(div().flex().gap_1().children(toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| {
                 let name = n.to_string();
                 let sel = self.secret_name == name;
                 button(SharedString::from(format!("sec-{name}")), name.clone(), if sel { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -1661,8 +1676,8 @@ impl StudioApp {
                     cx.notify();
                 }))
             })))
-            .child(self.secret.clone())
-            .child(button("savesec", "Save secret", OK).on_click(cx.listener(|this, _, _, cx| {
+                .child(self.secret.clone())
+                .child(button("savesec", "Save secret", OK).on_click(cx.listener(|this, _, _, cx| {
                 let v = this.secret.update(cx, |s, _| s.take());
                 if v.trim().is_empty() {
                     return;
@@ -1673,7 +1688,7 @@ impl StudioApp {
                 }
                 cx.notify();
             })))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Bezi runs as its own Unity extension — install it from bezi.com and sign in inside Unity; use it alongside the agents for manual spatial/UI tweaks."))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Bezi runs as its own Unity extension — install it from bezi.com and sign in inside Unity; use it alongside the agents for manual spatial/UI tweaks.")))
     }
 
     fn lane_tab(&mut self, role: Role, cx: &mut Context<Self>) -> impl IntoElement {

@@ -415,6 +415,7 @@ impl StudioApp {
     }
 
     pub(super) fn devices_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.dev_load(cx);
         if !self.devices.ticking {
             self.devices.ticking = true;
@@ -517,7 +518,7 @@ impl StudioApp {
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(primary("dv-run", "▶ Build & Run on device", if has_target { OK } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+                    .child(primary("dv-run", "Build & Run on device", if has_target { OK } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                         this.dev_build_and_run(cx);
                         cx.notify();
                     })))
@@ -648,14 +649,18 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(android)
-            .child(crash_box)
-            .child(perf_box)
-            .child(log_box)
-            .when(cfg!(target_os = "macos"), |d| d.child(self.ios_box(cx)))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .child(sections.panel("Android")
+                .child(android))
+            .child(sections.panel("Crashes")
+                .child(crash_box))
+            .child(sections.panel("Performance")
+                .child(perf_box))
+            .child(sections.panel("Device logs")
+                .child(log_box)
+                .when(cfg!(target_os = "macos"), |d| d.child(self.ios_box(cx)))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "USB only: adb's own server stays on this computer (localhost). The studio never turns on network or wireless adb; devices connected over the network are ignored unless [devices] allow_network_devices = true.",
-            ))
+            )))
     }
 
     fn ios_box(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -694,7 +699,7 @@ impl StudioApp {
                     }))
             }))
             .when(!confirming, |d| {
-                d.child(primary("io-run", "▶ Build in Xcode & Run…", OK).on_click(cx.listener(|this, _, _, cx| {
+                d.child(primary("io-run", "Build in Xcode & Run…", OK).on_click(cx.listener(|this, _, _, cx| {
                     this.devices.confirm_xcode = true;
                     cx.notify();
                 })))

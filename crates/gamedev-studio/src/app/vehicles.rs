@@ -174,6 +174,7 @@ impl StudioApp {
     }
 
     pub(super) fn vehicles_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if !self.veh_ui.loaded {
             self.veh_ui.loaded = true;
             self.veh_reload();
@@ -296,7 +297,7 @@ impl StudioApp {
                 ("Mass", format!("{} kg", f2(p.mass))),
             ],
         };
-        let mut table = div().flex().flex_col().gap_0p5().child(section("DERIVED NUMBERS"));
+        let mut table = div().flex().flex_col().gap_0p5().child(desk.heading("Metrics", "Metrics"));
         for (k, v) in rows {
             table = table.child(div().flex().gap_2().child(div().w(px(140.)).text_xs().text_color(rgb(MUTED)).child(k)).child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(v)));
         }
@@ -304,7 +305,7 @@ impl StudioApp {
 
         if p.kind == VehicleKind::Car {
             // torque curve editor
-            right = right.child(section(format!("TORQUE CURVE — {} N·m peak at {} rpm max (click a cell to move the selected point there)", f2(p.max_torque), f2(p.max_rpm))));
+            right = right.child(desk.heading("Torque", format!("TORQUE CURVE — {} N·m peak at {} rpm max (click a cell to move the selected point there)", f2(p.max_torque), f2(p.max_rpm))));
             right = right.child(self.veh_curve_editor(&p, cx));
             let sel = self.veh_ui.selected_point.min(p.torque_curve.len().saturating_sub(1));
             let mut pts = div().flex().flex_wrap().gap_1().items_center();
@@ -330,7 +331,7 @@ impl StudioApp {
             right = right.child(pts);
 
             // gears
-            let mut gears = div().flex().flex_wrap().gap_1().items_center().child(section("GEARS"));
+            let mut gears = div().flex().flex_wrap().gap_1().items_center().child(desk.heading("Gears", "Gears"));
             for (i, g) in p.gears.iter().enumerate() {
                 gears = gears.child(
                     div()
@@ -372,7 +373,7 @@ impl StudioApp {
         }
 
         let issues = veh::review(&p);
-        right = right.child(section("NOTES"));
+        right = right.child(desk.heading("Notes", "Notes"));
         if issues.is_empty() {
             right = right.child(chip("no warnings", OK));
         }
@@ -381,7 +382,7 @@ impl StudioApp {
         }
 
         // test track
-        right = right.child(section("TEST TRACK (level_build blockout in the open scene)"));
+        right = right.child(desk.heading("Test track", "TEST TRACK (level_build blockout in the open scene)"));
         let mut tk = div().flex().flex_wrap().gap_1().items_center();
         for k in TrackKind::ALL {
             tk = tk.child(button(sid(&[&"veh-tk", &k.as_str()]), k.label(), if self.veh_ui.track == k { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -424,7 +425,7 @@ impl StudioApp {
             Err(e) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("{e:#}"))),
         }
 
-        root.child(div().flex().gap_3().items_start().child(inputs).child(right.flex_1()))
+        root.child(div().flex().gap_3().items_start().when(self.nav.window_width < 1160., |d| d.flex_col()).child(inputs).child(right.when(self.nav.window_width >= 1160., |d| d.flex_1()).when(self.nav.window_width < 1160., |d| d.w_full())))
     }
 
     fn veh_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {

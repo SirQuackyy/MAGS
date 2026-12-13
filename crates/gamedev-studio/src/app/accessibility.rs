@@ -4,7 +4,7 @@
 //! deficiencies, and write `Docs/ACCESSIBILITY.md` on request.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use anyhow::{Context as _, Result};
 use gpui::{div, img, prelude::*, px, rgb, Context, PathPromptOptions, SharedString};
 use serde_json::{json, Value};
@@ -171,6 +171,7 @@ impl StudioApp {
     }
 
     pub(super) fn accessibility_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project to audit it.").into_any_element();
         };
@@ -179,7 +180,7 @@ impl StudioApp {
         let ui = &self.a11y;
         let mut body = div().flex().flex_col().gap_2();
         body = body
-            .child(section("ACCESSIBILITY AUDIT"))
+            .child(desk.heading("Audit", "Audit"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "WCAG contrast and text size (UI Toolkit files; uGUI/TextMeshPro and real pixels when Unity is open), keyboard/mouse and gamepad bindings, \
                  hold-to-press actions, a rebinding screen, subtitles for voice clips, colour-vision collisions and flashing (≤ 3 per second). \
@@ -247,10 +248,10 @@ impl StudioApp {
         for (k, v) in &r.skipped {
             checks = checks.child(div().text_xs().text_color(rgb(MUTED)).child(format!("– {k}: {v}")));
         }
-        body = body.child(section("CHECKS")).child(checks);
+        body = body.child(desk.heading("Checks", "Checks")).child(checks);
 
         if !o.cvd.is_empty() {
-            body = body.child(section("COLOUR-VISION PREVIEW (Machado 2009, full severity)")).child(div().flex().flex_wrap().gap_1().children(o.cvd.iter().map(|(label, p)| {
+            body = body.child(desk.heading("Color vision", "COLOUR-VISION PREVIEW (Machado 2009, full severity)")).child(div().flex().flex_wrap().gap_1().children(o.cvd.iter().map(|(label, p)| {
                 div()
                     .flex()
                     .flex_col()
@@ -261,7 +262,7 @@ impl StudioApp {
             })));
         }
         if let Some(fl) = &r.flash {
-            body = body.child(section("FLASHING")).child(div().text_xs().text_color(rgb(if fl.fail { ERR } else { OK })).child(format!(
+            body = body.child(desk.heading("Flashing", "FLASHING")).child(div().text_xs().text_color(rgb(if fl.fail { ERR } else { OK })).child(format!(
                 "{} frames at {:.0} fps: peak {:.1} flashes/s {}",
                 fl.frames,
                 fl.fps,
@@ -269,7 +270,7 @@ impl StudioApp {
                 if fl.fail { "— FAILS the 3-per-second limit" } else { "— within limits" }
             )));
         }
-        body = body.child(section(format!("FINDINGS ({})", r.findings.len())));
+        body = body.child(desk.heading("Findings", format!("FINDINGS ({})", r.findings.len())));
         for (i, f) in r.findings.iter().enumerate().filter(|(_, f)| ui.show_info || f.severity != Severity::Info).take(200) {
             body = body.child(
                 div()

@@ -295,6 +295,8 @@ impl StudioApp {
     }
 
     pub(super) fn cameras_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         self.refresh_cameras(false);
         let entry = self.cameras_ui.selected.as_ref().and_then(|n| self.cameras_ui.list.iter().find(|e| &e.name == n)).cloned();
         let editor = entry.as_ref().map(|e| self.camera_editor(e, cx));
@@ -446,20 +448,24 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(sections.panel("Camera presets")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Gameplay cameras live in Design/cameras/<name>.toml: one rig per camera state (explore, combat, aim, boss, a cutscene) plus the blends between them. \"Build in Unity\" creates Cinemachine cameras (or the cameras kit's own rig without Cinemachine); tune them live in Play Mode and Keep what feels right.",
             ))
-            .child(presets)
-            .child(div().flex().gap_2().child(button("cam-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                .child(presets)
+                .child(div().flex().gap_2().child(button("cam-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.refresh_cameras(true);
                 this.cameras_ui.editor_for = None;
                 cx.notify();
-            }))))
-            .child(section(SharedString::from(format!("CAMERA SETS ({})", self.cameras_ui.list.len()))))
-            .when(self.cameras_ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No camera sets yet — start from a preset above, or ask Unity Systems for camera_rig.")))
-            .children(list)
-            .child(detail)
+            })))))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Camera sets")
+                .child(section(SharedString::from(format!("CAMERA SETS ({})", self.cameras_ui.list.len()))))
+                .when(self.cameras_ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No camera sets yet — start from a preset above, or ask Unity Systems for camera_rig.")))
+                .children(list),
+                sections.panel("Rig inspector")
+                .child(detail)))
     }
 }
 

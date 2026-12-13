@@ -372,6 +372,8 @@ impl StudioApp {
     }
 
     pub(super) fn lighting_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         let root = self.lighting_root();
         if root.is_some() && self.lighting.loaded_for != root {
             self.lighting_reload();
@@ -477,7 +479,7 @@ impl StudioApp {
                 this.lighting.edit.post.enabled = !this.lighting.edit.post.enabled;
                 cx.notify();
             })))
-            .child(button("lt-reset", "↺ Reset to preset", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("lt-reset", "Reset to preset", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 let i = this.lighting.selected;
                 this.lighting_select(i);
                 cx.notify();
@@ -490,7 +492,7 @@ impl StudioApp {
             .flex_wrap()
             .gap_1()
             .when(can, |d| {
-                d.child(primary("lt-apply", format!("☀ Apply \"{}\" to the open scene", e.name), OK).on_click(cx.listener(|this, _, _, cx| this.lighting_apply(cx))))
+                d.child(primary("lt-apply", format!("Apply \"{}\" to the open scene", e.name), OK).on_click(cx.listener(|this, _, _, cx| this.lighting_apply(cx))))
             })
             .when(can && ui.outcome.as_ref().is_some_and(|o| o.previous.is_some()), |d| {
                 d.child(button("lt-restore", "↶ Restore previous settings", WARN).on_click(cx.listener(|this, _, _, cx| this.lighting_restore(cx))))
@@ -500,7 +502,7 @@ impl StudioApp {
             .gap_1()
             .items_center()
             .child(div().w(px(240.)).child(ui.save_name.clone()))
-            .child(button("lt-save", "💾 Save as preset", ACCENT).on_click(cx.listener(|this, _, _, cx| this.lighting_save(cx))));
+            .child(button("lt-save", "Save as preset", ACCENT).on_click(cx.listener(|this, _, _, cx| this.lighting_save(cx))));
 
         // ---- probes + bake
         let mut probe_row = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Probe spacing:"));
@@ -512,7 +514,7 @@ impl StudioApp {
         }
         if can {
             probe_row = probe_row
-                .child(primary("lt-probes", "✦ Place probes", ACCENT).on_click(cx.listener(|this, _, _, cx| this.lighting_probes(false, cx))))
+                .child(primary("lt-probes", "Place probes", ACCENT).on_click(cx.listener(|this, _, _, cx| this.lighting_probes(false, cx))))
                 .child(button("lt-probes-x", "Remove probes", MUTED).on_click(cx.listener(|this, _, _, cx| this.lighting_probes(true, cx))));
         }
         let mut bake_row = div().flex().flex_wrap().gap_1().items_center();
@@ -541,7 +543,7 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(TEXT)).child(format!("Baking… {pct:.0}% · {secs} s"))),
             );
         } else if can {
-            bake_row = bake_row.child(primary("lt-bake", "🔥 Bake lighting", WARN).on_click(cx.listener(|this, _, _, cx| this.lighting_bake(cx))));
+            bake_row = bake_row.child(primary("lt-bake", "Bake lighting", WARN).on_click(cx.listener(|this, _, _, cx| this.lighting_bake(cx))));
         }
 
         // ---- results
@@ -592,27 +594,29 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Pick a mood, fine-tune it with the sliders, and apply it to the scene open in Unity. You get before/after pictures, an exposure check and a list of what changed. Then place probes and bake. Agents use the same presets through lighting_apply.",
+                "Apply a preset to the open Unity scene to compare exposure and lighting.",
             ))
-            .child(section("MOODS"))
-            .child(cards)
-            .children(ui.errors.iter().map(|e| div().text_xs().text_color(rgb(ERR)).child(e.clone())))
-            .child(section(format!("TUNE \"{}\"", e.name)))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(e.description.clone()))
-            .child(sliders)
-            .child(toggles)
-            .child(actions)
-            .child(save_row)
-            .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(ACCENT)).child(b)))
-            .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s)))
-            .child(section("RESULT"))
-            .child(if ui.outcome.is_some() { results.into_any_element() } else { div().text_xs().text_color(rgb(MUTED)).child("Apply a mood to see before/after renders here.").into_any_element() })
-            .child(section("PROBES & BAKE"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Light probes light moving objects; reflection probes give shiny surfaces their surroundings. Baking stores lighting in lightmaps: Mixed bakes bounce light and keeps the sun realtime. Mark level geometry Static first."))
-            .child(probe_row)
-            .child(bake_row)
+            .child(sections.panel("Presets")
+                .child(cards)
+                .children(ui.errors.iter().map(|e| div().text_xs().text_color(rgb(ERR)).child(e.clone()))))
+            .child(sections.panel("Adjustments")
+                .child(section(format!("TUNE \"{}\"", e.name)))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(e.description.clone()))
+                .child(sliders)
+                .child(toggles)
+                .child(actions)
+                .child(save_row)
+                .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(ACCENT)).child(b)))
+                .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s))))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Before and after")
+                .child(if ui.outcome.is_some() { results.into_any_element() } else { div().text_xs().text_color(rgb(MUTED)).child("Apply a mood to see before/after renders here.").into_any_element() }),
+                sections.panel("Probes and baking")
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Light probes light moving objects; reflection probes give shiny surfaces their surroundings. Baking stores lighting in lightmaps: Mixed bakes bounce light and keeps the sun realtime. Mark level geometry Static first."))
+                .child(probe_row)
+                .child(bake_row)))
     }
 }
 

@@ -5,7 +5,7 @@
 //! (`difficulty_profile`, `difficulty_simulate`, `difficulty_fit`).
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, relative, rgb, Context, SharedString};
 use std::sync::Arc;
 use studio_core::difficulty::{self, DifficultyProfile, FitResult, SimOptions, SimReport};
@@ -252,6 +252,7 @@ impl StudioApp {
     }
 
     pub(super) fn difficulty_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if self.backend.studio().is_none() {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a project to tune its dynamic difficulty.");
         }
@@ -287,7 +288,7 @@ impl StudioApp {
             this.dd_install_kit();
             cx.notify();
         })));
-        col = col.child(section("PROFILES")).child(bar);
+        col = col.child(desk.heading("Profiles", "Profiles")).child(bar);
         if let Some(b) = ui.busy {
             col = col.child(div().text_xs().text_color(rgb(WARN)).child(b));
         }
@@ -315,7 +316,7 @@ impl StudioApp {
         }
 
         // ---- target experience
-        col = col.child(section("TARGET EXPERIENCE"));
+        col = col.child(desk.heading("Target", "Target"));
         let mut presets = div().flex().gap_1();
         for (i, (name, deaths, band)) in difficulty::EXPERIENCES.iter().enumerate() {
             let on = (p.target.deaths_per_10min - deaths).abs() < 1e-9 && (p.target.band - band).abs() < 1e-9;
@@ -348,13 +349,13 @@ impl StudioApp {
         );
         for (i, (f, label, _, _, _, hint)) in FIELDS.iter().enumerate() {
             if i == 3 {
-                col = col.child(section("DIRECTOR"));
+                col = col.child(desk.heading("Director", "Director"));
             }
             col = col.child(self.dd_stepper(i, *f, label, hint, &p, cx));
         }
 
         // ---- parameter curves
-        col = col.child(section("PARAMETERS DRIVEN BY THE LEVEL (value at level 0 · 0.25 · 0.5 · 0.75 · 1)"));
+        col = col.child(desk.heading("Parameters", "PARAMETERS DRIVEN BY THE LEVEL (value at level 0 · 0.25 · 0.5 · 0.75 · 1)"));
         for (pi, par) in p.parameters.iter().enumerate() {
             let mut bars = div().flex().items_end().gap_1().h(px(28.));
             for (k, (_, v, frac)) in curve_samples(&par.points).into_iter().enumerate() {
@@ -397,7 +398,7 @@ impl StudioApp {
 
         // ---- simulation
         if let Some(r) = ui.sim.clone() {
-            col = col.child(section("SIMULATION ON RECORDED PLAYTESTS")).child(div().text_xs().text_color(rgb(TEXT)).child(format!(
+            col = col.child(desk.heading("Simulation", "Simulation")).child(div().text_xs().text_color(rgb(TEXT)).child(format!(
                 "{} session(s): {:.0}% of time in the flow band · {:.1} deaths/10 min · {:.1} level changes of direction per session",
                 r.sessions.len(),
                 r.mean_time_in_band * 100.0,
@@ -435,7 +436,7 @@ impl StudioApp {
         if let Some(f) = ui.fit.clone() {
             let fitted = f.fitted.clone();
             col = col
-                .child(section("FIT"))
+                .child(desk.heading("Fit", "FIT"))
                 .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
                     "Time in band {:.0}% → {:.0}% · deaths/10 min {:.1} → {:.1} · with gain {:.2}, hysteresis {:.2}, initial level {:.2}",
                     f.before.mean_time_in_band * 100.0,

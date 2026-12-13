@@ -6,6 +6,7 @@
 //! a label and an icon — and the sidebar, the global search and the guides all pick it up.
 
 use super::StudioApp;
+use crate::icons::Icon;
 use crate::widgets::{chip, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, SharedString};
 use studio_core::config::UiPrefs;
@@ -40,20 +41,6 @@ impl NavGroup {
             NavGroup::Qa => "QA & performance",
             NavGroup::Ship => "Ship",
             NavGroup::Team => "Team & studio",
-        }
-    }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            NavGroup::Home => "🏠",
-            NavGroup::Plan => "📐",
-            NavGroup::Build => "🛠",
-            NavGroup::Art => "🎨",
-            NavGroup::Audio => "🎧",
-            NavGroup::World => "🌍",
-            NavGroup::Qa => "🧪",
-            NavGroup::Ship => "🚀",
-            NavGroup::Team => "👥",
         }
     }
 
@@ -275,6 +262,10 @@ pub fn icons_only(prefs: &UiPrefs, window_width: f32, force_expanded: bool) -> b
 /// Sidebar state that lives only for this session.
 #[derive(Default)]
 pub struct NavUi {
+    pub(super) notes: super::desk::Notes,
+    pub(super) page_key: Option<SharedString>,
+    pub(super) sections: super::desk::Sections,
+    pub(super) modules: super::path::ModulePath,
     pub prefs: UiPrefs,
     /// The user expanded the sidebar on a narrow window.
     pub force_expanded: bool,
@@ -301,7 +292,62 @@ fn is_primary(t: Tab) -> bool {
     PRIMARY.iter().any(|(_, tabs)| tabs.contains(&t))
 }
 
+pub(super) fn symbol(t: Tab) -> (Icon, u32) {
+    match t {
+        Tab::Home => (Icon::Home, ACCENT),
+        Tab::Workflows | Tab::Blueprint | Tab::UiFlow => (Icon::Flow, ACCENT),
+        Tab::Review => (Icon::Check, WARN),
+        Tab::Backlog | Tab::Knowledge => (Icon::Stack, LILAC),
+        Tab::Activity => (Icon::Pulse, ACCENT),
+        Tab::Workspace => (Icon::Folder, BLUE),
+        Tab::Setup => (Icon::Setup, BLUE),
+        Tab::Chat => (Icon::Chat, LILAC),
+        Tab::Pitches | Tab::Lighting => (Icon::Lamp, WARN),
+        Tab::Settings | Tab::Balance | Tab::Tweak => (Icon::Sliders, MUTED),
+        Tab::Abilities | Tab::Vfx => (Icon::Spark, LILAC),
+        Tab::Jam => (Icon::Clock, WARN),
+        Tab::Items => (Icon::Box, LILAC),
+        Tab::Playtests => (Icon::Play, BLUE),
+        _ => match meta(t).group {
+            NavGroup::Plan => (Icon::Plan, LILAC),
+            NavGroup::Build => (Icon::Code, BLUE),
+            NavGroup::Art => (Icon::Box, LILAC),
+            NavGroup::Audio => (Icon::Sound, WARN),
+            NavGroup::World => (Icon::Map, ACCENT),
+            NavGroup::Qa => (Icon::Pulse, BLUE),
+            NavGroup::Ship => (Icon::Ship, WARN),
+            _ => (Icon::Grid, ACCENT),
+        },
+    }
+}
+
 impl StudioApp {
+    pub(super) fn path_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().items_center().gap_2().flex_wrap();
+        for (i, &t) in self.nav.modules.steps().iter().enumerate() {
+            let (icon, color) = symbol(t);
+            let suffix = if super::path::handoff(t).is_some() { " · Manual" } else { "" };
+            row = row.child(div().flex().items_center().gap_1().rounded_md().bg(rgb(PANEL2)).px_2().py_1()
+                .child(icon.draw(color, 15.))
+                .child(div().id(("edit-step", i as u64)).cursor_pointer().text_xs()
+                    .hover(|d| d.text_color(rgb(ACCENT)))
+                    .child(format!("{}  {}{suffix}", i + 1, meta(t).label))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.go_tab(t); cx.notify(); })))
+                .when(i > 0, |d| d.child(crate::widgets::button(("earlier", i as u64), "←", MUTED)
+                    .on_click(cx.listener(move |this, _, _, cx| { this.nav.modules.earlier(t); cx.notify(); }))))
+                .child(crate::widgets::button(("remove-step", i as u64), "×", MUTED)
+                    .on_click(cx.listener(move |this, _, _, cx| { this.toggle_module(t); cx.notify(); }))));
+        }
+        row
+    }
+
+    fn module_toggle(&self, t: Tab, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let selected = self.nav.modules.steps().contains(&t);
+        crate::widgets::button(SharedString::from(format!("add-module-{}", meta(t).id)),
+            if selected && self.tab == Tab::Tools { "Remove" } else if selected { "Remove step" } else if self.tab != Tab::Tools { "Add to workflow" } else if super::path::handoff(t).is_some() { "+ Manual" } else { "+ Add" }, if selected { ACCENT } else { MUTED })
+            .on_click(cx.listener(move |this, _, _, cx| { this.toggle_module(t); cx.notify(); }))
+    }
+
     /// Persist the sidebar / onboarding prefs into the machine config.
     pub(super) fn save_ui_prefs(&mut self) {
         let mut cfg = self.backend.config();
@@ -349,14 +395,14 @@ impl StudioApp {
             Tab::Blueprint => self.model.ideas.values().filter(|v| v.gate == Some(studio_core::blueprint::GateState::AwaitingApproval)).count(),
             _ => 0,
         };
-        (n > 0).then(|| (n.to_string(), if matches!(t, Tab::Setup) { WARN } else { ACCENT }))
+        (n > 0).then(|| (n.to_string(), if matches!(t, Tab::Setup | Tab::Workflows | Tab::Review) { WARN } else { ACCENT }))
     }
 
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let icons = icons_only(&self.nav.prefs, self.nav.window_width, self.nav.force_expanded);
         let model = sidebar_model(&self.nav.prefs);
         let cur = self.tab;
-        let width = if icons { 112. } else { 198. };
+        let width = if icons { 132. } else { 212. };
         let item = |this: &Self, t: Tab, scope: &str, cx: &mut Context<Self>| {
             let m = meta(t);
             let active = t == cur || (t == Tab::Workflows && cur == Tab::Blueprint) || (t == Tab::Activity && matches!(cur, Tab::Lane(_)));
@@ -376,10 +422,10 @@ impl StudioApp {
                 .py(px(7.)).flex_none()
                 .rounded_md()
                 .cursor_pointer()
-                .when(active, |d| d.bg(rgb(PANEL2)).text_color(rgb(ACCENT)))
+                .when(active, |d| d.bg(rgb(SELECTED)).text_color(rgb(ACCENT)))
                 .when(!active, |d| d.text_color(rgb(TEXT)))
                 .hover(|d| d.bg(rgb(PANEL2)))
-                .when(active, |d| d.child(div().w(px(3.)).h(px(16.)).bg(rgb(ACCENT)).rounded_sm()))
+                .child(symbol(t).0.draw(if active { ACCENT } else { MUTED }, if icons { 15. } else { 17. }))
                 .child(div().flex_1().min_w_0().truncate().when(icons, |d| d.text_xs()).when(!icons, |d| d.text_sm()).child(if icons { label } else { m.label }))
                 .when_some(badge.filter(|_| !icons), |d, (n, c)| d.child(chip(n, c)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -393,7 +439,7 @@ impl StudioApp {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .bg(rgb(PANEL))
+            .bg(rgb(RAIL))
             .border_r_1()
             .border_color(rgb(BORDER))
             .p_2()
@@ -463,14 +509,17 @@ impl StudioApp {
                 }))
         }).collect::<Vec<_>>();
         let mut out = div().flex().flex_col().gap_2()
-            .child(div().text_sm().text_color(rgb(MUTED)).child("Choose a discipline or search by name. Pin a tool from its page to keep it in the sidebar."))
+            .child(div().text_sm().text_color(rgb(MUTED)).child("Open a module directly or add it to your AI workflow. Manual steps stay with you."))
+            .when(!self.nav.modules.steps().is_empty(), |d| d.child(self.path_controls(cx)))
             .child(div().flex().flex_wrap().gap_2().children(filters));
         for (group, tabs, collapsed) in model.groups {
             let key = group.id();
             let tabs = tabs.into_iter().filter(|t| *t != Tab::Tools).collect::<Vec<_>>();
-            let heading = format!("{}  {}  ·  {}", if collapsed { "▸" } else { "▾" }, group.label(), tabs.len());
+            let heading = format!("{}   ·   {}", group.label(), tabs.len());
             out = out.child(div().id(SharedString::from(format!("group-{key}"))).py_2().cursor_pointer()
                 .text_sm().font_weight(gpui::FontWeight::SEMIBOLD).hover(|d| d.text_color(rgb(ACCENT)))
+                .flex().items_center().gap_2()
+                .child((if collapsed { Icon::Right } else { Icon::Down }).draw(MUTED, 16.))
                 .child(heading).on_click(cx.listener(move |this, _, _, cx| {
                     let groups = &mut this.nav.prefs.collapsed_groups;
                     if collapsed { groups.retain(|g| g != key); } else { groups.push(key.to_owned()); }
@@ -480,11 +529,17 @@ impl StudioApp {
             if collapsed { continue; }
             out = out.child(div().flex().flex_wrap().gap_2().children(tabs.into_iter().map(|t| {
                 let m = meta(t);
-                div().id(SharedString::from(format!("tool-{}", m.id))).w(px(200.)).p_3()
-                    .bg(rgb(PANEL)).rounded_md().border_1().border_color(rgb(BORDER))
-                    .cursor_pointer().hover(|d| d.bg(rgb(PANEL2)).border_color(rgb(ACCENT)))
-                    .child(div().text_sm().child(m.label))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.go_tab(t); cx.notify(); }))
+                let (icon, color) = symbol(t);
+                div().flex().items_center().gap_1().w(px(256.)).p_2().bg(rgb(PANEL))
+                    .rounded_lg().border_1().border_color(rgb(BORDER))
+                    .child(div().id(SharedString::from(format!("tool-{}", m.id))).flex_1().min_w_0()
+                        .flex().items_center().gap_2().py_2().px_1().cursor_pointer()
+                        .hover(|d| d.text_color(rgb(ACCENT)))
+                        .child(icon.draw(color, 18.))
+                        .child(div().flex_1().min_w_0().text_sm().child(m.label))
+                        .on_click(cx.listener(move |this, _, _, cx| { this.go_tab(t); cx.notify(); })))
+                    .when(super::path::available(t), |d| d.child(self.module_toggle(t, cx)))
+
             })));
         }
         out
@@ -504,7 +559,7 @@ impl StudioApp {
             .flex()
             .items_center()
             .gap_2()
-            .p_3().flex_none().flex_wrap()
+            .p_4().flex_none().flex_wrap()
             .border_b_1()
             .border_color(rgb(BORDER))
             .when(!is_primary(t), |d| d.child(crate::widgets::button("back", match t {
@@ -513,8 +568,17 @@ impl StudioApp {
                 this.go_tab(match t { Tab::Blueprint => Tab::Workflows, Tab::Lane(_) => Tab::Activity, _ => Tab::Tools });
                 cx.notify();
             }))))
-            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(label))
+            .child(symbol(t).0.draw(symbol(t).1, 19.))
+            .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label))
             .child(div().flex_1())
+            .when(super::path::available(t), |d| d.child(self.module_toggle(t, cx)))
+            .when(t != Tab::Home && !self.nav.modules.steps().is_empty(), |d|
+                d.child(crate::widgets::primary("return-to-draft", format!("Workflow ({})", self.nav.modules.steps().len()), ACCENT)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_tab(Tab::Home);
+                        window.focus(&this.prompt.read(cx).focus_handle(), cx);
+                        cx.notify();
+                    }))))
             .when(!is_primary(t) && !matches!(t, Tab::Lane(_) | Tab::Blueprint), |d| {
                 d.child(
                     div()

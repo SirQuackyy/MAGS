@@ -73,6 +73,8 @@ impl StudioApp {
     }
 
     pub(super) fn setup_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         let codex = self.backend.codex.lock().unwrap().clone();
         let steps = self.setup_steps.clone();
         let required_total = steps.iter().filter(|s| s.required).count();
@@ -234,9 +236,10 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section("EXISTING UNITY PROJECT"))
-            .child(div().flex().gap_1().child(div().flex_1().child(self.project_path.clone())).child(button("browse-ex", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("existing", cx)))))
-            .child(
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Open project")
+                .child(div().flex().gap_1().child(div().flex_1().child(self.project_path.clone())).child(button("browse-ex", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("existing", cx)))))
+                .child(
                 div()
                     .flex().flex_wrap()
                     .gap_1()
@@ -262,10 +265,10 @@ impl StudioApp {
                         })))
                     }),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child("You can also drop a Unity project folder anywhere in this window."))
-            .child(section("CREATE A NEW GAME PROJECT"))
-            .child(div().flex().gap_1().child(div().flex_1().child(self.new_project_path.clone())).child(button("browse-new", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("new", cx)))))
-            .child(
+                .child(div().text_xs().text_color(rgb(MUTED)).child("You can also drop a Unity project folder anywhere in this window.")),
+                sections.panel("New project")
+                .child(div().flex().gap_1().child(div().flex_1().child(self.new_project_path.clone())).child(button("browse-new", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("new", cx)))))
+                .child(
                 div()
                     .flex().flex_wrap()
                     .gap_1()
@@ -289,7 +292,7 @@ impl StudioApp {
                         this.backend.create_new_project(PathBuf::from(p), this.pipeline.to_string(), this.use_lfs, starter);
                     }))),
             )
-            .child(
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -302,12 +305,12 @@ impl StudioApp {
                             cx.notify();
                         }))
                     })),
-            )
-            .child(section("TOOLS AND CONNECTIONS"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+            )))
+            .child(sections.panel("Connections")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{required_done} of {required_total} required steps done. Follow the arrows for steps that need your input."
             )))
-            .child(
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -332,7 +335,7 @@ impl StudioApp {
                         }
                     }))),
             )
-            .when_some(install_all.filter(|_| confirm_all), |d, r| {
+                .when_some(install_all.filter(|_| confirm_all), |d, r| {
                 d.child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} — will run:", r.title)))
                     .children(r.steps.iter().map(|s| div().pl_2().font_family(MONO).text_xs().text_color(rgb(MUTED)).child(format!("{s:?}"))))
                     .child(
@@ -350,9 +353,9 @@ impl StudioApp {
                             }))),
                     )
             })
-            .child(self.doctor_panel(cx))
-            .child(section("CODEX ACCOUNT"))
-            .child(div().flex().items_center().gap_2().child(dot(account_line.0)).child(div().text_xs().text_color(rgb(TEXT)).child(account_line.1)).when(
+                .child(self.doctor_panel(cx)))
+            .child(sections.panel("Codex account")
+                .child(div().flex().items_center().gap_2().child(dot(account_line.0)).child(div().text_xs().text_color(rgb(TEXT)).child(account_line.1)).when(
                 !matches!(codex.account, Some(AccountState::ChatGpt { .. })),
                 |d| {
                     d.child(primary("signin", if codex.signing_in { "Waiting for browser…" } else { "Sign in with ChatGPT" }, OK).on_click(cx.listener(|this, _, _, cx| {
@@ -361,15 +364,15 @@ impl StudioApp {
                     })))
                 },
             ))
-            .when_some(sandbox_line, |d, (c, t)| {
+                .when_some(sandbox_line, |d, (c, t)| {
                 d.child(div().flex().items_center().gap_2().child(dot(c)).child(div().text_xs().text_color(rgb(TEXT)).child(t)).when(c != OK, |d| {
                     d.child(button("sbx", "Set up (no admin)", OK).on_click(cx.listener(|this, _, _, _| this.backend.codex_setup_sandbox(false))))
                         .child(button("sbx-e", "Set up (admin, stronger)", ACCENT).on_click(cx.listener(|this, _, _, _| this.backend.codex_setup_sandbox(true))))
                 }))
-            })
-            .child(section("CHECKLIST"))
-            .children(step_cards)
-            .when_some(project.clone(), |d, root| {
+            }))
+            .child(sections.panel("Checklist")
+                .children(step_cards)
+                .when_some(project.clone(), |d, root| {
                 d.child(section("STARTER KITS (tested C# you own: controllers, save, audio, scenes, pause menu — no agent cost)")).children(
                     studio_core::unity_requests::starter_kits().iter().map(|k| {
                         let mut row = div()
@@ -401,9 +404,9 @@ impl StudioApp {
                         row
                     }),
                 )
-            })
-            .child(section("FILES AND FOLDERS"))
-            .children(locations.into_iter().enumerate().map(|(j, l)| {
+            }))
+            .child(sections.panel("Folders")
+                .children(locations.into_iter().enumerate().map(|(j, l)| {
                 let path = l.path.clone();
                 div()
                     .id(("where", j as u64))
@@ -417,6 +420,6 @@ impl StudioApp {
                         let target = if path.exists() { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.clone()) };
                         cx.reveal_path(&target);
                     }))
-            }))
+            })))
     }
 }

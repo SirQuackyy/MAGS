@@ -1,9 +1,10 @@
 //! Project controls, request composer and workflow views.
 use super::*;
+use crate::icons::Icon;
 use workflow::Filter as RunFilter;
 
 fn card() -> gpui::Div {
-    div().flex().flex_col().gap_2().p_3().rounded_lg().bg(rgb(PANEL)).border_1().border_color(rgb(BORDER))
+    div().flex().flex_col().gap_3().p_4().rounded_lg().bg(rgb(PANEL)).border_1().border_color(rgb(BORDER))
 }
 
 fn title(text: impl Into<SharedString>) -> gpui::Div {
@@ -26,8 +27,8 @@ impl StudioApp {
         let wide = self.nav.window_width >= 960.;
         let paused = self.model.paused_until_ms.is_some();
         div().flex().flex_none().items_center().flex_wrap().gap_2().px_3().py_2()
-            .bg(rgb(PANEL)).border_b_1().border_color(rgb(BORDER))
-            .child(div().text_base().font_weight(gpui::FontWeight::BOLD).text_color(rgb(ACCENT)).child("MAGS"))
+            .bg(rgb(RAIL)).border_b_1().border_color(rgb(BORDER))
+            .child(div().flex().items_center().gap_2().px_1().text_base().font_weight(gpui::FontWeight::BOLD).child(Icon::Mark.draw(ACCENT, 26.)).child("MAGS"))
             .child(project)
             .child(button("search-tools", format!("Search   {}+K", palette::MOD_LABEL), MUTED)
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
@@ -42,7 +43,7 @@ impl StudioApp {
             })
             .when(open, |d| d.child(button("pause", if paused { "Resume" } else { "Pause all" }, if paused { WARN } else { MUTED })
                 .on_click(cx.listener(move |this, _, _, cx| this.run_cmd(if paused { Cmd::ResumeAll } else { Cmd::PauseAll }, cx)))))
-            .when(open && self.tab != Tab::Home, |d| d.child(primary("new-request", "+ Request", ACCENT)
+            .when(open && self.tab != Tab::Home && self.nav.modules.steps().is_empty(), |d| d.child(primary("new-request", "+ Request", ACCENT)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.go_tab(Tab::Home);
                     window.focus(&this.prompt.read(cx).focus_handle(), cx);
@@ -63,7 +64,19 @@ impl StudioApp {
                     .child(command("choose-project", "Recent projects", Cmd::Tab(Tab::Workspace), cx)));
         }
         let mic = self.mic_button(cx);
-        let mut form = card().child(title("What do you want to build?"))
+        let manual = !self.nav.modules.steps().is_empty();
+        let mut form = card().border_color(rgb(0x375553))
+            .child(div().flex().items_center().flex_wrap().gap_2()
+                .child(Icon::Plan.draw(ACCENT, 18.))
+                .child(title("New request"))
+                .child(div().flex_1())
+                .child(command("choose-path", "+ Add modules", Cmd::Tab(Tab::Tools), cx)))
+            .when(manual, |d| d.child(self.path_controls(cx))
+                .children(self.nav.modules.steps().iter().filter_map(|t| {
+                    let meta = nav::meta(*t);
+                    let note = self.nav.notes.get(meta.id)?.read(cx).text.trim();
+                    (!note.is_empty()).then(|| hint(format!("{} · {}", meta.label, note)))
+                })))
             .child(self.prompt.clone());
         if !self.attachments.is_empty() {
             form = form.child(div().flex().flex_wrap().gap_1().children(self.attachments.iter().enumerate().map(|(i, path)| {
@@ -76,12 +89,12 @@ impl StudioApp {
             })));
         }
         form.child(div().flex().flex_wrap().items_center().gap_2()
-            .child(primary("send", "Start request", ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
-            .when(self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
+            .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
+            .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
             .child(command("queue", "Save to backlog", Cmd::Enqueue, cx))
             .child(div().flex_1()).child(mic))
-            .child(hint(if self.attachments.is_empty() {
-                "Enter to start  ·  Shift+Enter for a new line  ·  Drop images for reference  ·  Quick edit skips planning"
+            .child(hint(if manual { "Select a step to edit its instructions. Move it earlier with ← or remove it with ×." } else if self.attachments.is_empty() {
+                "AI chooses relevant modules. Quick edit skips planning. Drop images here for reference."
             } else { "Images are included with your request. Click a filename to remove it." }))
     }
 
@@ -99,29 +112,36 @@ impl StudioApp {
     }
 
     fn run_row(&self, id: &str, v: &crate::state::IdeaView, status: workflow::Status, cx: &mut Context<Self>) -> gpui::Div {
-        let color = match status.group {
-            RunFilter::Attention if status.retry => ERR,
-            RunFilter::Attention => WARN,
-            RunFilter::History => MUTED,
-            _ => ACCENT,
+        let (symbol, color) = match status.group {
+            RunFilter::Attention if status.label == "Failed" => (Icon::Alert, ERR),
+            RunFilter::Attention => (Icon::Check, WARN),
+            RunFilter::History if matches!(status.label, "Merged" | "Tasks complete") => (Icon::Done, OK),
+            RunFilter::History => (Icon::Clock, MUTED),
+            _ if status.label == "Running" => (Icon::Play, BLUE),
+            _ => (Icon::Clock, LILAC),
         };
         let (done, running, total) = self.model.status_counts(id);
-        let task = v.nodes.iter().find(|n| n.status == TaskStatus::Failed);
-        let mut detail = id.to_owned();
-        if total > 0 { detail.push_str(&format!("   ·   {done} of {total} done")); }
-        if running > 0 { detail.push_str(&format!("   ·   {running} running")); }
+        let task = v.nodes.iter().find(|n| n.status == TaskStatus::Failed && status.group == RunFilter::Attention)
+            .or_else(|| v.nodes.iter().find(|n| n.status == TaskStatus::Running && status.group == RunFilter::Active));
         let target = id.to_owned();
         let summary = div().id(SharedString::from(format!("open-{id}")))
-            .flex_1().min_w(px(214.)).flex().flex_col().gap_1().cursor_pointer()
+            .flex_1().min_w(px(204.)).flex().flex_col().gap_2().cursor_pointer()
             .hover(|d| d.text_color(rgb(ACCENT)))
             .child(div().flex().items_center().flex_wrap().gap_2()
-                .child(chip(status.label, color))
-                .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(if v.title.is_empty() { id.to_owned() } else { v.title.clone() })))
-            .child(hint(detail))
-            .when(total > 0, |d| d.child(div().h(px(4.)).w(px(180.)).rounded_sm().bg(rgb(BORDER))
-                .child(div().h(px(4.)).rounded_sm().bg(rgb(if done == total { OK } else { ACCENT })).w(gpui::relative(done as f32 / total as f32)))))
-            .when_some(task.filter(|_| status.group == RunFilter::Attention), |d, task|
-                d.child(div().text_xs().text_color(rgb(ERR)).child(format!("{} · {}", task.role.display_name(), task.title))))
+                .child(div().flex().items_center().gap_1().rounded_full().px_2().py(px(3.))
+                    .bg(rgb(tint(color))).text_color(rgb(color)).text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(symbol.draw(color, 14.)).child(status.label))
+                .child(hint(id.to_owned()))
+                .when(running > 1, |d| d.child(hint(format!("·  {running} active")))))
+            .child(title(if v.title.is_empty() { id.to_owned() } else { v.title.clone() }))
+            .when_some(task, |d, task|
+                d.child(div().text_xs().text_color(rgb(if task.status == TaskStatus::Failed { ERR } else { MUTED }))
+                    .child(format!("{}  ·  {}", task.role.display_name(), task.title))))
+            .when(total > 0, |d| d.child(div().flex().items_center().flex_wrap().gap_2()
+                .child(div().h(px(5.)).w(px(160.)).rounded_full().bg(rgb(BORDER))
+                    .child(div().h(px(5.)).rounded_full().bg(rgb(color)).w(gpui::relative(done as f32 / total as f32))))
+                .child(hint(format!("{done} of {total} tasks done")))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.model.selected_idea = Some(target.clone());
                 this.nav.show_graph = false;
@@ -130,10 +150,11 @@ impl StudioApp {
             }));
         let retry_id = id.to_owned();
         let open_id = id.to_owned();
-        let mut row = div().flex().items_center().gap_3().p_3().bg(rgb(PANEL)).rounded_md().border_1().border_color(rgb(BORDER));
-        if self.nav.window_width < 800. { row = row.flex_wrap(); }
+        let row = div().flex().items_center().flex_wrap().gap_3().p_4()
+            .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
+            .hover(|d| d.border_color(rgb(0x506077)));
         row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
-            .when(status.retry, |d| d.child(button(SharedString::from(format!("retry-{id}")), "Retry failed tasks", WARN)
+            .when(status.retry, |d| d.child(button(SharedString::from(format!("retry-{id}")), "Retry failed tasks", ACCENT)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(studio) = this.backend.studio() {
                         this.backend.spawn("retry", studio.retry_failed(retry_id.clone()));
@@ -144,7 +165,7 @@ impl StudioApp {
                 d.child(button(SharedString::from(format!("review-{id}")), "Review", ACCENT)
                     .on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Review); cx.notify(); })))
             })
-            .when(self.tab != Tab::Blueprint, |d| d.child(button(SharedString::from(format!("detail-{id}")), "Open  ›", ACCENT)
+            .when(self.tab != Tab::Blueprint, |d| d.child(button(SharedString::from(format!("detail-{id}")), "Details  ›", MUTED)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.model.selected_idea = Some(open_id.clone());
                     this.nav.show_graph = false;
@@ -157,7 +178,7 @@ impl StudioApp {
         use RunFilter::*;
         let filter = if preview { All } else { self.nav.filter };
         let runs = workflow::ordered(self.model.ideas.iter(), filter);
-        let mut list = div().flex().flex_col().gap_2();
+        let mut list = div().flex().flex_col().gap_3();
         if preview {
             list = list.child(div().flex().items_center().gap_2().child(title("Workflows"))
                 .child(div().flex_1()).child(button("view-all", format!("View all ({})", runs.len()), ACCENT)
@@ -173,7 +194,26 @@ impl StudioApp {
             let mut filters = div().flex().flex_wrap().gap_2();
             for (i, (group, name)) in [(All, "All"), (Attention, "Needs attention"), (Active, "In progress"), (History, "History")].into_iter().enumerate() {
                 let count = self.model.ideas.values().filter(|v| group == All || workflow::status(v).group == group).count();
-                filters = filters.child(button(("filter", i as u64), format!("{name}  {count}"), if filter == group { ACCENT } else { MUTED })
+                let (symbol, color) = match group {
+                    All => (Icon::Flow, ACCENT),
+                    Attention => (Icon::Alert, WARN),
+                    Active => (Icon::Play, BLUE),
+                    History => (Icon::Clock, MUTED),
+                };
+                let wide = self.nav.window_width >= 980.;
+                let selected = filter == group;
+                let control = div().id(("filter", i as u64)).flex().items_center().gap_2()
+                    .rounded_md().cursor_pointer().border_1()
+                    .bg(rgb(if selected { SELECTED } else { PANEL }))
+                    .border_color(rgb(if selected { ACCENT } else { BORDER }))
+                    .hover(|d| d.border_color(rgb(ACCENT)))
+                    .when(wide, |d| d.flex_1().min_w(px(174.)).p_3().child(symbol.draw(color, 17.)))
+                    .when(!wide, |d| d.px_2().py_2())
+                    .child(div().text_xs().text_color(rgb(if selected { TEXT } else { MUTED })).child(name))
+                    .when(wide, |d| d.child(div().flex_1()))
+                    .child(div().when(wide, |d| d.text_lg()).when(!wide, |d| d.text_xs())
+                        .font_weight(gpui::FontWeight::BOLD).text_color(rgb(color)).child(count.to_string()));
+                filters = filters.child(control
                     .on_click(cx.listener(move |this, _, _, cx| { this.nav.filter = group; cx.notify(); })));
             }
             list = list.child(filters);
@@ -184,7 +224,7 @@ impl StudioApp {
             } else { "No workflows match this filter." })));
         }
         if !preview && runs.iter().any(|(_, _, s)| s.retry) {
-            list = list.child(hint("Retry restarts failed tasks and their blocked dependents. Completed tasks stay intact."));
+            list = list.child(hint("Retry runs failed tasks and their blocked dependents. Completed work is preserved."));
         }
         let limit = if preview { 3 } else { runs.len() };
         list.children(runs.into_iter().take(limit).map(|(id, v, s)| self.run_row(id, v, s, cx)))

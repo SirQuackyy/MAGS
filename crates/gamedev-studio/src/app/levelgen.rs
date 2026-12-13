@@ -4,7 +4,7 @@
 
 use super::StudioApp;
 use crate::backend::Backend;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Result};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ pub struct LevelGenUi {
     pub name: Entity<TextInput>,
     pub layout: Option<Result<Layout, String>>,
     pub busy: bool,
+    revision: u64,
 }
 
 impl LevelGenUi {
@@ -43,6 +44,7 @@ impl LevelGenUi {
             name: cx.new(|cx| TextInput::new(cx, "Level name (e.g. Crypt_01)", false)),
             layout: None,
             busy: false,
+            revision: 0,
         }
     }
 
@@ -63,9 +65,9 @@ impl LevelGenUi {
 /// Fill colour of one preview cell (`level` brightens raised floors).
 pub fn cell_color(c: u8, level: u8) -> Option<u32> {
     Some(match c {
-        b'#' => 0x5A6270,
+        b'#' => 0x47576a,
         b'.' | b'_' => {
-            let base = 0x6E737Bu32;
+            let base = 0x8893a0u32;
             let lift = (level as u32 * 0x161616).min(0x707070);
             base + lift
         }
@@ -93,10 +95,13 @@ impl StudioApp {
     fn regenerate_level(&mut self, cx: &mut Context<Self>) {
         let p = self.levelgen.params();
         self.levelgen.busy = true;
+        self.levelgen.revision = self.levelgen.revision.wrapping_add(1);
+        let revision = self.levelgen.revision;
         let task = cx.background_executor().spawn(async move { levelgen::generate(&p).map_err(|e| format!("{e:#}")) });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |app, cx| {
+                if revision != app.levelgen.revision { return; }
                 app.levelgen.layout = Some(r);
                 app.levelgen.busy = false;
                 cx.notify();
@@ -119,6 +124,8 @@ impl StudioApp {
     }
 
     pub(super) fn levels_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         if self.levelgen.layout.is_none() && !self.levelgen.busy {
             self.regenerate_level(cx);
         }
@@ -146,8 +153,9 @@ impl StudioApp {
                 this.regenerate_level(cx);
             })));
         }
+        let mut density = div().flex().flex_wrap().gap_1();
         for (label, d) in [("No enemies", 0.0f32), ("Few", 0.5), ("Normal", 1.0), ("Many", 2.0)] {
-            curves = curves.child(toggle(SharedString::from(format!("lg-d-{label}")), label.into(), (ui.density - d).abs() < 0.01).on_click(cx.listener(move |this, _, _, cx| {
+            density = density.child(toggle(SharedString::from(format!("lg-d-{label}")), label.into(), (ui.density - d).abs() < 0.01).on_click(cx.listener(move |this, _, _, cx| {
                 this.levelgen.density = d;
                 this.regenerate_level(cx);
             })));
@@ -158,17 +166,17 @@ impl StudioApp {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(primary("lg-new", "🎲 New seed", OK).on_click(cx.listener(|this, _, _, cx| {
+            .child(primary("lg-new", "Randomize seed", OK).on_click(cx.listener(|this, _, _, cx| {
                 let next = studio_core::levelgen::rng::Rng::new(this.levelgen.seed ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7)).next_u64() % 1_000_000;
                 this.levelgen.seed = next;
                 this.regenerate_level(cx);
             })))
-            .child(button("lg-prev", "◀ seed", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("lg-prev", "Previous", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.levelgen.seed = this.levelgen.seed.saturating_sub(1);
                 this.regenerate_level(cx);
             })))
             .child(div().text_xs().text_color(rgb(TEXT)).child(format!("seed {}", ui.seed)))
-            .child(button("lg-next", "seed ▶", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("lg-next", "Next", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.levelgen.seed = this.levelgen.seed.wrapping_add(1);
                 this.regenerate_level(cx);
             })))
@@ -195,9 +203,10 @@ impl StudioApp {
         }
 
         let body = match &ui.layout {
+            _ if ui.busy => div().text_sm().text_color(rgb(MUTED)).child("Updating preview…").into_any_element(),
             None => div().text_xs().text_color(rgb(MUTED)).child("Generating…").into_any_element(),
             Some(Err(e)) => div().text_xs().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
-            Some(Ok(l)) => layout_view(l).into_any_element(),
+            Some(Ok(l)) => layout_view(l, self.nav.window_width, wide).into_any_element(),
         };
         let stem = match &ui.layout {
             Some(Ok(l)) => level_stem(&ui.name.read(cx).text, l),
@@ -205,34 +214,37 @@ impl StudioApp {
         };
         let can_build = matches!(&ui.layout, Some(Ok(_))) && !ui.busy;
         let ascii = match &ui.layout {
+            _ if ui.busy => None,
             Some(Ok(l)) => Some(format!("{}\n{}", l.summary(), l.ascii())),
             _ => None,
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Deterministic level layouts: same seed, same level. Pacing follows the critical path (intro → rise → peak → cooldown); the check below proves the goal and every enemy/pickup are reachable. Agents get the same generator as the level_generate tool.",
-            ))
-            .child(section("GENERATOR"))
-            .child(kinds)
-            .child(sizes)
-            .child(curves)
-            .child(seed_row)
-            .child(section("PREVIEW"))
-            .child(body)
-            .child(section("BUILD IN UNITY"))
-            .child(ui.name.clone())
-            .child(modes)
-            .child(
+        div().flex().flex_col().gap_3()
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Layout")
+                .child(crate::app::desk::caption("Layout type"))
+                .child(kinds)
+                .child(crate::app::desk::caption("Map size"))
+                .child(sizes)
+                .child(crate::app::desk::caption("Difficulty curve"))
+                .child(curves)
+                .child(crate::app::desk::caption("Enemy density"))
+                .child(density)
+                .child(seed_row),
+                sections.panel("Map preview")
+                .child(body)))
+            .child(sections.panel("Build in Unity")
+                .child(crate::app::desk::caption("Scene name"))
+                .child(ui.name.clone())
+                .child(crate::app::desk::caption("Build mode"))
+                .child(modes)
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_1()
                     .when(can_build, |d| {
-                        d.child(primary("lg-build", format!("⤴ Build → Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| this.build_level(cx))))
+                        d.child(primary("lg-build", format!("Build Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| this.build_level(cx))))
                     })
                     .when_some(ascii, |d, text| {
                         d.child(button("lg-copy", "Copy ASCII", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
@@ -240,15 +252,16 @@ impl StudioApp {
                         })))
                     }),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Writes Assets/_Project/Levels/<Name>.level.json and opens/creates the level scene in the connected Editor (refuses if another open scene has unsaved changes). 3D builds are re-checked on a temporary NavMesh; with AI Navigation installed a NavMesh is baked too.",
-            ))
+            )))
     }
 }
 
-fn layout_view(l: &Layout) -> impl IntoElement {
+fn layout_view(l: &Layout, width: f32, wide: bool) -> impl IntoElement {
     let heights = l.height_cells().ok().flatten();
-    let cell = (520.0 / l.width.max(1) as f32).clamp(3.0, 12.0);
+    let available = ((width - 260.) / if wide { 2. } else { 1. } - 52.).clamp(210., 580.);
+    let cell = (available / l.width.max(1) as f32).clamp(2.0, 12.0);
     let mut grid = div().flex().flex_col().bg(rgb(BG)).p_1();
     for (y, row) in l.grid.iter().enumerate() {
         let mut r = div().flex();
@@ -279,12 +292,12 @@ fn layout_view(l: &Layout) -> impl IntoElement {
         .flex()
         .flex_wrap()
         .gap_1()
-        .child(chip("# wall", 0x5A6270))
-        .child(chip(". floor", 0x8F9399))
+        .child(chip("# wall", MUTED))
+        .child(chip(". floor", TEXT))
         .child(chip("/ ramp", 0xB48A4F))
-        .child(chip("S spawn", 0x3CB371))
-        .child(chip("G goal", 0x4A90E2))
-        .child(chip("E enemy", 0xD9534F))
+        .child(chip("S spawn", OK))
+        .child(chip("G goal", BLUE))
+        .child(chip("E enemy", ERR))
         .child(chip("P pickup", 0xF2C230))
         .child(chip("^ hazard", 0xE8590C));
     div()

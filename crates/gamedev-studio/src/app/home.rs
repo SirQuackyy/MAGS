@@ -5,7 +5,7 @@
 use super::nav::Tab;
 use super::StudioApp;
 use crate::widgets::{button, chip, dot, section, theme::*};
-use gpui::{div, prelude::*, px, rgb, Context, SharedString};
+use gpui::{div, prelude::*, rgb, Context, SharedString};
 use studio_core::blueprint::GateState;
 use studio_core::events::LaneState;
 use studio_core::health::Probe;

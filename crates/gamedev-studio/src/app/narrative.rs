@@ -4,7 +4,7 @@
 
 use super::graph_view::graph_view;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use studio_core::events::Level;
 use studio_core::narrative::graph::{Finding, Severity};
@@ -75,6 +75,7 @@ impl StudioApp {
     }
 
     pub(super) fn narrative_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if self.narrative_ui.brief.is_none() {
             self.narrative_ui.brief = Some(input(cx, "Scene brief, e.g. \"Ann meets the player at the docks; she wants the map but won't say why\"", true));
             self.narrative_ui.new_char = Some(input(cx, "New character name", false));
@@ -208,7 +209,7 @@ impl StudioApp {
         }
 
         // graph
-        root = root.child(section(SharedString::from(format!("KNOT GRAPH{}", report.stories.get(story_ix).map(|s| format!(" — {}", s.main_file)).unwrap_or_default()))));
+        root = root.child(desk.heading("Dialogue graph", SharedString::from(format!("KNOT GRAPH{}", report.stories.get(story_ix).map(|s| format!(" — {}", s.main_file)).unwrap_or_default()))));
         if report.stories.len() > 1 {
             root = root.child(div().flex().flex_wrap().gap_1().children(report.stories.iter().enumerate().map(|(i, s)| {
                 button(("nv-story", i as u64), s.main_file.rsplit('/').next().unwrap_or(&s.main_file).to_owned(), if i == story_ix { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -244,14 +245,14 @@ impl StudioApp {
         }
 
         // findings
-        root = root.child(section(SharedString::from(format!("FINDINGS ({})", report.findings.len()))));
+        root = root.child(desk.heading("Findings", SharedString::from(format!("FINDINGS ({})", report.findings.len()))));
         if report.findings.is_empty() && !report.stories.is_empty() {
             root = root.child(div().text_xs().text_color(rgb(OK)).child("dialogue_check is clean."));
         }
         root = root.children(report.findings.iter().take(200).enumerate().map(|(i, f)| finding_row(i, f)));
 
         // characters
-        root = root.child(section(SharedString::from(format!("CHARACTERS ({})", report.characters.len()))));
+        root = root.child(desk.heading("Characters", SharedString::from(format!("CHARACTERS ({})", report.characters.len()))));
         root = root.children(report.characters.iter().map(|c| {
             div()
                 .flex()
@@ -289,7 +290,7 @@ impl StudioApp {
         );
 
         // writer
-        root.child(section("WRITE DIALOGUE (2D / UI Design agent, narrative mode — you review the diff)"))
+        root.child(desk.heading("Write dialogue", "WRITE DIALOGUE (2D / UI Design agent, narrative mode — you review the diff)"))
             .when_some(brief, |d, e| d.child(e))
             .child(
                 div().flex().gap_1().child(primary("nv-write", "Write dialogue…", OK).on_click(cx.listener(|this, _, _, cx| {

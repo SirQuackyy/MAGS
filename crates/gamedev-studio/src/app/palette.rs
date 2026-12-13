@@ -268,17 +268,25 @@ impl StudioApp {
                 self.tab = Tab::Home;
                 self.backend.log(Level::Warn, "request", "Describe your request first.");
             }
-            Cmd::QuickEdit if !self.attachments.is_empty() => {
+            Cmd::QuickEdit if !self.attachments.is_empty() || !self.nav.modules.steps().is_empty() => {
                 self.tab = Tab::Home;
-                self.backend.log(Level::Warn, "request", "Use Start request to include reference images.");
+                self.backend.log(Level::Warn, "request", "Use Start request to include modules or references.");
             }
-            Cmd::Send => self.submit_prompt(prompt_text, cx),
+            Cmd::Send => {
+                let goal = self.draft_request(&prompt_text, cx);
+                self.submit_prompt(goal, cx);
+                self.prompt.update(cx, |p, _| p.text.clear());
+                self.nav.modules = Default::default();
+                self.nav.notes.clear();
+            }
             Cmd::QuickEdit => {
                 self.prompt.update(cx, |p, _| p.text.clear());
                 self.quick_edit(prompt_text, cx);
             }
             Cmd::Enqueue => {
-                if self.enqueue_text(prompt_text, false, true) {
+                if self.enqueue_text(self.draft_request(&prompt_text, cx), false, true) {
+                    self.nav.modules = Default::default();
+                    self.nav.notes.clear();
                     self.prompt.update(cx, |p, _| p.text.clear());
                     self.tab = Tab::Backlog;
                 }

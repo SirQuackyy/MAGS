@@ -10,6 +10,7 @@ mod preview;
 mod state;
 mod tray;
 mod widgets;
+mod icons;
 
 use gpui::{prelude::*, px, size, App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions};
 
@@ -33,7 +34,7 @@ fn main() -> anyhow::Result<()> {
     let b2 = backend.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         app::palette::bind_keys(cx);
-        let dimensions = if small { size(px(820.), px(620.)) } else { size(px(1180.), px(740.)) };
+        let dimensions = if small { size(px(820.), px(620.)) } else if check && std::env::var_os("MAGS_CHECK_WIDE").is_some() { size(px(1360.), px(900.)) } else { size(px(1180.), px(740.)) };
         let bounds = Bounds::centered(None, dimensions, cx);
         let backend = b2.clone();
         cx.open_window(

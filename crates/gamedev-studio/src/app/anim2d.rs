@@ -7,7 +7,7 @@
 //! spritesheet_import / rig2d_setup.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -300,6 +300,7 @@ impl StudioApp {
     }
 
     pub(super) fn anim2d_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.refresh_anim2d(false);
         let (ni, bi) = self.anim2d_inputs(cx);
         let root = self.backend.studio().map(|s| s.paths.root.clone());
@@ -333,7 +334,7 @@ impl StudioApp {
             );
         }
         list = list
-            .child(section("NEW SET"))
+            .child(desk.heading("New set", "New set"))
             .child(ni)
             .child(bi)
             .child(primary("a2-new", "Create (idle, walk, attack)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
@@ -449,7 +450,7 @@ impl StudioApp {
                     }
                     let (sn, an) = (spec.name.clone(), act.name.clone());
                     detail = detail
-                        .child(section(SharedString::from(format!("{} — FRAMES (click a frame to cycle its hold ×1…×4)", act.name.to_uppercase()))))
+                        .child(desk.heading("Frames", SharedString::from(format!("{} — FRAMES (click a frame to cycle its hold ×1…×4)", act.name.to_uppercase()))))
                         .child(if files.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("No frames yet — Generate… (paid) or drop raw images into the set's _raw/ folder and Re-process.") } else { strip })
                         .child(button("a2-onion", "Onion skin", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
                             this.anim2d_onion(&sn, &an);
@@ -462,7 +463,7 @@ impl StudioApp {
 
                 let (p1, p2, p3, p4) = (spec.clone(), spec.clone(), spec.clone(), spec.clone());
                 let has_rig = spec.rig.as_ref().is_some_and(|r| !r.parts.is_empty());
-                detail = detail.child(section("SHEET & RIG")).child(
+                detail = detail.child(desk.heading("Sheet and rig", "Sheet and rig")).child(
                     div()
                         .flex()
                         .flex_wrap()
@@ -554,7 +555,7 @@ impl StudioApp {
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Frame animations from one base sprite: Generate (OpenAI image edits with the base as reference — paid, confirmed per run) → frames aligned on a shared pivot and locked to the base palette → filmstrip, holds, fps, onion skin → pack & import (clips + Animator) → optional cut-out rig.",
             ))
-            .child(div().flex().gap_3().child(list).child(detail))
+            .child(div().flex().gap_3().when(self.nav.window_width < 1100., |d| d.flex_col()).child(list).child(detail.when(self.nav.window_width < 1100., |d| d.flex_none().w_full())))
     }
 }
 

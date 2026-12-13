@@ -7,7 +7,7 @@
 use super::graph_view::graph_view;
 use super::narrative::finding_row;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use studio_core::events::Level;
 use studio_core::items::{self, loot, validate, EntryKind, IconStatus, ItemsDb};
@@ -166,6 +166,7 @@ impl StudioApp {
     }
 
     pub(super) fn items_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if !self.items_ui.loaded {
             self.items_ui.loaded = true;
             self.items_ui.seed = 1;
@@ -275,7 +276,7 @@ impl StudioApp {
         }
         let search = self.items_ui.search.clone();
         let needle = search.as_ref().map(|s| s.read(cx).text.trim().to_ascii_lowercase()).unwrap_or_default();
-        root = root.child(section(SharedString::from(format!("ITEMS ({})", db.items.len())))).child(filter);
+        root = root.child(desk.heading("Items", SharedString::from(format!("ITEMS ({})", db.items.len())))).child(filter);
         if let Some(s) = search {
             root = root.child(div().w(px(420.)).child(s));
         }
@@ -335,7 +336,7 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- graph
-        root = root.child(section("CRAFTING & LOOT GRAPH (inputs → recipe → outputs, table → drops; click a node)")).child(graph_view(
+        root = root.child(desk.heading("Crafting", "CRAFTING & LOOT GRAPH (inputs → recipe → outputs, table → drops; click a node)")).child(graph_view(
             "it-graph",
             &r.graph,
             300.0,
@@ -348,7 +349,7 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- loot tables
-        root = root.child(section("LOOT TABLES (simulated with the game's rules)"));
+        root = root.child(desk.heading("Loot", "LOOT TABLES (simulated with the game's rules)"));
         let mut picker = div().flex().flex_wrap().gap_1();
         for (k, t) in db.loot.iter().enumerate() {
             let id = t.id.clone();
@@ -459,7 +460,7 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- findings
-        root = root.child(section(SharedString::from(format!("FINDINGS ({})", r.findings.len()))));
+        root = root.child(desk.heading("Findings", SharedString::from(format!("FINDINGS ({})", r.findings.len()))));
         if r.findings.is_empty() {
             root = root.child(div().text_xs().text_color(rgb(OK)).child("Everything is obtainable, no crafting loop duplicates items and no vendor can be farmed."));
         }

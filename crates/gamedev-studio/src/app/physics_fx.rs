@@ -5,7 +5,7 @@
 //! and `destructible_build`.
 
 use super::StudioApp;
-use crate::widgets::{button, primary, section, theme::*, TextInput};
+use crate::widgets::{button, primary, theme::*, TextInput};
 use anyhow::{bail, Result};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use serde_json::{json, Value};
@@ -179,6 +179,8 @@ impl StudioApp {
     }
 
     pub(super) fn physics_fx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         let ui = &self.physfx;
         let toggle = |id: SharedString, label: String, on: bool| button(id, label, if on { ACCENT } else { MUTED });
 
@@ -271,18 +273,19 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Ragdolls, cloth and destructible props for the scene open in Unity. Each button changes the scene or prefab as one Undo step and saves it.",
             ))
             .when_some(ui.busy.clone(), |d, b| d.child(div().text_xs().text_color(rgb(ACCENT)).child(b)))
             .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s)))
-            .child(section("RAGDOLL"))
-            .child(ragdoll)
-            .child(section("CLOTH & HAIR"))
-            .child(cloth)
-            .child(section("DESTRUCTION"))
-            .child(destruction)
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Ragdoll")
+                .child(ragdoll),
+                sections.panel("Cloth and hair")
+                .child(cloth)))
+            .child(sections.panel("Destruction")
+                .child(destruction))
     }
 }
 

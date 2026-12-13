@@ -253,6 +253,7 @@ impl StudioApp {
     }
 
     pub(super) fn tutorial_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         if !self.tutorial_ui.loaded {
             self.refresh_tutorial(cx);
         }
@@ -377,11 +378,12 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(sections.panel("Tutorial brief")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Onboarding from your actual controls: scan the Input System actions and the code that reads them, let the Ideation agent draft one step per mechanic (prompts use {ActionName}, shown as the player's real key or button), edit, then Build — the tutorial starter kit plus generated steps in Assets/_Project/Tutorial/Generated/ that start on the first play. Test with AI plays it as a brand-new player and flags slow or confusing steps.",
             ))
-            .child(
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -425,22 +427,24 @@ impl StudioApp {
                         })))
                     }),
             )
-            .when_some(ui.instructions.clone(), |d, i| d.child(i))
-            .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b)))
-            .when_some(build_line, |d, l| d.child(div().text_xs().text_color(rgb(OK)).child(l)))
-            .child(section(SharedString::from(format!(
+                .when_some(ui.instructions.clone(), |d, i| d.child(i))
+                .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b)))
+                .when_some(build_line, |d, l| d.child(div().text_xs().text_color(rgb(OK)).child(l))))
+            .child(sections.panel("Mechanics")
+                .child(section(SharedString::from(format!(
                 "MECHANICS{}",
                 ui.mechanics.as_ref().map(|m| format!(" ({} teachable)", m.teachable().count())).unwrap_or_default()
             ))))
-            .when(ui.mechanics.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Scan to list the actions a tutorial can teach.")))
-            .children(mech_rows)
-            .child(section(SharedString::from(format!(
+                .when(ui.mechanics.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Scan to list the actions a tutorial can teach.")))
+                .children(mech_rows))
+            .child(sections.panel("Steps")
+                .child(section(SharedString::from(format!(
                 "PLAN ({}){}",
                 plan::PLAN_FILE,
                 plan.as_ref().map(|p| format!(" — {} · {} step(s)", p.title, p.steps.len())).unwrap_or_default()
             ))))
-            .when(plan.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No plan yet — Generate one (needs Codex) or write Design/tutorial/plan.json.")))
-            .when_some(plan.clone(), |d, p| {
+                .when(plan.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No plan yet — Generate one (needs Codex) or write Design/tutorial/plan.json.")))
+                .when_some(plan.clone(), |d, p| {
                 d.child(
                     div()
                         .flex()
@@ -461,9 +465,9 @@ impl StudioApp {
                 )
                 .when(!p.notes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(WARN)).child(format!("Level design: {}", p.notes))))
             })
-            .children(general_issues.iter().map(|i| div().text_xs().text_color(rgb(issue_color(i))).child(i.message.clone())))
-            .children(step_cards)
-            .when(plan.is_some(), |d| {
+                .children(general_issues.iter().map(|i| div().text_xs().text_color(rgb(issue_color(i))).child(i.message.clone())))
+                .children(step_cards)
+                .when(plan.is_some(), |d| {
                 d.child(button("tu-add", "+ Add step", MUTED).on_click(cx.listener(|this, _, _, cx| {
                     this.edit_tutorial_steps(cx, |s| {
                         let n = s.len() + 1;
@@ -479,7 +483,7 @@ impl StudioApp {
                     cx.notify();
                 })))
             })
-            .when_some(test, |d, t| {
+                .when_some(test, |d, t| {
                 d.child(section(SharedString::from(format!("LAST AI TEST — {} ({} flagged)", t.funnel.session, flagged_total))))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                         "{} · {} backlog item(s) · AI report {}",
@@ -494,7 +498,7 @@ impl StudioApp {
                         d.child(button("tu-report", "Open tutorial.md", MUTED).on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&p))))
                     })
             })
-            .when_some(overview, |d, o| {
+                .when_some(overview, |d, o| {
                 d.child(section(SharedString::from(format!("FUNNEL ACROSS {} RECORDING(S)", o.sessions.len()))))
                     .children(o.aggregate.iter().map(|a| {
                         let rate = a.completion_rate();
@@ -513,6 +517,6 @@ impl StudioApp {
                                 a.flagged
                             )))
                     }))
-            })
+            }))
     }
 }

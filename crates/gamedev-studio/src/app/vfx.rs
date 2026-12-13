@@ -470,6 +470,8 @@ impl StudioApp {
     }
 
     pub(super) fn vfx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         self.refresh_vfx(false);
         let editor = if self.vfx_ui.show_editor { self.vfx_editor(cx) } else { None };
         let root = self.backend.studio().map(|s| s.paths.root.clone());
@@ -715,21 +717,25 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(sections.panel("Effect presets")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Particle effects (Shuriken) from presets: pick one below to start, shape it with the sliders, check the budget, then Build in Unity (a prefab under Assets/_Project/VFX/). Specs live in Design/vfx/<name>.toml; agents use vfx_presets / vfx_build / vfx_preview.",
             ))
-            .child(
+                .child(
                 div().flex().gap_2().child(section("START FROM A PRESET")).child(button("vfx-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
                     this.refresh_vfx(true);
                     cx.notify();
                 }))).when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
             )
-            .child(gallery)
-            .child(section(SharedString::from(format!("EFFECTS ({n})"))))
-            .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects under Design/vfx/ yet — click a preset above.")))
-            .child(list)
-            .child(detail)
+                .child(gallery))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Effects")
+                .child(section(SharedString::from(format!("EFFECTS ({n})"))))
+                .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects under Design/vfx/ yet — click a preset above.")))
+                .child(list),
+                sections.panel("Effect inspector")
+                .child(detail)))
     }
 }
 

@@ -5,7 +5,7 @@
 use super::graph_view::graph_view;
 use super::narrative::finding_row;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, SharedString};
 use studio_core::events::Level;
 use studio_core::narrative::graph::Severity;
@@ -65,6 +65,7 @@ impl StudioApp {
     }
 
     pub(super) fn progression_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if !self.progression_ui.loaded {
             self.progression_ui.loaded = true;
             self.progression_reload(cx);
@@ -128,20 +129,20 @@ impl StudioApp {
                 .when(errors == 0 && warnings == 0, |d| d.child(chip("no soft-locks found", OK))),
         );
         root = root
-            .child(section("GRAPH"))
+            .child(desk.heading("Graph", "Graph"))
             .child(graph_view("pg-graph", &r.graph, 300.0, selected.as_deref(), |app: &mut StudioApp, id| app.progression_ui.selected = Some(id), cx));
         if let Some(sel) = &selected {
             let wave = r.waves.get(sel).map(|w| format!("available in wave {w}")).unwrap_or_else(|| "never available".into());
             root = root.child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{sel}: {wave}")));
             root = root.children(r.findings.iter().filter(|f| &f.subject == sel).enumerate().map(|(i, f)| finding_row(20_000 + i, f)));
         }
-        root = root.child(section(SharedString::from(format!("FINDINGS ({})", r.findings.len())))).children(r.findings.iter().take(200).enumerate().map(|(i, f)| finding_row(30_000 + i, f)));
-        root = root.child(section(SharedString::from(format!("CRITICAL PATH ({} steps)", r.critical_path.len()))));
+        root = root.child(desk.heading("Findings", SharedString::from(format!("FINDINGS ({})", r.findings.len())))).children(r.findings.iter().take(200).enumerate().map(|(i, f)| finding_row(30_000 + i, f)));
+        root = root.child(desk.heading("Critical path", SharedString::from(format!("CRITICAL PATH ({} steps)", r.critical_path.len()))));
         if r.critical_path.is_empty() {
             root = root.child(div().text_xs().text_color(rgb(MUTED)).child("No path to the goal (see findings), or no goal set."));
         }
         root = root.children(r.critical_path.iter().enumerate().map(|(i, s)| div().text_xs().text_color(rgb(TEXT)).child(format!("{:>2}. [wave {}] {}", i + 1, s.wave, s.text))));
-        root.child(section("ABILITY-GATE ORDER")).children(r.ability_order.iter().map(|a| {
+        root.child(desk.heading("Ability gates", "Ability gates")).children(r.ability_order.iter().map(|a| {
             let when = if a.wave == usize::MAX { "never".to_string() } else { format!("wave {}", a.wave) };
             div().text_xs().text_color(rgb(if a.wave == usize::MAX { ERR } else { TEXT })).child(format!(
                 "{} — {when}{} → opens {}",

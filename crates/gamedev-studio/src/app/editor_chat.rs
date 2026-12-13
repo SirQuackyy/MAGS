@@ -309,8 +309,8 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("CHAT (shared with Unity's Agent Studio window)"))
-            .child(div().flex().gap_2().child(list).child(div().flex().flex_col().gap_2().flex_1().child(msgs).child(composer)))
+            .child(section("Project conversations"))
+            .child(div().flex().gap_3().when(self.nav.window_width < 960., |d| d.flex_col()).child(list).child(div().flex().flex_col().gap_2().when(self.nav.window_width >= 960., |d| d.flex_1()).child(msgs).child(composer)))
     }
 }
 

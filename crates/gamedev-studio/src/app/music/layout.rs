@@ -154,18 +154,23 @@ impl StudioApp {
         let body = if self.music_ui.project.is_none() && projects.is_empty() {
             div().flex().gap_3().child(self.music_empty_state(cx))
         } else {
+            let sections = self.nav.sections.clone();
             let sidebar = self.music_sidebar(&projects, cx);
             let editor = self.music_editor(cx);
             let states = self.music_states(cx);
             let live = self.music_live_panel(cx);
             let inspector = self.music_inspector(cx);
-            div()
-                .flex()
-                .gap_3()
-                .items_start()
-                .child(sidebar)
-                .child(div().flex_1().min_w(px(420.)).flex().flex_col().gap_3().child(editor).child(states))
-                .child(div().w(px(340.)).flex_none().flex().flex_col().gap_3().child(live).child(div().p_3().rounded_md().bg(rgb(PANEL)).border_1().border_color(rgb(BORDER)).child(inspector)))
+            let wide = self.nav.window_width >= 1360.;
+            div().flex().gap_3().when(!wide, |d| d.flex_col()).items_start()
+                .child(div().flex().flex_col().gap_2().when(!wide, |d| d.w_full())
+                    .child(sections.heading("Library", "Library")).child(sidebar))
+                .child(div().min_w_0().flex().flex_col().gap_3().when(wide, |d| d.flex_1()).when(!wide, |d| d.w_full())
+                    .child(sections.heading("Mix", "Cue mix")).child(editor)
+                    .child(sections.heading("States", "Transitions")).child(states))
+                .child(div().flex_none().flex().flex_col().gap_3()
+                    .when(wide, |d| d.w(px(340.))).when(!wide, |d| d.w_full())
+                    .child(sections.heading("Live", "Unity playback")).child(live)
+                    .child(sections.panel("Inspector").child(inspector)))
         };
         div()
             .id("music-tab")

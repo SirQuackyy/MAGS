@@ -8,7 +8,7 @@
 //! * The Feel section shows the feel kit's intensity sliders and starts a "Polish pass".
 
 use super::{StudioApp, Tab};
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -281,6 +281,7 @@ impl StudioApp {
     // ------------------------------------------------------------------ render
 
     pub(super) fn tweak_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.tweak_ensure_ticker(cx);
         if self.tweak_ui.list.is_none() && self.tweak_ui.error.is_none() {
             self.tweak_poll(false, cx);
@@ -403,7 +404,7 @@ impl StudioApp {
             _ => "A/B: mark two presets A and B".to_owned(),
         };
         root = root
-            .child(section("PRESETS (Design/tweaks/)"))
+            .child(desk.heading("Presets", "PRESETS (Design/tweaks/)"))
             .child(
                 div()
                     .flex()
@@ -443,10 +444,10 @@ impl StudioApp {
                 cx.notify();
             }))),
         );
-        root = root.child(section("FEEL")).child(feel);
+        root = root.child(desk.heading("Feel", "Feel")).child(feel);
 
         // ---------------------------------------------------------------- targets
-        root = root.child(section("TWEAKABLE FIELDS"));
+        root = root.child(desk.heading("Fields", "Fields"));
         match &list {
             None => {}
             Some(l) if l.targets.is_empty() => {

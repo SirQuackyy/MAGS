@@ -8,7 +8,7 @@
 //! while "Sync issues" is enabled for the project.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -297,8 +297,16 @@ impl StudioApp {
     }
 
     pub(super) fn ship_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.ship_load(cx);
-        let has_project = self.backend.studio().is_some();
+        if self.backend.studio().is_none() {
+            return div().flex().flex_col().gap_2()
+                .child(div().text_sm().text_color(rgb(MUTED)).child("Open a Unity project to build, preview or publish it."))
+                .child(button("ship-open-project", "Open setup", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    this.go_tab(super::Tab::Setup);
+                    cx.notify();
+                })));
+        }
         let selected = self.ship.target.unwrap_or_else(BuildTarget::host);
         let editor = self.ship_editor();
         let editor_version = editor.as_deref().and_then(toolchain_manager::editor_version_from_path);
@@ -339,7 +347,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("BUILD TARGET"))
+            .child(desk.heading("Build target", "Build target"))
             .child(div().flex().flex_wrap().gap_1().children(target_btns).child(button("bt-rescan", "Rescan modules", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.ship_refresh_modules();
                 cx.notify();
@@ -383,7 +391,7 @@ impl StudioApp {
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(primary("bt-dev", format!("▶ Build {} (Dev)", selected.label()), OK).on_click(cx.listener(|this, _, _, _| this.ship_build(None, true))))
+                    .child(primary("bt-dev", format!("Build {} (Dev)", selected.label()), OK).on_click(cx.listener(|this, _, _, _| this.ship_build(None, true))))
                     .child(button("bt-rel", format!("Build {} (Release)", selected.label()), ACCENT).on_click(cx.listener(|this, _, _, _| this.ship_build(None, false))))
                     .when(selected == BuildTarget::Android, |d| {
                         d.child(button("bt-aab", toggle_label(self.ship.app_bundle, "App Bundle (.aab)"), if self.ship.app_bundle { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
@@ -397,7 +405,7 @@ impl StudioApp {
                 d.child(div().flex().gap_1().child(div().flex_1().child(self.ship.keystore.clone())).child(div().w_48().child(self.ship.key_alias.clone())))
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Signed builds read ANDROID_KEYSTORE_PASS / ANDROID_KEYALIAS_PASS from the secret store and run headless (close the Editor); without a keystore Unity signs with its debug key."))
             })
-            .child(section("WEBGL PREVIEW"))
+            .child(desk.heading("Web preview", "Web preview"))
             .child(
                 div()
                     .flex()
@@ -478,7 +486,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("PUBLISH"))
+            .child(desk.heading("Publish", "Publish"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(match &last {
                 Some(l) => format!("Last published: {l}"),
                 None => "Not published from the studio yet.".into(),
@@ -561,7 +569,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("GITHUB ISSUES"))
+            .child(desk.heading("Issues", "GITHUB ISSUES"))
             .child(div().flex().gap_1().child(div().flex_1().child(self.ship.gh_repo.clone())).child(div().w_48().child(self.ship.gh_label.clone())))
             .child(
                 div()
@@ -604,7 +612,6 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
-            .when(!has_project, |d| d.child(div().text_sm().text_color(rgb(WARN)).child("Open a project first (Setup tab).")))
-            .when(has_project, |d| d.child(build_box).child(publish_box).child(github_box).child(steam_box))
+            .child(build_box).child(publish_box).child(github_box).child(steam_box)
     }
 }
