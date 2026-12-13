@@ -16,6 +16,10 @@ The in-app updater (Settings → Updates) depends on exactly these names: it rea
 downloads the archive for its platform and refuses it unless it matches `SHA256SUMS`. Don't
 rename the assets and don't publish a release without `SHA256SUMS`.
 
+## Release during a merge
+
+To publish a stable version in one step, update the workspace version, lockfile and changelog in the PR. Wait for the platform checks. Set the merge commit title on `main` to exactly `Release MAGS vX.Y.Z` with the new numeric version. The release workflow checks the title and version, rejects existing tags and builds the exact merge commit on every platform. Only the publish job creates the matching tag and release, after all three builds pass. Use the tag procedure below for prereleases or ordinary merges.
+
 ## Cut a release
 
 1. Bump the version in the root `Cargo.toml` (`[workspace.package] version = "0.2.0"`) and
