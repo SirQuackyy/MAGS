@@ -6,6 +6,14 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+- Open any tool on its own or combine modules into an ordered workflow. Add instructions to each step and review handoffs before approving the plan.
+- Jump between sections, compare controls with previews on wide windows and keep project drafts separate.
+- Find failed tasks and retry the affected work while preserving completed tasks.
+- Improved macOS tool discovery, agent compatibility and packaging for Apple Silicon.
+- Fixed stale map previews after rapid edits and a plan review issue when step notes included a previous workflow.
+
 ## [0.1.0] - early preview
 
 - **New navigation**: a grouped sidebar (Plan & design, Build & code, Art & animation, Audio, World, QA & performance, Ship, Team & studio), pinned favourites, recent tabs and discipline workspaces.
