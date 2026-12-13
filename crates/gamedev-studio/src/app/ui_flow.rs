@@ -303,6 +303,7 @@ impl StudioApp {
     }
 
     pub(super) fn ui_flow_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.ui_flow_load();
         if let Some(id) = self.ui_flow.pending_select.take() {
             self.ui_flow_select_screen(id, cx);
@@ -422,17 +423,18 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(intro)
-            .child(section("SCREEN FLOW"))
-            .child(actions)
-            .when_some(ui.report.clone(), |d, r| d.child(div().text_xs().text_color(rgb(OK)).child(r)))
-            .child(graph)
-            .child(div().flex().flex_wrap().gap_1().child(chip("start", OK)).child(chip("screen", ACCENT)).child(chip("modal", 0xcba6f7)).child(chip("hud", WARN)).child(chip("overlay", MUTED)))
-            .child(new_screen)
-            .when(!ui.findings.is_empty(), |d| d.child(section(format!("CHECKS ({})", ui.findings.len()))).child(findings))
-            .when(!ui.matrix.is_empty(), |d| d.child(section("RESOLUTION MATRIX")).child(matrix))
-            .child(inspector)
+            .child(sections.panel("Screen flow")
+                .child(actions)
+                .when_some(ui.report.clone(), |d, r| d.child(div().text_xs().text_color(rgb(OK)).child(r)))
+                .child(graph))
+            .child(sections.panel("Edit screens")
+                .child(div().flex().flex_wrap().gap_1().child(chip("start", OK)).child(chip("screen", ACCENT)).child(chip("modal", 0xcba6f7)).child(chip("hud", WARN)).child(chip("overlay", MUTED)))
+                .child(new_screen)
+                .when(!ui.findings.is_empty(), |d| d.child(section(format!("CHECKS ({})", ui.findings.len()))).child(findings))
+                .when(!ui.matrix.is_empty(), |d| d.child(section("RESOLUTION MATRIX")).child(matrix))
+                .child(inspector))
             .into_any_element()
     }
 

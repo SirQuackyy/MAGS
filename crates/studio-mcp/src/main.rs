@@ -158,8 +158,14 @@ pub async fn handle(ctx: Arc<Ctx>, msg: Value) -> Option<String> {
     })
 }
 
+fn main() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    studio_proc::extend_macos_path();
+    run_server()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run_server() -> Result<()> {
     // stdout is the protocol channel: logs go to %LOCALAPPDATA%\gamedev-studio\logs\mcp-<role>.log (or stderr).
     let args = Args::parse();
     let filter = tracing_subscriber::EnvFilter::try_from_env("STUDIO_MCP_LOG").unwrap_or_else(|_| "info".into());

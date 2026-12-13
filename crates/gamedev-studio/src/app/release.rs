@@ -4,7 +4,7 @@
 //! and hotfix branches cut from an older tag. Publishing hands off to the Ship tab.
 
 use super::{StudioApp, Tab};
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
 use studio_core::build_targets::BuildTarget;
@@ -255,6 +255,7 @@ impl StudioApp {
     }
 
     pub(super) fn release_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if self.backend.studio().is_none() {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
         }
@@ -295,7 +296,7 @@ impl StudioApp {
                         cx.notify();
                     }))),
             );
-            col = col.child(section("GO / NO-GO CHECKLIST"));
+            col = col.child(desk.heading("Checklist", "GO / NO-GO CHECKLIST"));
             for (ix, it) in c.items.iter().enumerate() {
                 let id = it.id.clone();
                 let running = ui.running.contains(&it.id);
@@ -330,7 +331,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ version
-        col = col.child(section("VERSION"));
+        col = col.child(desk.heading("Version", "Version"));
         match &ui.version {
             None => col = col.child(div().text_xs().text_color(rgb(MUTED)).child("reading PlayerSettings…")),
             Some(v) => {
@@ -356,7 +357,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ release
-        col = col.child(section("CREATE A RELEASE"));
+        col = col.child(desk.heading("Create release", "Create release"));
         let mut targets = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Build targets:"));
         for t in BuildTarget::ALL {
             let key = t.id().to_string();
@@ -441,7 +442,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ tags + hotfix
-        col = col.child(section(format!("RELEASES ({})", ui.tags.len())));
+        col = col.child(desk.heading("History", format!("RELEASES ({})", ui.tags.len())));
         if ui.tags.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child("No release tags yet (v1.2.3)."));
         }
@@ -456,7 +457,7 @@ impl StudioApp {
         }
         col = col.child(tags);
         if let Some(tag) = &ui.hotfix_tag {
-            col = col.child(section(format!("HOTFIX FROM {tag}"))).child(div().text_xs().text_color(rgb(MUTED)).child("Pick the fixes to cherry-pick onto a new hotfix branch (made in a temporary worktree — your checkout is not touched)."));
+            col = col.child(desk.heading("Hotfix", format!("HOTFIX FROM {tag}"))).child(div().text_xs().text_color(rgb(MUTED)).child("Pick the fixes to cherry-pick onto a new hotfix branch (made in a temporary worktree — your checkout is not touched)."));
             if ui.candidates.is_empty() {
                 col = col.child(div().text_xs().text_color(rgb(MUTED)).child("No commits after this tag."));
             }

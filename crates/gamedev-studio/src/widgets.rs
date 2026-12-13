@@ -6,16 +6,31 @@ use gpui::{
 };
 
 pub mod theme {
-    pub const BG: u32 = 0x14161b;
-    pub const PANEL: u32 = 0x1a1d24;
-    pub const PANEL2: u32 = 0x21252f;
-    pub const BORDER: u32 = 0x2c313d;
-    pub const TEXT: u32 = 0xd8dbe2;
-    pub const MUTED: u32 = 0x8a91a1;
-    pub const ACCENT: u32 = 0x82aaff;
-    pub const OK: u32 = 0xa6e3a1;
-    pub const WARN: u32 = 0xf9e2af;
-    pub const ERR: u32 = 0xf38ba8;
+    pub const BG: u32 = 0x111419;
+    pub const PANEL: u32 = 0x1b2027;
+    pub const PANEL2: u32 = 0x262e38;
+    pub const BORDER: u32 = 0x37404b;
+    pub const TEXT: u32 = 0xf1f5fb;
+    pub const MUTED: u32 = 0xa9b7c9;
+    pub const ACCENT: u32 = 0x9cc8ff;
+    pub const OK: u32 = 0x72e3c2;
+    pub const WARN: u32 = 0xffc577;
+    pub const ERR: u32 = 0xff949c;
+    pub const RAIL: u32 = 0x161a20;
+    pub const SELECTED: u32 = 0x243750;
+    pub const BLUE: u32 = 0x87ceef;
+    pub const LILAC: u32 = 0xc4adff;
+    pub fn tint(color: u32) -> u32 {
+        match color {
+            ERR => 0x42252f,
+            WARN => 0x403021,
+            ACCENT => SELECTED,
+            OK => 0x183832,
+            BLUE => 0x1c304a,
+            LILAC => 0x322949,
+            _ => PANEL2,
+        }
+    }
     pub const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else if cfg!(target_os = "macos") { "Menlo" } else { "monospace" };
     pub const UI: &str = if cfg!(windows) { "Segoe UI" } else if cfg!(target_os = "macos") { ".SystemUIFont" } else { "sans-serif" };
 }
@@ -26,14 +41,15 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, color: u
     div()
         .id(id.into())
         .px_2()
-        .py_1()
+        .py(px(6.))
         .rounded_md()
         .border_1()
-        .border_color(rgb(color))
-        .text_color(rgb(color))
+        .border_color(rgb(if color == MUTED { BORDER } else { tint(color) }))
+        .bg(rgb(if color == MUTED { PANEL } else { tint(color) }))
+        .text_color(rgb(if color == MUTED { TEXT } else { color }))
         .text_xs()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(PANEL2)))
+        .hover(|s| s.bg(rgb(PANEL2)).border_color(rgb(MUTED)))
         .child(label.into())
 }
 
@@ -41,7 +57,7 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>, color: 
     div()
         .id(id.into())
         .px_3()
-        .py_1()
+        .py(px(7.))
         .rounded_md()
         .bg(rgb(color))
         .text_color(rgb(BG))
@@ -54,10 +70,7 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>, color: 
 
 pub fn chip(text: impl Into<SharedString>, color: u32) -> Div {
     div()
-        .px_1()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(color))
+        .px_2().py(px(2.)).rounded_sm().bg(rgb(tint(color)))
         .text_color(rgb(color))
         .text_xs()
         .whitespace_nowrap()
@@ -188,7 +201,7 @@ impl Render for TextInput {
                 window.focus(&this.focus, cx);
             }))
             .w_full()
-            .min_h(px(if self.multiline { 54. } else { 26. }))
+            .min_h(px(if self.multiline { 76. } else { 30. }))
             .px_2()
             .py_1()
             .rounded_md()

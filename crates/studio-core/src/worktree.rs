@@ -249,6 +249,59 @@ pub enum MergeOutcome {
     Conflict(Vec<String>),
 }
 
+/// Worktrees for a failed idea still branch from the old integration commit.
+/// Carry over only a saved, exact MAGS package repair. Never replace a custom
+/// dependency, bring unrelated project changes across or stage the user's files.
+pub(crate) fn carry_mac_packages(root: &Path, wt: &Path) -> Result<bool> {
+    use crate::capabilities::{JOLT_ARCHIVE, JOLT_PIN};
+    const MANIFEST: &str = "Packages/manifest.json";
+    let archive = format!("Packages/{JOLT_ARCHIVE}");
+    if !root.join(MANIFEST).is_file() || !wt.join(MANIFEST).is_file() { return Ok(false); }
+    let main = std::fs::read_to_string(root.join(MANIFEST))?;
+    let old = std::fs::read_to_string(wt.join(MANIFEST))?;
+    if old == main { return Ok(false); }
+    let saved: serde_json::Value = serde_json::from_str(&main)?;
+    let mut next: serde_json::Value = serde_json::from_str(&old)?;
+    let src = &saved["dependencies"];
+    let Some(deps) = next.get_mut("dependencies").and_then(|d| d.as_object_mut()) else { return Ok(false) };
+    let mut paths = vec![MANIFEST];
+    let jolt = deps.get("com.seep.jolt").and_then(|v| v.as_str()) == Some(JOLT_PIN)
+        && src["com.seep.jolt"] == format!("file:{JOLT_ARCHIVE}");
+    let ui = deps.contains_key("com.tayx.graphy") && !deps.contains_key("com.unity.ugui")
+        && src["com.unity.ugui"].as_str().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b == b'.' || b.is_ascii_digit()));
+    if !jolt && !ui { return Ok(false); }
+    if jolt {
+        deps.insert("com.seep.jolt".into(), src["com.seep.jolt"].clone());
+        paths.push(&archive);
+    }
+    if ui { deps.insert("com.unity.ugui".into(), src["com.unity.ugui"].clone()); }
+    if next != saved { bail!("Package versions differ in {}. Reconcile the manifest before retrying.", wt.display()); }
+    for dir in [root, wt] {
+        if dir.join("Packages").is_symlink() || paths.iter().any(|p| dir.join(p).is_symlink()) {
+            bail!("Refusing to replace a symlinked Unity package in {}", dir.display());
+        }
+    }
+    let head = git(root, &["rev-parse", "HEAD"])?;
+    let head = head.trim();
+    for p in &paths {
+        if !git(root, &["diff", "--name-only", head, "--", p])?.trim().is_empty()
+            || git(root, &["ls-tree", "--name-only", head, "--", p])?.trim() != *p {
+            bail!("Save point the repaired Unity packages before retrying.");
+        }
+        if !git(wt, &["status", "--porcelain", "--", p])?.trim().is_empty() {
+            bail!("Pending package edits in {}. Resolve them before retrying.", wt.display());
+        }
+    }
+    if jolt && wt.join(&archive).exists() {
+        bail!("A local Jolt archive already exists in {}. Check its version before retrying.", wt.display());
+    }
+    let mut restore = vec!["restore", "--source", head, "--worktree", "--"];
+    restore.extend_from_slice(&paths);
+    git(wt, &restore)?;
+    crate::gitops::commit_paths(wt, &paths, "MAGS: sync saved Mac package fixes")?;
+    Ok(true)
+}
+
 /// Merge `branch` into the branch checked out in `worktree` (`--no-ff`). On
 /// conflict the merge is aborted and conflicted paths are returned.
 pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<MergeOutcome> {
@@ -343,6 +396,32 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("Assets/_Project/Scripts/A.cs"), "class A {}\n").unwrap();
         commit_all(dir.path(), "init").unwrap();
         dir
+    }
+
+    #[test]
+    fn saved_repairs_reach_existing_branches_without_touching_local_edits() {
+        let dir = init_repo();
+        let root = dir.path();
+        let pkg = root.join("Packages");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let mut manifest = serde_json::json!({"dependencies":{"com.seep.jolt":crate::capabilities::JOLT_PIN,"com.tayx.graphy":"4"}});
+        std::fs::write(pkg.join("manifest.json"), manifest.to_string()).unwrap();
+        commit_all(root, "original packages").unwrap();
+        let mgr = WorktreeManager::new(root);
+        let wt = mgr.ensure(Role::UnitySystems, "idea-0002-test").unwrap().path;
+        manifest["dependencies"]["com.seep.jolt"] = format!("file:{}", crate::capabilities::JOLT_ARCHIVE).into();
+        manifest["dependencies"]["com.unity.ugui"] = "2.5.0".into();
+        std::fs::write(pkg.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(pkg.join(crate::capabilities::JOLT_ARCHIVE), b"archive").unwrap();
+        assert!(carry_mac_packages(root, &wt).is_err());
+        commit_all(root, "save point").unwrap();
+        std::fs::write(wt.join("notes.txt"), "local").unwrap();
+        git(&wt, &["add", "notes.txt"]).unwrap();
+        assert!(carry_mac_packages(root, &wt).unwrap());
+        assert!(!carry_mac_packages(root, &wt).unwrap());
+        assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]).unwrap().trim(), "notes.txt");
+        assert_eq!(std::fs::read_to_string(wt.join("Packages/manifest.json")).unwrap(), manifest.to_string());
+        assert_eq!(std::fs::read(wt.join("Packages").join(crate::capabilities::JOLT_ARCHIVE)).unwrap(), b"archive");
     }
 
     #[test]

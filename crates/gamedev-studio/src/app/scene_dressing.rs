@@ -6,7 +6,7 @@
 
 use super::lighting::to_render_image;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Result};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, RenderImage, SharedString};
 use serde_json::{json, Value};
@@ -306,6 +306,8 @@ impl StudioApp {
     }
 
     pub(super) fn scene_dressing_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         let root = self.dressing_root();
         let ui = &self.dressing;
         let toggle = |id: SharedString, label: String, on: bool| button(id, label, if on { ACCENT } else { MUTED });
@@ -419,7 +421,7 @@ impl StudioApp {
             .gap_2()
             .child(div().flex_1().child(ui.keywords.clone()))
             .child(button("dr-kw", "Set keywords", ACCENT).on_click(cx.listener(|this, _, _, cx| this.dressing_set_keywords(cx))))
-            .child(button("dr-save", "💾 Save theme", MUTED).on_click(cx.listener(|this, _, _, _| this.dressing_save_theme())));
+            .child(button("dr-save", "Save theme", MUTED).on_click(cx.listener(|this, _, _, _| this.dressing_save_theme())));
 
         // ---- map + actions
         let mut legend = div().flex().flex_wrap().gap_1();
@@ -439,35 +441,36 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Furnish a room from a theme: probe the room in the open scene (walls, doors, tables, NavMesh), plan the props — paths between doors stay walkable and nothing overlaps — check the map, then apply it as one Undo step. Agents use dressing_probe / dressing_plan / dressing_apply.",
             ))
-            .child(section("THEME"))
-            .child(themes)
-            .child(div().text_xs().text_color(rgb(MUTED)).child(ui.theme.description.clone()))
-            .child(section("ROOM"))
-            .child(area)
-            .when_some(ui.probe_note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(TEXT)).child(n)))
-            .child(section("TUNE"))
-            .child(dens)
-            .child(seed)
-            .child(section("PROP SETS"))
-            .child(sets)
-            .child(kw_row)
-            .when_some(ui.busy.clone(), |d, b| d.child(div().text_xs().text_color(rgb(ACCENT)).child(b)))
-            .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s)))
-            .child(section("PLAN"))
-            .child(legend)
-            .child(
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Theme")
+                .child(themes)
+                .child(div().text_xs().text_color(rgb(MUTED)).child(ui.theme.description.clone())),
+                sections.panel("Room")
+                .child(area)
+                .when_some(ui.probe_note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(TEXT)).child(n)))))
+            .child(sections.panel("Distribution")
+                .child(dens)
+                .child(seed))
+            .child(sections.panel("Props")
+                .child(sets)
+                .child(kw_row)
+                .when_some(ui.busy.clone(), |d, b| d.child(div().text_xs().text_color(rgb(ACCENT)).child(b)))
+                .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s))))
+            .child(sections.panel("Placement plan")
+                .child(legend)
+                .child(
                 div()
                     .flex()
                     .gap_2()
                     .when_some(ui.map.clone(), |d, im| d.child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(im).w(px(420.)).h(px(320.)))))
                     .when_some(ui.preview.clone(), |d, im| d.child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(im).w(px(420.)).h(px(236.))))),
             )
-            .children(notes.into_iter().map(|n| div().text_xs().text_color(rgb(WARN)).child(format!("· {n}"))))
-            .child(actions)
+                .children(notes.into_iter().map(|n| div().text_xs().text_color(rgb(WARN)).child(format!("· {n}"))))
+                .child(actions))
     }
 }
 

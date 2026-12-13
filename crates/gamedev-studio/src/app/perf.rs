@@ -147,14 +147,16 @@ impl StudioApp {
     }
 
     pub(super) fn perf_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let Some((scenes, builds, alerts)) = self.perf_history() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a project to see its performance history.");
         };
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
+            .gap_3()
+            .child(sections.panel("Profiler")
+                .child(
                 div()
                     .flex()
                     .items_center()
@@ -170,18 +172,22 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .when(!alerts.is_empty(), |d| {
+                .when(!alerts.is_empty(), |d| {
                 d.child(section("RECENT REGRESSIONS")).children(alerts.iter().map(|(ts, a)| {
                     div().flex().gap_2().child(chip("▲ regression", ERR)).child(div().text_xs().text_color(rgb(MUTED)).child(when(*ts))).child(div().flex_1().min_w_0().text_xs().text_color(rgb(TEXT)).child(a.clone()))
                 }))
-            })
-            .child(section(format!("FRAME TIME p95 PER SCENE (last {HISTORY} profiler runs, hover a bar for details)")))
-            .when(scenes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No profiler runs yet — the QA agent's unity_profiler_gate records one per capture.")))
-            .children(scenes.iter().enumerate().map(|(i, (scene, runs))| scene_card(i, scene, runs)))
-            .child(section(format!("BUILD SIZE PER TARGET (last {HISTORY} builds)")))
-            .when(builds.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("No builds yet — {} records one.", super::BUILD_LABEL))))
-            .children(builds.iter().enumerate().map(|(i, (target, runs))| build_card(i, target, runs)))
-            .child(self.perf_fixer_panel(cx))
-            .child(self.size_panel(cx))
+            }))
+            .child(sections.panel("Frame time")
+                .child(section(format!("FRAME TIME p95 PER SCENE (last {HISTORY} profiler runs, hover a bar for details)")))
+                .when(scenes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No profiler runs yet — the QA agent's unity_profiler_gate records one per capture.")))
+                .children(scenes.iter().enumerate().map(|(i, (scene, runs))| scene_card(i, scene, runs))))
+            .child(sections.panel("Build history")
+                .child(section(format!("BUILD SIZE PER TARGET (last {HISTORY} builds)")))
+                .when(builds.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("No builds yet — {} records one.", super::BUILD_LABEL))))
+                .children(builds.iter().enumerate().map(|(i, (target, runs))| build_card(i, target, runs))))
+            .child(sections.panel("Fixes")
+                .child(self.perf_fixer_panel(cx)))
+            .child(sections.panel("Size analysis")
+                .child(self.size_panel(cx)))
     }
 }

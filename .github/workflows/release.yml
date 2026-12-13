@@ -7,6 +7,7 @@ name: release
 on:
   push:
     tags: ['v*']
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -25,19 +26,40 @@ env:
 
 jobs:
   version:
+    # A maintainer can also request a stable release explicitly at merge.
+    # Normal merges never publish. The exact title is checked below.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || startsWith(github.event.head_commit.message, 'Release MAGS v')
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      commit: ${{ steps.check.outputs.commit }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.tag || github.sha }}
       - name: Tag matches the workspace version
+        id: check
         shell: bash
         run: |
           v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            TAG="v$v"
+            if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$(git log -1 --format=%s)" != "Release MAGS $TAG" ]]; then
+              echo "::error::Stable release title must match the numeric workspace version"
+              exit 1
+            fi
+            existing="$(git ls-remote --tags origin "refs/tags/$TAG")"
+            if [[ -n "$existing" ]]; then
+              echo "::error::Release tag already exists"
+              exit 1
+            fi
+          fi
           if [ "v$v" != "$TAG" ]; then
             echo "::error::tag $TAG does not match Cargo.toml version $v — bump [workspace.package] version to ${TAG#v} first (otherwise the in-app updater would keep offering this release)"
             exit 1
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version $v"
 
   windows:
@@ -48,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
       - name: Toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
@@ -123,7 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
       - name: Toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
@@ -197,7 +219,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
       - name: Desktop dev packages
         run: |
           sudo apt-get update -q
@@ -228,7 +250,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [windows, macos, linux]
+    needs: [version, windows, macos, linux]
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the release + upload assets
@@ -265,6 +289,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
+          target_commitish: ${{ needs.version.outputs.commit }}
           name: MAGS ${{ env.TAG }}
           body_path: notes.md
           generate_release_notes: true

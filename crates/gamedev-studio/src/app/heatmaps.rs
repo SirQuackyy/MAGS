@@ -157,6 +157,7 @@ impl StudioApp {
     }
 
     pub(super) fn heatmaps_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.refresh_heatmaps(false);
         if self.heatmap_ui.build.is_none() {
             self.heatmap_ui.build = Some(cx.new(|cx| TextInput::new(cx, "Build filter: commit prefix, branch or app version (empty = all)", false)));
@@ -254,13 +255,13 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Where players spend time, die and trigger events. Recordings (Playtests tab, AI playtests) store the Player-tagged object's position 4× a second plus StudioTelemetry.Event(...) calls (the starter Health reports damage and deaths). Capture the level once, then render; agents get the same with playtest_heatmap.",
             ))
-            .child(section("LEVEL"))
-            .child(div().flex().flex_wrap().gap_1().children(scene_btns))
-            .child(
+            .child(sections.panel("Level")
+                .child(div().flex().flex_wrap().gap_1().children(scene_btns))
+                .child(
                 div()
                     .flex()
                     .gap_2()
@@ -275,13 +276,13 @@ impl StudioApp {
                         Some(m) => format!("map {}×{} px · {:.2} units/px · captured {}", m.transform.width, m.transform.height, m.transform.units_per_pixel(), crate::widgets::ts_label(m.captured_ms)),
                         None => "no level map yet — heatmaps are drawn on a grid around the data".into(),
                     })),
-            )
-            .child(section("LAYER"))
-            .child(div().flex().flex_wrap().gap_1().children(layer_btns))
-            .child(section("FILTERS"))
-            .child(div().flex().flex_wrap().gap_1().children(date_btns))
-            .when_some(build_input, |d, b| d.child(b))
-            .child(
+            ))
+            .child(sections.panel("Layer")
+                .child(div().flex().flex_wrap().gap_1().children(layer_btns)))
+            .child(sections.panel("Filters")
+                .child(div().flex().flex_wrap().gap_1().children(date_btns))
+                .when_some(build_input, |d, b| d.child(b))
+                .child(
                 div()
                     .flex()
                     .gap_1()
@@ -293,7 +294,7 @@ impl StudioApp {
                     .child(step("hm-o-", "−", |u| u.opacity = (u.opacity - 0.1).max(0.1)))
                     .child(step("hm-o+", "+", |u| u.opacity = (u.opacity + 0.1).min(1.0))),
             )
-            .child(
+                .child(
                 div()
                     .flex()
                     .gap_2()
@@ -312,7 +313,7 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .when_some(res, |d, r| {
+                .when_some(res, |d, r| {
                 d.child(div().text_xs().text_color(rgb(OK)).child(format!(
                     "{} session(s) · {} point(s){} · {}{}",
                     r.sessions,
@@ -324,10 +325,11 @@ impl StudioApp {
                 .child(img(r.image.clone()).w(px(530.)))
                 .child(section("HOT SPOTS (world coordinates)"))
                 .children(r.hotspots.iter().map(|(w, v)| div().text_xs().text_color(rgb(TEXT)).child(format!("({:.1}, {:.1}) — {:.0}%", w[0], w[1], v * 100.0))))
-            })
-            .child(section(SharedString::from(format!("RECORDINGS ({}) — click to include/exclude", rows.len()))))
-            .when(rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No recordings with heatmap data for this level yet.")))
-            .children(rows)
-            .child(div().flex().gap_1().child(chip(format!("{} recording(s) total", ui.sessions.len()), MUTED)))
+            }))
+            .child(sections.panel("Recordings")
+                .child(section(SharedString::from(format!("RECORDINGS ({}) — click to include/exclude", rows.len()))))
+                .when(rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No recordings with heatmap data for this level yet.")))
+                .children(rows)
+                .child(div().flex().gap_1().child(chip(format!("{} recording(s) total", ui.sessions.len()), MUTED))))
     }
 }

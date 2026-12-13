@@ -14,7 +14,7 @@
 //! `environment_live`).
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
 use studio_core::environment::{self as env, BuildOptions, EnvSpec, WeatherTransition};
 use studio_core::lighting::LightingPreset;
@@ -173,6 +173,7 @@ impl StudioApp {
     }
 
     pub(super) fn environment_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if !self.env_ui.loaded {
             self.env_ui.loaded = true;
             self.env_reload();
@@ -251,7 +252,7 @@ impl StudioApp {
 
         // ------------------------------------------------------------ sun model
         let d = &spec.day;
-        let mut sun_row = div().flex().flex_wrap().gap_1().items_center().child(section("SUN & CLOCK"));
+        let mut sun_row = div().flex().flex_wrap().gap_1().items_center().child(desk.heading("Sun", "Sun"));
         for (key, label, step, unit, value) in [
             ("latitude", "Latitude", 5.0f32, "°", d.latitude),
             ("declination", "Season (declination)", 2.0, "°", d.declination),
@@ -265,7 +266,7 @@ impl StudioApp {
 
         // ------------------------------------------------------------ 24 h timeline
         let hour = self.env_ui.hour;
-        root = root.child(section(format!("24-HOUR TIMELINE — preview {}", hhmm(hour))));
+        root = root.child(desk.heading("Timeline", format!("24-HOUR TIMELINE — preview {}", hhmm(hour))));
         root = root.child(timeline_view(&spec, &keys, hour));
         let mut scrub = div().flex().w(px(TL_W)).h(px(14.));
         for h in 0..48 {
@@ -294,7 +295,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ keys
-        root = root.child(section("DAY KEYS (click a key to edit it)"));
+        root = root.child(desk.heading("Day keys", "DAY KEYS (click a key to edit it)"));
         let mut key_list = div().flex().flex_wrap().gap_1();
         for (i, k) in spec.day.keys.iter().enumerate() {
             let on = i == self.env_ui.selected_key;
@@ -382,7 +383,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ weather
-        root = root.child(section(format!("WEATHER — starts as `{}`", spec.weather.initial)));
+        root = root.child(desk.heading("Weather", format!("WEATHER — starts as `{}`", spec.weather.initial)));
         let mut cards = div().flex().flex_wrap().gap_1();
         for (i, st) in spec.weather.states.iter().enumerate() {
             let mut card = div()
@@ -482,7 +483,7 @@ impl StudioApp {
 
         // ------------------------------------------------------------ water
         let w = &spec.water;
-        let mut water = div().flex().flex_wrap().gap_1().items_center().child(section("WATER")).child(button("env-water", if w.enabled { "water: on" } else { "water: off" }, if w.enabled { OK } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+        let mut water = div().flex().flex_wrap().gap_1().items_center().child(desk.heading("Water", "Water")).child(button("env-water", if w.enabled { "water: on" } else { "water: off" }, if w.enabled { OK } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
             this.env_ui.spec.water.enabled = !this.env_ui.spec.water.enabled;
             cx.notify();
         })));
@@ -498,7 +499,7 @@ impl StudioApp {
         root = root.child(water);
 
         // ------------------------------------------------------------ live (Play Mode)
-        let mut live = div().flex().flex_wrap().gap_1().items_center().child(section("LIVE (open Unity; Play Mode for weather)"));
+        let mut live = div().flex().flex_wrap().gap_1().items_center().child(desk.heading("Live", "LIVE (open Unity; Play Mode for weather)"));
         live = live
             .child(button("env-l-status", "Status", MUTED).on_click(cx.listener(|this, _, _, cx| this.env_live(serde_json::json!({"action": "status"}), cx))))
             .child(button("env-l-time", format!("Set time {}", hhmm(hour)), ACCENT).on_click(cx.listener(move |this, _, _, cx| this.env_live(serde_json::json!({"action": "set_time", "hour": this.env_ui.hour}), cx))));
@@ -528,7 +529,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ validation
-        root = root.child(section("CHECKS"));
+        root = root.child(desk.heading("Checks", "Checks"));
         if report.errors.is_empty() && report.warnings.is_empty() {
             root = root.child(chip("no problems", OK));
         }

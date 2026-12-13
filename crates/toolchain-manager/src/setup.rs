@@ -544,13 +544,19 @@ pub(crate) fn setup_plan_with(
     let mut s = step("sculta", "Sculta (unverified)", false, "Headless parametric / modular / collision mesh generator for the 3D agent.");
     s.status = item_status(status, "sculta");
     s.you_provide.push(format!("The path to your {} (set `paths.sculta` in toolchain.toml), or a verified download URL + SHA-256.", exe("sculta")));
-    s.get_it.push(search_link("Sculta headless parametric modeling CLI"));
+    if env.platform.is_macos() {
+        s.get_it.push(link("Sculta source and documentation", "https://github.com/wrong-nebula/sculta"));
+    } else {
+        s.get_it.push(search_link("Sculta headless parametric modeling CLI"));
+    }
     s.locations.extend(found_location(status, "sculta", &exe("sculta")));
     if let Some(cfg_dir) = &env.config_dir {
         s.locations.push(loc("toolchain.toml (paths.sculta)", cfg_dir.join("toolchain.toml")));
     }
     s.action = install_if_missing(status, cfg, "sculta", env);
-    s.manual_steps.push("No official download channel for Sculta could be verified; check its provenance before installing.".into());
+    if env.platform.is_macos() {
+        s.manual_steps.push("Install Node.js 18+ with npm, then rescan to enable the local Sculta installer.".into());
+    }
     plan.push(s);
 
     // 19. Bezi

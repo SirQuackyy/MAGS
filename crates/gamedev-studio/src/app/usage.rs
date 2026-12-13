@@ -105,6 +105,7 @@ impl StudioApp {
     }
 
     pub(super) fn usage_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let Some(sum) = self.usage_summary() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a project to see its token usage.");
         };
@@ -171,7 +172,7 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(
                 div()
                     .flex()
@@ -185,10 +186,11 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .child(section("CODEX RATE LIMITS"))
-            .children(limit_rows)
-            .child(section(format!("TOTALS — {}", range.label().to_uppercase())))
-            .child(
+            .child(sections.panel("Rate limits")
+                .children(limit_rows))
+            .child(sections.panel("Usage breakdown")
+                .child(section(format!("TOTALS — {}", range.label().to_uppercase())))
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -199,9 +201,9 @@ impl StudioApp {
                     .child(stat("Output", fmt_tokens(o.output)))
                     .child(stat("Threads", sum.threads.to_string())),
             )
-            .when(sum.threads == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No agent activity recorded in this range yet.")))
-            .when(!sum.by_feature.is_empty(), |d| d.child(section("PER FEATURE")).children(usage_rows("uf", &sum.by_feature)))
-            .when(!sum.by_role.is_empty(), |d| d.child(section("PER AGENT ROLE")).children(usage_rows("ur", &sum.by_role)))
-            .when(!sum.top_tasks.is_empty(), |d| d.child(section(format!("TOP {TOP_N} MOST EXPENSIVE TASKS"))).children(usage_rows("ut", &sum.top_tasks)))
+                .when(sum.threads == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No agent activity recorded in this range yet.")))
+                .when(!sum.by_feature.is_empty(), |d| d.child(section("PER FEATURE")).children(usage_rows("uf", &sum.by_feature)))
+                .when(!sum.by_role.is_empty(), |d| d.child(section("PER AGENT ROLE")).children(usage_rows("ur", &sum.by_role)))
+                .when(!sum.top_tasks.is_empty(), |d| d.child(section(format!("TOP {TOP_N} MOST EXPENSIVE TASKS"))).children(usage_rows("ut", &sum.top_tasks))))
     }
 }

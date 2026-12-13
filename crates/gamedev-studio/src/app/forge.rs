@@ -3,7 +3,7 @@
 //! music loops) so nobody has to remember budgets, folders or tool names.
 
 use super::{StudioApp, Tab};
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
 
@@ -118,6 +118,8 @@ pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&s
 
 impl StudioApp {
     pub(super) fn forge_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         let kind = self.forge.kind;
         let attachments = self.attachments.clone();
         let mut kinds = vec![];
@@ -145,22 +147,25 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Pick what you want made; the Forge fills in budgets, folders, checks and the right agents. Drag reference images anywhere onto the window to attach them."))
-            .child(div().flex().flex_wrap().gap_1().children(kinds))
-            .child(self.forge.name.clone())
-            .child(self.forge.desc.clone())
-            .when(kind == ForgeKind::Character, |d| d.child(section("ANIMATION CLIPS")).child(div().flex().flex_wrap().gap_1().children(clip_chips)))
-            .when(kind == ForgeKind::Prop, |d| {
+            .gap_3()
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Asset brief")
+                .child(div().flex().flex_wrap().gap_1().children(kinds))
+                .child(crate::app::desk::caption("Asset name"))
+                .child(self.forge.name.clone())
+                .child(crate::app::desk::caption("Description"))
+                .child(self.forge.desc.clone())
+                .when(kind == ForgeKind::Character, |d| d.child(section("ANIMATION CLIPS")).child(div().flex().flex_wrap().gap_1().children(clip_chips)))
+                .when(kind == ForgeKind::Prop, |d| {
                 d.child(button("hero", if hero { "● Hero asset (50k tris, 4K textures)" } else { "○ Hero asset (50k tris, 4K textures)" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
                     this.forge.hero = !this.forge.hero;
                     cx.notify();
                 })))
             })
-            .children(img3d_opts)
-            .child(section("REFERENCE IMAGES"))
-            .when(attachments.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("None — drop .png/.jpg concept art or screenshots onto the window.")))
-            .child(div().flex().flex_wrap().gap_1().children(attachments.iter().enumerate().map(|(i, p)| {
+                .children(img3d_opts),
+                sections.panel("References")
+                .when(attachments.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Drop PNG or JPG references here.")))
+                .child(div().flex().flex_wrap().gap_1().children(attachments.iter().enumerate().map(|(i, p)| {
                 button(("att", i as u64), format!("✕ {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), MUTED).on_click(cx.listener(move |this, _, _, cx| {
                     if i < this.attachments.len() {
                         this.attachments.remove(i);
@@ -168,7 +173,7 @@ impl StudioApp {
                     cx.notify();
                 }))
             })))
-            .when(!attachments.is_empty(), |d| {
+                .when(!attachments.is_empty(), |d| {
                 d.child(button("tostyle", "Add these to the Style Bible references", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                     let Some(s) = this.backend.studio() else { return };
                     let dir = s.paths.root.join(".gamedev-agent/style-bible");
@@ -184,8 +189,9 @@ impl StudioApp {
                     this.scan_toolchain();
                     cx.notify();
                 })))
-            })
-            .child(
+            })))
+            .child(sections.panel("Create asset")
+                .child(
                 div().flex().gap_2().child(primary("forge-go", "Generate", OK).on_click(cx.listener(|this, _, _, cx| {
                     let name = this.forge.name.read(cx).text.clone();
                     let desc = this.forge.desc.read(cx).text.clone();
@@ -229,9 +235,9 @@ impl StudioApp {
                     cx.notify();
                 }))),
             )
-            .child(chip("Tip: every request still goes through the Tier-1 blueprint gate and per-asset Tier-2 review.", MUTED))
-            .child(img3d_jobs)
-            .child(self.extmodels_section(cx))
+                .child(img3d_jobs))
+            .child(sections.panel("External models")
+                .child(self.extmodels_section(cx)))
     }
 }
 

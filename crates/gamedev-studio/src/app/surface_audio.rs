@@ -375,9 +375,9 @@ impl StudioApp {
         if let Some(st) = &self.surface_ui.status {
             root = root.child(div().text_xs().text_color(rgb(MUTED)).child(st.clone()));
         }
-        root = root.child(section("SURFACES × EVENTS")).child(grid).child(detail);
+        root = root.child(self.nav.sections.heading("Surface matrix", "SURFACES × EVENTS")).child(grid).child(detail);
         if let Some((path, zones)) = self.surface_ui.zones.clone() {
-            let mut z = div().flex().flex_col().gap(px(2.)).child(section(SharedString::from(format!("REVERB ZONES ({} from {})", zones.len(), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()))));
+            let mut z = div().flex().flex_col().gap(px(2.)).child(self.nav.sections.heading("Reverb zones", SharedString::from(format!("REVERB ZONES ({} from {})", zones.len(), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()))));
             for r in zones.iter().take(24) {
                 z = z.child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} — {} · min {:.1} m · max {:.1} m", r.name, r.preset, r.min_distance, r.max_distance)));
             }

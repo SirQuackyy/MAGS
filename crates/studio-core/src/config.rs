@@ -64,7 +64,7 @@ pub struct BlenderConfig {
 
 impl Default for BlenderConfig {
     fn default() -> Self {
-        Self { host: "127.0.0.1".into(), port: 9876, mcp_command: vec!["py".into(), "-m".into(), "blender_mcp".into()] }
+        Self { host: "127.0.0.1".into(), port: 9876, mcp_command: vec![studio_proc::Tool::Python.default_program().into(), "-m".into(), "blender_mcp".into()] }
     }
 }
 

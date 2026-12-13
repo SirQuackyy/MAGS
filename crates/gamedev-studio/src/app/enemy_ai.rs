@@ -13,7 +13,7 @@
 use super::graph_view::graph_view;
 use super::narrative::finding_row;
 use super::{StudioApp, Tab};
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -399,7 +399,7 @@ impl StudioApp {
         let g = ai_tree::to_graph(&tree, &report.findings, live.as_ref());
         let selected = self.enemy_ai_ui.node.clone();
         root = root
-            .child(section("TREE"))
+            .child(self.nav.sections.heading("Tree", "TREE"))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Click a node to inspect and edit it. Borders: red error · yellow warning — while watching: yellow running · green success · red failure."))
             .child(graph_view("ai-graph", &g, 320.0, selected.as_deref(), |app: &mut StudioApp, id| app.enemy_ai_ui.node = Some(id), cx));
 
@@ -428,7 +428,7 @@ impl StudioApp {
             );
         }
         root = root
-            .child(section(SharedString::from(format!("BLACKBOARD ({} keys)", keys.len()))))
+            .child(self.nav.sections.heading("Blackboard", SharedString::from(format!("BLACKBOARD ({} keys)", keys.len()))))
             .child(bb)
             .child(
                 div()
@@ -446,7 +446,7 @@ impl StudioApp {
             );
 
         // ------------------------------------------------------------ findings
-        root = root.child(section(SharedString::from(format!("FINDINGS ({})", report.findings.len()))));
+        root = root.child(self.nav.sections.heading("Findings", SharedString::from(format!("FINDINGS ({})", report.findings.len()))));
         if report.findings.is_empty() {
             root = root.child(div().text_xs().text_color(rgb(OK)).child("Clean: every node is reachable, every key declared, every leaf known."));
         }
@@ -455,7 +455,7 @@ impl StudioApp {
 
     fn ai_inspector(&self, tree: &TreeDef, report: &TreeReport, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = &self.enemy_ai_ui;
-        let mut col = div().flex().flex_col().gap_1().child(section("NODE"));
+        let mut col = div().flex().flex_col().gap_1().child(self.nav.sections.heading("Inspector", "NODE"));
         let Some(id) = ui.node.clone() else {
             return col.child(div().text_xs().text_color(rgb(MUTED)).child("Select a node in the graph."));
         };
@@ -592,7 +592,7 @@ impl StudioApp {
 
     fn ai_debugger(&self, tree: &TreeDef, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = &self.enemy_ai_ui;
-        let mut col = div().flex().flex_col().gap_1().child(section("LIVE DEBUGGER (Play Mode)"));
+        let mut col = div().flex().flex_col().gap_1().child(self.nav.sections.heading("Debugger", "LIVE DEBUGGER (Play Mode)"));
         let mut row = div().flex().flex_wrap().gap_1().items_center().child(button("ai-find", "Find enemies", ACCENT).on_click(cx.listener(|this, _, _, cx| {
             this.ai_find_agents(cx);
             cx.notify();

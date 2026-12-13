@@ -4,11 +4,10 @@
 
 use super::nav::Tab;
 use super::StudioApp;
-use crate::state::RowKind;
-use crate::widgets::{button, chip, dot, primary, section, theme::*};
-use gpui::{div, prelude::*, px, rgb, Context, SharedString};
+use crate::widgets::{button, chip, dot, section, theme::*};
+use gpui::{div, prelude::*, rgb, Context, SharedString};
 use studio_core::blueprint::GateState;
-use studio_core::events::{LaneState, Level};
+use studio_core::events::LaneState;
 use studio_core::health::Probe;
 use studio_core::Role;
 
@@ -109,7 +108,7 @@ pub fn next_actions(i: &HomeInputs) -> Vec<NextAction> {
     }
     if let Some((id, title)) = i.gates_waiting.first() {
         let more = if i.gates_waiting.len() > 1 { format!(" (+{} more)", i.gates_waiting.len() - 1) } else { String::new() };
-        add(0, true, format!("Approve the blueprint for “{title}”{more}"), "Agents start once you approve, revise or reject it.", Jump::Idea(id.clone()));
+        add(0, true, format!("Approve the blueprint for “{title}”{more}"), "Review the plan and risks. Approval starts the work.", Jump::Idea(id.clone()));
     }
     if i.review_pending > 0 {
         let detail = if i.review_passing > 0 { format!("{} passed the automated checks.", i.review_passing) } else { "Accept, reject or send back.".into() };
@@ -137,7 +136,7 @@ pub fn next_actions(i: &HomeInputs) -> Vec<NextAction> {
         _ => {}
     }
     if let Some(n) = i.release_failing.filter(|n| *n > 0) {
-        add(2, false, format!("Release checklist: {n} failing"), "See what blocks a release.", Jump::Tab(Tab::Release));
+        add(2, false, format!("{n} release checks need attention"), "See what blocks a release.", Jump::Tab(Tab::Release));
     }
     if i.uncommitted > 0 {
         add(3, false, format!("Save point ({} uncommitted)", i.uncommitted), "Agents can't see changes you haven't committed.", Jump::SavePoint);
@@ -147,7 +146,7 @@ pub fn next_actions(i: &HomeInputs) -> Vec<NextAction> {
     }
     let busy = i.running_agents > 0 || !i.gates_waiting.is_empty() || i.review_pending > 0 || i.backlog_queued > 0;
     if !busy {
-        add(4, false, "Describe your next feature".into(), "Type it in the prompt box — the Orchestrator drafts a blueprint.", Jump::Tab(Tab::Blueprint));
+        add(4, false, "Describe your next feature".into(), "Type it in the prompt box — the Orchestrator drafts a blueprint.", Jump::Tab(Tab::Home));
     } else if i.backlog_queued > 0 && !i.autopilot_on && i.running_agents == 0 {
         add(3, false, format!("{} queued — start autopilot?", plural(i.backlog_queued, "backlog item", "backlog items")), "Autopilot works through the backlog for you.", Jump::Tab(Tab::Backlog));
     }
@@ -187,7 +186,7 @@ impl StudioApp {
             review_pending: self.review.iter().filter(|r| r.status == studio_core::db::ReviewStatus::Pending).count(),
             review_passing: self.review.iter().filter(|r| r.status == studio_core::db::ReviewStatus::Pending && r.auto_pass).count(),
             scene_conflicts: self.scene_merge.sessions.len(),
-            merge_ready: ideas.iter().filter(|(_, v)| v.diff.is_some() && v.merged_commit.is_none() && !v.discarded).map(|(k, v)| (k.clone(), v.title.clone())).collect(),
+            merge_ready: ideas.iter().filter(|(_, v)| v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() && !v.discarded).map(|(k, v)| (k.clone(), v.title.clone())).collect(),
             release_failing: self.home.release.map(|r| r.1),
             uncommitted: self.uncommitted,
             backlog_queued: self.backlog.iter().filter(|i| i.status == studio_core::db::BacklogStatus::Queued).count(),
@@ -216,7 +215,9 @@ impl StudioApp {
     pub(super) fn home_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let inputs = self.home_inputs();
         let actions = next_actions(&inputs);
-        let (needs, next): (Vec<_>, Vec<_>) = actions.into_iter().partition(|a| a.needs_you);
+        let (needs, next): (Vec<_>, Vec<_>) = actions.into_iter()
+            .filter(|a| !matches!(a.jump, Jump::Tab(Tab::Home)) && !(inputs.project.is_none() && matches!(a.jump, Jump::Tab(Tab::Setup))))
+            .partition(|a| a.needs_you);
         let svc_chip = |name: &str, s: Svc| {
             let (c, t) = match s {
                 Svc::Online => (OK, "online"),
@@ -236,12 +237,12 @@ impl StudioApp {
                 .gap_2()
                 .p_2()
                 .rounded_md()
-                .bg(rgb(BG))
+                .bg(rgb(PANEL))
                 .border_l_4()
                 .border_color(rgb(color))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(PANEL2)))
-                .child(div().flex_1().flex().flex_col().child(div().text_sm().text_color(rgb(TEXT)).child(a.label)).child(div().text_xs().text_color(rgb(MUTED)).child(a.detail)))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_sm().text_color(rgb(TEXT)).child(a.label)).child(div().text_xs().text_color(rgb(MUTED)).child(a.detail)))
                 .child(div().text_xs().text_color(rgb(ACCENT)).child("→"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.home_jump(jump.clone(), cx);
@@ -249,16 +250,6 @@ impl StudioApp {
                 }))
                 .into_any_element()
         };
-        let recent: Vec<_> = self
-            .model
-            .rows
-            .iter()
-            .rev()
-            .filter(|r| matches!(r.kind, RowKind::Log(l) if l != Level::Debug))
-            .take(6)
-            .map(|r| (r.source.clone(), r.text.clone(), matches!(r.kind, RowKind::Log(Level::Error | Level::Warn))))
-            .collect();
-        let project_line = inputs.project.clone().unwrap_or_else(|| "No project open".into());
         let mut needs_rows = vec![];
         for (i, a) in needs.into_iter().enumerate() {
             needs_rows.push(action_row(i, a, cx));
@@ -267,62 +258,28 @@ impl StudioApp {
         for (i, a) in next.into_iter().take(6).enumerate() {
             next_rows.push(action_row(i, a, cx));
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(rgb(PANEL2))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(project_line))
-                    .child(div().flex().flex_wrap().gap_3().child(svc_chip("Codex", if inputs.signed_in { Svc::Online } else { inputs.codex })).child(svc_chip("Unity", inputs.unity)).child(svc_chip("Blender", inputs.blender)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(chip(format!("{} agent(s) working", inputs.running_agents), if inputs.running_agents > 0 { ACCENT } else { MUTED }))
-                            .child(chip(format!("{} gate(s) waiting", inputs.gates_waiting.len()), if inputs.gates_waiting.is_empty() { MUTED } else { WARN }))
-                            .child(chip(format!("{} to review", inputs.review_pending), if inputs.review_pending > 0 { WARN } else { MUTED }))
-                            .child(chip(if inputs.autopilot_on { "✈ autopilot on".to_owned() } else { format!("{} queued", inputs.backlog_queued) }, if inputs.autopilot_on { ACCENT } else { MUTED }))
-                            .when_some(inputs.paused.clone(), |d, p| d.child(chip(format!("⏸ {}", p.chars().take(40).collect::<String>()), WARN))),
-                    ),
-            )
-            .child(section("NEEDS YOU"))
-            .when(needs_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Nothing is waiting for you. ✓")))
-            .children(needs_rows)
-            .child(section("SUGGESTED NEXT"))
-            .children(next_rows)
-            .child(section("RECENT ACTIVITY"))
-            .when(recent.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Activity from agents and tools shows up here.")))
-            .children(recent.into_iter().map(|(src, text, warn)| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .text_xs()
-                    .child(div().w(px(84.)).flex_none().truncate().text_color(rgb(MUTED)).child(src))
-                    .child(div().flex_1().min_w_0().truncate().text_color(rgb(if warn { WARN } else { TEXT })).child(text))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .pt_2()
-                    .child(button("home-tour", "Studio tour", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        this.open_wizard();
-                        cx.notify();
-                    })))
-                    .child(button("home-search", format!("Search ({}+K)", super::palette::MOD_LABEL), MUTED).on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
-                    .child(primary("home-guide", "How Home works", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.nav.guide_open = true;
-                        cx.notify();
-                    }))),
-            )
+        let project = inputs.project.is_some();
+        div().flex().flex_col().gap_3()
+            .child(self.composer(cx))
+            .when(project, |d| d.child(div().flex().flex_wrap().items_center().gap_3()
+                .child(svc_chip("Codex", if inputs.signed_in && inputs.codex == Svc::Unknown { Svc::Online } else { inputs.codex }))
+                .child(svc_chip("Unity", inputs.unity)).child(svc_chip("Blender", inputs.blender))
+                .child(chip(plural(inputs.running_agents, "active agent", "active agents"), MUTED))
+                .when_some(inputs.paused.clone(), |d, p| d.child(div().text_xs().text_color(rgb(WARN)).child(p)))
+                .child(div().flex_1())
+                .child(button("view-activity", "Activity  ›", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.go_tab(Tab::Activity);
+                    cx.notify();
+                })))))
+            .when(!self.model.ideation.is_empty(), |d| d.child(button("see-pitches", "View ideation replies and pitches", ACCENT).on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Pitches); cx.notify(); }))))
+            .when(!needs_rows.is_empty(), |d| d.child(section("NEEDS YOUR REVIEW")).children(needs_rows))
+            .when(project, |d| d.child(self.workflows(true, cx)))
+            .when(!next_rows.is_empty(), |d| d.child(section("NEXT STEPS")).children(next_rows))
+            .when(project, |d| d.child(section("PROJECT ACTIONS")).child(self.project_actions(cx)))
+            .child(div().flex().gap_2().child(button("home-tour", "Studio tour", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.open_wizard();
+                cx.notify();
+            }))))
     }
 }
 
@@ -349,7 +306,7 @@ mod tests {
     fn idle_ready_project_suggests_a_feature() {
         let a = next_actions(&ready());
         assert_eq!(a.len(), 1);
-        assert_eq!(a[0].jump, Jump::Tab(Tab::Blueprint));
+        assert_eq!(a[0].jump, Jump::Tab(Tab::Home));
         assert!(!a[0].needs_you);
     }
 
@@ -371,7 +328,7 @@ mod tests {
         assert!(a.iter().any(|x| x.label.contains("Double jump") && x.label.contains("+1 more") && x.jump == Jump::Idea("idea-1".into())));
         assert!(a.iter().any(|x| x.label == "3 assets waiting for review" && x.detail.starts_with("2 passed")));
         assert!(a.iter().any(|x| x.jump == Jump::OpenUnity));
-        assert!(a.iter().any(|x| x.label == "Release checklist: 2 failing"));
+        assert!(a.iter().any(|x| x.label == "2 release checks need attention" && x.jump == Jump::Tab(Tab::Release)));
         assert!(a.iter().any(|x| x.jump == Jump::SavePoint));
         assert!(!a.iter().any(|x| x.label == "Describe your next feature"), "busy studio");
         assert!(a.windows(2).all(|w| w[0].priority <= w[1].priority), "sorted by priority");

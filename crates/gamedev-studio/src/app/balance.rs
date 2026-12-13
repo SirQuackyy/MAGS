@@ -292,6 +292,8 @@ impl StudioApp {
     // ------------------------------------------------------------------ rendering
 
     pub(super) fn balance_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         if self.balance.models.is_empty() {
             self.refresh_balance_models();
         }
@@ -359,12 +361,14 @@ impl StudioApp {
             .flex_col()
             .gap_2()
             .when(!has_project, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project first.")))
-            .child(section(format!("Balance models ({})", balance::MODELS_DIR)))
-            .child(models)
-            .child(actions)
-            .child(report)
-            .child(section("Data tables (ScriptableObjects ⇄ CSV)"))
-            .child(
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Balance models")
+                .child(section(format!("Balance models ({})", balance::MODELS_DIR)))
+                .child(models)
+                .child(actions)
+                .child(report),
+                sections.panel("Data tables")
+                .child(
                 div()
                     .flex()
                     .gap_1()
@@ -373,7 +377,7 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .child(types)
+                .child(types)))
     }
 
     /// Full-window sheet editor (shown while a data table is open).

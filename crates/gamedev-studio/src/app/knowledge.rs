@@ -4,7 +4,7 @@
 
 use super::design_doc::markdown;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, InputEvent, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, InputEvent, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity};
 use std::collections::BTreeSet;
 use studio_core::engine::docs::docs_jobs;
@@ -91,6 +91,7 @@ impl StudioApp {
     }
 
     pub(super) fn knowledge_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.refresh_knowledge(false, cx);
         let (_, distilling, asking) = docs_jobs();
         let ui = &self.knowledge_ui;
@@ -113,7 +114,7 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        out = out.child(section("SEARCH")).when_some(ui.query.clone(), |d, q| d.child(q)).child(
+        out = out.child(desk.heading("Search", "Search")).when_some(ui.query.clone(), |d, q| d.child(q)).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -147,7 +148,7 @@ impl StudioApp {
         }
 
         if let Some(a) = ui.answer.clone() {
-            out = out.child(section(format!("ANSWER — {}", a.question))).child(div().p_2().rounded_md().bg(rgb(PANEL2)).child(markdown(&a.answer)));
+            out = out.child(desk.heading("Answer", format!("ANSWER — {}", a.question))).child(div().p_2().rounded_md().bg(rgb(PANEL2)).child(markdown(&a.answer)));
             if !a.citations.is_empty() {
                 out = out.child(div().flex().flex_wrap().gap_1().children(a.citations.iter().map(|h| chip(format!("[{}] {}", h.key, h.title), kind_color(h.kind))).collect::<Vec<_>>()));
             }
@@ -161,7 +162,7 @@ impl StudioApp {
         }
 
         if let Some(q) = &ui.searched {
-            out = out.child(section(format!("RESULTS FOR “{q}” ({})", ui.hits.len())));
+            out = out.child(desk.heading("Results", format!("RESULTS FOR “{q}” ({})", ui.hits.len())));
             if ui.hits.is_empty() {
                 out = out.child(div().text_xs().text_color(rgb(MUTED)).child("No matches — try identifiers, file names or other words."));
             }
@@ -205,7 +206,7 @@ impl StudioApp {
         }
 
         // remember
-        out = out.child(section("REMEMBER THIS")).when_some(ui.remember.clone(), |d, r| d.child(r)).child(button("kb-remember", "Save as a decision record", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+        out = out.child(desk.heading("New entry", "New entry")).when_some(ui.remember.clone(), |d, r| d.child(r)).child(button("kb-remember", "Save as a decision record", ACCENT).on_click(cx.listener(|this, _, _, cx| {
             let text = this.knowledge_ui.remember.as_ref().map(|e| e.read(cx).text.clone()).unwrap_or_default();
             if let Some(s) = this.backend.studio() {
                 match s.kb_remember(&text, "knowledge-tab") {
@@ -223,7 +224,7 @@ impl StudioApp {
         })));
 
         // conventions
-        out = out.child(section("CONVENTIONS (Docs/CONVENTIONS.md)")).child(
+        out = out.child(desk.heading("Conventions", "CONVENTIONS (Docs/CONVENTIONS.md)")).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -299,7 +300,7 @@ impl StudioApp {
         }
 
         // decision log
-        out = out.child(section(format!("RECENT DECISIONS ({})", ui.recent.len())));
+        out = out.child(desk.heading("Decisions", format!("RECENT DECISIONS ({})", ui.recent.len())));
         if ui.recent.is_empty() {
             out = out.child(div().text_xs().text_color(rgb(MUTED)).child("None yet — approving a blueprint records its decision, alternatives and risks."));
         }
@@ -325,7 +326,7 @@ impl StudioApp {
 
         // settings
         let toggle = |id: &'static str, label: &str, on: bool| button(id, format!("{}{label}", if on { "● " } else { "○ " }), if on { ACCENT } else { MUTED });
-        out.child(section("SETTINGS (.gamedev-agent/project.toml [knowledge])")).child(
+        out.child(desk.heading("Settings", "SETTINGS (.gamedev-agent/project.toml [knowledge])")).child(
             div()
                 .flex()
                 .flex_col()

@@ -46,18 +46,25 @@ impl StudioApp {
         self.backend.log(Level::Info, "autopilot", if on { "autopilot ON — working through the backlog" } else { "autopilot OFF — running items finish, nothing new starts" });
     }
 
-    pub(super) fn enqueue_text(&mut self, text: String, quick: bool) {
+    pub(super) fn enqueue_text(&mut self, text: String, quick: bool, with_refs: bool) -> bool {
         let Some(s) = self.backend.studio() else {
-            self.backend.log(Level::Warn, "backlog", "open or initialize a project first (Setup tab)");
-            return;
+            self.backend.log(Level::Warn, "backlog", "Open a project first. Your request is still here.");
+            return false;
         };
         let text = if quick && studio_core::router::strip_quick_prefix(&text).is_none() { format!("quick: {text}") } else { text };
-        let refs = std::mem::take(&mut self.attachments);
-        match s.enqueue(&text, &[], &refs, self.backlog_priority) {
-            Ok(id) => self.backend.log(Level::Info, "backlog", format!("queued #{id}")),
-            Err(e) => self.backend.log(Level::Error, "backlog", format!("{e:#}")),
+        let refs = if with_refs { self.attachments.as_slice() } else { &[] };
+        match s.enqueue(&text, &[], refs, self.backlog_priority) {
+            Ok(id) => {
+                if with_refs { self.attachments.clear(); }
+                self.backend.log(Level::Info, "backlog", format!("queued #{id}"));
+                self.refresh_backlog();
+                true
+            }
+            Err(e) => {
+                self.backend.log(Level::Error, "backlog", format!("{e:#}"));
+                false
+            }
         }
-        self.refresh_backlog();
     }
 
     pub(super) fn plan_from_gdd(&mut self) {
@@ -75,6 +82,7 @@ impl StudioApp {
     }
 
     pub(super) fn backlog_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let ap = self.backend.config().autopilot;
         let (_, detail) = self.model.autopilot.clone();
         let items = self.backlog.clone();
@@ -109,47 +117,26 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Queue requests and let the studio work through them while you do something else. Autopilot respects rate limits (it waits), never pushes, and stops at anything that needs you unless a policy below allows it.",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(primary("ap-toggle", if ap.enabled { "■ Autopilot ON — click to stop" } else { "▶ Start autopilot" }, if ap.enabled { WARN } else { OK }).on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_autopilot();
-                        cx.notify();
-                    })))
-                    .child(div().flex_1().text_xs().text_color(rgb(if ap.enabled { ACCENT } else { MUTED })).truncate().child(if ap.enabled { detail } else { format!("off · {queued} queued") })),
-            )
-            .children(ap_estimate)
-            .child(section("AUTOPILOT POLICIES"))
-            .child(div().flex().flex_col().gap_1().children(policies))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "Limits: {} feature(s) at a time · ≤ {} scripts · ≤ {} assets per auto-approved blueprint (change in Settings).",
-                ap.max_parallel_features, ap.max_scripts, ap.max_assets
-            )))
-            .child(section("ADD TO BACKLOG"))
-            .child(self.backlog_input.clone())
-            .child(
+            .gap_3()
+            .child(sections.panel("New request")
+                .child(self.backlog_input.clone())
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_1()
                     .children(prio_btns)
                     .child(primary("bl-add", "Add", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.backlog_input.update(cx, |i, _| i.take());
-                        if !t.trim().is_empty() {
-                            this.enqueue_text(t.trim().to_owned(), false);
+                        let t = this.backlog_input.read(cx).text.trim().to_owned();
+                        if !t.is_empty() && this.enqueue_text(t, false, false) {
+                            this.backlog_input.update(cx, |i, _| i.text.clear());
                         }
                         cx.notify();
                     })))
                     .child(button("bl-addq", "Add as Quick Edit", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.backlog_input.update(cx, |i, _| i.take());
-                        if !t.trim().is_empty() {
-                            this.enqueue_text(t.trim().to_owned(), true);
+                        let t = this.backlog_input.read(cx).text.trim().to_owned();
+                        if !t.is_empty() && this.enqueue_text(t, true, false) {
+                            this.backlog_input.update(cx, |i, _| i.text.clear());
                         }
                         cx.notify();
                     })))
@@ -158,8 +145,8 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .when(!self.attachments.is_empty(), |d| d.child(chip(format!("{} reference image(s) will be attached to the next item", self.attachments.len()), MUTED)))
-            .when(!proposals.is_empty(), |d| {
+                .when(!self.attachments.is_empty(), |d| d.child(chip(format!("{} reference image(s) will be attached to the next item", self.attachments.len()), MUTED)))
+                .when(!proposals.is_empty(), |d| {
                 d.child(section("PROPOSED FROM Docs/GDD.md (tick what to queue)"))
                     .children(proposals.iter().enumerate().map(|(i, (p, on))| {
                         let on = *on;
@@ -210,10 +197,11 @@ impl StudioApp {
                                 cx.notify();
                             }))),
                     )
-            })
-            .child(section(format!("QUEUE ({} items, {queued} queued)", items.len())))
-            .when(items.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Empty. Add requests above, use “Add to backlog” in the Asset Forge, or plan from your GDD.")))
-            .children(items.into_iter().rev().take(60).map(|it| {
+            }))
+            .child(sections.panel("Queue")
+                .child(section(format!("QUEUE ({} items, {queued} queued)", items.len())))
+                .when(items.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Empty. Add requests above, use “Add to backlog” in the Asset Forge, or plan from your GDD.")))
+                .children(items.into_iter().rev().take(60).map(|it| {
                 let id = it.id;
                 let st = it.status;
                 let idea = it.idea_id.clone();
@@ -279,14 +267,36 @@ impl StudioApp {
                             }),
                     )
                     .when_some(it.note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(status_color(st))).child(n)))
-            }))
-            .child(section("SESSION REPORT"))
-            .child(button("rep-now", "Write report now (Docs/Reports/)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+            })))
+            .child(sections.panel("Scheduling")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Queue requests and let the studio work through them while you do something else. Autopilot respects rate limits (it waits), never pushes, and stops at anything that needs you unless a policy below allows it.",
+            ))
+                .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(primary("ap-toggle", if ap.enabled { "■ Autopilot ON — click to stop" } else { "▶ Start autopilot" }, if ap.enabled { WARN } else { OK }).on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_autopilot();
+                        cx.notify();
+                    })))
+                    .child(div().flex_1().text_xs().text_color(rgb(if ap.enabled { ACCENT } else { MUTED })).truncate().child(if ap.enabled { detail } else { format!("off · {queued} queued") })),
+            )
+                .children(ap_estimate))
+            .child(sections.panel("Automation rules")
+                .child(div().flex().flex_col().gap_1().children(policies))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "Limits: {} feature(s) at a time · ≤ {} scripts · ≤ {} assets per auto-approved blueprint (change in Settings).",
+                ap.max_parallel_features, ap.max_scripts, ap.max_assets
+            ))))
+            .child(sections.panel("Session report")
+                .child(button("rep-now", "Write report now (Docs/Reports/)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                 this.write_report_now();
                 cx.notify();
             })))
-            .when_some(report, |d, (path, md)| {
+                .when_some(report, |d, (path, md)| {
                 d.child(div().text_xs().text_color(rgb(MUTED)).child(path)).child(div().p_1().rounded_md().bg(rgb(BG)).font_family(MONO).text_xs().text_color(rgb(TEXT)).child(md))
-            })
+            }))
     }
 }

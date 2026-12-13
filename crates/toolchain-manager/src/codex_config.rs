@@ -101,11 +101,7 @@ impl ConfigContext {
         cfg: &ToolchainConfig,
     ) -> Self {
         let mut ctx = Self::new(project_root, studio_mcp_exe);
-        ctx.sculta = status.path_of("sculta").map(|p| McpServerEntry {
-            command: p.to_path_buf(),
-            args: cfg.sculta_mcp_args.clone(),
-            env_vars: vec![],
-        });
+        ctx.sculta = status.path_of("sculta").map(|p| sculta_server(p, cfg));
         ctx.unity = status.path_of("unity-cli").map(|p| McpServerEntry {
             command: p.to_path_buf(),
             args: cfg.unity_cli.mcp_args.clone(),
@@ -140,6 +136,14 @@ impl ConfigContext {
         ctx.blender_mcp_command = blender;
         ctx
     }
+}
+
+fn sculta_server(cli: &Path, cfg: &ToolchainConfig) -> McpServerEntry {
+    let sibling = cli.with_file_name(if cli.extension().is_some_and(|ext| ext == "exe") { "sculta-mcp.exe" } else { "sculta-mcp" });
+    if cfg.sculta_mcp_args == ["mcp"] && cfg.path_override("sculta").is_none() && cfg.sculta_source.is_none() && sibling.is_file() {
+        return McpServerEntry { command: sibling, args: vec![], env_vars: vec![] };
+    }
+    McpServerEntry { command: cli.to_path_buf(), args: cfg.sculta_mcp_args.clone(), env_vars: vec![] }
 }
 
 fn abs_string(p: &Path, what: &str) -> Result<String> {
@@ -366,6 +370,20 @@ pub fn write_project_config(project_root: &Path, ctx: &ConfigContext) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sculta_separate_server_and_custom_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("sculta");
+        let server = dir.path().join("sculta-mcp");
+        let mut cfg = ToolchainConfig::default();
+        assert_eq!(sculta_server(&cli, &cfg).args, ["mcp"]);
+        std::fs::write(&server, b"").unwrap();
+        assert_eq!(sculta_server(&cli, &cfg).command, server);
+        assert!(sculta_server(&cli, &cfg).args.is_empty());
+        cfg.sculta_mcp_args = vec!["--stdio".into()];
+        assert_eq!(sculta_server(&cli, &cfg).command, cli);
+    }
 
     const ALLOWED: [&str; 8] = [
         "command",

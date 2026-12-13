@@ -260,25 +260,34 @@ impl StudioApp {
         let idea = self.model.selected_idea.clone();
         let prompt_text = self.prompt.read(cx).text.trim().to_owned();
         match cmd {
+            Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() => {
+                self.go_tab(Tab::Setup);
+                self.backend.log(Level::Warn, "request", "Open a project first. Your request is saved on Home.");
+            }
+            Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if prompt_text.is_empty() => {
+                self.tab = Tab::Home;
+                self.backend.log(Level::Warn, "request", "Describe your request first.");
+            }
+            Cmd::QuickEdit if !self.attachments.is_empty() || !self.nav.modules.steps().is_empty() => {
+                self.tab = Tab::Home;
+                self.backend.log(Level::Warn, "request", "Use Start request to include modules or references.");
+            }
             Cmd::Send => {
-                if !prompt_text.is_empty() {
-                    self.submit_prompt(prompt_text, cx);
-                } else {
-                    self.backend.log(Level::Warn, "palette", "type a prompt first");
-                }
+                let goal = self.draft_request(&prompt_text, cx);
+                self.submit_prompt(goal, cx);
+                self.prompt.update(cx, |p, _| p.text.clear());
+                self.nav.modules = Default::default();
+                self.nav.notes.clear();
             }
             Cmd::QuickEdit => {
-                if !prompt_text.is_empty() {
-                    self.prompt.update(cx, |p, _| p.text.clear());
-                    self.quick_edit(prompt_text, cx);
-                } else {
-                    self.backend.log(Level::Warn, "palette", "type the tweak in the prompt box first (e.g. \"increase jump height to 7\")");
-                }
+                self.prompt.update(cx, |p, _| p.text.clear());
+                self.quick_edit(prompt_text, cx);
             }
             Cmd::Enqueue => {
-                if !prompt_text.is_empty() {
+                if self.enqueue_text(self.draft_request(&prompt_text, cx), false, true) {
+                    self.nav.modules = Default::default();
+                    self.nav.notes.clear();
                     self.prompt.update(cx, |p, _| p.text.clear());
-                    self.enqueue_text(prompt_text, false);
                     self.tab = Tab::Backlog;
                 }
             }
@@ -377,10 +386,7 @@ impl StudioApp {
                 }
             }
             Cmd::Multiplayer(n) => self.launch_multiplayer(n, cx),
-            Cmd::Tab(t) => {
-                self.tab = t;
-                self.refresh_lists();
-            }
+            Cmd::Tab(t) => self.go_tab(t),
             Cmd::Forge(k) => {
                 self.forge.kind = k;
                 self.tab = Tab::Forge;
@@ -440,8 +446,8 @@ impl StudioApp {
             .child(
                 div()
                     .id("palette")
-                    .w(px(640.))
-                    .max_h(px(620.))
+                    .w(px(640_f32.min(self.nav.window_width - 32.)))
+                    .max_h(px(620_f32.min((self.nav.window_height - 64.).max(120.))))
                     .overflow_y_scroll()
                     .p_2()
                     .rounded_md()

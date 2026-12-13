@@ -161,6 +161,11 @@ impl Backend {
         let single = ProjectCapabilities { capabilities: [(id.to_owned(), set.clone())].into(), ..Default::default() };
         let mut items = vec![];
         for p in caps::package_requirements(&single, ver.as_deref(), &bundled) {
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) && p.name == "com.seep.jolt" {
+                let done = manifest.contains(caps::JOLT_ARCHIVE) && root.join("Packages").join(caps::JOLT_ARCHIVE).is_file();
+                items.push(PlanItem { kind: "Unity package", label: p.name, detail: "Universal Mac plug-in for Jolt 0.6.0. Adds a local package and replaces the default Intel-only pin. Custom pins are left untouched.".into(), done });
+                continue;
+            }
             let done = caps::missing_packages(&manifest, std::slice::from_ref(&p)).map(|m| m.is_empty()).unwrap_or(false);
             items.push(PlanItem { kind: "Unity package", label: p.name.clone(), detail: format!("{} — {}", p.spec, p.why), done });
         }
@@ -458,7 +463,22 @@ impl Backend {
         let manifest_path = root.join("Packages/manifest.json");
         let Ok(manifest) = std::fs::read_to_string(&manifest_path) else { return Ok(()) };
         let (editor, ver, bundled) = self.editor_info();
-        let missing = caps::missing_packages(&manifest, &caps::package_requirements(pc, ver.as_deref(), &bundled))?;
+        let mut requirements = caps::package_requirements(pc, ver.as_deref(), &bundled);
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && requirements.iter().any(|r| r.name == "com.seep.jolt") {
+            // Never fall back to the Intel-only raw package on Apple Silicon.
+            requirements.retain(|r| r.name != "com.seep.jolt");
+            if self.config().capability_consent.contains("jolt") {
+                let archive = std::env::current_exe()?.parent().and_then(Path::parent)
+                    .context("cannot locate MAGS.app resources")?.join("Resources").join(caps::JOLT_ARCHIVE);
+                match caps::install_mac_jolt(root, &archive, &manifest) {
+                    Ok(true) => self.log(Level::Info, "packages", "Installed universal Jolt. Save point to share the package and manifest with agents."),
+                    Ok(false) => {}
+                    Err(e) => self.log(Level::Error, "packages", format!("Apple Silicon Jolt: {e:#}")),
+                }
+            }
+        }
+        let manifest = std::fs::read_to_string(&manifest_path)?;
+        let missing = caps::missing_packages(&manifest, &requirements)?;
         if missing.is_empty() {
             return Ok(());
         }

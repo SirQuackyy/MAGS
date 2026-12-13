@@ -326,6 +326,27 @@ fn pip_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option
                 "Store your Tripo API key in the studio's secrets vault as TRIPO_API_KEY.".into(),
             ],
         },
+        // Keep the optional 3D server in its own prefix. The upstream archive
+        // contains its WASM engine, CLI and MCP entry points, with no build step.
+        "sculta" if env.platform.is_macos() && cfg.sculta_source.is_none() && cfg.path_override("sculta").is_none() => {
+            let npm = env.which(&["npm"])?;
+            let prefix = env.studio_home.as_ref()?.join("tools/sculta");
+            InstallRecipe {
+                tool_id: "sculta".into(),
+                title: "Sculta 0.4.6 (CLI and MCP)".into(),
+                steps: vec![InstallStep::Run {
+                    description: "Install Sculta from wrong-nebula/sculta in the MAGS tools folder".into(),
+                    command: Command::new(crate::display_path(&npm), [
+                        "install".to_owned(), "--prefix".into(), crate::display_path(&prefix),
+                        "--ignore-scripts".into(), "--no-audit".into(), "--no-fund".into(), "--no-save".into(),
+                        "https://codeload.github.com/wrong-nebula/sculta/tar.gz/e6abfe4393e367d77213e9663e30d0542ac92b38".into(),
+                    ]),
+                }],
+                requires_confirmation: true,
+                unverified: true,
+                post_install_manual_steps: vec!["Rescan tools and regenerate the project MCP configuration to enable Sculta for modeling and animation.".into()],
+            }
+        }
         "sculta" => sculta_recipe(cfg)?,
         "unity-cli" => {
             let (program, args) = cfg.unity_cli.install_command.split_first()?;
@@ -1060,9 +1081,11 @@ mod tests {
     }
 
     #[test]
-    fn sculta_has_no_default_recipe() {
+    fn sculta_requires_a_source_or_mac_npm() {
         let cfg = ToolchainConfig::default();
-        assert!(recipe_for("sculta", &cfg).is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let env = crate::detect::mac_test_env(tmp.path());
+        assert!(recipe_for_env("sculta", &cfg, &env).is_none());
         let mut cfg2 = cfg.clone();
         cfg2.sculta_source = Some(ScultaSource::Url {
             url: "https://example.invalid/sculta.exe".into(),

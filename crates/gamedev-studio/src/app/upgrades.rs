@@ -386,7 +386,12 @@ impl StudioApp {
     }
 
     pub(super) fn upgrades_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().flex_col().gap_2().p_2().child(self.unity_upgrade_section(cx)).child(self.deps_section(cx))
+        let sections = self.nav.sections.clone();
+        div().flex().flex_col().gap_2().p_2()
+            .child(sections.panel("Unity version")
+                .child(self.unity_upgrade_section(cx)))
+            .child(sections.panel("Dependencies")
+                .child(self.deps_section(cx)))
     }
 }
 

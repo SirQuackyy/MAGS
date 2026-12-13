@@ -7,7 +7,7 @@
 
 use super::perf::{tip, when};
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, SharedString};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -384,11 +384,11 @@ impl StudioApp {
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {}{}", t.kind, t.assembly, if t.unity_object { " · MonoBehaviour/ScriptableObject → PlayMode tests" } else { " · plain C# → EditMode tests" })))
             .child(div().text_xs().text_color(rgb(MUTED)).child(t.risk_reason(days)))
             .when_some(t.measured_pct, |d, p| d.child(div().text_xs().text_color(rgb(heat(p))).child(format!("{p:.0}% of this file's lines ran in the last measured run"))));
-        c = c.child(section(format!("PUBLIC METHODS ({})", t.methods.len())));
+        c = c.child(self.nav.sections.heading("Methods", format!("PUBLIC METHODS ({})", t.methods.len())));
         for m in &t.methods {
             c = c.child(div().flex().gap_1().child(div().text_xs().text_color(rgb(if m.tested { OK } else { ERR })).child(if m.tested { "✓" } else { "✗" })).child(div().text_xs().font_family(MONO).text_color(rgb(TEXT)).child(m.name.clone())).child(div().text_xs().text_color(rgb(MUTED)).child(format!("complexity {}", m.complexity))));
         }
-        c = c.child(section(format!("TESTS THAT REFERENCE IT ({})", t.tests.len())));
+        c = c.child(self.nav.sections.heading("Tests", format!("TESTS THAT REFERENCE IT ({})", t.tests.len())));
         if t.tests.is_empty() {
             c = c.child(div().text_xs().text_color(rgb(MUTED)).child("none yet"));
         }

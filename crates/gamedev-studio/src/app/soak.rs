@@ -142,6 +142,7 @@ impl StudioApp {
     }
 
     pub(super) fn soak_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.refresh_soak(false);
         // live = this project's session (a soak running for another workspace project isn't shown here)
         let live = self.backend.studio().is_some_and(|s| soak::running_in(&s.paths.root));
@@ -338,16 +339,16 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Leave the game running for minutes to hours and watch what creeps: managed and native memory (judged on the floor after each garbage collection, so a normal sawtooth is fine), \
                  object counts, frame time and errors. Crashes and unexpected Play Mode exits are caught; serious findings become backlog bugs with the sample timeline.",
             ))
-            .child(section("MODE"))
-            .child(div().flex().flex_wrap().gap_1().children(mode_btns))
-            .when(self.soak_ui.mode == SoakMode::Replay && !replay_btns.is_empty(), |d| d.child(div().flex().flex_wrap().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child("recording:")).children(replay_btns)))
-            .when_some(mode_note, |d, (c, t)| d.child(div().text_xs().text_color(rgb(c)).child(t)))
-            .child(
+            .child(sections.panel("Test setup")
+                .child(div().flex().flex_wrap().gap_1().children(mode_btns))
+                .when(self.soak_ui.mode == SoakMode::Replay && !replay_btns.is_empty(), |d| d.child(div().flex().flex_wrap().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child("recording:")).children(replay_btns)))
+                .when_some(mode_note, |d, (c, t)| d.child(div().text_xs().text_color(rgb(c)).child(t)))
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -365,7 +366,7 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .child(
+                .child(
                 div()
                     .flex()
                     .gap_2()
@@ -384,9 +385,9 @@ impl StudioApp {
                         })))
                     }),
             )
-            .when_some(message, |d, (c, m)| d.child(div().text_xs().text_color(rgb(c)).child(m)))
-            .when_some(header, |d, h| d.child(section(if live { "LIVE" } else { "RUN" })).child(h))
-            .when(sel.is_some(), |d| {
+                .when_some(message, |d, (c, m)| d.child(div().text_xs().text_color(rgb(c)).child(m)))
+                .when_some(header, |d, h| d.child(section(if live { "LIVE" } else { "RUN" })).child(h))
+                .when(sel.is_some(), |d| {
                 d.child(
                     div()
                         .flex()
@@ -399,12 +400,13 @@ impl StudioApp {
                         .child(chart("sk-err", "Errors per sample", "", &errs, ERR)),
                 )
             })
-            .when(!findings.is_empty(), |d| d.child(section("FINDINGS")).children(findings))
-            .when(sel.as_ref().is_some_and(|r| r.status != RunStatus::Running && r.analysis.as_ref().is_some_and(|a| a.findings.iter().all(|f| f.severity == Severity::Info))), |d| {
+                .when(!findings.is_empty(), |d| d.child(section("FINDINGS")).children(findings))
+                .when(sel.as_ref().is_some_and(|r| r.status != RunStatus::Running && r.analysis.as_ref().is_some_and(|a| a.findings.iter().all(|f| f.severity == Severity::Info))), |d| {
                 d.child(div().text_xs().text_color(rgb(OK)).child("No leaks, drift, error bursts or crashes found."))
-            })
-            .child(section(SharedString::from(format!("RUNS ({})", self.soak_ui.runs.len()))))
-            .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No soak tests yet.")))
-            .children(run_rows)
+            }))
+            .child(sections.panel("Run history")
+                .child(section(SharedString::from(format!("RUNS ({})", self.soak_ui.runs.len()))))
+                .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No soak tests yet.")))
+                .children(run_rows))
     }
 }

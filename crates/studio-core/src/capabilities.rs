@@ -925,10 +925,15 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
                     out.push(reg("com.unity.cloud.ktx", "3.8.0", "3.6.3", "KTX2/BasisU textures"));
                 }
             }
-            "jolt" => out.push(git("com.seep.jolt", "https://github.com/seep/JoltPhysicsUnity.git#v0.6.0", "Jolt Physics bindings 0.6.0 (work in progress), MIT")),
+            "jolt" => out.push(git("com.seep.jolt", JOLT_PIN, "Jolt Physics bindings 0.6.0 (work in progress), MIT")),
             "unitask" => out.push(git("com.cysharp.unitask", "https://github.com/Cysharp/UniTask.git?path=src/UniTask/Assets/Plugins/UniTask#2.5.11", "UniTask 2.5.11, MIT")),
             "vcontainer" => out.push(git("jp.hadashikick.vcontainer", "https://github.com/hadashiA/VContainer.git?path=VContainer/Assets/VContainer#1.19.0", "VContainer 1.19.0, MIT")),
-            "graphy" => out.push(git("com.tayx.graphy", "https://github.com/Tayx94/graphy.git#v4.0.0", "Graphy 4.0.0, MIT")),
+            "graphy" => {
+                // Graphy 4 uses UnityEngine.UI but does not declare uGUI in its manifest.
+                // Install it first even when an existing project already has Graphy.
+                out.push(reg("com.unity.ugui", "2.0.0", "1.0.0", "Unity UI for Graphy's text and image components"));
+                out.push(git("com.tayx.graphy", "https://github.com/Tayx94/graphy.git#v4.0.0", "Graphy 4.0.0, MIT"));
+            }
             "addressables" => out.push(reg("com.unity.addressables", "5.0.0", "1.29.0", "Addressables")),
             "netcode" => out.extend(crate::netcode::package_requirements(&s, editor_version, bundled)),
             // `upm` branch at the 2.0.0 tag (needs Unity 2022.3+); pinned by commit
@@ -947,6 +952,43 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
         }
     }
     out
+}
+
+pub const JOLT_PIN: &str = "https://github.com/seep/JoltPhysicsUnity.git#v0.6.0";
+pub const JOLT_ARCHIVE: &str = "com.seep.jolt-0.6.0-mags1.tgz";
+
+/// Only replace the specific unsupported package MAGS installed. Respect custom forks,
+/// embedded packages, disabled auto-install and any other user-chosen version.
+pub fn install_mac_jolt(root: &Path, archive: &Path, manifest: &str) -> Result<bool> {
+    let mut json: serde_json::Value = serde_json::from_str(manifest)?;
+    let deps = json.get_mut("dependencies").and_then(|v| v.as_object_mut()).context("missing dependencies")?;
+    let local = format!("file:{JOLT_ARCHIVE}");
+    let packages = root.join("Packages");
+    if packages.is_symlink() || packages.join("com.seep.jolt").exists() { return Ok(false); }
+    let path = packages.join("manifest.json");
+    let target = packages.join(JOLT_ARCHIVE);
+    let current = deps.get("com.seep.jolt").and_then(|v| v.as_str());
+    let already_local = current == Some(local.as_str());
+    if !already_local && current.is_some() && current != Some(JOLT_PIN) { return Ok(false); }
+    if path.is_symlink() || target.is_symlink() { anyhow::bail!("Refusing to update a symlinked Jolt package or manifest"); }
+    if already_local && target.is_file() { return Ok(false); }
+    if !archive.is_file() { anyhow::bail!("This build is missing the Apple Silicon Jolt archive. Run tools/macos/bundle.sh on an ARM Mac."); }
+    if target.exists() {
+        if std::fs::read(&target)? != std::fs::read(archive)? { anyhow::bail!("A different copy of {JOLT_ARCHIVE} already exists"); }
+    } else {
+        let tmp = packages.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::copy(archive, &tmp)?;
+        let copied = std::fs::hard_link(&tmp, &target);
+        let _ = std::fs::remove_file(tmp);
+        copied?;
+    }
+    if !already_local {
+        deps.insert("com.seep.jolt".into(), local.into());
+        if std::fs::read_to_string(&path)? != manifest { anyhow::bail!("Unity manifest changed during Jolt setup. Sync again."); }
+        let patched = serde_json::to_string_pretty(&json)? + "\n";
+        crate::unity::atomic_write(&path, patched.as_bytes())?;
+    }
+    Ok(true)
 }
 
 /// Requirements missing from a manifest's `dependencies` (existing entries are never changed).
@@ -1438,6 +1480,41 @@ mod tests {
         assert_eq!((ov.daily_cap, ov.count_cached_input), (Some(2_000_000), Some(true)));
         let table: toml::Table = toml::from_str(&written).unwrap();
         assert_eq!(table["some"]["nested"]["x"].as_array().map(|a| a.len()), Some(2));
+    }
+
+    #[test]
+    fn mac_jolt_migrates_only_the_default_pin_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let path = root.join("Packages/manifest.json");
+        std::fs::create_dir(root.join("Packages")).unwrap();
+        let archive = root.join("package.tgz");
+        std::fs::write(&archive, "build").unwrap();
+        for spec in ["file:custom", JOLT_PIN] {
+            let before = serde_json::json!({"dependencies":{"com.seep.jolt":spec,"other":"1"}}).to_string();
+            std::fs::write(&path, &before).unwrap();
+            assert_eq!(install_mac_jolt(root, &archive, &before).unwrap(), spec == JOLT_PIN);
+            let after = std::fs::read_to_string(&path).unwrap();
+            if spec == JOLT_PIN {
+                assert!(after.contains(JOLT_ARCHIVE));
+                assert_eq!(std::fs::read(root.join("Packages").join(JOLT_ARCHIVE)).unwrap(), b"build");
+            } else { assert_eq!(after, before); }
+            assert!(!install_mac_jolt(root, &archive, &after).unwrap());
+        }
+    }
+
+    #[test]
+    fn graphy_repairs_missing_ui_without_repinning_packages() {
+        let mut c = ProjectCapabilities::default();
+        c.set_enabled("graphy", true);
+        let bundled = [("com.unity.ugui".to_owned(), "2.5.0".to_owned())].into();
+        let reqs = package_requirements(&c, Some("6000.5.10f1"), &bundled);
+        let missing = missing_packages(r#"{"dependencies":{"com.tayx.graphy":"file:local"}}"#, &reqs).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].name, "com.unity.ugui");
+        assert_eq!(missing[0].spec, "2.5.0");
+        assert_eq!(package_requirements(&c, Some("2022.3.62f3"), &BTreeMap::new())[0].spec, "1.0.0");
+        assert!(missing_packages(r#"{"dependencies":{"com.tayx.graphy":"custom","com.unity.ugui":"2.0.0"}}"#, &reqs).unwrap().is_empty());
     }
 
     #[test]

@@ -148,6 +148,8 @@ impl StudioApp {
     }
 
     pub(super) fn abilities_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         self.refresh_abilities(false);
         let entry = self.abilities_ui.selected.as_ref().and_then(|n| self.abilities_ui.list.iter().find(|e| &e.name == n)).cloned();
         let editor = entry.as_ref().map(|e| self.ability_editor(e, cx));
@@ -297,11 +299,12 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(sections.panel("Create or load")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Abilities and weapons live in Design/abilities/<name>.toml: costs, cooldowns, cast timings, targeting and effects (damage, heal, status, knockback, spawn, stat modifiers), plus enemy archetypes for time-to-kill. Every ability reads as a sentence below; Build writes ScriptableObjects for the abilities kit.",
             ))
-            .child(
+                .child(
                 div()
                     .flex()
                     .gap_2()
@@ -314,11 +317,14 @@ impl StudioApp {
                         this.abilities_ui.editor_for = None;
                         cx.notify();
                     }))),
-            )
-            .child(section(SharedString::from(format!("ABILITY SETS ({})", self.abilities_ui.list.len()))))
-            .when(self.abilities_ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No ability sets yet — start from the template, or ask Unity Systems / Ideation for ability_design.")))
-            .children(list)
-            .child(detail)
+            ))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Ability sets")
+                .child(section(SharedString::from(format!("ABILITY SETS ({})", self.abilities_ui.list.len()))))
+                .when(self.abilities_ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Choose New from template to create the first set.")))
+                .children(list),
+                sections.panel("Balance and details")
+                .child(detail)))
     }
 }
 

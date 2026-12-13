@@ -317,6 +317,7 @@ impl StudioApp {
     }
 
     pub(super) fn sketch_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.sketch_load_list();
         self.sketch.refresh_export();
         let intro = div().text_xs().text_color(rgb(MUTED)).child(
@@ -571,17 +572,19 @@ impl StudioApp {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(ascii.clone()));
             })));
 
-        out.child(section(format!("EDIT · {}{}", ed.name, if ed.dirty { " (unsaved)" } else { "" })))
-            .child(palette)
-            .child(tools)
-            .child(canvas)
-            .child(section("CHECKS"))
-            .child(checks)
-            .child(section("USE IT"))
-            .child(actions)
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+        out
+            .child(sections.panel("Canvas")
+                .child(section(format!("EDIT · {}{}", ed.name, if ed.dirty { " (unsaved)" } else { "" })))
+                .child(palette)
+                .child(tools)
+                .child(canvas))
+            .child(sections.panel("Checks")
+                .child(checks))
+            .child(sections.panel("Export")
+                .child(actions)
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Build writes Assets/_Project/Levels/<Name>.level.json and builds it through the bridge (doors get a frame, water is a sunken volume off the NavMesh). Decorate starts a Quick-Edit-style task you review and merge as usual.",
-            ))
+            )))
             .into_any_element()
     }
 

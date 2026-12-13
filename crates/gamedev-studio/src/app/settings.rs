@@ -1,7 +1,7 @@
 //! Settings: everything in `%APPDATA%\gamedev-studio\config.toml`, editable in-app.
 
 use super::StudioApp;
-use crate::widgets::{button, primary, section, theme::*, TextInput};
+use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use studio_core::config::StudioConfig;
 use studio_core::events::Level;
@@ -34,7 +34,7 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
-            unity_path: input(cx, r"Unity.exe path (auto-detected from Unity Hub)", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
+            unity_path: input(cx, r"Auto-detect from Unity Hub", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             build_dir: input(cx, "Build output folder (relative to project)", cfg.unity.build_output_dir.clone()),
             parallel: input(cx, "Max agents running at once", cfg.harness.max_parallel_agents.to_string()),
             lease: input(cx, "Stall lease (seconds)", cfg.harness.lease_secs.to_string()),
@@ -58,6 +58,7 @@ impl SettingsForm {
 
 impl StudioApp {
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let models: Vec<String> = self.backend.codex.lock().unwrap().models.iter().map(|m| m.model.clone()).collect();
         let d = self.settings.draft.clone();
         let toggle = |id: &'static str, label: &'static str, on: bool, f: fn(&mut StudioConfig)| {
@@ -126,40 +127,13 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "Saved to {}",
+                "Configuration file · {}",
                 StudioConfig::default_path().map(|p| p.display().to_string()).unwrap_or_default()
             )))
-            .child(section("CODEX MODEL"))
-            .child(div().flex().flex_wrap().gap_1().children(default_models))
-            .when(models.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Sign in (Setup tab) to load the models your subscription offers.")))
-            .child(section("REASONING EFFORT"))
-            .child(div().flex().gap_1().children(efforts))
-            .child(model_routes)
-            .child(local_models)
-            .child(section("UNITY"))
-            .child(self.settings.unity_path.clone())
-            .child(self.settings.build_dir.clone())
-            .child(section("HARNESS"))
-            .child(div().flex().gap_1().child(self.settings.parallel.clone()).child(self.settings.lease.clone()).child(self.settings.retries.clone()))
-            .child(self.settings.seed_gb.clone())
-            .child(self.settings.auto_approve.clone())
-            .child(div().flex().flex_col().gap_1().children(toggles))
-            .child(section("AUTOPILOT (Backlog tab)"))
-            .child(div().flex().gap_1().child(self.settings.ap_parallel.clone()).child(self.settings.ap_scripts.clone()).child(self.settings.ap_assets.clone()))
-            .child(div().flex().flex_col().gap_1().children(ap_toggles))
-            .child(budgets)
-            .child(capabilities)
-            .child(plugins)
-            .child(voice)
-            .child(section("ASSET LIBRARY (free CC0 + your packs)"))
-            .child(self.settings.lib_folders.clone())
-            .child(div().flex().items_center().gap_1().child(self.settings.lib_mb.clone()).child(div().text_xs().text_color(rgb(MUTED)).child("default resolution")).children(resolutions))
-            .child(div().flex().flex_col().gap_1().children(lib_toggles))
-            .child(runners)
-            .child(updates)
-            .child(primary("s-save", "Save settings", OK).on_click(cx.listener(|this, _, _, cx| {
+            .child(sections.panel("Save changes")
+                .child(primary("s-save", "Save settings", OK).on_click(cx.listener(|this, _, _, cx| {
                 let mut c = this.settings.draft.clone();
                 let read = |e: &Entity<TextInput>, cx: &mut Context<Self>| e.read(cx).text.trim().to_owned();
                 let up = read(&this.settings.unity_path, cx);
@@ -203,6 +177,42 @@ impl StudioApp {
                     Err(e) => this.backend.log(Level::Error, "settings", format!("{e:#}")),
                 }
                 cx.notify();
-            })))
+            }))))
+            .child(sections.panel("Default model")
+                .child(div().flex().flex_wrap().gap_1().children(default_models))
+                .when(models.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Sign in (Setup tab) to load the models your subscription offers."))))
+            .child(sections.panel("Reasoning")
+                .child(div().flex().flex_wrap().gap_2().children(efforts)))
+            .child(sections.panel("Agent models")
+                .child(model_routes))
+            .child(sections.panel("Local models")
+                .child(local_models))
+            .child(sections.panel("Unity")
+                .child(crate::app::desk::field("Unity editor path", self.settings.unity_path.clone()))
+                .child(crate::app::desk::field("Build output folder", self.settings.build_dir.clone())))
+            .child(sections.panel("Execution limits")
+                .child(div().flex().flex_wrap().gap_2().child(crate::app::desk::field("Concurrent agents", self.settings.parallel.clone())).child(crate::app::desk::field("Stall timeout (seconds)", self.settings.lease.clone())).child(crate::app::desk::field("Retries per task", self.settings.retries.clone())))
+                .child(crate::app::desk::field("Worktree cache limit (GB)", self.settings.seed_gb.clone()))
+                .child(crate::app::desk::field("Auto-approval patterns", self.settings.auto_approve.clone()))
+                .child(div().flex().flex_col().gap_1().children(toggles)))
+            .child(sections.panel("Automation")
+                .child(div().flex().flex_wrap().gap_2().child(crate::app::desk::field("Parallel features", self.settings.ap_parallel.clone())).child(crate::app::desk::field("Script limit", self.settings.ap_scripts.clone())).child(crate::app::desk::field("Asset limit", self.settings.ap_assets.clone())))
+                .child(div().flex().flex_col().gap_1().children(ap_toggles)))
+            .child(sections.panel("Budget")
+                .child(budgets))
+            .child(sections.panel("Capabilities")
+                .child(capabilities))
+            .child(sections.panel("Plugins")
+                .child(plugins))
+            .child(sections.panel("Voice")
+                .child(voice))
+            .child(sections.panel("Asset library")
+                .child(crate::app::desk::field("Asset folders", self.settings.lib_folders.clone()))
+                .child(div().flex().items_center().gap_1().child(crate::app::desk::field("Download limit (MB)", self.settings.lib_mb.clone())).child(div().text_xs().text_color(rgb(MUTED)).child("default resolution")).children(resolutions))
+                .child(div().flex().flex_col().gap_1().children(lib_toggles)))
+            .child(sections.panel("Runners")
+                .child(runners))
+            .child(sections.panel("Updates")
+                .child(updates))
     }
 }

@@ -11,6 +11,25 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+/// Apps started from Finder/Dock get a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin), so tools
+/// from Homebrew (codex, git, node, unity CLI…), cargo and pipx/uv would not be found by any
+/// child process. Prepend the standard locations once, before any thread starts.
+#[cfg(target_os = "macos")]
+pub fn extend_macos_path() {
+    let mut dirs: Vec<std::path::PathBuf> = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"].iter().map(Into::into).collect();
+    if let Some(h) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        dirs.push(h.join(".cargo/bin"));
+        dirs.push(h.join(".local/bin"));
+    }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let existing: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    let add: Vec<_> = dirs.into_iter().filter(|d| d.is_dir() && !existing.contains(d)).collect();
+    if let Ok(joined) = std::env::join_paths(add.into_iter().chain(existing)) {
+        // SAFETY-equivalent: called first thing in main(), before any other thread exists.
+        std::env::set_var("PATH", joined);
+    }
+}
+
 /// `CREATE_NO_WINDOW` from `winbase.h`.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -69,7 +88,14 @@ impl Tool {
             }
             return None;
         }
-        which::which(self.default_program()).ok()
+        let found = which::which(self.default_program()).ok()?;
+        #[cfg(target_os = "macos")]
+        if self == Self::Unity {
+            // "Unity" and "unity" resolve to the same name on default APFS.
+            let exe = found.canonicalize().ok()?;
+            return exe.ends_with("Contents/MacOS/Unity").then_some(exe);
+        }
+        Some(found)
     }
 }
 

@@ -4,7 +4,7 @@
 //! Dismiss).
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use studio_core::engine::docs::{docs_jobs, ConsistencyReport, GddView};
 use studio_core::events::Level;
@@ -117,6 +117,7 @@ impl StudioApp {
     }
 
     pub(super) fn design_doc_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.refresh_design_doc(false, cx);
         let (checking, _, _) = docs_jobs();
         let root = self.backend.studio().map(|s| s.paths.root.clone());
@@ -129,13 +130,13 @@ impl StudioApp {
         };
         let mut out = div().flex().flex_col().gap_1().child(hint);
         if !view.exists {
-            return out.child(section("NO DESIGN DOC YET")).child(primary("gd-create", "Create Docs/GDD.md (from the latest pitch)", OK).on_click(cx.listener(|this, _, _, cx| {
+            return out.child(desk.heading("Start", "Start")).child(primary("gd-create", "Create Docs/GDD.md (from the latest pitch)", OK).on_click(cx.listener(|this, _, _, cx| {
                 this.gdd_do("gdd", |s| s.gdd_ensure().map(|c| if c { "created Docs/GDD.md".into() } else { String::new() }), cx);
             })));
         }
         let unanchored = view.doc.sections.iter().filter(|s| !s.anchored).count();
         let report_line = ui.report.as_ref().map(|r| format!("last check: {} mismatch(es){}{}", r.findings, if r.dropped.is_empty() { String::new() } else { format!(", {} dropped", r.dropped.len()) }, if r.summary.is_empty() { String::new() } else { format!(" — {}", r.summary) }));
-        out = out.child(section("ACTIONS")).child(
+        out = out.child(desk.heading("Actions", "Actions")).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -170,7 +171,7 @@ impl StudioApp {
 
         // findings
         if !view.findings.is_empty() {
-            out = out.child(section(format!("MISMATCHES TO REVIEW ({})", view.findings.len())));
+            out = out.child(desk.heading("Mismatches", format!("MISMATCHES TO REVIEW ({})", view.findings.len())));
             for (ix, f) in view.findings.iter().enumerate() {
                 let (a, b, c) = (f.id, f.id, f.id);
                 let title = view.doc.section(&f.section_id).map(|s| s.title.clone()).unwrap_or(f.section_id.clone());
@@ -221,7 +222,7 @@ impl StudioApp {
         }
 
         // section tree
-        out = out.child(section(format!("SECTIONS ({})", view.doc.sections.len())));
+        out = out.child(desk.heading("Sections", format!("SECTIONS ({})", view.doc.sections.len())));
         let selected = ui.selected.clone();
         let mut tree = div().flex().flex_col();
         for (ix, s) in view.doc.sections.iter().enumerate() {
@@ -256,7 +257,7 @@ impl StudioApp {
         // selected section
         let Some(sel) = selected.and_then(|id| view.doc.section(&id).cloned()) else { return out };
         let sid = sel.id.clone();
-        out = out.child(section(format!("#{} — {}", sel.id, sel.title)));
+        out = out.child(desk.heading("Selection", format!("#{} — {}", sel.id, sel.title)));
         if let Some((since, reason)) = view.stale.get(&sel.id) {
             let sid2 = sid.clone();
             out = out.child(
@@ -309,7 +310,7 @@ impl StudioApp {
         }
         // links
         let links: Vec<_> = view.links.iter().filter(|l| l.section_id == sel.id).cloned().collect();
-        out = out.child(section(format!("LINKED ({})", links.len())));
+        out = out.child(desk.heading("Linked work", format!("LINKED ({})", links.len())));
         for (ix, l) in links.into_iter().enumerate() {
             let (label, status) = match l.kind {
                 LinkKind::Feature => view.features.get(&l.target).cloned().map(|(t, st)| (format!("Feature {t} ({})", l.target), st)).unwrap_or((format!("Feature {}", l.target), "unknown".into())),

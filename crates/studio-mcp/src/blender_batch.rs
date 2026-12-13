@@ -69,15 +69,26 @@ fn version_key(name: &str) -> Vec<u32> {
     name.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect()
 }
 
-/// `toolchain.toml` `[paths] blender`, then `%ProgramFiles%\Blender Foundation\Blender X.Y\blender.exe` (newest), then PATH.
+/// Prefer the configured executable or bundle, then platform installations, then PATH.
 pub fn resolve_blender(toolchain_toml: Option<&Path>, program_files: &[PathBuf]) -> Option<PathBuf> {
     if let Some(p) = toolchain_toml.and_then(|t| std::fs::read_to_string(t).ok()).and_then(|s| s.parse::<toml::Table>().ok()).and_then(|t| {
         t.get("paths").and_then(|p| p.get("blender")).and_then(|b| b.as_str()).map(PathBuf::from)
     }) {
+        let p = if p.is_dir() && p.extension().is_some_and(|e| e == "app") {
+            p.join("Contents/MacOS/Blender")
+        } else { p };
         return p.is_file().then_some(p);
     }
     let mut found: Vec<(Vec<u32>, PathBuf)> = vec![];
     for pf in program_files {
+        for entry in std::fs::read_dir(pf).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if (name == "Blender.app" || name.starts_with("Blender ")) && name.ends_with(".app") {
+                let exe = entry.path().join("Contents/MacOS/Blender");
+                if exe.is_file() { found.push((version_key(&name), exe)); }
+            }
+        }
         let base = pf.join("Blender Foundation");
         for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
             let exe = e.path().join(if cfg!(windows) { "blender.exe" } else { "blender" });
@@ -94,6 +105,13 @@ pub fn resolve_blender(toolchain_toml: Option<&Path>, program_files: &[PathBuf])
 }
 
 pub fn default_program_files() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut dirs = vec![PathBuf::from("/Applications")];
+        if let Some(home) = std::env::var_os("HOME") { dirs.push(PathBuf::from(home).join("Applications")); }
+        dirs
+    }
+    #[cfg(not(target_os = "macos"))]
     ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect()
 }
 
@@ -147,6 +165,19 @@ mod tests {
         let e = parse_result("Segmentation fault\n", "Error: EXCEPTION_ACCESS_VIOLATION", false).unwrap_err().to_string();
         assert!(e.contains("without a result") && e.contains("ACCESS_VIOLATION"));
         assert!(parse_result("GDS_RESULT {nope", "", true).is_err());
+    }
+
+    #[test]
+    fn resolves_macos_app_and_override() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Blender.app");
+        let exe = app.join("Contents/MacOS/Blender");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        assert_eq!(resolve_blender(None, &[root.path().to_owned()]), Some(exe.clone()));
+        let tc = root.path().join("toolchain.toml");
+        std::fs::write(&tc, format!("[paths]\nblender = {:?}\n", app.to_string_lossy())).unwrap();
+        assert_eq!(resolve_blender(Some(&tc), &[]), Some(exe));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! "Move to _Unused/" (file + `.meta`, so GUIDs and references survive a move back).
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, SharedString};
 use std::sync::Arc;
 use studio_core::code_health::{self, refs, HealthReport, Options, Severity};
@@ -91,6 +91,7 @@ impl StudioApp {
     }
 
     pub(super) fn code_health_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project to analyse its code.").into_any_element();
         };
@@ -157,7 +158,7 @@ impl StudioApp {
             .filter(|f| ui.min_severity.is_none_or(|m| f.severity >= m))
             .filter(|f| ui.category.is_none_or(|c| f.category() == c))
             .collect();
-        col = col.child(section(format!("FINDINGS ({})", visible.len())));
+        col = col.child(desk.heading("Findings", format!("FINDINGS ({})", visible.len())));
         if visible.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(OK)).child("Nothing matches these filters."));
         }
@@ -204,7 +205,7 @@ impl StudioApp {
         }
 
         // ---- architecture
-        col = col.child(section(format!("ASSEMBLIES ({})", rep.assemblies.len())));
+        col = col.child(desk.heading("Assemblies", format!("ASSEMBLIES ({})", rep.assemblies.len())));
         let in_cycle = |n: &str| rep.asmdef_cycles.iter().any(|c| c.iter().any(|x| x == n));
         for a in &rep.assemblies {
             col = col.child(
@@ -224,7 +225,7 @@ impl StudioApp {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child("No .asmdef files — every script compiles into Assembly-CSharp (slower iteration as the project grows)."));
         }
         if !rep.namespace_cycles.is_empty() {
-            col = col.child(section("NAMESPACE CYCLES"));
+            col = col.child(desk.heading("Cycles", "Cycles"));
             for c in &rep.namespace_cycles {
                 col = col.child(div().text_xs().font_family(MONO).text_color(rgb(WARN)).child(c.join(" ↔ ")));
             }
@@ -233,7 +234,7 @@ impl StudioApp {
         // ---- unused
         if !rep.unused_assets.is_empty() || !rep.unused_scripts.is_empty() {
             let total: u64 = rep.unused_assets.iter().map(|a| a.bytes).sum();
-            col = col.child(section(format!("UNUSED CANDIDATES ({} assets, {}; {} scripts)", rep.unused_assets.len(), fmt_bytes(total as f64), rep.unused_scripts.len())));
+            col = col.child(desk.heading("Unused", format!("UNUSED CANDIDATES ({} assets, {}; {} scripts)", rep.unused_assets.len(), fmt_bytes(total as f64), rep.unused_scripts.len())));
             for n in &rep.notes {
                 col = col.child(div().text_xs().text_color(rgb(WARN)).child(n.clone()));
             }
@@ -286,7 +287,7 @@ impl StudioApp {
                 col = col.child(div().flex().gap_1().child(chip("script", MUTED)).child(div().text_xs().font_family(MONO).text_color(rgb(TEXT)).child(s.clone())));
             }
         } else if self.code_health.include_unused || rep.stats.assets_scanned > 0 {
-            col = col.child(section("UNUSED CANDIDATES")).child(div().text_xs().text_color(rgb(OK)).child(if rep.stats.assets_scanned > 0 { "No unreferenced assets found." } else { "Tick \"Include unused assets\" and analyse again." }));
+            col = col.child(desk.heading("Unused", "Unused")).child(div().text_xs().text_color(rgb(OK)).child(if rep.stats.assets_scanned > 0 { "No unreferenced assets found." } else { "Tick \"Include unused assets\" and analyse again." }));
         }
         col.into_any_element()
     }

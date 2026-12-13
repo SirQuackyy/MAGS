@@ -6,7 +6,7 @@
 //! runs `gh secret set NAME --repo owner/name`, so the value is typed into gh's own prompt.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -179,6 +179,7 @@ impl StudioApp {
     }
 
     pub(super) fn game_ci_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         self.game_ci_load(cx);
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
@@ -281,7 +282,7 @@ impl StudioApp {
                 })))
             });
         col = col
-            .child(section("1 · WHAT CI DOES"))
+            .child(desk.heading("Configuration", "1 · WHAT CI DOES"))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Build targets (one CI job each):"))
             .child(targets)
             .child(div().text_xs().text_color(rgb(MUTED)).child("Unity license used by CI:"))
@@ -296,7 +297,7 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- 2. preview
-        col = col.child(section("2 · PREVIEW & WRITE"));
+        col = col.child(desk.heading("Preview", "Preview"));
         match &ui.preview {
             None => col = col.child(div().text_xs().text_color(rgb(MUTED)).child("Pick at least one target, then Update preview.")),
             Some(g) => {
@@ -352,7 +353,7 @@ impl StudioApp {
 
         // ---------------------------------------------------------------- 3. secrets
         let reqs = game_ci::secrets_for(st, &st.build_targets());
-        col = col.child(section("3 · GITHUB SECRETS")).child(div().text_xs().text_color(rgb(MUTED)).child(
+        col = col.child(desk.heading("Secrets", "3 · GITHUB SECRETS")).child(div().text_xs().text_color(rgb(MUTED)).child(
             "CI reads these from your repository's Actions secrets. Set secret… opens a terminal running `gh secret set` — you type or paste the value at gh's prompt; the studio never sees it. GitHub withholds secrets from pull requests opened from forks, so their Unity jobs are skipped.",
         ));
         let known = match &ui.secrets {
@@ -402,7 +403,7 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- 4. runs
-        col = col.child(section("4 · LATEST RUNS")).child(div().flex().gap_1().child(button("gci-runs", if ui.busy == "runs" { "Loading…" } else { "Refresh runs (gh run list)" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.game_ci_refresh_runs(cx)))));
+        col = col.child(desk.heading("Run history", "Run history")).child(div().flex().gap_1().child(button("gci-runs", if ui.busy == "runs" { "Loading…" } else { "Refresh runs (gh run list)" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.game_ci_refresh_runs(cx)))));
         match &ui.runs {
             None => col = col.child(div().text_xs().text_color(rgb(MUTED)).child("Read-only: shows the last runs of game-ci.yml with a badge per job (needs `gh auth login`).")),
             Some(Err(e)) => col = col.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {e}"))),

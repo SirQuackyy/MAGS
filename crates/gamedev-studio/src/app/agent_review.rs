@@ -5,7 +5,7 @@
 //! writes and commits the file, Reject records the decision. Agents only read these stats.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, SharedString};
 use std::collections::BTreeSet;
 use studio_core::agent_review::proposals::{line_diff, DiffOp};
@@ -182,6 +182,7 @@ impl StudioApp {
     }
 
     pub(super) fn agent_review_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if self.backend.studio().is_none() {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
         }
@@ -205,7 +206,7 @@ impl StudioApp {
         };
 
         // ------------------------------------------------------------ roles
-        col = col.child(section("ROLES"));
+        col = col.child(desk.heading("Roles", "Roles"));
         if view.stats.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child("No agent activity yet — stats appear after the first features run."));
         }
@@ -216,7 +217,7 @@ impl StudioApp {
         col = col.child(grid);
 
         // ------------------------------------------------------------ patterns
-        col = col.child(section(format!("COMMON FAILURE PATTERNS ({})", view.clusters.len())));
+        col = col.child(desk.heading("Failures", format!("COMMON FAILURE PATTERNS ({})", view.clusters.len())));
         if view.clusters.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child("No repeated failure pattern yet."));
         }
@@ -235,7 +236,7 @@ impl StudioApp {
 
         // ------------------------------------------------------------ routing advice
         let advice: Vec<_> = view.advice.iter().filter(|a| !self.agent_review_ui.dismissed_advice.contains(&a.route_key)).cloned().collect();
-        col = col.child(section(format!("ROUTING ADVICE ({})", advice.len())));
+        col = col.child(desk.heading("Routing", format!("ROUTING ADVICE ({})", advice.len())));
         if advice.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child(format!("Nothing to suggest (needs at least {} finished tasks per role).", studio_core::agent_review::MIN_TASKS)));
         }
@@ -263,7 +264,7 @@ impl StudioApp {
             );
         }
         if !view.ab.is_empty() {
-            col = col.child(section("A/B OUTCOMES"));
+            col = col.child(desk.heading("Experiments", "A/B OUTCOMES"));
             let mut row = div().flex().flex_wrap().gap_1();
             for (m, (w, l)) in &view.ab {
                 row = row.child(chip(format!("{m}: {w} kept / {l} discarded"), if w >= l { OK } else { MUTED }));
@@ -274,7 +275,7 @@ impl StudioApp {
         // ------------------------------------------------------------ proposals
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let pending = view.proposals.iter().filter(|p| p.status == ProposalStatus::Pending).count();
-        col = col.child(section(format!("IMPROVEMENT PROPOSALS ({pending} pending)")));
+        col = col.child(desk.heading("Proposals", format!("IMPROVEMENT PROPOSALS ({pending} pending)")));
         if view.proposals.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child("None yet — use \"Propose instruction improvements\" on a role card."));
         }

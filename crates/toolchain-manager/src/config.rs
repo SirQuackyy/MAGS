@@ -27,8 +27,8 @@ pub struct ToolchainConfig {
     /// PyPI package names installed with `py -m pip install -U <pkg>` (macOS:
     /// into the studio's venv, see [`crate::studio_venv_python`]).
     pub pip: PipPackages,
-    /// Where Sculta comes from. `None` (default): no installer is offered,
-    /// because no official distribution channel is known.
+    /// Optional Sculta source override. On macOS the default installer uses
+    /// npm and an upstream archive pinned to a specific Git revision.
     pub sculta_source: Option<ScultaSource>,
     /// Arguments for the generated `[mcp_servers.sculta]` entry.
     pub sculta_mcp_args: Vec<String>,

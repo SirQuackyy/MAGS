@@ -4,7 +4,7 @@
 //! Everything lands in `Marketing/<date>/` of the open project. Nothing is uploaded.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, PathPromptOptions, SharedString};
 use serde_json::{json, Value};
@@ -311,6 +311,7 @@ impl StudioApp {
     }
 
     pub(super) fn store_kit_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first.").into_any_element();
         };
@@ -327,7 +328,7 @@ impl StudioApp {
 
         let mut body = div().flex().flex_col().gap_2();
         body = body
-            .child(section("STORE KIT — trailer, GIFs, screenshots, Steam / itch.io images"))
+            .child(desk.heading("Media", "STORE KIT — trailer, GIFs, screenshots, Steam / itch.io images"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "Output: {}/Marketing/<date>/ — nothing is uploaded. Sizes follow the Steamworks and itch.io docs.",
                 root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -344,7 +345,7 @@ impl StudioApp {
         }
 
         // 1. trailer source
-        body = body.child(section("1 · TRAILER SOURCE")).child(self.store_kit.scene.clone());
+        body = body.child(desk.heading("Source", "Source")).child(self.store_kit.scene.clone());
         let mut dur = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Length"));
         for d in [30u32, 60, 90] {
             dur = dur.child(button(SharedString::from(format!("sk-dur-{d}")), format!("{d} s"), if k.duration == d { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -375,7 +376,7 @@ impl StudioApp {
         );
 
         // 2. cuts
-        body = body.child(section("2 · CUTS (motion + scene-change scoring)")).child(
+        body = body.child(desk.heading("Cuts", "2 · CUTS (motion + scene-change scoring)")).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -399,7 +400,7 @@ impl StudioApp {
             cx.notify();
         })));
         body = body
-            .child(section("3 · STORE IMAGES (saliency crop to every capsule size)"))
+            .child(desk.heading("Store images", "3 · STORE IMAGES (saliency crop to every capsule size)"))
             .child(stores)
             .child(self.store_kit.title.clone())
             .child(
@@ -418,11 +419,11 @@ impl StudioApp {
 
         // log + outputs
         if !k.log.is_empty() {
-            body = body.child(section("LOG")).children(k.log.iter().take(8).map(|l| div().text_xs().text_color(rgb(if l.starts_with('✗') { ERR } else { TEXT })).child(l.clone())));
+            body = body.child(desk.heading("Log", "Log")).children(k.log.iter().take(8).map(|l| div().text_xs().text_color(rgb(if l.starts_with('✗') { ERR } else { TEXT })).child(l.clone())));
         }
         if !k.outputs.is_empty() {
             let folder = k.outputs[0].parent().map(Path::to_path_buf);
-            body = body.child(section("OUTPUTS")).when_some(folder, |d, f| {
+            body = body.child(desk.heading("Outputs", "Outputs")).when_some(folder, |d, f| {
                 d.child(button("sk-open", "Open folder", ACCENT).on_click(cx.listener(move |_this, _, _, cx| cx.reveal_path(&f))))
             });
             let images: Vec<PathBuf> = k.outputs.iter().filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("png"))).take(12).cloned().collect();

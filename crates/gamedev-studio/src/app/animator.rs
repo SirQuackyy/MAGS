@@ -165,6 +165,8 @@ impl StudioApp {
     }
 
     pub(super) fn animator_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         self.refresh_animator(false);
         let entry = self.animator_ui.selected.as_ref().and_then(|n| self.animator_ui.list.iter().find(|e| &e.name == n)).cloned();
         let editor = match (&entry, self.animator_ui.show_editor) {
@@ -404,11 +406,12 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(sections.panel("Controller")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Animator Controllers as readable specs in Design/animation/<name>.toml: parameters, layers (avatar masks by body part), blend trees, sub-state machines and transitions like \"Speed > 0.1\" or \"!Grounded\". Build in Unity creates or updates the controller (same GUID); agents use animator_spec / animator_build / rig_setup.",
             ))
-            .child(
+                .child(
                 div()
                     .flex()
                     .gap_2()
@@ -430,10 +433,13 @@ impl StudioApp {
                         cx.notify();
                     })))
                     .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
-            )
-            .child(section(SharedString::from(format!("ANIMATORS ({})", ui.list.len()))))
-            .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No specs under Design/animation/ yet — click New animator for a humanoid starter, or import an existing controller.")))
-            .children(list)
-            .child(detail)
+            ))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Animators")
+                .child(section(SharedString::from(format!("ANIMATORS ({})", ui.list.len()))))
+                .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No specs under Design/animation/ yet — click New animator for a humanoid starter, or import an existing controller.")))
+                .children(list),
+                sections.panel("Layers and parameters")
+                .child(detail)))
     }
 }

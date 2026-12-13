@@ -4,8 +4,7 @@
 //! socket (127.0.0.1:9876) handles one client at a time. Calls are therefore
 //! serialized twice: a `tokio::sync::Semaphore(1)` inside this process and an
 //! OS file lock shared by all processes on the machine. The proxied server is
-//! started as `py -m blender_mcp` (never `uvx`, which Windows Smart App
-//! Control blocks with os error 4551).
+//! started using the configured command or platform Python environment.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -57,9 +56,33 @@ impl Drop for MachineLock {
     }
 }
 
+/// Older Mac settings stored the Windows default even when Setup installed
+/// mcp-for-blender into the studio virtual environment. Preserve custom commands.
+fn proxy_command(command: Vec<String>, venv: Option<std::path::PathBuf>, mac: bool) -> Vec<String> {
+    let default = command.is_empty() || (command.len() == 3
+        && matches!(command[0].as_str(), "py" | "python3")
+        && command[1] == "-m" && command[2] == "blender_mcp");
+    if !default { return command; }
+    if mac {
+        if let Some(py) = venv.filter(|p| p.is_file()) {
+            return vec![py.to_string_lossy().into_owned(), "-m".into(), "blender_mcp".into()];
+        }
+        if let Ok(cli) = which::which("mcp-for-blender") {
+            return vec![cli.to_string_lossy().into_owned()];
+        }
+        // Existing uvx users can reuse their cached MCP without a new install.
+        if let Ok(uvx) = which::which("uvx") {
+            return vec![uvx.to_string_lossy().into_owned(), "--offline".into(), "mcp-for-blender==2.5.2".into()];
+        }
+    }
+    if !command.is_empty() && !mac { return command; }
+    vec![studio_proc::Tool::Python.default_program().into(), "-m".into(), "blender_mcp".into()]
+}
+
 impl BlenderProxy {
     pub fn new(command: Vec<String>) -> Self {
-        let command = if command.is_empty() { vec!["py".into(), "-m".into(), "blender_mcp".into()] } else { command };
+        let venv = studio_core::config::studio_data_dir().map(|dir| dir.join("venv/bin/python3"));
+        let command = proxy_command(command, venv, cfg!(target_os = "macos"));
         Self { command, sem: Semaphore::new(1), conn: Mutex::new(None), next_id: AtomicI64::new(1) }
     }
 
@@ -79,7 +102,7 @@ impl BlenderProxy {
                     return Ok(v.get("result").cloned().unwrap_or(Value::Null));
                 }
             }
-            bail!("blender mcp server closed its output")
+            bail!("Blender MCP stopped. In Setup, install the Blender MCP package and enable the add-on, or check blender.mcp_command in config.toml.")
         };
         tokio::time::timeout(timeout, fut).await.map_err(|_| anyhow!("blender mcp `{method}` timed out"))?
     }
@@ -116,7 +139,9 @@ impl BlenderProxy {
         let _p = self.sem.acquire().await?;
         let mut g = self.ensure().await?;
         let conn = g.as_mut().unwrap();
-        self.rpc(conn, "tools/list", json!({}), Duration::from_secs(30)).await
+        let result = self.rpc(conn, "tools/list", json!({}), Duration::from_secs(30)).await;
+        if result.is_err() { *g = None; }
+        result
     }
 
     /// Serialized `tools/call` on the Blender MCP server.
@@ -136,6 +161,18 @@ impl BlenderProxy {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_reuses_setup_python_but_preserves_explicit_commands() {
+        let py = tempfile::NamedTempFile::new().unwrap();
+        let path = Some(py.path().to_owned());
+        let default = vec!["py".into(), "-m".into(), "blender_mcp".into()];
+        let cmd = proxy_command(default.clone(), path.clone(), true);
+        assert_eq!(cmd[0], py.path().to_string_lossy());
+        assert_eq!(proxy_command(default.clone(), path.clone(), false), default);
+        let custom = vec!["/opt/my python".into(), "-m".into(), "blender_mcp".into()];
+        assert_eq!(proxy_command(custom.clone(), path, true), custom);
+    }
 
     /// A fake MCP server in shell+python that echoes tool calls.
     #[tokio::test]

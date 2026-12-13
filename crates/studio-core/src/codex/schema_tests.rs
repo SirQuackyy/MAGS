@@ -117,6 +117,10 @@ async fn every_client_request_matches_official_schema() {
     assert_eq!(local["params"]["config"]["model_providers.studio-local.wire_api"], "responses");
     assert_eq!(local["params"]["config"]["model_providers.studio-local.base_url"], "http://127.0.0.1:11434/v1");
     capture!(|c: C, _s: AgentSpec| async move { c.thread_resume("t1").await }, json!({}));
+    let resumed = capture!(|c: C, s: AgentSpec| async move {
+        super::agent::AgentSession::resume(c, s, "t1").await
+    }, json!({}));
+    assert_eq!(resumed["params"]["config"], ts["params"]["config"]);
     capture!(|c: C, _s: AgentSpec| async move { c.thread_revert("t1", "turn-2").await }, json!({}));
     capture!(|c: C, _s: AgentSpec| async move { c.thread_compact("t1").await }, json!({}));
     capture!(
@@ -220,6 +224,9 @@ fn our_replies_to_server_requests_match_official_responses() {
     for (m, def) in cases {
         let v = definition_validator(&bundle, def);
         check(&v, &format!("decline reply to {m}"), &decline_response(m));
+        if m == method::MCP_ELICITATION {
+            check(&v, "one-time approval", &json!({"action":"accept","content":{}}));
+        }
         if matches!(m, method::COMMAND_APPROVAL | method::FILE_CHANGE_APPROVAL) {
             check(&v, &format!("accept reply to {m}"), &json!({"decision": "accept"}));
         }

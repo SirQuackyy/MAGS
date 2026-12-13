@@ -254,6 +254,7 @@ impl StudioApp {
     }
 
     pub(super) fn golden_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.refresh_golden(false);
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let ui = &self.golden_ui;
@@ -417,11 +418,11 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(intro)
-            .child(section("SETUP"))
-            .child(config_block)
-            .child(
+            .child(sections.panel("Capture settings")
+                .child(config_block)
+                .child(
                 div()
                     .flex()
                     .gap_2()
@@ -439,11 +440,13 @@ impl StudioApp {
                     .child(chip(format!("{baseline_count} baseline PNG(s)"), MUTED))
                     .when_some(baseline_dir.filter(|d| d.is_dir()), |d, p| d.child(button("gd-folder", "Open baselines folder", MUTED).on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&p))))),
             )
-            .when_some(message, |d, (c, m)| d.child(div().text_xs().text_color(rgb(c)).child(m)))
-            .child(section(SharedString::from(format!("RUNS ({})", self.golden_ui.runs.len()))))
-            .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No runs yet — Run golden tests, or merge a feature that changes visuals.")))
-            .children(run_rows)
-            .when_some(run.as_ref(), |d, r| {
+                .when_some(message, |d, (c, m)| d.child(div().text_xs().text_color(rgb(c)).child(m))))
+            .child(sections.panel("Runs")
+                .child(section(SharedString::from(format!("RUNS ({})", self.golden_ui.runs.len()))))
+                .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No runs yet — Run golden tests, or merge a feature that changes visuals.")))
+                .children(run_rows))
+            .child(sections.panel("Compare")
+                .when_some(run.as_ref(), |d, r| {
                 d.child(section(SharedString::from(format!(
                     "VIEWS — {}{}",
                     r.idea.clone().map(|i| format!("feature {i} vs {}", r.base.clone().unwrap_or_default())).unwrap_or_else(|| "your project".into()),
@@ -452,8 +455,8 @@ impl StudioApp {
                 .children(r.warnings.iter().take(6).map(|w| div().text_xs().text_color(rgb(WARN)).child(w.clone())))
                 .child(div().flex().flex_wrap().gap_2().children(grid))
             })
-            .when_some(bulk, |d, b| d.child(b))
-            .when_some(detail, |d, x| d.child(x))
+                .when_some(bulk, |d, b| d.child(b))
+                .when_some(detail, |d, x| d.child(x)))
     }
 }
 

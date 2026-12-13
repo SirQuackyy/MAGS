@@ -118,6 +118,8 @@ impl StudioApp {
     }
 
     pub(super) fn playtest_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         self.refresh_playtests(false);
         let ai = self.ai_playtest_section(cx);
         let root = self.backend.studio().map(|s| s.paths.root.clone());
@@ -248,11 +250,13 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Record and replay")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Record yourself playing: input, console errors and a screenshot every few seconds go to Tests/Replays/<name>/. Any recording can become a regression test (QA writes expect.json + tests) and every recording is replayed against new builds; failures land in the backlog as bugs with the screenshot.",
             ))
-            .child(
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -284,14 +288,16 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .child(div().text_xs().text_color(rgb(status_line.1)).child(status_line.0))
-            .when_some(summary, |d, (text, color)| d.child(div().text_xs().text_color(rgb(color)).child(text)))
-            .child(ai)
-            .child(section("SETTINGS (.gamedev-agent/project.toml [playtest])"))
-            .child(toggle("pt-after-merge", "Replay all playtests after each merge into my project (needs the Editor open)", st.replay_after_merge, |s| s.replay_after_merge = !s.replay_after_merge))
-            .child(div().flex().items_center().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child("Screenshot every")).children(shot_btns))
-            .child(section(SharedString::from(format!("RECORDINGS ({})", ui.list.len()))))
-            .when(empty, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No recordings yet under Tests/Replays/.")))
-            .children(cards)
+                .child(div().text_xs().text_color(rgb(status_line.1)).child(status_line.0))
+                .when_some(summary, |d, (text, color)| d.child(div().text_xs().text_color(rgb(color)).child(text))),
+                sections.panel("Automated test")
+                .child(ai)))
+            .child(sections.panel("Recordings")
+                .child(section(SharedString::from(format!("RECORDINGS ({})", ui.list.len()))))
+                .when(empty, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No recordings yet under Tests/Replays/.")))
+                .children(cards))
+            .child(sections.panel("Replay settings")
+                .child(toggle("pt-after-merge", "Replay all playtests after each merge into my project (needs the Editor open)", st.replay_after_merge, |s| s.replay_after_merge = !s.replay_after_merge))
+                .child(div().flex().items_center().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child("Screenshot every")).children(shot_btns)))
     }
 }

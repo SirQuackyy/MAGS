@@ -13,7 +13,7 @@
 //! `material_from_textures`, `material_library`).
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, PathPromptOptions, SharedString};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -407,6 +407,8 @@ impl StudioApp {
     }
 
     pub(super) fn materials_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
+        let wide = self.nav.window_width >= 1200.;
         if !self.materials.lib_loaded && self.backend.studio().is_some() {
             self.mat_refresh_library(cx);
         }
@@ -514,23 +516,25 @@ impl StudioApp {
             .flex_col()
             .gap_2()
             .child(div().text_xs().text_color(rgb(MUTED)).child("Make a tileable PBR material from any image (or an AI-generated one), preview it live, save it into the project and create the Unity material. Agents can do the same with material_generate / material_from_textures."))
-            .child(section("1 · NAME & SOURCE"))
-            .child(div().flex().gap_1().child(div().w(px(260.)).child(self.materials.name.clone())).child(div().flex_1().child(self.materials.prompt.clone())))
-            .child(source)
-            .child(presets)
-            .child(section("2 · LOOK"))
-            .child(knobs)
-            .child(section("3 · PREVIEW"))
-            .child(preview)
-            .child(section("4 · USE IT"))
-            .child(actions)
-            .child(status)
-            .child(section("MATERIAL LIBRARY"))
-            .child(div().flex().gap_1().items_center().child(div().w(px(360.)).child(self.materials.search.clone())).child(button("mt-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| this.mat_refresh_library(cx)))).child(chip(format!("{} material(s)", self.materials.library.len()), MUTED)))
-            .child(tags)
-            .children(dup_note)
-            .child(if hits.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("Nothing here yet — open the project in Unity and press Refresh to list its materials.") } else { grid })
-            .child(self.upscale_section(cx))
+            .child(sections.panel("Source")
+                .child(div().flex().gap_1().child(div().w(px(260.)).child(self.materials.name.clone())).child(div().flex_1().child(self.materials.prompt.clone())))
+                .child(source)
+                .child(presets))
+            .child(crate::app::desk::pair(wide,
+                sections.panel("Surface")
+                .child(knobs),
+                sections.panel("Preview")
+                .child(preview)))
+            .child(sections.panel("Apply and save")
+                .child(actions)
+                .child(status))
+            .child(sections.panel("Material library")
+                .child(div().flex().gap_1().items_center().child(div().w(px(360.)).child(self.materials.search.clone())).child(button("mt-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| this.mat_refresh_library(cx)))).child(chip(format!("{} material(s)", self.materials.library.len()), MUTED)))
+                .child(tags)
+                .children(dup_note)
+                .child(if hits.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("Nothing here yet — open the project in Unity and press Refresh to list its materials.") } else { grid }))
+            .child(sections.panel("Upscaling")
+                .child(self.upscale_section(cx)))
     }
 }
 

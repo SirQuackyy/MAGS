@@ -73,6 +73,7 @@ impl StudioApp {
     }
 
     pub(super) fn l10n_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         self.refresh_l10n(false, cx);
         let ui = &self.l10n_ui;
         let st = ui.settings.clone();
@@ -160,12 +161,12 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Unity Localization string tables → the 2D/UI agent translates every missing string following Docs/GLOSSARY.md → placeholder, length and UXML overflow checks (longest translation per key at 1080p/4K/21:9/16:10) → you Accept or Reject per locale. Needs com.unity.localization with Localization Settings; works with the Editor closed (batch mode).",
             ))
-            .child(section("LOCALES (.gamedev-agent/project.toml [localization])"))
-            .child(
+            .child(sections.panel("Languages")
+                .child(
                 div()
                     .flex()
                     .items_center()
@@ -177,16 +178,16 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .child(
+                .child(
                 button("l10n-pseudo", format!("{}Also keep the {PSEUDO_LOCALE} pseudo-locale (accented, 30 % longer) up to date on every run", if st.pseudo { "● " } else { "○ " }), if st.pseudo { ACCENT } else { MUTED })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_l10n_settings(|s| s.pseudo = !s.pseudo, cx);
                         cx.notify();
                     })),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Glossary: {} (created on the first run) · {} per agent turn · flag > {} % longer", st.glossary, st.batch_size, st.max_growth_pct)))
-            .child(section("ACTIONS"))
-            .child(
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Glossary: {} (created on the first run) · {} per agent turn · flag > {} % longer", st.glossary, st.batch_size, st.max_growth_pct))))
+            .child(sections.panel("Translation")
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -225,9 +226,10 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
-            .when_some(report_line, |d, t| d.child(div().text_xs().text_color(rgb(MUTED)).child(t)))
-            .child(section(SharedString::from(format!("REVIEW ({} pending)", ui.pending.proposals.len()))))
-            .when(no_pending, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Nothing waiting for review.")))
-            .children(review)
+                .when_some(report_line, |d, t| d.child(div().text_xs().text_color(rgb(MUTED)).child(t))))
+            .child(sections.panel("Review")
+                .child(section(SharedString::from(format!("REVIEW ({} pending)", ui.pending.proposals.len()))))
+                .when(no_pending, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Nothing waiting for review.")))
+                .children(review))
     }
 }

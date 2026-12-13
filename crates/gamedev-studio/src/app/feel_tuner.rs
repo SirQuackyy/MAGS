@@ -91,6 +91,7 @@ impl StudioApp {
     }
 
     pub(super) fn feel_tuner_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if !self.feel_ui.loaded {
             self.feel_ui.loaded = true;
             self.feel_reload();
@@ -184,7 +185,7 @@ impl StudioApp {
         }
         let arc = feel_tuner::sample_arc(&d, 0.01);
         let compare = self.feel_ui.compare.as_deref().and_then(feel_tuner::preset).map(|p| feel_tuner::sample_arc(&p, 0.01));
-        let mut right = div().flex().flex_col().gap_1().child(section("JUMP ARC (full speed)")).child(arc_view(&arc, compare.as_ref()));
+        let mut right = div().flex().flex_col().gap_1().child(desk.heading("Jump arc", "JUMP ARC (full speed)")).child(arc_view(&arc, compare.as_ref()));
         right = right.child(
             div()
                 .flex()
@@ -207,20 +208,20 @@ impl StudioApp {
             ("Coyote / buffer", format!("{} s / {} s", fmt(derived.coyote_seconds), fmt(derived.jump_buffer_seconds))),
             ("Dash", if derived.dash_speed > 0.0 { format!("{} m/s for {} s (Sprint press in the 2D controller)", fmt(derived.dash_speed), fmt(d.dash_duration)) } else { "off (dash distance 0)".into() }),
         ];
-        let mut table = div().flex().flex_col().gap_0p5().child(section("DERIVED PHYSICS"));
+        let mut table = div().flex().flex_col().gap_0p5().child(desk.heading("Physics", "Physics"));
         for (k, v) in rows {
             table = table.child(div().flex().gap_2().child(div().w(px(150.)).text_xs().text_color(rgb(MUTED)).child(k)).child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(v)));
         }
         right = right.child(table);
         let issues = feel_tuner::review(&d);
-        right = right.child(section("NOTES"));
+        right = right.child(desk.heading("Notes", "Notes"));
         if issues.is_empty() {
             right = right.child(chip("no warnings — feels like a typical action platformer", OK));
         }
         for i in issues {
             right = right.child(div().text_xs().text_color(rgb(WARN)).child(format!("• {}", i.message)));
         }
-        root.child(div().flex().gap_3().items_start().child(inputs).child(right.flex_1()))
+        root.child(div().flex().gap_3().items_start().when(self.nav.window_width < 1160., |d| d.flex_col()).child(inputs).child(right.when(self.nav.window_width >= 1160., |d| d.flex_1()).when(self.nav.window_width < 1160., |d| d.w_full())))
     }
 
     fn feel_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {

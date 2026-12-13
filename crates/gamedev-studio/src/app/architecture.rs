@@ -6,7 +6,7 @@
 
 use super::perf::tip;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::sync::Arc;
 use studio_core::code_health::guardrails::check::{self, ArchReport, EdgeStatus};
@@ -372,7 +372,7 @@ impl StudioApp {
         for p in cfg.problems() {
             col = col.child(div().text_xs().text_color(rgb(ERR)).child(format!("⚠ {p}")));
         }
-        col = col.child(section("LAYERS — click one to edit (top depends on bottom)"));
+        col = col.child(self.nav.sections.heading("Layers", "LAYERS — click one to edit (top depends on bottom)"));
         col = col.child(self.arch_diagram(&cfg, cx));
         if let Some(sel) = self.arch.selected.clone().and_then(|n| cfg.layer(&n).cloned()) {
             col = col.child(self.arch_inspector(&cfg, &sel, cx));
@@ -385,9 +385,9 @@ impl StudioApp {
                 .child(div().w(px(220.)).child(self.arch.new_layer.clone()))
                 .child(button("ar-add", "+ Add layer", ACCENT).on_click(cx.listener(|this, _, _, cx| this.arch_add_layer(cx)))),
         );
-        col = col.child(section("RULES — what happens when one is broken"));
+        col = col.child(self.nav.sections.heading("Rules", "RULES — what happens when one is broken"));
         col = col.child(self.arch_rules(&cfg, cx));
-        col = col.child(section("NAMING, EVENTS & LIMITS"));
+        col = col.child(self.nav.sections.heading("Naming", "NAMING, EVENTS & LIMITS"));
         col = col.child(self.arch_naming(cx));
         col = col.child(self.arch_violations(&root, cx));
         col.into_any_element()
@@ -653,7 +653,7 @@ impl StudioApp {
     fn arch_violations(&mut self, root: &std::path::Path, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(rep) = self.arch.report.clone() else { return div().into_any_element() };
         let mut col = div().flex().flex_col().gap_1();
-        col = col.child(section(format!("VIOLATIONS ({}) — {} blocking · {} warnings · {} scripts · {} ms", rep.violations.len(), rep.count(Action::Block), rep.count(Action::Warn), rep.files, rep.ms)));
+        col = col.child(self.nav.sections.heading("Violations", format!("VIOLATIONS ({}) — {} blocking · {} warnings · {} scripts · {} ms", rep.violations.len(), rep.count(Action::Block), rep.count(Action::Warn), rep.files, rep.ms)));
         if rep.violations.is_empty() {
             return col.child(div().text_xs().text_color(rgb(OK)).child("Your code follows every rule.")).into_any_element();
         }

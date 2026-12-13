@@ -47,6 +47,7 @@ pub mod soak;
 pub mod agent_jobs;
 /// Generated "Studio capabilities" catalog for planner agents.
 pub mod capability_catalog;
+pub mod module_path;
 pub mod blueprint;
 pub mod build_targets;
 pub mod budget;

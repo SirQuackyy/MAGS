@@ -4,7 +4,7 @@
 
 use super::design_doc::markdown;
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::path::PathBuf;
 use studio_core::devlog::{self as dl, Activity, Audience, DevlogOptions, DraftInfo, ExportFormat, Length, MediaKind, Tone};
@@ -173,6 +173,7 @@ impl StudioApp {
     }
 
     pub(super) fn devlog_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         if let Some(rel) = self.devlog.pending_open.take() {
             self.devlog_open(rel, cx);
             self.devlog.loaded_ms = 0;
@@ -195,7 +196,7 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        out = out.child(section("1 · WHAT TO COVER")).child(win);
+        out = out.child(desk.heading("Scope", "Scope")).child(win);
         match &ui.activity {
             Some(a) => {
                 let tz = jiff::tz::TimeZone::system();
@@ -234,7 +235,7 @@ impl StudioApp {
             })));
         }
         style = style.child(tones).child(aud).child(len).when_some(ui.focus.clone(), |d, f| d.child(f));
-        out = out.child(section("2 · STYLE")).child(style).child(
+        out = out.child(desk.heading("Style", "Style")).child(style).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -251,7 +252,7 @@ impl StudioApp {
         );
 
         // media
-        out = out.child(section("3 · MEDIA (best first)"));
+        out = out.child(desk.heading("Media", "3 · MEDIA (best first)"));
         let media: Vec<dl::MediaItem> = ui.activity.as_ref().map(|a| a.media.iter().take(9).cloned().collect()).unwrap_or_default();
         if media.is_empty() {
             out = out.child(div().text_xs().text_color(rgb(MUTED)).child("No GIFs or screenshots in this window. Make some in the Store kit tab, or capture a GIF below."));
@@ -291,7 +292,7 @@ impl StudioApp {
         );
 
         // drafts
-        out = out.child(section("4 · DRAFTS"));
+        out = out.child(desk.heading("Drafts", "Drafts"));
         if ui.drafts.is_empty() {
             out = out.child(div().text_xs().text_color(rgb(MUTED)).child("No drafts yet — they are saved in Docs/Devlog/."));
         }
@@ -323,7 +324,7 @@ impl StudioApp {
             let text = ed.read(cx).text.clone();
             let dirty = text != ui.saved_text;
             let preview = ui.preview;
-            out = out.child(section(format!("5 · {}", rel.rsplit('/').next().unwrap_or(&rel)))).child(
+            out = out.child(desk.heading("Selection", format!("5 · {}", rel.rsplit('/').next().unwrap_or(&rel)))).child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -386,7 +387,7 @@ impl StudioApp {
                     cx.notify();
                 })));
             }
-            out = out.child(section("6 · EXPORT (copy & paste — nothing is posted)")).child(ex);
+            out = out.child(desk.heading("Export", "6 · EXPORT (copy & paste — nothing is posted)")).child(ex);
             if let Some((f, imgs)) = &ui.exported {
                 let hint = match f {
                     ExportFormat::SteamBbcode => "Copied. Paste it into a new Steam event (Steamworks → Events & Announcements). Upload these images in the event editor — Steam hosts its own (JPG, PNG and animated GIF, shown up to 800 px wide):",

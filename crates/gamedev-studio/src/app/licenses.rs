@@ -4,7 +4,7 @@
 //! credits JSON the `credits` starter kit shows in game.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::sync::Arc;
 use studio_core::events::Level;
@@ -132,6 +132,7 @@ impl StudioApp {
     }
 
     pub(super) fn licenses_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
         };
@@ -180,7 +181,7 @@ impl StudioApp {
 
         // ---------------------------------------------------------------- issues
         let problems: Vec<&licenses::Issue> = a.issues.iter().filter(|i| i.severity != Severity::Info).collect();
-        col = col.child(section(format!("NEEDS ATTENTION ({})", problems.len())));
+        col = col.child(desk.heading("Issues", format!("NEEDS ATTENTION ({})", problems.len())));
         if problems.is_empty() {
             col = col.child(div().text_xs().text_color(rgb(OK)).child("Nothing blocks shipping. Attribution notes below are covered by the generated credits."));
         }
@@ -230,7 +231,7 @@ impl StudioApp {
             .filter(|i| ui.show_tools || i.kind != ItemKind::StudioTool || ui.kind == Some(ItemKind::StudioTool))
             .filter(|i| !ui.problems_only || flagged(&i.name))
             .collect();
-        col = col.child(section(format!("INVENTORY ({})", rows.len()))).child(filters);
+        col = col.child(desk.heading("Inventory", format!("INVENTORY ({})", rows.len()))).child(filters);
         for (idx, i) in rows.iter().take(300).enumerate() {
             let lic = if i.assumed { format!("{} (assumed)", i.license.id()) } else { i.license.id().to_owned() };
             let path = i.path.clone().map(|p| studio.paths.root.join(p));
@@ -261,7 +262,7 @@ impl StudioApp {
 
         // ---------------------------------------------------------------- declare
         col = col
-            .child(section("DECLARE A LICENSE"))
+            .child(desk.heading("Declare", "Declare"))
             .child(div().text_xs().text_color(rgb(MUTED)).child("For Asset Store packs, commissioned art or anything the scan can't identify. Saved in .gamedev-agent/project.toml [licenses]."))
             .child(div().flex().gap_1().child(div().flex_1().child(ui.d_name.clone())).child(div().flex_1().child(ui.d_path.clone())))
             .child(div().flex().gap_1().child(div().w(px(280.)).child(ui.d_license.clone())).child(div().flex_1().child(ui.d_url.clone())).child(div().w(px(220.)).child(ui.d_author.clone())))
@@ -284,7 +285,7 @@ impl StudioApp {
 
         // ---------------------------------------------------------------- outputs
         col = col
-            .child(section("CREDITS"))
+            .child(desk.heading("Credits", "Credits"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "Write files: {}, {} (hand-written text outside the generated block is kept) and {} for the in-game credits screen.",
                 licenses::LICENSES_MD,

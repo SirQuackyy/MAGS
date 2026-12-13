@@ -168,6 +168,7 @@ impl StudioApp {
     }
 
     pub(super) fn crashes_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.nav.sections.clone();
         let ui = &self.crashes;
         let show_ignored = ui.show_ignored;
         let busy = ui.busy;
@@ -261,12 +262,13 @@ impl StudioApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(section(format!("CRASHES & LOGS ({open} open)")))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .gap_3()
+            .child(sections.panel("Crash reports")
+                .child(section(format!("CRASHES & LOGS ({open} open)")))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Import Player.log / Editor.log, Windows crash folders (error.log + crash.dmp), macOS .ips / .crash reports or a tester's .zip — or drop them on this tab. Reports are deduplicated by exception + top project frames and linked to the build (studio-build.json). Files stay on this machine.",
             ))
-            .child(
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -280,14 +282,14 @@ impl StudioApp {
                     })))
                     .when(busy, |d| d.child(chip("importing…", WARN))),
             )
-            .when_some(last, |d, l| d.child(div().text_xs().text_color(rgb(MUTED)).child(l)))
-            .when(rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No crashes imported yet.")))
-            .children(rows)
-            .child(section("LOCAL MULTIPLAYER TEST"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                .when_some(last, |d, l| d.child(div().text_xs().text_color(rgb(MUTED)).child(l)))
+                .when(rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No crashes imported yet.")))
+                .children(rows))
+            .child(sections.panel("Local multiplayer")
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Starts the last build as a host plus N clients (multiplayer starter kit: -mpHost / -mpClient), tiled windows, all connecting to 127.0.0.1 — the host listens on 127.0.0.1 unless you turned on NetworkBootstrap › Allow remote connections. Logs go to Logs/Multiplayer/.",
             ))
-            .child(
+                .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -304,7 +306,7 @@ impl StudioApp {
                             }
                         })))
                     }),
-            )
+            ))
     }
 }
 

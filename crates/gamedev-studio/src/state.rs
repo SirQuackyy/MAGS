@@ -116,6 +116,9 @@ impl Model {
                 if level == Level::Debug && source == "codex" {
                     return; // app-server stderr noise stays out of the main stream
                 }
+                if level == Level::Error && matches!(source.as_str(), "submit" | "quick-edit" | "gate" | "retry" | "backlog" | "issues" | "unity" | "git" | "project" | "new-project" | "init") {
+                    self.apply(StudioEvent::Toast { title: format!("{source} failed · See Activity"), body: short(&message, 220) });
+                }
                 self.push(StreamRow { ts, kind: RowKind::Log(level), source, text: message })
             }
             StudioEvent::Rpc { ts, thread_id, method, raw } => {
@@ -142,14 +145,14 @@ impl Model {
             }),
             StudioEvent::IdeaCreated { idea, title } => {
                 self.ideas.entry(idea.clone()).or_default().title = title;
-                self.selected_idea = Some(idea);
+                self.selected_idea.get_or_insert(idea);
             }
             StudioEvent::Gate { idea, state } => self.ideas.entry(idea).or_default().gate = Some(state),
             StudioEvent::BlueprintReady { idea, blueprint } => {
                 let v = self.ideas.entry(idea.clone()).or_default();
                 v.title = blueprint.title.clone();
                 v.blueprint = Some(*blueprint);
-                self.selected_idea = Some(idea);
+                self.selected_idea.get_or_insert(idea);
             }
             StudioEvent::Dag { idea, nodes } => self.ideas.entry(idea).or_default().nodes = nodes,
             StudioEvent::Task { idea, task, status } => {
@@ -273,6 +276,15 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_plans_keep_the_open_workflow_selected() {
+        let mut m = Model { selected_idea: Some("mine".into()), ..Default::default() };
+        m.apply(StudioEvent::IdeaCreated { idea: "other".into(), title: "Background plan".into() });
+        m.apply(StudioEvent::BlueprintReady { idea: "other".into(), blueprint: Box::new(studio_core::blueprint::quick_edit_blueprint("test")) });
+        assert_eq!(m.selected_idea.as_deref(), Some("mine"));
+        assert!(m.ideas["other"].blueprint.is_some());
+    }
 
     #[test]
     fn ring_buffer_and_lanes() {
