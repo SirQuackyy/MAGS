@@ -40,6 +40,8 @@ const FRESH_HEADER: &str = "\
 fn fresh_header(platform: Platform) -> String {
     if platform.is_macos() {
         FRESH_HEADER.replace("Windows Credential Manager", "the macOS Keychain")
+    } else if platform == Platform::Linux {
+        FRESH_HEADER.replace("Windows Credential Manager", "session memory")
     } else {
         FRESH_HEADER.to_string()
     }
@@ -107,8 +109,7 @@ impl ConfigContext {
             args: cfg.unity_cli.mcp_args.clone(),
             env_vars: vec![],
         });
-        // macOS: MCP packages live in the studio's venv (Homebrew Python is
-        // externally managed); `None` elsewhere.
+        // Prefer the studio venv on macOS and Linux.
         let venv_python = crate::install::studio_venv_python(&ScanEnv::from_process()).filter(|p| p.is_file());
         let resolve = |program: &str| -> Option<PathBuf> {
             let p = Path::new(program);
@@ -214,7 +215,7 @@ pub fn render_codex_config(existing: Option<&str>, ctx: &ConfigContext) -> Resul
     let root = abs_string(&ctx.project_root, "project_root")?;
     let header = fresh_header(Platform::current());
     let blender_cmd = if ctx.blender_mcp_command.is_empty() {
-        format!("{} -m blender_mcp", if Platform::current().is_macos() { "python3" } else { "py" })
+        format!("{} -m blender_mcp", Platform::current().python())
     } else {
         ctx.blender_mcp_command.join(" ")
     };
@@ -261,7 +262,7 @@ pub fn render_codex_config(existing: Option<&str>, ctx: &ConfigContext) -> Resul
             entry,
             env_role: None,
             required: false,
-            note: note.replace("{VAULT}", if Platform::current().is_macos() { "Keychain" } else { "Credential Manager" }),
+            note: note.replace("{VAULT}", Platform::current().secret_store_name()),
             always_owned: false,
         });
     }
@@ -442,7 +443,7 @@ mod tests {
             }
         }
         assert!(out.starts_with("# Codex project configuration"));
-        let py = if Platform::current().is_macos() { "python3" } else { "py" };
+        let py = Platform::current().python();
         assert!(out.contains("blender_queue_lock") && out.contains(&format!("{py} -m blender_mcp")));
         assert_eq!(out.matches(MANAGED_MARKER).count(), 3);
         assert!(!out.contains("${"));

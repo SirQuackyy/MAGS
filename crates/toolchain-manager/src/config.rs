@@ -140,14 +140,9 @@ impl Default for WingetIds {
     }
 }
 
-/// `py` (Windows launcher) or `python3` on macOS. Linux keeps `py` so a
-/// `py` shim or the detection fallback (`python3`) resolves it.
+/// Use the native Python launcher.
 fn default_python() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "python3"
-    } else {
-        "py"
-    }
+    crate::platform::Platform::current().python()
 }
 
 /// Homebrew names (macOS). A value may be prefixed `cask:` / `formula:`;

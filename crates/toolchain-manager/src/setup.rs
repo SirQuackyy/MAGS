@@ -311,6 +311,8 @@ pub(crate) fn setup_plan_with(
     s.locations.push(match (status.path_of("unity-hub"), os) {
         (Some(p), Platform::MacOS) => loc("Unity Hub.app", p),
         (None, Platform::MacOS) => loc("Unity Hub.app (default install)", crate::detect::mac_unity_hub_exe(&applications(env))),
+        (Some(p), Platform::Linux) => loc("Unity Hub", p),
+        (None, Platform::Linux) => loc("Unity Hub (system package)", "/opt/unityhub/unityhub"),
         (Some(p), _) => loc("Unity Hub.exe", p),
         (None, _) => loc("Unity Hub.exe (default install)", pf.join("Unity Hub").join("Unity Hub.exe")),
     });
@@ -343,6 +345,8 @@ pub(crate) fn setup_plan_with(
         true,
         if os.is_macos() {
             "The editor the project builds with. macOS (Mono) builds need no extra modules; add `mac-il2cpp` for IL2CPP builds or `windows-mono` to build for Windows from this Mac."
+        } else if os == Platform::Linux {
+            "Install the matching Linux Editor and the build modules required by this project."
         } else {
             "The editor the project builds with. Windows (Mono) builds need no extra modules; add `windows-il2cpp` for IL2CPP builds."
         },
@@ -356,6 +360,9 @@ pub(crate) fn setup_plan_with(
                 "Unity.app (Hub default install path)",
                 crate::detect::mac_editor_exe(&applications(env).join("Unity").join("Hub").join("Editor").join(v)),
             )
+        } else if os == Platform::Linux {
+            let home = env.user_profile.clone().unwrap_or_else(|| PathBuf::from("~"));
+            loc("Unity (Hub default install path)", home.join("Unity/Hub/Editor").join(v).join("Editor/Unity"))
         } else {
             loc(
                 "Unity.exe (Hub default install path)",
@@ -409,14 +416,18 @@ pub(crate) fn setup_plan_with(
     plan.push(s);
 
     // 9. Python launcher
-    let mut s = if os.is_macos() {
+    let mut s = if !os.is_windows() {
         let mut s = step(
             "py",
             "Python 3 (python3)",
             true,
-            "Runs the Blender and Tripo MCP servers from the studio's own Python environment (Homebrew's Python is externally managed).",
+            if os == Platform::Linux {
+                "Runs MCP servers in a private Python environment. Debian and Ubuntu require python3-venv."
+            } else {
+                "Runs MCP servers in a private Python environment. Homebrew manages the system interpreter."
+            },
         );
-        s.get_it.push(link("Python for macOS", "https://www.python.org/downloads/macos/"));
+        s.get_it.push(link("Python downloads", "https://www.python.org/downloads/"));
         s.locations.extend(found_location(status, "py", "python3"));
         if let Some(v) = crate::install::studio_venv_python(env) {
             s.locations.push(loc("Studio Python environment", v));
@@ -874,7 +885,7 @@ pub fn unity_hub_releases(hub: &Path) -> Result<Vec<String>> {
     let versions = parse_editor_versions(&text);
     if !ok || versions.is_empty() {
         if text.contains("unity editors") || text.to_ascii_lowercase().contains("unity cli") {
-            let how = if Platform::current().is_macos() { "brew install --cask unity-cli" } else { "winget install Unity.CLI" };
+            let how = Platform::current().unity_cli_hint();
             bail!("Unity Hub 4.0+ no longer runs Hub CLI commands; install the Unity CLI (`{how}`) and use `unity editors -r`");
         }
         bail!("Unity Hub returned no releases (exit ok: {ok})");
@@ -1463,6 +1474,36 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn linux_setup_uses_native_paths_and_isolates_python() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut env = crate::detect::mac_test_env(tmp.path());
+        env.platform = Platform::Linux;
+        env.local_app_data = None;
+        let cfg = ToolchainConfig::default();
+        let plan = setup_plan_with(&status_all_missing(), &cfg, None, &env);
+        let by = |id: &str| plan.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(by("py").title, "Python 3 (python3)");
+        assert!(by("unity-editor").locations[0].path.ends_with("Editor/Unity"));
+        assert!(by("unity-hub").locations[0].path.ends_with("unityhub"));
+        assert!(by("unity-cli").action.is_none());
+        for item in &plan {
+            if let Some(SetupAction::Install(r)) = &item.action {
+                assert!(r.requires_confirmation);
+                for step in &r.steps {
+                    if let InstallStep::Run { command, .. } = step {
+                        assert!(!["winget", "py", "brew"].contains(&command.program.as_str()));
+                    }
+                }
+            }
+        }
+        let pip = recipe_for_env("blender-mcp-addon", &cfg, &env).unwrap();
+        let InstallStep::Run { command, .. } = &pip.steps[1] else { panic!() };
+        assert!(Path::new(&command.program).ends_with("venv/bin/python3"));
+        env.studio_home = None;
+        assert!(recipe_for_env("blender-mcp-addon", &cfg, &env).is_none());
     }
 
     #[test]

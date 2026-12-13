@@ -80,11 +80,21 @@ then runs `cargo build --release --features gamedev-studio/linux-desktop`).
 Both install to `~/.local/share/gamedev-studio/app/`, add an app-menu entry
 (`~/.local/share/applications/gamedev-studio.desktop`) and a `~/.local/bin/gamedev-studio`
 link; `--uninstall` removes them (settings and data stay). The GPU renderer needs a Vulkan
-driver (`libvulkan1` + `mesa-vulkan-drivers` on Ubuntu). Linux differences: Unity Hub is
-found as `~/Applications/Unity Hub.AppImage` or `/opt/unityhub/unityhub` and Editors under
-`~/Unity/Hub/Editor/<version>/Editor/Unity`; installers in the Setup tab are Windows/macOS
-only (install tools with your package manager); API keys are kept in memory only (set them as
-environment variables to persist); no audio preview.
+driver (`libvulkan1` + `mesa-vulkan-drivers` on Ubuntu).
+
+**Linux dependencies**. Setup uses one detected system package manager (APT, DNF or
+Pacman) and requires `/usr/bin/pkexec` with a desktop authorization agent. Review
+the proposed steps and approve the system prompt to install missing Git, Git LFS,
+Python 3, Blender or FFmpeg. Availability depends on your distribution and enabled
+repositories. The Fedora build uses `ffmpeg-free`, which may lack some codecs.
+If the manager is ambiguous or polkit is unavailable, install the listed dependencies
+with your usual package manager and rescan. Python integrations use the MAGS virtual
+environment. Debian and Ubuntu users with an existing Python may need `python3-venv`.
+
+Install Codex and Unity Hub separately on Linux. The scanner checks
+`~/Applications/Unity Hub.AppImage` and `/opt/unityhub/unityhub`, with Editors under
+`~/Unity/Hub/Editor/<version>/Editor/Unity`. Sign in and activate your Unity license
+in Hub. Linux keeps API keys in session memory. Audio preview is unavailable.
 
 ### Updates
 
@@ -99,7 +109,7 @@ replaced — update those with `git pull` + `cargo build`.
 
 ## 1. In-app Setup checklist (opens automatically on first run)
 
-Click **Install everything missing** to install all winget (Windows) / Homebrew (macOS) and pip items with one
+Click **Install everything missing** to install supported system and Python packages with one
 confirmation (every command is shown before it runs), then work down the list.
 Items marked *you do* need you to click or sign in somewhere else.
 

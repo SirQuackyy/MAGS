@@ -1,8 +1,7 @@
 //! Host platform and its package manager.
 //!
 //! Windows installs through winget, macOS through Homebrew (formulae and
-//! casks), Linux has no automated installer (the studio's supported desktops
-//! are Windows and macOS; Linux is a development host).
+//! casks), Linux through the detected distribution manager and polkit.
 //!
 //! Homebrew names were verified on formulae.brew.sh (Dec 2026): formulae
 //! `git`, `git-lfs`, `python@3.13`, `ffmpeg`, `oxipng`, `uv`, `gh`, `glab`,
@@ -59,6 +58,14 @@ impl Platform {
             "py"
         } else {
             "python3"
+        }
+    }
+
+    pub(crate) fn unity_cli_hint(self) -> &'static str {
+        match self {
+            Self::Windows => "winget install Unity.CLI",
+            Self::MacOS => "brew install --cask unity-cli",
+            Self::Linux => "use the Unity Hub GUI or configure an available Unity CLI",
         }
     }
 
@@ -167,8 +174,7 @@ pub(crate) fn brew_recipe(tool_id: &str, title: &str, brew: &Path, name: &str, c
 }
 
 /// The installer for `pkg` on `platform`: winget on Windows, Homebrew on
-/// macOS (cask preferred over formula), `None` on Linux or when the package
-/// manager has no entry.
+/// macOS, and a fixed list of Linux system packages when supported.
 pub fn system_package_recipe(tool_id: &str, title: &str, pkg: &SystemPackage, platform: Platform) -> Option<InstallRecipe> {
     match platform {
         Platform::Windows => pkg.winget.map(|id| crate::capability_recipes::winget_tool_recipe(tool_id, title, id)),
@@ -180,7 +186,7 @@ pub fn system_package_recipe(tool_id: &str, title: &str, pkg: &SystemPackage, pl
                 (None, None) => None,
             }
         }
-        Platform::Linux => None,
+        Platform::Linux => crate::linux::recipe(tool_id, title),
     }
 }
 

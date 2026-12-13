@@ -314,7 +314,7 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     let (py_names, py_display, py_docs): (&[&str], &str, &str) = match env.platform {
         Platform::Windows => (&["py"], "Python launcher (py)", "https://www.python.org/downloads/windows/"),
         Platform::MacOS => (&mac_refs, "Python 3 (python3)", "https://www.python.org/downloads/macos/"),
-        Platform::Linux => (&["py", "python3", "python"], "Python 3", "https://www.python.org/downloads/"),
+        Platform::Linux => (&["python3", "python"], "Python 3", "https://www.python.org/downloads/"),
     };
     let mut py = path_tool(cfg, env, "py", py_display, py_names).docs(py_docs);
     if env.platform.is_macos()
@@ -392,7 +392,7 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     if !unity_cli.is_ready() {
         unity_cli.manual_steps.push(format!(
             "Unity's official CLI (replaces the Hub CLI, which Unity Hub 4.0+ no longer runs). Installs with `{}`.",
-            if env.platform.is_macos() { "brew install --cask unity-cli" } else { "winget install Unity.CLI" }
+            env.platform.unity_cli_hint()
         ));
     }
     items.push(with_recipe(unity_cli, cfg, env));

@@ -27,6 +27,7 @@ mod codex_config;
 mod config;
 mod detect;
 mod install;
+mod linux;
 mod platform;
 mod publish_tools;
 mod secrets;

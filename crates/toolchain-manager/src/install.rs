@@ -218,28 +218,33 @@ fn winget(tool_id: &str, title: &str, id: &str) -> InstallRecipe {
 
 /// The installer offered for a tool id on this machine, built from `cfg`.
 /// `None` when no safe automated installer exists (e.g. Sculta without a
-/// configured source, Bezi, anything on Linux).
+/// configured source, Bezi).
 pub fn recipe_for(tool_id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe> {
     recipe_for_env(tool_id, cfg, &ScanEnv::from_process())
 }
 
 /// [`recipe_for`] for an explicit environment: its `platform` picks winget
-/// (Windows) or Homebrew (macOS). Linux is a development/CI host and keeps the
-/// Windows-shaped recipes it always had.
+/// (Windows), Homebrew (macOS) or a Linux distribution package manager.
 pub fn recipe_for_env(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option<InstallRecipe> {
     match env.platform {
-        Platform::Windows | Platform::Linux => winget_recipe_for(tool_id, cfg, env),
+        Platform::Windows => winget_recipe_for(tool_id, cfg, env),
+        Platform::Linux => match tool_id {
+            "blender-mcp-addon" | "tripo-mcp" if env.studio_home.is_some() => pip_recipe_for(tool_id, cfg, env),
+            "sculta" | "unity-cli" => pip_recipe_for(tool_id, cfg, env),
+            "py" => crate::linux::recipe(tool_id, "Python 3"),
+            _ => crate::linux::recipe(tool_id, tool_id),
+        },
         Platform::MacOS => brew_recipe_for(tool_id, cfg, env),
     }
 }
 
-/// macOS: the studio's own Python environment
+/// macOS and Linux use the studio's own Python environment
 /// (`~/Library/Application Support/gamedev-studio/venv`). Homebrew marks its
 /// Python as externally managed (PEP 668), so `pip install` into it fails;
 /// MCP packages go into this venv and Codex starts them with its interpreter.
-/// `None` on other platforms (they use `py -m …`).
+/// Windows uses the Python launcher.
 pub fn studio_venv_python(env: &ScanEnv) -> Option<PathBuf> {
-    if !env.platform.is_macos() {
+    if env.platform.is_windows() {
         return None;
     }
     Some(env.studio_home.as_ref()?.join("venv").join("bin").join("python3"))
@@ -279,10 +284,15 @@ fn pip_install_steps(pkg: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> (Vec<In
     if let Some(venv_py) = studio_venv_python(env) {
         let venv = venv_py.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
         let py = crate::display_path(&venv_py);
+        let base = if env.platform == Platform::Linux {
+            env.which(&["python3"]).unwrap_or_else(|| PathBuf::from("/usr/bin/python3"))
+        } else {
+            mac_base_python(cfg, env)
+        };
         let steps = vec![
             InstallStep::Run {
-                description: "Create the studio's Python environment (Homebrew Python is externally managed)".into(),
-                command: Command::new(crate::display_path(&mac_base_python(cfg, env)), ["-m".to_string(), "venv".into(), crate::display_path(&venv)]),
+                description: "Create the studio's isolated Python environment".into(),
+                command: Command::new(crate::display_path(&base), ["-m".to_string(), "venv".into(), crate::display_path(&venv)]),
             },
             InstallStep::Run {
                 description: format!("Install the `{pkg}` Python package"),
@@ -291,7 +301,7 @@ fn pip_install_steps(pkg: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> (Vec<In
         ];
         return (steps, py);
     }
-    let py = if env.platform.is_macos() { "python3" } else { "py" };
+    let py = env.platform.python();
     let steps = vec![InstallStep::Run {
         description: format!("Install the `{pkg}` Python package"),
         command: Command::new(py, ["-m", "pip", "install", "-U", pkg]),
@@ -1104,7 +1114,7 @@ mod tests {
         }
     }
 
-    /// recipe_for() on Windows (and Linux dev hosts): winget + `py -m pip`.
+    /// recipe_for() on Windows: winget + `py -m pip`.
     fn win_recipe(id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe> {
         recipe_for_env(id, cfg, &ScanEnv::for_platform(Platform::Windows))
     }
@@ -1139,9 +1149,9 @@ mod tests {
         let lfs = win_recipe("git-lfs", &cfg).unwrap();
         assert!(matches!(&lfs.steps[1], InstallStep::Run { command, .. } if command.display() == "git lfs install"));
         assert!(win_recipe("bezi", &cfg).is_none());
-        if !Platform::current().is_macos() {
+        if Platform::current().is_windows() {
             for id in ["codex", "py", "git-lfs", "blender-mcp-addon", "unity-cli"] {
-                assert_eq!(recipe_for(id, &cfg), win_recipe(id, &cfg), "{id}: Windows/Linux recipes unchanged");
+                assert_eq!(recipe_for(id, &cfg), win_recipe(id, &cfg), "{id}: Windows recipes unchanged");
             }
         }
     }
