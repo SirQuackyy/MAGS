@@ -37,4 +37,14 @@ PLIST
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"
+# The hosted Mac can be a VM without Metal. Distinguish that condition
+# from a startup, layout or paint failure on a graphics-capable runner.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    gpu="$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "absent" : "available")')"
+    if [[ "$gpu" == absent ]]; then
+        echo "::warning::Native UI check skipped because this runner has no Metal device. Run tools/macos/check_ui.py on a Mac with a display."
+    else
+        python3 "$ROOT/tools/macos/check_ui.py" "$APP"
+    fi
+fi
 echo "$APP"
