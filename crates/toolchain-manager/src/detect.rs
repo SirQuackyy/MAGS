@@ -371,10 +371,18 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     items.push(gh_auth);
 
     let mut sculta = path_tool(cfg, env, "sculta", "Sculta (headless parametric modeling)", &["sculta"]);
-    if !sculta.is_ready() && cfg.sculta_source.is_none() {
-        sculta.manual_steps.push(
-            "No official Sculta download channel is known. Set `sculta_source` in toolchain.toml (a verified cargo crate + version, or an https URL with its SHA-256), or set `paths.sculta`.".into(),
-        );
+    if !sculta.is_ready() && cfg.sculta_source.is_none() && cfg.path_override("sculta").is_none() {
+        if env.platform.is_macos() {
+            if let Some(bin) = env.studio_home.as_ref().map(|h| h.join("tools/sculta/node_modules/.bin")) {
+                if bin.join("sculta").is_file() && bin.join("sculta-mcp").is_file() {
+                    sculta.path = Some(bin.join("sculta"));
+                    sculta.status = ToolStatus::Ready;
+                }
+            }
+            if !sculta.is_ready() { sculta.manual_steps.push("Use Setup with Node.js 18+ and npm, or install sculta and sculta-mcp together.".into()); }
+        } else {
+            sculta.manual_steps.push("Set paths.sculta or configure sculta_source in toolchain.toml. See https://github.com/wrong-nebula/sculta".into());
+        }
     }
     items.push(with_recipe(sculta, cfg, env));
 

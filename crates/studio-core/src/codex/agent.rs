@@ -127,6 +127,23 @@ impl AgentSpec {
             }
             config.insert(key("startup_timeout_sec"), json!(30));
             config.insert(key("tool_timeout_sec"), json!(900));
+            // Codex prompts even for unannotated reads. Scope the exception to named
+            // built-ins of the managed server, intersected with the server's role policy.
+            // No wildcards, third-party MCPs, plugin personas, package installs, arbitrary
+            // Editor eval or purchases. Actual form/URL elicitations remain separate.
+            if m.persona.is_none() && self.approval == AskForApproval::OnRequest {
+                for tool in [
+                    "studio_status", "game_context_snapshot", "gdd_and_symbol_indexer", "gdd_sections",
+                    "architecture_check", "code_health", "netcode_check", "coverage_map", "coverage_gaps",
+                    "doctor_quick", "scene_merge_status", "unity_console", "unity_scene_graph",
+                    "knowledge_search", "system_kits_list", "shared_kits_list", "report_progress",
+                    "memory_append", "unity_compile", "unity_run_tests", "unity_screenshot",
+                ] {
+                    if self.role.may_call(tool) {
+                        config.insert(key(&format!("tools.{tool}.approval_mode")), json!("approve"));
+                    }
+                }
+            }
         }
         for (name, table) in &self.extra_mcp {
             if let Some(obj) = table.as_object() {
@@ -170,6 +187,55 @@ impl AgentSpec {
     }
 }
 
+/// A one-shot decision for a single Codex approval. Never persist arguments or grants.
+#[derive(Clone)]
+pub struct ToolApproval {
+    pub title: String,
+    pub details: String,
+    reply: watch::Sender<Option<bool>>,
+}
+
+impl std::fmt::Debug for ToolApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ToolApproval").field(&self.title).finish()
+    }
+}
+
+impl ToolApproval {
+    pub fn pending(&self) -> bool { !self.reply.is_closed() && self.reply.borrow().is_none() }
+
+    pub fn answer(&self, allow: bool) {
+        self.reply.send_if_modified(|value| {
+            if value.is_some() { return false; }
+            *value = Some(allow);
+            true
+        });
+    }
+
+    fn parse(params: &Value, thread: &str, turn: &str) -> Option<(Self, watch::Receiver<Option<bool>>)> {
+        let meta = &params["_meta"];
+        if params["threadId"] != thread || (!params["turnId"].is_null() && params["turnId"] != turn)
+            || params["mode"] != "form" || meta["codex_approval_kind"] != "mcp_tool_call"
+            || meta["codex_requires_user_input"] == true
+            || (!meta["codex_request_type"].is_null() && meta["codex_request_type"] != "approval_request")
+            || params["requestedSchema"]["properties"].as_object().is_some_and(|fields| !fields.is_empty())
+            || params["requestedSchema"]["required"].as_array().is_some_and(|fields| !fields.is_empty())
+        {
+            return None;
+        }
+        let server = params["serverName"].as_str()?;
+        let tool = meta["tool_name"].as_str()?;
+        let title = format!("{server} / {tool}");
+        let message = params["message"].as_str()?;
+        let details = match meta.get("tool_params").or_else(|| meta.get("tool_params_display")) {
+            Some(args) => format!("{message}\n{}", serde_json::to_string_pretty(args).ok()?),
+            None => message.to_owned(),
+        };
+        let (reply, rx) = watch::channel(None);
+        Some((Self { title, details, reply }, rx))
+    }
+}
+
 /// Events surfaced to the engine/UI while a turn runs.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
@@ -179,6 +245,7 @@ pub enum AgentEvent {
     Item { view: ItemView },
     Usage { thread_id: String, usage: ThreadTokenUsage },
     Violation { path: String, reason: String },
+    ToolApproval(ToolApproval),
     Approval { method: String, accepted: bool, detail: String },
     Stall { reason: StallReason },
     Error { message: String, will_retry: bool },
@@ -281,7 +348,12 @@ impl AgentSession {
 
     /// Re-attach to an existing thread (app restart).
     pub async fn resume(server: Arc<CodexAppServer>, spec: AgentSpec, thread_id: &str) -> Result<Self> {
-        server.thread_resume(thread_id).await?;
+        // A resumed worker also needs the current worktree binding and MCP policy.
+        let p = spec.thread_params();
+        server.request_value(method::THREAD_RESUME, json!({
+            "threadId": thread_id, "config": p.config, "cwd": p.cwd,
+            "sandbox": p.sandbox, "approvalPolicy": p.approval_policy,
+        })).await?;
         Ok(Self::attach(server, thread_id.to_owned(), spec))
     }
 
@@ -322,7 +394,27 @@ impl AgentSession {
             effort: self.spec.effort.clone(),
             output_schema,
         };
-        let started = self.server.turn_start(&params).await?;
+        // A resumed thread may already be compacting. Only retry a definite
+        // rejection before submission, never a timeout or ambiguous transport error.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        let mut interrupt = ctl.cancel.clone();
+        interrupt.borrow_and_update();
+        let started = loop {
+            match self.server.turn_start(&params).await {
+                Ok(started) => break started,
+                Err(e) => {
+                    let reason = e.to_string();
+                    if !reason.contains("ActiveTurnNotSteerable") || !reason.contains("turn_kind: Compact")
+                        || tokio::time::Instant::now() >= deadline {
+                        return Err(e);
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = interrupt.changed() => bail!("interrupted while waiting for context compaction"),
+                    }
+                }
+            }
+        };
         let turn_id = started.turn.id.clone();
         self.turns.push(turn_id.clone());
         (ctl.sink)(AgentEvent::TurnStarted { turn_id: turn_id.clone() });
@@ -357,8 +449,27 @@ impl AgentSession {
                         ServerEvent::Stderr(_) => {}
                         ServerEvent::Request { id, method, params } => {
                             wd.progress();
-                            let (accepted, detail) = self.decide_request(&method, &params, &pending_paths, ctl, &mut out);
-                            let reply = if accepted { json!({ "decision": "accept" }) } else { decline_response(&method) };
+                            let approval = if method == method::MCP_ELICITATION {
+                                ToolApproval::parse(&params, &self.thread_id, &turn_id)
+                            } else { None };
+                            let (accepted, detail, reply) = if let Some((prompt, mut response)) = approval {
+                                let detail = prompt.title.clone();
+                                (ctl.sink)(AgentEvent::ToolApproval(prompt));
+                                let mut interrupted = cancel.clone();
+                                let accepted = tokio::select! {
+                                    biased;
+                                    _ = interrupted.changed() => false,
+                                    changed = response.changed() => changed.is_ok() && *response.borrow() == Some(true),
+                                    _ = tokio::time::sleep(Duration::from_secs(300)) => false,
+                                };
+                                wd.progress();
+                                let reply = if accepted { json!({"action":"accept","content":{}}) } else { decline_response(&method) };
+                                (accepted, detail, reply)
+                            } else {
+                                let (accepted, detail) = self.decide_request(&method, &params, &pending_paths, ctl, &mut out);
+                                let reply = if accepted { json!({ "decision": "accept" }) } else { decline_response(&method) };
+                                (accepted, detail, reply)
+                            };
                             self.server.respond(&id, &reply);
                             (ctl.sink)(AgentEvent::Approval { method, accepted, detail });
                         }
@@ -582,14 +693,61 @@ impl AgentSession {
         }
     }
 
+    async fn compact(&mut self, ctl: &TurnControl) -> Result<()> {
+        let mut cancel = ctl.cancel.clone();
+        cancel.borrow_and_update();
+        self.server.thread_compact(&self.thread_id).await?;
+        let mut active: Option<String> = None;
+        let deadline = tokio::time::sleep(Duration::from_secs(300));
+        tokio::pin!(deadline);
+        loop {
+            let ev = tokio::select! {
+                ev = self.rx.recv() => ev,
+                _ = &mut deadline => bail!("timed out waiting for compact turn"),
+                _ = cancel.changed() => {
+                    if let Some(id) = &active {
+                        let _ = self.server.turn_interrupt(&self.thread_id, id).await;
+                    }
+                    bail!("interrupted");
+                }
+            };
+            match ev {
+                Some(ServerEvent::Notification { method, params }) if method == method::TURN_STARTED => {
+                    if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
+                        if !self.turns.iter().any(|previous| previous == id) {
+                            active = Some(id.to_owned());
+                        }
+                    }
+                }
+                Some(ServerEvent::Notification { method, params }) if method == method::TURN_COMPLETED => {
+                    let n: TurnNotification = serde_json::from_value(params)?;
+                    if active.as_deref() != Some(n.turn.id.as_str()) { continue; }
+                    if n.turn.status != TurnStatus::Completed {
+                        bail!("compact turn {:?}: {:?}", n.turn.status, n.turn.error);
+                    }
+                    self.last_usage = None;
+                    self.compactions += 1;
+                    (ctl.sink)(AgentEvent::Compacted);
+                    return Ok(());
+                }
+                Some(ServerEvent::Request { id, method, .. }) => self.server.respond(&id, &decline_response(&method)),
+                Some(ServerEvent::Exited(_)) | None => bail!("app-server exited during compaction"),
+                _ => {}
+            }
+        }
+    }
+
     async fn manage_context(&mut self, ctl: &TurnControl) -> Result<()> {
         let Some(u) = self.last_usage.clone() else { return Ok(()) };
         match resilience::decide(&u, self.compactions, &ctl.compaction) {
             ContextAction::None => {}
             ContextAction::Compact => {
-                self.server.thread_compact(&self.thread_id).await?;
-                self.compactions += 1;
-                (ctl.sink)(AgentEvent::Compacted);
+                // The RPC only queues a separate turn. Hold the session until its
+                // matching terminal event, not just the contextCompaction item.
+                // Maintenance failure must not replay a successful task.
+                if let Err(err) = self.compact(ctl).await {
+                    (ctl.sink)(AgentEvent::Error { message: format!("Context compaction: {err:#}"), will_retry: false });
+                }
             }
             ContextAction::Handoff => {
                 let note = self.run_turn(resilience::HANDOFF_REQUEST, None, ctl).await?.final_message;
@@ -727,6 +885,97 @@ mod tests {
         assert_eq!(out.violations.len(), 1);
         assert!(!wt.join("Assets/Scenes/Main.unity").exists(), "forbidden untracked file removed");
         assert!(log.lock().iter().any(|l| l.contains("Violation")));
+    }
+
+    fn tool_prompt(name: &str) -> Value {
+        json!({"serverName":"gamedev-studio","threadId":"th","turnId":"u","mode":"form",
+            "message":"Allow this call?", "requestedSchema":{"type":"object","properties":{}},
+            "_meta":{"codex_approval_kind":"mcp_tool_call","codex_request_type":"approval_request",
+                "tool_name":name,"tool_params":{"path":"example"}}})
+    }
+
+    #[test]
+    fn every_role_can_review_each_of_its_tools_once() {
+        for role in crate::roles::ALL_ROLES {
+            for name in role.tools().iter().chain(crate::roles::COMMON_TOOLS) {
+                let (request, result) = ToolApproval::parse(&tool_prompt(name), "th", "u").unwrap();
+                assert!(request.pending() && request.details.contains("example"));
+                request.answer(false);
+                request.answer(true);
+                assert!(!request.pending());
+                assert_eq!(*result.borrow(), Some(false));
+            }
+        }
+        let mut params = tool_prompt("other");
+        assert!(ToolApproval::parse(&params, "th", "old").is_none());
+        params["mode"] = json!("url");
+        assert!(ToolApproval::parse(&params, "th", "u").is_none());
+        params["mode"] = json!("form");
+        params["requestedSchema"]["properties"] = json!({"secret":{"type":"string"}});
+        assert!(ToolApproval::parse(&params, "th", "u").is_none());
+        params["_meta"] = Value::Null;
+        assert!(ToolApproval::parse(&params, "th", "u").is_none());
+    }
+
+    #[tokio::test]
+    async fn forwards_one_time_approval_and_rejects_unrelated_forms() {
+        let (client, mut fake) = pair();
+        let (mut ctl, _cancel) = ctl(Default::default());
+        ctl.sink = Arc::new(|event| {
+            if let AgentEvent::ToolApproval(prompt) = event { prompt.answer(true); }
+        });
+        let mut session = AgentSession::attach(client, "th".into(), spec(Path::new("/project")));
+        let agent = tokio::spawn(async move { session.run_turn("test", None, &ctl).await.unwrap() });
+        let start = fake.recv().await;
+        fake.reply(&start, json!({"turn":{"id":"u","status":"inProgress"}})).await;
+        fake.send(json!({"id":23,"method":method::MCP_ELICITATION,"params":tool_prompt("unity_package_add")})).await;
+        assert_eq!(fake.recv().await["result"], json!({"action":"accept","content":{}}));
+        fake.send(json!({"id":24,"method":method::MCP_ELICITATION,"params":{"threadId":"th","mode":"form"}})).await;
+        assert_eq!(fake.recv().await["result"]["action"], "decline");
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u","status":"completed"}}})).await;
+        assert_eq!(agent.await.unwrap().status, TurnStatus::Completed);
+    }
+
+    #[test]
+    fn studio_approvals_are_scoped_to_managed_tools_and_role() {
+        let mut s = spec(Path::new("/project"));
+        let cfg = s.thread_params().config.unwrap();
+        for name in ["unity_compile", "unity_console", "unity_run_tests", "memory_append", "report_progress"] {
+            assert_eq!(cfg[&format!("mcp_servers.gamedev-studio.tools.{name}.approval_mode")], "approve");
+        }
+        assert!(!cfg.keys().any(|k| k.contains("default_tools_approval_mode")
+            || k.contains("unity_live_eval") || k.contains("unity_package_add") || k.starts_with("mcp_servers.unity.tools.")));
+        s.role = Role::AudioSound;
+        assert!(!s.thread_params().config.unwrap().keys().any(|k| k.contains("unity_compile")));
+        s.mcp = None;
+        assert!(!s.thread_params().config.unwrap().keys().any(|k| k.contains("approval_mode")));
+    }
+
+    #[tokio::test]
+    async fn compaction_waits_for_matching_completion_before_submitting_again() {
+        let (client, mut fake) = pair();
+        let (ctl, _cancel) = ctl(Default::default());
+        let mut session = AgentSession::attach(client, "th".into(), spec(Path::new("/project")));
+        let agent = tokio::spawn(async move {
+            session.compact(&ctl).await.unwrap();
+            assert_eq!(session.compactions, 1);
+            session.run_turn("next", None, &ctl).await.unwrap()
+        });
+        let req = fake.recv().await;
+        assert_eq!(req["method"], "thread/compact/start");
+        fake.reply(&req, json!({})).await;
+        fake.send(json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"c","status":"inProgress"}}})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"old","status":"completed"}}})).await;
+        fake.send(json!({"method":"thread/compacted","params":{"threadId":"th","turnId":"c"}})).await;
+        // A server request is a deterministic barrier. The next turn must not be in the queue.
+        fake.send(json!({"id":7,"method":"mcpServer/elicitation/request","params":{"threadId":"th"}})).await;
+        assert_eq!(fake.recv().await["result"]["action"], "decline");
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"c","status":"completed"}}})).await;
+        let next = fake.recv().await;
+        assert_eq!(next["method"], "turn/start");
+        fake.reply(&next, json!({"turn":{"id":"u","status":"inProgress"}})).await;
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u","status":"completed"}}})).await;
+        assert_eq!(agent.await.unwrap().status, TurnStatus::Completed);
     }
 
     #[test]

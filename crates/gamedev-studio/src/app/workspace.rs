@@ -13,6 +13,7 @@ use studio_core::workspace::{BackgroundPolicy, ProjectStatus, SharedAsset, Share
 #[derive(Default)]
 pub struct WorkspaceUi {
     statuses: Vec<ProjectStatus>,
+    drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String)>,
     totals: Totals,
     shared: Vec<SharedAsset>,
     kits: Vec<SharedKit>,
@@ -68,7 +69,7 @@ impl StudioApp {
         self.workspace_ui.promotable = b.promotable_assets();
         self.workspace_ui.plugins = b.project_plugins();
         if self.workspace_ui.add_path.is_none() {
-            self.workspace_ui.add_path = Some(input(cx, "Folder of a Unity project to add, e.g. D:\\Games\\SkyIsland"));
+            self.workspace_ui.add_path = Some(input(cx, "Unity project folder"));
             self.workspace_ui.kit_folder = Some(input(cx, "Folder to share as a kit, e.g. Assets/_Project/Scripts/Inventory"));
             self.workspace_ui.kit_id = Some(input(cx, "kit id, e.g. inventory-plus"));
             self.workspace_ui.filter = Some(input(cx, "Search the shared library"));
@@ -84,34 +85,65 @@ impl StudioApp {
     /// When the active project changed (from here, Setup or the tray), start the per-project
     /// views clean: lanes, feature cards and the stream are rebuilt from the new project's
     /// database and events.
-    fn workspace_track_switch(&mut self) {
+    fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
         let cur = self.backend.studio().map(|s| s.paths.root.clone());
         if cur != self.workspace_ui.seen_root {
-            if self.workspace_ui.seen_root.is_some() && cur.is_some() {
+            if let Some(previous) = self.workspace_ui.seen_root.clone() {
+                // Never send another project's request or reference images by accident.
+                self.workspace_ui.drafts.insert(previous, (
+                    self.prompt.update(cx, |p, _| p.take()),
+                    std::mem::take(&mut self.attachments),
+                    self.backlog_input.update(cx, |p, _| p.take()),
+                ));
+                self.constraints.update(cx, |p, _| p.text.clear());
+                self.feedback.update(cx, |p, _| p.text.clear());
                 self.model = crate::state::Model { review_dirty: true, backlog_dirty: true, setup_dirty: true, ..Default::default() };
-                self.workspace_ui.loaded_ms = 0;
+                self.home = Default::default();
+                self.issues.clear();
+                self.selected_review = None;
+                self.diff_review = None;
+                self.review.clear();
+                self.pitches.clear();
+                self.checkpoints.clear();
+                self.backlog.clear();
+                self.nav.event_detail = None;
+                self.filtered_len_at = usize::MAX;
+                self.asset_index = (0, vec![]);
+                self.nav.filter = Default::default();
+                self.nav.show_graph = false;
+                self.tab = Tab::Home;
             }
+            if let Some((text, refs, backlog)) = cur.as_ref().and_then(|root| self.workspace_ui.drafts.remove(root)) {
+                self.prompt.update(cx, |p, _| p.text = text);
+                self.attachments = refs;
+                self.backlog_input.update(cx, |p, _| p.text = backlog);
+            }
+            self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.seen_root = cur;
+            self.refresh_lists();
         }
     }
 
     /// Top bar: active project + quick switch to recently used / open projects.
     pub(super) fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.workspace_track_switch();
+        self.workspace_track_switch(cx);
         self.refresh_workspace(false, cx);
         let active = self.backend.studio().map(|s| s.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "no project".into());
-        let others: Vec<(PathBuf, String, bool, usize)> = quick_switch(&self.workspace_ui.statuses, 3).into_iter().map(|s| (s.root.clone(), s.name.clone(), s.loaded, s.running_agents + s.open_gates)).collect();
+        let others = quick_switch(&self.workspace_ui.statuses, usize::from(self.nav.window_width >= 1360.));
+        let label = |name: &str| if name.chars().count() > 18 { format!("{}…", name.chars().take(17).collect::<String>()) } else { name.to_owned() };
         div()
             .flex()
             .items_center()
             .gap_1()
-            .child(button("ws-active", format!("▣ {active}"), ACCENT).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("ws-active", format!("{}  ▾", label(&active)), ACCENT).on_click(cx.listener(|this, _, _, cx| {
                 this.tab = Tab::Workspace;
                 this.refresh_workspace(true, cx);
                 cx.notify();
             })))
-            .children(others.into_iter().enumerate().map(|(i, (root, name, loaded, pending))| {
-                let label = format!("⇄ {name}{}", if pending > 0 { format!(" ({pending})") } else { String::new() });
+            .children(others.into_iter().enumerate().map(|(i, st)| {
+                let root = st.root.clone();
+                let loaded = st.loaded;
+                let label = format!("Switch to {}", label(&st.name));
                 button(("ws-quick", i as u64), label, if loaded { TEXT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(root.clone(), cx)))
             }))
     }

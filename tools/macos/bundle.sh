@@ -11,6 +11,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/gamedev-studio" "$BIN/gamedev-studio-mcp" "$APP/Contents/MacOS/"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP/Contents/Resources/"
+if [[ "$(uname -m)" == arm64 ]]; then
+    python3 "$ROOT/tools/macos/build_jolt.py" "$APP/Contents/Resources"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -33,4 +36,5 @@ PLIST
 # Apple Silicon refuses to run unsigned code: sign ad-hoc (no Apple account needed).
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
+python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"
 echo "$APP"

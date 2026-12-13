@@ -85,11 +85,11 @@ pub struct TabMeta {
 
 macro_rules! tabs {
     ($( $v:ident => ($id:literal, $label:literal, $group:ident, $icon:literal, $kw:literal) ),* $(,)?) => {
-        /// A studio tab (right-hand pane). Generated from the table in `nav.rs`.
+        /// A studio destination. Generated from the table in `nav.rs`.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub enum Tab {
             $($v,)*
-            /// An agent's transcript (opened from the agent lanes in the left pane).
+            /// An agent's transcript (opened from Activity).
             Lane(Role),
         }
 
@@ -108,8 +108,11 @@ macro_rules! tabs {
 
 tabs! {
     Home => ("home", "Home", Home, "🏠", "dashboard status needs you next actions overview"),
+    Workflows => ("workflows", "Workflows", Plan, "≡", "runs history failed retry plans approvals progress"),
+    Activity => ("activity", "Activity", Team, "◎", "stream events logs errors agents transcript tools health"),
+    Tools => ("tools", "All tools", Team, "⊞", "catalog browse panels disciplines workspace"),
     // Plan & design
-    Blueprint => ("blueprint", "Blueprint", Plan, "📐", "feature plan tier-1 gate approve tasks dag"),
+    Blueprint => ("blueprint", "Workflow details", Plan, "📐", "blueprint feature plan tier-1 gate approve tasks dag"),
     Backlog => ("backlog", "Backlog", Plan, "🗂", "queue autopilot requests session report"),
     Pitches => ("pitches", "Pitches & issues", Plan, "💡", "ideas ideation github issues"),
     DesignDoc => ("design-doc", "Design doc", Plan, "📘", "gdd sections consistency stale"),
@@ -172,7 +175,7 @@ tabs! {
     Devlog => ("devlog", "Devlog", Ship, "📰", "blog post weekly update"),
     Localization => ("localization", "Localization", Ship, "🌐", "translate locales dubbing voice lip-sync visual qa overflow"),
     // Team & studio
-    Workspace => ("workspace", "Workspace", Team, "🗃", "projects switch shared library kits"),
+    Workspace => ("workspace", "Projects", Team, "🗃", "workspace projects switch shared library kits"),
     Usage => ("usage", "Usage & budgets", Team, "📊", "tokens rate limits budget caps cost"),
     AgentReview => ("agent-review", "Agent review", Team, "🤖", "agent performance failures proposals routing"),
     Settings => ("settings", "Settings", Team, "⚙", "models voice plugins runners updates local models"),
@@ -259,8 +262,8 @@ pub fn sidebar_model(prefs: &UiPrefs) -> SidebarModel {
     SidebarModel { pinned, recent, groups }
 }
 
-/// Windows narrower than this get an icon-only sidebar unless the user expands it.
-pub const NARROW_WIDTH: f32 = 1440.0;
+/// Windows narrower than this get an compact sidebar unless the user expands it.
+pub const NARROW_WIDTH: f32 = 900.0;
 
 pub fn icons_only(prefs: &UiPrefs, window_width: f32, force_expanded: bool) -> bool {
     if force_expanded {
@@ -276,12 +279,26 @@ pub struct NavUi {
     /// The user expanded the sidebar on a narrow window.
     pub force_expanded: bool,
     pub window_width: f32,
+    pub window_height: f32,
+    pub filter: super::workflow::Filter,
+    pub show_graph: bool,
+    pub event_detail: Option<String>,
     /// Tab seen at the last render (to record recents however the tab changed).
     pub last_tab: Option<Tab>,
     /// Recents changed but are not saved yet (saved at most every few seconds).
     pub dirty_since_ms: Option<i64>,
     /// The "?" guide is open for the current tab.
     pub guide_open: bool,
+}
+
+const PRIMARY: &[(&str, &[Tab])] = &[
+    ("STUDIO", &[Tab::Home, Tab::Workflows, Tab::Review, Tab::Backlog, Tab::Activity]),
+    ("CREATE", &[Tab::Tools, Tab::Forge, Tab::Ship]),
+    ("MANAGE", &[Tab::Workspace, Tab::Setup, Tab::Settings]),
+];
+
+fn is_primary(t: Tab) -> bool {
+    PRIMARY.iter().any(|(_, tabs)| tabs.contains(&t))
 }
 
 impl StudioApp {
@@ -295,7 +312,9 @@ impl StudioApp {
 
     /// Called every render: remember tab changes (from any button, the palette or code).
     pub(super) fn track_tab_change(&mut self) {
+        if self.render_check.is_some() { return; }
         if self.nav.last_tab != Some(self.tab) {
+            if self.tab != Tab::Blueprint { self.nav.show_graph = false; }
             self.nav.last_tab = Some(self.tab);
             self.nav.guide_open = false;
             if push_recent(&mut self.nav.prefs.recent_tabs, self.tab) && self.nav.dirty_since_ms.is_none() {
@@ -311,12 +330,19 @@ impl StudioApp {
 
     pub(super) fn go_tab(&mut self, t: Tab) {
         self.tab = t;
-        self.refresh_lists();
+        if t == Tab::Setup {
+            self.scan_toolchain();
+            self.backend.refresh_codex();
+        }
+        if matches!(t, Tab::Home | Tab::Workflows | Tab::Blueprint | Tab::Review | Tab::Pitches | Tab::Backlog | Tab::Checkpoints | Tab::Crashes) {
+            self.refresh_lists();
+        }
     }
 
     /// Small count shown next to a tab (Review 3, Backlog 2, Setup to-do…).
     pub(super) fn tab_badge(&self, t: Tab) -> Option<(String, u32)> {
         let n = match t {
+            Tab::Workflows => self.model.ideas.values().filter(|v| super::workflow::status(v).group == super::workflow::Filter::Attention).count(),
             Tab::Review => self.review.iter().filter(|i| i.status == studio_core::db::ReviewStatus::Pending).count(),
             Tab::Backlog => self.backlog.iter().filter(|i| matches!(i.status, studio_core::db::BacklogStatus::Queued | studio_core::db::BacklogStatus::Running)).count(),
             Tab::Setup => self.setup_steps.iter().filter(|s| s.required && !matches!(s.status, toolchain_manager::ToolStatus::Ready)).count(),
@@ -330,10 +356,16 @@ impl StudioApp {
         let icons = icons_only(&self.nav.prefs, self.nav.window_width, self.nav.force_expanded);
         let model = sidebar_model(&self.nav.prefs);
         let cur = self.tab;
-        let width = if icons { 52. } else { 204. };
+        let width = if icons { 112. } else { 198. };
         let item = |this: &Self, t: Tab, scope: &str, cx: &mut Context<Self>| {
             let m = meta(t);
-            let active = t == cur;
+            let active = t == cur || (t == Tab::Workflows && cur == Tab::Blueprint) || (t == Tab::Activity && matches!(cur, Tab::Lane(_)));
+            let label = match t {
+                Tab::Review => "Reviews",
+                Tab::Forge => "Assets",
+                Tab::Ship => "Ship",
+                _ => m.label,
+            };
             let badge = this.tab_badge(t);
             div()
                 .id(SharedString::from(format!("nav-{scope}-{}", m.id)))
@@ -341,14 +373,14 @@ impl StudioApp {
                 .items_center()
                 .gap_2()
                 .px_2()
-                .py(px(3.))
+                .py(px(7.)).flex_none()
                 .rounded_md()
                 .cursor_pointer()
                 .when(active, |d| d.bg(rgb(PANEL2)).text_color(rgb(ACCENT)))
                 .when(!active, |d| d.text_color(rgb(TEXT)))
                 .hover(|d| d.bg(rgb(PANEL2)))
-                .child(div().w(px(18.)).flex_none().text_sm().child(m.icon))
-                .when(!icons, |d| d.child(div().flex_1().min_w_0().truncate().text_sm().child(m.label)))
+                .when(active, |d| d.child(div().w(px(3.)).h(px(16.)).bg(rgb(ACCENT)).rounded_sm()))
+                .child(div().flex_1().min_w_0().truncate().when(icons, |d| d.text_xs()).when(!icons, |d| d.text_sm()).child(if icons { label } else { m.label }))
                 .when_some(badge.filter(|_| !icons), |d, (n, c)| d.child(chip(n, c)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.go_tab(t);
@@ -364,11 +396,11 @@ impl StudioApp {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(BORDER))
-            .p_1()
+            .p_2()
             .flex()
             .flex_col()
-            .gap(px(2.));
-        // header: collapse toggle + workspace filter
+            .gap(px(3.));
+        // Keep primary destinations visible regardless of the catalog filter.
         col = col.child(
             div()
                 .flex()
@@ -382,7 +414,7 @@ impl StudioApp {
                         .cursor_pointer()
                         .text_color(rgb(MUTED))
                         .hover(|d| d.bg(rgb(PANEL2)))
-                        .child(if icons { "»" } else { "«" })
+                        .text_xs().child(if icons { "Expand  ›" } else { "‹  Compact" })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if icons {
                                 this.nav.prefs.sidebar_collapsed = false;
@@ -395,89 +427,70 @@ impl StudioApp {
                             cx.notify();
                         })),
                 )
-                .when(!icons, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Workspace"))),
         );
+        let heading = |s: &'static str| div().px_2().pt_3().pb_1().flex_none().text_xs().text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD).child(s);
+        for (name, tabs) in PRIMARY {
+            col = col.child(heading(name));
+            for &t in *tabs {
+                col = col.child(item(self, t, "main", cx));
+            }
+        }
         if !icons {
-            let ws = self.nav.prefs.nav_workspace.clone();
-            col = col.child(div().flex().flex_wrap().gap_1().px_1().pb_1().children(WORKSPACES.iter().map(|(id, label)| {
-                let on = ws == *id || (ws.is_empty() && *id == "all");
-                let id = *id;
-                div()
-                    .id(SharedString::from(format!("nav-ws-{id}")))
-                    .px_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(if on { ACCENT } else { MUTED }))
-                    .when(on, |d| d.bg(rgb(PANEL2)))
-                    .hover(|d| d.bg(rgb(PANEL2)))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.nav.prefs.nav_workspace = id.to_owned();
-                        this.save_ui_prefs();
-                        cx.notify();
-                    }))
-            })));
-        }
-        col = col.child(item(self, Tab::Home, "top", cx));
-        let section_label = |s: &'static str| div().px_2().pt_1().text_xs().text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD).child(s);
-        if !model.pinned.is_empty() {
-            if !icons {
-                col = col.child(section_label("★ PINNED"));
-            }
-            for t in &model.pinned {
-                col = col.child(item(self, *t, "pin", cx));
-            }
-        }
-        if !model.recent.is_empty() && !icons {
-            col = col.child(section_label("RECENT"));
-            for t in &model.recent {
-                col = col.child(item(self, *t, "recent", cx));
-            }
-        }
-        for (g, tabs, collapsed) in model.groups {
-            let gid = g.id();
-            let header = div()
-                .id(SharedString::from(format!("nav-g-{gid}")))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .pt_1()
-                .cursor_pointer()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .hover(|d| d.text_color(rgb(TEXT)))
-                .child(div().w(px(18.)).flex_none().child(g.icon()))
-                .when(!icons, |d| {
-                    d.child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(g.label().to_uppercase()))
-                        .child(div().child(if collapsed { "▸" } else { "▾" }))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if icons {
-                        // icon rail: open the full sidebar with this group unfolded
-                        this.nav.force_expanded = true;
-                        this.nav.prefs.sidebar_collapsed = false;
-                        this.nav.prefs.collapsed_groups.retain(|c| c != gid);
-                    } else if let Some(i) = this.nav.prefs.collapsed_groups.iter().position(|c| c == gid) {
-                        this.nav.prefs.collapsed_groups.remove(i);
-                    } else {
-                        this.nav.prefs.collapsed_groups.push(gid.to_owned());
+            for (label, tabs) in [("PINNED", model.pinned), ("RECENT", model.recent)] {
+                let mut first = true;
+                for t in tabs.into_iter().filter(|t| !is_primary(*t) && *t != Tab::Blueprint) {
+                    if first {
+                        col = col.child(heading(label));
+                        first = false;
                     }
-                    this.save_ui_prefs();
-                    cx.notify();
-                }));
-            col = col.child(header);
-            if !collapsed && !icons {
-                for t in tabs {
-                    col = col.child(item(self, t, "g", cx));
+                    col = col.child(item(self, t, label, cx));
                 }
             }
         }
         col
     }
 
-    /// Title row of the right pane: icon, label, group, pin star and the "?" guide.
+    pub(super) fn tool_catalog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = sidebar_model(&self.nav.prefs);
+        let ws = self.nav.prefs.nav_workspace.clone();
+        let filters = WORKSPACES.iter().map(|&(id, label)| {
+            let active = ws == id || (id == "all" && !WORKSPACES.iter().any(|(key, _)| *key == ws));
+            crate::widgets::button(SharedString::from(format!("discipline-{id}")), label, if active { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.nav.prefs.nav_workspace = id.to_owned();
+                    this.save_ui_prefs();
+                    cx.notify();
+                }))
+        }).collect::<Vec<_>>();
+        let mut out = div().flex().flex_col().gap_2()
+            .child(div().text_sm().text_color(rgb(MUTED)).child("Choose a discipline or search by name. Pin a tool from its page to keep it in the sidebar."))
+            .child(div().flex().flex_wrap().gap_2().children(filters));
+        for (group, tabs, collapsed) in model.groups {
+            let key = group.id();
+            let tabs = tabs.into_iter().filter(|t| *t != Tab::Tools).collect::<Vec<_>>();
+            let heading = format!("{}  {}  ·  {}", if collapsed { "▸" } else { "▾" }, group.label(), tabs.len());
+            out = out.child(div().id(SharedString::from(format!("group-{key}"))).py_2().cursor_pointer()
+                .text_sm().font_weight(gpui::FontWeight::SEMIBOLD).hover(|d| d.text_color(rgb(ACCENT)))
+                .child(heading).on_click(cx.listener(move |this, _, _, cx| {
+                    let groups = &mut this.nav.prefs.collapsed_groups;
+                    if collapsed { groups.retain(|g| g != key); } else { groups.push(key.to_owned()); }
+                    this.save_ui_prefs();
+                    cx.notify();
+                })));
+            if collapsed { continue; }
+            out = out.child(div().flex().flex_wrap().gap_2().children(tabs.into_iter().map(|t| {
+                let m = meta(t);
+                div().id(SharedString::from(format!("tool-{}", m.id))).w(px(200.)).p_3()
+                    .bg(rgb(PANEL)).rounded_md().border_1().border_color(rgb(BORDER))
+                    .cursor_pointer().hover(|d| d.bg(rgb(PANEL2)).border_color(rgb(ACCENT)))
+                    .child(div().text_sm().child(m.label))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.go_tab(t); cx.notify(); }))
+            })));
+        }
+        out
+    }
+
+    /// Persistent title, return path, pins and contextual help.
     pub(super) fn tab_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.tab;
         let m = meta(t);
@@ -491,14 +504,18 @@ impl StudioApp {
             .flex()
             .items_center()
             .gap_2()
-            .pb_1()
+            .p_3().flex_none().flex_wrap()
             .border_b_1()
             .border_color(rgb(BORDER))
-            .child(div().text_base().child(m.icon))
-            .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label))
-            .child(chip(m.group.label(), MUTED))
+            .when(!is_primary(t), |d| d.child(crate::widgets::button("back", match t {
+                Tab::Blueprint => "‹ Workflows", Tab::Lane(_) => "‹ Activity", _ => "‹ All tools"
+            }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                this.go_tab(match t { Tab::Blueprint => Tab::Workflows, Tab::Lane(_) => Tab::Activity, _ => Tab::Tools });
+                cx.notify();
+            }))))
+            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(label))
             .child(div().flex_1())
-            .when(!matches!(t, Tab::Lane(_) | Tab::Home), |d| {
+            .when(!is_primary(t) && !matches!(t, Tab::Lane(_) | Tab::Blueprint), |d| {
                 d.child(
                     div()
                         .id("tab-pin")
@@ -526,7 +543,7 @@ impl StudioApp {
                         .cursor_pointer()
                         .text_color(rgb(if self.nav.guide_open { ACCENT } else { MUTED }))
                         .hover(|d| d.bg(rgb(PANEL2)))
-                        .child("?")
+                        .text_xs().child(if self.nav.guide_open { "Hide guide" } else { "How to use" })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.nav.guide_open = !this.nav.guide_open;
                             cx.notify();
@@ -554,6 +571,20 @@ mod tests {
         }
         assert_eq!(parse("lane"), None, "agent lanes are not addressable");
         assert_eq!(meta(Tab::Lane(Role::QaTelemetry)).group, NavGroup::Team);
+    }
+
+    #[test]
+    fn primary_links_are_unique_and_do_not_depend_on_a_discipline() {
+        let mut ids = BTreeSet::new();
+        for (_, tabs) in PRIMARY {
+            for &t in *tabs {
+                assert!(ids.insert(meta(t).id));
+                assert!(ALL.contains(&t));
+            }
+        }
+        for t in [Tab::Home, Tab::Workflows, Tab::Review, Tab::Backlog, Tab::Activity, Tab::Tools, Tab::Workspace, Tab::Setup] {
+            assert!(is_primary(t));
+        }
     }
 
     #[test]
@@ -612,10 +643,11 @@ mod tests {
     }
 
     #[test]
-    fn narrow_windows_get_the_icon_rail() {
+    fn narrow_windows_get_compact_navigation() {
         let p = UiPrefs::default();
         assert!(!icons_only(&p, 1680.0, false));
-        assert!(icons_only(&p, 1280.0, false));
+        assert!(icons_only(&p, 820.0, false));
+        assert!(!icons_only(&p, 1280.0, false));
         assert!(!icons_only(&p, 1280.0, true), "the user expanded it");
         let c = UiPrefs { sidebar_collapsed: true, ..Default::default() };
         assert!(icons_only(&c, 1920.0, false));

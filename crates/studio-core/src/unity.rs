@@ -100,11 +100,39 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// On a case-insensitive Mac, a PATH lookup for Unity may select the
+/// unrelated Homebrew unity CLI. Resolve the Editor bundle for this project.
+#[cfg(any(target_os = "macos", test))]
+fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(p) = configured {
+        return Some(if p.extension().is_some_and(|x| x == "app") { p.join("Contents/MacOS/Unity") } else { p });
+    }
+    let text = std::fs::read_to_string(project.join("ProjectSettings/ProjectVersion.txt")).ok()?;
+    let version = text.lines().find_map(|l| l.strip_prefix("m_EditorVersion:").map(str::trim))?;
+    if !version.starts_with(|c: char| c.is_ascii_digit()) || !version.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.') {
+        return None;
+    }
+    let suffix = if cfg!(target_arch = "aarch64") { "-arm64" } else { "-x86_64" };
+    for hub in hubs {
+        for name in [version.to_owned(), format!("{version}{suffix}")] {
+            let exe = hub.join(name).join("Unity.app/Contents/MacOS/Unity");
+            if exe.is_file() { return Some(exe); }
+        }
+    }
+    None
+}
+
 impl UnityBridge {
     pub fn new(project: impl Into<PathBuf>, unity_exe: Option<PathBuf>) -> Self {
         let project = project.into();
         // A Unity-upgrade worktree pins its target Editor (`upgrade::EDITOR_OVERRIDE_FILE`).
         let unity_exe = crate::upgrade::editor_override(&project).or(unity_exe);
+        #[cfg(target_os = "macos")]
+        let unity_exe = {
+            let mut hubs = vec![PathBuf::from("/Applications/Unity/Hub/Editor")];
+            if let Some(home) = std::env::var_os("HOME") { hubs.push(PathBuf::from(home).join("Applications/Unity/Hub/Editor")); }
+            mac_editor(&project, unity_exe, &hubs)
+        };
         Self { project, unity_exe, eval_cli: None }
     }
 
@@ -222,7 +250,7 @@ impl UnityBridge {
             .unity_exe
             .clone()
             .or_else(|| studio_proc::Tool::Unity.resolve(None))
-            .ok_or_else(|| anyhow!("Unity.exe not configured; open the project in the Unity Editor or set the Unity path in Settings"))?;
+            .ok_or_else(|| anyhow!("Unity Editor not configured; open the project in the Unity Editor or set the Unity path in Settings"))?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
         let id = uuid::Uuid::now_v7().to_string();
@@ -320,7 +348,7 @@ impl UnityBridge {
         let Some(flag) = desktop_flag.filter(|_| !self.is_online() && !development) else {
             return self.call("build_player", args, &opts).await?.into_result();
         };
-        let exe = self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity.exe not configured")?;
+        let exe = self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity Editor not configured")?;
         let log = self.project.join(".gamedev-studio").join("build.log");
         std::fs::create_dir_all(log.parent().unwrap())?;
         let status = tokio::time::timeout(
@@ -352,6 +380,23 @@ fn which_exists(prog: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn mac_matches_project_editor_and_respects_explicit_bundles() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = d.path().join("Hub/Editor");
+        let app = hub.join("6000.5.10f1/Unity.app");
+        let exe = app.join("Contents/MacOS/Unity");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::create_dir(d.path().join("ProjectSettings")).unwrap();
+        let ver = d.path().join("ProjectSettings/ProjectVersion.txt");
+        std::fs::write(&ver, "m_EditorVersion: 6000.5.10f1").unwrap();
+        assert_eq!(mac_editor(d.path(), None, &[hub.clone()]), Some(exe.clone()));
+        assert_eq!(mac_editor(d.path(), Some(app), &[]), Some(exe));
+        std::fs::write(&ver, "m_EditorVersion: ../anything").unwrap();
+        assert!(mac_editor(d.path(), None, &[hub]).is_none());
+    }
 
     /// A fake Editor: writes heartbeats and answers `ping`/`eval`.
     pub fn spawn_fake_editor(project: &Path) -> tokio::task::JoinHandle<()> {

@@ -234,9 +234,78 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_lg().text_color(rgb(TEXT)).child("Set up MAGS"))
+            .child(section("EXISTING UNITY PROJECT"))
+            .child(div().flex().gap_1().child(div().flex_1().child(self.project_path.clone())).child(button("browse-ex", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("existing", cx)))))
+            .child(
+                div()
+                    .flex().flex_wrap()
+                    .gap_1()
+                    .child(button("open2", "Open", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        let p = this.project_path.read(cx).text.trim().to_owned();
+                        if !p.is_empty() {
+                            this.backend.open_project(&PathBuf::from(p));
+                        }
+                    })))
+                    .child(primary("init2", "Initialize Game Project", OK).on_click(cx.listener(|this, _, _, cx| {
+                        let p = this.project_path.read(cx).text.trim().to_owned();
+                        let root = if p.is_empty() { this.backend.studio().map(|s| s.paths.root.clone()) } else { Some(PathBuf::from(p)) };
+                        match root {
+                            Some(r) => this.backend.initialize_project(&r, this.use_lfs),
+                            None => this.backend.log(Level::Warn, "init", "enter or browse to your Unity project folder first"),
+                        }
+                    })))
+                    .when_some(project.clone(), |d, root| {
+                        let pl = pipeline.to_string();
+                        d.child(button("cfg-unity", "Configure Unity project (pipeline, Input System, folders, Main scene)", ACCENT).on_click(cx.listener(move |this, _, _, _| {
+                            let (b, root, pl) = (this.backend.clone(), root.clone(), pl.clone());
+                            this.backend.spawn("unity", async move { b.configure_unity_project(&root, &pl).await });
+                        })))
+                    }),
+            )
+            .child(div().text_xs().text_color(rgb(MUTED)).child("You can also drop a Unity project folder anywhere in this window."))
+            .child(section("CREATE A NEW GAME PROJECT"))
+            .child(div().flex().gap_1().child(div().flex_1().child(self.new_project_path.clone())).child(button("browse-new", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("new", cx)))))
+            .child(
+                div()
+                    .flex().flex_wrap()
+                    .gap_1()
+                    .children(["URP", "HDRP", "Builtin"].into_iter().map(|p| {
+                        button(SharedString::from(format!("pl-{p}")), p, if p == pipeline { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                            this.pipeline = p;
+                            cx.notify();
+                        }))
+                    }))
+                    .child(button("lfs", if use_lfs { "● Git LFS for binaries" } else { "○ Git LFS for binaries" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        this.use_lfs = !this.use_lfs;
+                        cx.notify();
+                    })))
+                    .child(primary("create", "Create project", OK).on_click(cx.listener(|this, _, _, cx| {
+                        let p = this.new_project_path.read(cx).text.trim().to_owned();
+                        if p.is_empty() {
+                            this.backend.log(Level::Warn, "new-project", "enter or browse to a folder first");
+                            return;
+                        }
+                        let starter = this.starter.map(|(k, s)| (k.to_string(), s.to_string()));
+                        this.backend.create_new_project(PathBuf::from(p), this.pipeline.to_string(), this.use_lfs, starter);
+                    }))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Start playable with:"))
+                    .children(starter_choices.iter().map(|&(label, choice)| {
+                        let on = self.starter == choice;
+                        button(SharedString::from(format!("st-{label}")), label, if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                            this.starter = choice;
+                            cx.notify();
+                        }))
+                    })),
+            )
+            .child(section("TOOLS AND CONNECTIONS"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{required_done} of {required_total} required steps done. Everything below runs inside the app; anything you must do yourself is marked → and says exactly where."
+                "{required_done} of {required_total} required steps done. Follow the arrows for steps that need your input."
             )))
             .child(
                 div()
@@ -300,75 +369,6 @@ impl StudioApp {
             })
             .child(section("CHECKLIST"))
             .children(step_cards)
-            .child(section("NEW GAME PROJECT (creates Unity project + URP + Input System + studio bundle, opens Unity, configures it)"))
-            .child(div().flex().gap_1().child(div().flex_1().child(self.new_project_path.clone())).child(button("browse-new", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("new", cx)))))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .children(["URP", "HDRP", "Builtin"].into_iter().map(|p| {
-                        button(SharedString::from(format!("pl-{p}")), p, if p == pipeline { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                            this.pipeline = p;
-                            cx.notify();
-                        }))
-                    }))
-                    .child(button("lfs", if use_lfs { "● Git LFS for binaries" } else { "○ Git LFS for binaries" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        this.use_lfs = !this.use_lfs;
-                        cx.notify();
-                    })))
-                    .child(primary("create", "Create project", OK).on_click(cx.listener(|this, _, _, cx| {
-                        let p = this.new_project_path.read(cx).text.trim().to_owned();
-                        if p.is_empty() {
-                            this.backend.log(Level::Warn, "new-project", "enter or browse to a folder first");
-                            return;
-                        }
-                        let starter = this.starter.map(|(k, s)| (k.to_string(), s.to_string()));
-                        this.backend.create_new_project(PathBuf::from(p), this.pipeline.to_string(), this.use_lfs, starter);
-                    }))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Start playable with:"))
-                    .children(starter_choices.iter().map(|&(label, choice)| {
-                        let on = self.starter == choice;
-                        button(SharedString::from(format!("st-{label}")), label, if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                            this.starter = choice;
-                            cx.notify();
-                        }))
-                    })),
-            )
-            .child(section("EXISTING UNITY PROJECT"))
-            .child(div().flex().gap_1().child(div().flex_1().child(self.project_path.clone())).child(button("browse-ex", "Browse…", ACCENT).on_click(cx.listener(|this, _, _, cx| this.browse_folder("existing", cx)))))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(button("open2", "Open", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let p = this.project_path.read(cx).text.trim().to_owned();
-                        if !p.is_empty() {
-                            this.backend.open_project(&PathBuf::from(p));
-                        }
-                    })))
-                    .child(primary("init2", "Initialize Game Project", OK).on_click(cx.listener(|this, _, _, cx| {
-                        let p = this.project_path.read(cx).text.trim().to_owned();
-                        let root = if p.is_empty() { this.backend.studio().map(|s| s.paths.root.clone()) } else { Some(PathBuf::from(p)) };
-                        match root {
-                            Some(r) => this.backend.initialize_project(&r, this.use_lfs),
-                            None => this.backend.log(Level::Warn, "init", "enter or browse to your Unity project folder first"),
-                        }
-                    })))
-                    .when_some(project.clone(), |d, root| {
-                        let pl = pipeline.to_string();
-                        d.child(button("cfg-unity", "Configure Unity project (pipeline, Input System, folders, Main scene)", ACCENT).on_click(cx.listener(move |this, _, _, _| {
-                            let (b, root, pl) = (this.backend.clone(), root.clone(), pl.clone());
-                            this.backend.spawn("unity", async move { b.configure_unity_project(&root, &pl).await });
-                        })))
-                    }),
-            )
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Tip: you can also drag a Unity project folder onto this window to open it."))
             .when_some(project.clone(), |d, root| {
                 d.child(section("STARTER KITS (tested C# you own: controllers, save, audio, scenes, pause menu — no agent cost)")).children(
                     studio_core::unity_requests::starter_kits().iter().map(|k| {
@@ -402,7 +402,7 @@ impl StudioApp {
                     }),
                 )
             })
-            .child(section("WHERE EVERYTHING LIVES (click to open in Explorer)"))
+            .child(section("FILES AND FOLDERS"))
             .children(locations.into_iter().enumerate().map(|(j, l)| {
                 let path = l.path.clone();
                 div()

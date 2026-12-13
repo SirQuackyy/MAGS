@@ -46,18 +46,25 @@ impl StudioApp {
         self.backend.log(Level::Info, "autopilot", if on { "autopilot ON — working through the backlog" } else { "autopilot OFF — running items finish, nothing new starts" });
     }
 
-    pub(super) fn enqueue_text(&mut self, text: String, quick: bool) {
+    pub(super) fn enqueue_text(&mut self, text: String, quick: bool, with_refs: bool) -> bool {
         let Some(s) = self.backend.studio() else {
-            self.backend.log(Level::Warn, "backlog", "open or initialize a project first (Setup tab)");
-            return;
+            self.backend.log(Level::Warn, "backlog", "Open a project first. Your request is still here.");
+            return false;
         };
         let text = if quick && studio_core::router::strip_quick_prefix(&text).is_none() { format!("quick: {text}") } else { text };
-        let refs = std::mem::take(&mut self.attachments);
-        match s.enqueue(&text, &[], &refs, self.backlog_priority) {
-            Ok(id) => self.backend.log(Level::Info, "backlog", format!("queued #{id}")),
-            Err(e) => self.backend.log(Level::Error, "backlog", format!("{e:#}")),
+        let refs = if with_refs { self.attachments.as_slice() } else { &[] };
+        match s.enqueue(&text, &[], refs, self.backlog_priority) {
+            Ok(id) => {
+                if with_refs { self.attachments.clear(); }
+                self.backend.log(Level::Info, "backlog", format!("queued #{id}"));
+                self.refresh_backlog();
+                true
+            }
+            Err(e) => {
+                self.backend.log(Level::Error, "backlog", format!("{e:#}"));
+                false
+            }
         }
-        self.refresh_backlog();
     }
 
     pub(super) fn plan_from_gdd(&mut self) {
@@ -140,16 +147,16 @@ impl StudioApp {
                     .gap_1()
                     .children(prio_btns)
                     .child(primary("bl-add", "Add", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.backlog_input.update(cx, |i, _| i.take());
-                        if !t.trim().is_empty() {
-                            this.enqueue_text(t.trim().to_owned(), false);
+                        let t = this.backlog_input.read(cx).text.trim().to_owned();
+                        if !t.is_empty() && this.enqueue_text(t, false, false) {
+                            this.backlog_input.update(cx, |i, _| i.text.clear());
                         }
                         cx.notify();
                     })))
                     .child(button("bl-addq", "Add as Quick Edit", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.backlog_input.update(cx, |i, _| i.take());
-                        if !t.trim().is_empty() {
-                            this.enqueue_text(t.trim().to_owned(), true);
+                        let t = this.backlog_input.read(cx).text.trim().to_owned();
+                        if !t.is_empty() && this.enqueue_text(t, true, false) {
+                            this.backlog_input.update(cx, |i, _| i.text.clear());
                         }
                         cx.notify();
                     })))

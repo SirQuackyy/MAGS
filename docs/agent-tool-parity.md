@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine methods: 241 — added 37, covered 72, human-only 80, n/a 52. Tabs/surfaces: 56.
+Engine methods: 243 — added 37, covered 72, human-only 82, n/a 52. Tabs/surfaces: 56.
 
 ## Tabs and surfaces
 
@@ -109,6 +109,8 @@ Engine methods: 241 — added 37, covered 72, human-only 80, n/a 52. Tabs/surfac
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | prompt box / add to backlog | `enqueue` (engine.rs) | `backlog` | added | kind feature/quick/bug; runs through the normal gates |
+| Retry failed tasks | `retry_failed` (engine.rs) | — | human-only | Resume failed tasks and blocked descendants after repairs |
+| Review tool calls | `pending_tool` (engine.rs) | — | human-only | Authorize one invocation or decline it |
 | engine plumbing (startup, config, sessions, reports) | `execute` (engine.rs) | — | n/a | not a user action |
 | Review changes (visual diff) | `feature_diff` (engine.rs) | — | n/a | agents read diffs in their own worktree |
 | engine plumbing (startup, config, sessions, reports) | `interrupt_all` (engine.rs) | — | n/a | not a user action |

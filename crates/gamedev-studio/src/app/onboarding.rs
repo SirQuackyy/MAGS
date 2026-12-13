@@ -150,16 +150,29 @@ pub fn guide(t: Tab) -> Guide {
     use Guide::Steps;
     match t {
         Tab::Home => Steps(&[
-            "Home shows what needs you: blueprints to approve, assets to review, scene conflicts and failing release checks.",
-            "Suggested next steps come from the studio's state — click one to jump straight there.",
-            "Pin the tabs you use most (☆ in any tab header) and pick a workspace in the sidebar to hide the rest.",
-            "Ctrl/Cmd+K searches tabs, actions, features, backlog items, docs and your project's assets.",
+            "Describe your request and press Enter to start. Shift+Enter starts a new line.",
+            "Use Quick edit for a small change without a plan, or Backlog to save it for later.",
+            "Open a workflow to approve its plan, resolve failures or review the result.",
+            "Use Ctrl/Cmd+K to search actions, tools, workflows, docs and assets.",
+        ]),
+        Tab::Workflows => Steps(&[
+            "Workflows that need attention appear first. Filter the list to see active runs or finished tasks.",
+            "Open a workflow to review the plan and inspect task dependencies.",
+            "Retry failed tasks keeps completed steps and restarts failed tasks and their blocked dependents.",
+        ]),
+        Tab::Activity => Steps(&[
+            "Check service status and open an agent to inspect its transcript.",
+            "Filter events or click a row to read the full message. Turn off Follow to inspect earlier events.",
+        ]),
+        Tab::Tools => Steps(&[
+            "Use the discipline filters to narrow the catalog. All restores every group.",
+            "Click a group to expand it. Open a tool and choose Pin for quick access in the sidebar.",
         ]),
         Tab::Blueprint => Steps(&[
-            "Describe a feature in the prompt box and press Enter — the Orchestrator drafts a Feature Blueprint.",
-            "Read the tasks, roles, assets and tests, add constraints, then Approve, Revise or Reject (the Tier-1 gate).",
-            "After approval each agent works in its own git worktree; the DAG and timeline show progress.",
-            "Review changes, then Merge into my project — or Undo merge later.",
+            "Start a request from Home and open a workflow to review its plan.",
+            "Review the scope, risks and tests before you approve. Add a constraint to request a revision.",
+            "Show dependencies to inspect the task graph or select an agent for its transcript.",
+            "Review the changes before merging into your project.",
         ]),
         Tab::Backlog => Steps(&[
             "Queue requests here (features, assets, bugs or quick tweaks) or Plan backlog from GDD.",
@@ -579,14 +592,14 @@ impl StudioApp {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_xs().text_color(rgb(MUTED)).child("Open an existing Unity project (left pane → Open, or drop its folder on the window), or create a new one in Setup → New Game Project (pick a starter there for a playable sample project)."))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Drop a Unity project folder here or open Setup to browse and create projects. You can choose a starter kit for a playable sample."))
                 .child(if done {
                     chip(format!("✓ {}", self.backend.studio().map(|s| s.paths.root.display().to_string()).unwrap_or_default()), OK).into_any_element()
                 } else {
                     div()
                         .flex()
                         .gap_1()
-                        .child(primary("wiz-newproj", "New Game Project…", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        .child(primary("wiz-newproj", "Open or create a project", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                             this.onboarding.open = false;
                             this.go_tab(Tab::Setup);
                             cx.notify();
@@ -639,7 +652,7 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Send a small first feature to see the flow: the Orchestrator drafts a blueprint, you approve it, agents build it in their own worktrees, and you review before anything reaches your project."))
                 .child(div().p_2().rounded_md().bg(rgb(BG)).text_xs().text_color(rgb(TEXT)).child(SAMPLE_PROMPT))
                 .child(if self.onboarding.sample_sent {
-                    chip("✓ Sent — watch the Blueprint tab", OK).into_any_element()
+                    chip("✓ Sent — open Workflows", OK).into_any_element()
                 } else {
                     primary("wiz-sample", "Send this feature", OK)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -659,7 +672,7 @@ impl StudioApp {
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(TEXT)).child("Home shows what needs you and what to do next."))
-                .child(div().text_xs().text_color(rgb(MUTED)).child("Every tab has a ? with a short guide. Ctrl/Cmd+K searches everything."))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Choose How to use for a short guide. Ctrl/Cmd+K searches everything."))
                 .into_any_element(),
         };
         let can_next = can_advance(step, &ctx);
@@ -676,7 +689,8 @@ impl StudioApp {
             .child(
                 div()
                     .id("wizard")
-                    .w(px(540.))
+                    .w(px(540_f32.min(self.nav.window_width - 32.)))
+                    .max_h(px((self.nav.window_height - 32.).max(120.))).overflow_y_scroll()
                     .p_4()
                     .rounded_lg()
                     .bg(rgb(PANEL2))

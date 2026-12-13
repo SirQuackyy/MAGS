@@ -9,7 +9,7 @@
 use crate::autopilot::{self, BacklogProposal, Outcome};
 use crate::blueprint::{self, CritiqueFinding, CritiqueOutput, FeatureBlueprint, GateDecision, GateState};
 use crate::checkpoint;
-use crate::codex::agent::{AgentEvent, AgentSession, AgentSpec, McpBinding, Sink, TurnControl};
+use crate::codex::agent::{AgentEvent, AgentSession, AgentSpec, McpBinding, Sink, ToolApproval, TurnControl};
 use crate::codex::protocol::{AskForApproval, ItemView, SandboxMode, TurnStatus};
 use crate::codex::{CodexAppServer, ServerEvent, SpawnOptions};
 use crate::config::{ProjectPaths, StudioConfig};
@@ -89,6 +89,7 @@ pub struct Studio {
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
     executing: Mutex<HashSet<String>>,
+    tool_requests: Arc<Mutex<Vec<ToolApproval>>>,
     secret_env: Mutex<Vec<(String, String)>>,
     /// Resolved capability tool executables (from the app's detection) whose folders go on PATH,
     /// plus tool env vars such as `GODOT`.
@@ -178,6 +179,7 @@ impl Studio {
             wake: Arc::new(Notify::new()),
             running: Default::default(),
             executing: Default::default(),
+            tool_requests: Default::default(),
             secret_env: Default::default(),
             tool_paths: Default::default(),
             skill_store: parking_lot::RwLock::new(crate::capabilities::skill_store()),
@@ -571,12 +573,19 @@ impl Studio {
         Ok(s)
     }
 
+    pub fn pending_tool(&self) -> Option<ToolApproval> {
+        let mut queue = self.tool_requests.lock();
+        queue.retain(ToolApproval::pending);
+        queue.first().cloned()
+    }
+
     fn sink(&self, role: Role, idea: Option<String>, task: Option<String>) -> Sink {
         let tx = self.events.clone();
         let db = self.db.clone();
         let toast_on = self.cfg.read().harness.notifications;
         let budget = self.budget.clone();
         let chat_root = self.paths.root.clone();
+        let tool_requests = self.tool_requests.clone();
         Arc::new(move |e: AgentEvent| {
             let lane = |state: LaneState, detail: String, tokens: Option<i64>, pct: Option<f32>| StudioEvent::Lane {
                 role,
@@ -613,6 +622,13 @@ impl Studio {
                     Some(lane(LaneState::Thinking, String::new(), Some(usage.total.total_tokens), pct))
                 }
                 AgentEvent::Violation { path, reason } => Some(StudioEvent::Violation { role, idea: idea.clone(), path, reason }),
+                AgentEvent::ToolApproval(mut request) => {
+                    request.title = format!("{} · {} · {}", role.display_name(), task.as_deref().or(idea.as_deref()).unwrap_or("chat"), request.title);
+                    let mut queue = tool_requests.lock();
+                    queue.retain(ToolApproval::pending);
+                    queue.push(request);
+                    Some(lane(LaneState::Paused, "waiting for tool approval".into(), None, None))
+                }
                 AgentEvent::Approval { method, accepted, detail } => Some(StudioEvent::log(
                     if accepted { Level::Info } else { Level::Warn },
                     role.dir(),
@@ -1517,6 +1533,23 @@ impl Studio {
         Ok((all, waived))
     }
 
+    /// Explicit recovery for an approved workflow after its retry budget ran out.
+    pub async fn retry_failed(self: Arc<Self>, idea: String) -> Result<()> {
+        {
+            let executing = self.executing.lock();
+            if executing.contains(&idea) || self.running.lock().iter().any(|(i, _)| i == &idea) {
+                bail!("Workflow is still finishing. Retry when the scheduler stops.");
+            }
+            if self.db.retry_failed_tasks(&idea)? == 0 {
+                bail!("No failed tasks in a finished, approved workflow.");
+            }
+        }
+        // Keep each role's files but start fresh Codex threads after a harness failure.
+        self.sessions.lock().await.retain(|(key, _), _| key.split('\u{1f}').next() != Some(idea.as_str()));
+        self.execute(idea).await;
+        Ok(())
+    }
+
     /// DAG scheduler for one approved idea.
     pub async fn execute(self: Arc<Self>, idea: String) {
         if !self.executing.lock().insert(idea.clone()) {
@@ -1629,6 +1662,9 @@ impl Studio {
         // Lazy worktree only for the activated role.
         let wt: PathBuf = if role.needs_worktree() {
             let info = self.worktrees.ensure(role, idea)?;
+            if cfg!(target_os = "macos") && worktree::carry_mac_packages(&self.paths.root, &info.path)? {
+                self.log(Level::Info, "worktree", format!("Synced saved Mac dependencies to {}", info.name));
+            }
             if info.created {
                 self.log(Level::Info, "worktree", format!("created {} on {}{}", info.path.display(), info.branch,
                     if info.package_cache_linked { " (PackageCache junction)" } else { "" }));
@@ -2170,10 +2206,10 @@ impl Studio {
     /// Launch the Unity Editor GUI on the chosen project (seeding its Library first for worktrees).
     pub async fn open_in_unity(self: Arc<Self>, idea: Option<String>, role: Option<Role>) -> Result<PathBuf> {
         let cfg = self.config();
-        let exe = cfg.unity.editor_path.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context(
+        let project = self.unity_project_for(idea.as_deref(), role)?;
+        let exe = UnityBridge::new(&project, cfg.unity.editor_path.clone()).unity_exe.or_else(|| studio_proc::Tool::Unity.resolve(None)).context(
             "Unity Editor path is not set — install an Editor from the Setup tab (Unity Hub) or set it in Settings",
         )?;
-        let project = self.unity_project_for(idea.as_deref(), role)?;
         if project != self.paths.root {
             let (main, wt, max) = (self.paths.root.clone(), project.clone(), cfg.harness.seed_library_max_gb);
             if let Ok(Some(b)) = tokio::task::spawn_blocking(move || crate::unity_meta::seed_library(&main, &wt, max)).await? {

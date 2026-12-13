@@ -6,16 +6,16 @@ use gpui::{
 };
 
 pub mod theme {
-    pub const BG: u32 = 0x14161b;
-    pub const PANEL: u32 = 0x1a1d24;
-    pub const PANEL2: u32 = 0x21252f;
-    pub const BORDER: u32 = 0x2c313d;
-    pub const TEXT: u32 = 0xd8dbe2;
-    pub const MUTED: u32 = 0x8a91a1;
-    pub const ACCENT: u32 = 0x82aaff;
-    pub const OK: u32 = 0xa6e3a1;
-    pub const WARN: u32 = 0xf9e2af;
-    pub const ERR: u32 = 0xf38ba8;
+    pub const BG: u32 = 0x101419;
+    pub const PANEL: u32 = 0x171d25;
+    pub const PANEL2: u32 = 0x222e3b;
+    pub const BORDER: u32 = 0x354251;
+    pub const TEXT: u32 = 0xeaf0f7;
+    pub const MUTED: u32 = 0xa8b6c7;
+    pub const ACCENT: u32 = 0x84c5ff;
+    pub const OK: u32 = 0x76dfb5;
+    pub const WARN: u32 = 0xffc778;
+    pub const ERR: u32 = 0xff9299;
     pub const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else if cfg!(target_os = "macos") { "Menlo" } else { "monospace" };
     pub const UI: &str = if cfg!(windows) { "Segoe UI" } else if cfg!(target_os = "macos") { ".SystemUIFont" } else { "sans-serif" };
 }
@@ -26,10 +26,10 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, color: u
     div()
         .id(id.into())
         .px_2()
-        .py_1()
+        .py(px(6.))
         .rounded_md()
         .border_1()
-        .border_color(rgb(color))
+        .border_color(rgb(if color == MUTED { BORDER } else { color }))
         .text_color(rgb(color))
         .text_xs()
         .cursor_pointer()
@@ -41,7 +41,7 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>, color: 
     div()
         .id(id.into())
         .px_3()
-        .py_1()
+        .py(px(7.))
         .rounded_md()
         .bg(rgb(color))
         .text_color(rgb(BG))
@@ -188,7 +188,7 @@ impl Render for TextInput {
                 window.focus(&this.focus, cx);
             }))
             .w_full()
-            .min_h(px(if self.multiline { 54. } else { 26. }))
+            .min_h(px(if self.multiline { 76. } else { 30. }))
             .px_2()
             .py_1()
             .rounded_md()

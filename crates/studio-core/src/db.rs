@@ -399,6 +399,28 @@ impl Db {
         Ok(())
     }
 
+    /// Retry only failed nodes and the descendants cancelled by their failure.
+    /// Preserve completed work, checkpoints, summaries and unrelated cancellations.
+    pub fn retry_failed_tasks(&self, idea: &str) -> Result<usize> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "WITH RECURSIVE retry(id) AS (
+                SELECT task_id FROM tasks WHERE idea_id=?1 AND status='failed'
+                UNION
+                SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN retry ON retry.id=d.value
+                WHERE t.idea_id=?1 AND t.status='cancelled'
+             )
+             UPDATE tasks SET status='pending', retries=0, updated_ms=?2
+             WHERE idea_id=?1 AND task_id IN (SELECT id FROM retry)
+               AND EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate=?3)
+               AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))",
+            params![idea, now_ms(), enum_str(&GateState::Approved)],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -899,6 +921,31 @@ pub fn slugify(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_restores_only_failed_chain_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("studio.db")).unwrap();
+        let idea = db.create_idea("Test", "retry", "full-feature", None).unwrap();
+        let dag = crate::blueprint::tests::sample().to_dag().unwrap();
+        let mut nodes: Vec<_> = dag.nodes().cloned().collect();
+        let ids: Vec<_> = nodes.iter().map(|n| n.id.clone()).collect();
+        nodes[0].status = TaskStatus::Done;
+        nodes[1].status = TaskStatus::Failed;
+        nodes[2].status = TaskStatus::Cancelled;
+        nodes[2].deps = vec![ids[1].clone()];
+        nodes[3].status = TaskStatus::Cancelled;
+        nodes[3].deps.clear();
+        db.upsert_tasks(&idea, &nodes).unwrap();
+        db.bump_retry(&idea, &ids[1]).unwrap();
+        assert_eq!(db.retry_failed_tasks(&idea).unwrap(), 0);
+        db.set_gate(&idea, GateState::Approved).unwrap();
+        assert_eq!(db.retry_failed_tasks(&idea).unwrap(), 2);
+        assert_eq!(db.retry_failed_tasks(&idea).unwrap(), 0);
+        assert_eq!(db.bump_retry(&idea, &ids[1]).unwrap(), 1);
+        let statuses: Vec<_> = db.tasks(&idea).unwrap().into_iter().map(|(n, _, _)| n.status).collect();
+        assert_eq!(statuses, [TaskStatus::Done, TaskStatus::Pending, TaskStatus::Pending, TaskStatus::Cancelled]);
+    }
 
     #[test]
     fn wal_ideas_tasks_reviews() {

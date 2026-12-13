@@ -1,9 +1,8 @@
-//! The 3-pane studio window.
-//! Left: project switcher, live health, dynamic agent lanes.
-//! Center: prompt, interactive dependency DAG, virtualized JSON-RPC/event stream.
-//! Right: verification inspector (Tier-1 blueprint gate, Tier-2 review queue,
-//! pitches, checkpoints, toolchain wizard, agent transcripts).
+//! Project-aware studio with a single workspace and global approval banners.
 
+mod studio;
+mod render_check;
+mod workflow;
 mod ai_playtest;
 mod accessibility;
 mod backlog;
@@ -117,6 +116,7 @@ enum Filter {
     All,
     Rpc,
     Logs,
+    Problems,
 }
 
 /// Studio tabs are generated from the navigation table (`nav.rs`).
@@ -271,6 +271,7 @@ pub struct StudioApp {
     onboarding: onboarding::OnboardingUi,
     /// Asset file names for global search (refreshed when the palette opens).
     asset_index: (i64, Vec<String>),
+    render_check: Option<render_check::Probe>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -301,16 +302,16 @@ fn lane_color(s: LaneState) -> u32 {
 }
 
 impl StudioApp {
-    pub fn new(backend: Arc<Backend>, cx: &mut Context<Self>) -> Self {
-        let prompt = cx.new(|cx| TextInput::new(cx, &palette::keys_label("Describe a feature, bug, asset or question…  (Enter send · Ctrl+Shift+Enter quick edit · Shift+Enter newline · Ctrl+K commands)"), true));
+    pub fn new(backend: Arc<Backend>, check: bool, cx: &mut Context<Self>) -> Self {
+        let prompt = cx.new(|cx| TextInput::new(cx, "Describe a feature, bug, asset or question…", true));
         let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command…", false));
         let backlog_input = cx.new(|cx| TextInput::new(cx, "Request to queue (feature, asset, bug, or a quick tweak)…", true));
         let constraints = cx.new(|cx| TextInput::new(cx, "Constraint to add (e.g. \"no new save-data fields\")", false));
         let feedback = cx.new(|cx| TextInput::new(cx, "Review note / feedback for the agent", true));
-        let project_path = cx.new(|cx| TextInput::new(cx, r"Project folder, e.g. D:\Games\MyUnityProject", false));
+        let project_path = cx.new(|cx| TextInput::new(cx, "Path to your Unity project", false));
         let secret = cx.new(|cx| TextInput::new(cx, &format!("Paste API key (stored in {})", toolchain_manager::Platform::current().secret_store_name()), false).masked());
         let preview = cx.new(|_| AssetPreview::new());
-        let new_project_path = cx.new(|cx| TextInput::new(cx, r"New project folder, e.g. D:\Games\MyNewGame", false));
+        let new_project_path = cx.new(|cx| TextInput::new(cx, "Choose a folder for your new project", false));
         let forge = forge::ForgeState::new(cx);
         let ship = ship::ShipUi::new(cx);
         let team = team::TeamUi::new(cx);
@@ -331,12 +332,9 @@ impl StudioApp {
         let models_ui = models::ModelsUi::new(cx);
         let timeline_ui = timeline::TimelineUi::new(cx);
 
-        cx.subscribe(&prompt, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
-            InputEvent::Submit(text) if !text.is_empty() => this.submit_prompt(text.clone(), cx),
-            InputEvent::SubmitAlt(text) if !text.is_empty() => {
-                input.update(cx, |p, _| p.text.clear());
-                this.quick_edit(text.clone(), cx);
-            }
+        cx.subscribe(&prompt, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit(_) => this.run_cmd(palette::Cmd::Send, cx),
+            InputEvent::SubmitAlt(_) => this.run_cmd(palette::Cmd::QuickEdit, cx),
             _ => {}
         })
         .detach();
@@ -360,13 +358,15 @@ impl StudioApp {
         .detach();
         cx.subscribe(&backlog_input, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
             InputEvent::Submit(t) if !t.is_empty() => {
-                input.update(cx, |i, _| i.text.clear());
-                this.enqueue_text(t.clone(), false);
+                if this.enqueue_text(t.clone(), false, false) {
+                    input.update(cx, |i, _| i.text.clear());
+                }
                 cx.notify();
             }
             InputEvent::SubmitAlt(t) if !t.is_empty() => {
-                input.update(cx, |i, _| i.text.clear());
-                this.enqueue_text(t.clone(), true);
+                if this.enqueue_text(t.clone(), true, false) {
+                    input.update(cx, |i, _| i.text.clear());
+                }
                 cx.notify();
             }
             _ => {}
@@ -458,10 +458,12 @@ impl StudioApp {
 
         let first_run = backend.config().projects.is_empty();
         let ui_prefs = backend.config().ui;
-        if let Some(last) = backend.config().last_project {
-            backend.open_project(&last);
+        if !check {
+            if let Some(last) = backend.config().last_project {
+                backend.open_project(&last);
+            }
+            backend.refresh_codex();
         }
-        backend.refresh_codex();
         let mut app = Self {
             backend,
             model: Model::default(),
@@ -578,15 +580,20 @@ impl StudioApp {
             uncommitted: 0,
             voice: Default::default(),
             plugins_ui: Default::default(),
-            nav: nav::NavUi { prefs: ui_prefs.clone(), window_width: 1680.0, ..Default::default() },
+            nav: nav::NavUi { prefs: ui_prefs.clone(), window_width: 1180.0, ..Default::default() },
             home: Default::default(),
             onboarding: onboarding::OnboardingUi {
                 whats_new: onboarding::show_whats_new(&ui_prefs.last_seen_version, env!("CARGO_PKG_VERSION")),
                 ..Default::default()
             },
             asset_index: (0, vec![]),
+            render_check: None,
             _tasks: vec![pump, tick],
         };
+        if check {
+            app.start_render_check(cx);
+            return app;
+        }
         app.refresh_backlog();
         app.scan_toolchain();
         // Home lists unfinished setup; brand-new machines get the guided tour instead.
@@ -624,7 +631,17 @@ impl StudioApp {
             v.quick = idea.kind == studio_core::router::TaskKind::QuickEdit.label();
             v.merged_commit = s.main_merge_commit(&idea.id);
             v.discarded |= s.db.meta_get(&format!("discarded:{}", idea.id)).ok().flatten().is_some();
-            if v.diff.is_none() && v.merge.as_ref().is_some_and(|m| m.1) && !v.discarded {
+            // MergeQueue is a live event. Its durable marker keeps completed work
+            // actionable even if the app was closed before the user reviewed it.
+            let ready = !v.discarded && s.db.meta_get(&format!("merge-done:{}", idea.id)).ok().flatten().is_some();
+            if ready && v.merge.is_none() {
+                v.merge = Some(("Integration checks passed.".to_owned(), true));
+            }
+            if !ready && v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() {
+                v.merge = None;
+                v.diff = None;
+            }
+            if v.diff.is_none() && ready && v.merged_commit.is_none() && self.model.selected_idea.as_ref() == Some(&idea.id) {
                 v.diff = s.feature_diff(&idea.id).ok();
             }
         }
@@ -641,7 +658,8 @@ impl StudioApp {
             return;
         };
         self.backend.spawn("quick-edit", async move { studio.quick_edit(text).await.map(|_| ()) });
-        self.tab = Tab::Blueprint;
+        self.nav.filter = workflow::Filter::All;
+        self.tab = Tab::Workflows;
         cx.notify();
     }
 
@@ -659,7 +677,7 @@ impl StudioApp {
 
     fn build_dev(&mut self) {
         if self.backend.studio().is_some() {
-            let idea = self.model.selected_idea.clone().filter(|i| {
+            let idea = self.model.selected_idea.clone().filter(|_| self.tab == Tab::Blueprint).filter(|i| {
                 let v = self.model.ideas.get(i);
                 v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none())
             });
@@ -723,7 +741,11 @@ impl StudioApp {
     }
 
     fn submit_prompt(&mut self, text: String, cx: &mut Context<Self>) {
-        self.prompt.update(cx, |p, _| p.text.clear());
+        if self.backend.studio().is_some() {
+            self.prompt.update(cx, |p, _| { if p.text.trim() == text { p.text.clear(); } });
+            self.nav.filter = workflow::Filter::All;
+            self.tab = Tab::Workflows;
+        }
         self.submit_with_attachments(text, vec![], cx);
     }
 
@@ -743,101 +765,12 @@ impl StudioApp {
 
     // ------------------------------------------------------------- panes
 
-    fn top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let paused = self.model.paused_until_ms;
-        let now = studio_core::db::now_ms();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(40.))
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(ACCENT)).child("MAGS"))
-            .child(self.workspace_switcher(cx))
-            .child(div().flex_1())
-            .when_some(paused, |d, until| {
-                let label = if until == i64::MAX {
-                    format!("⏸ {}", self.model.pause_reason)
-                } else {
-                    let secs = ((until - now) / 1000).max(0);
-                    format!("⏸ rate limited — resuming in {}:{:02}", secs / 60, secs % 60)
-                };
-                d.child(chip(label, WARN))
-            })
-            .child(button("pause", "Pause all", WARN).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
-                    s.pause_all();
-                }
-                cx.notify();
-            })))
-            .child(button("resume", "Resume", OK).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
-                    s.resume_all();
-                }
-                this.model.paused_until_ms = None;
-                cx.notify();
-            })))
-            .child({
-                let (on, detail) = (self.backend.config().autopilot.enabled, self.model.autopilot.1.clone());
-                button("autopilot", if on { format!("✈ Autopilot: {}", if detail.is_empty() { "on".into() } else { detail.chars().take(48).collect::<String>() }) } else { "✈ Autopilot off".into() }, if on { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
-                    this.tab = Tab::Backlog;
-                    this.refresh_backlog();
-                    cx.notify();
-                }))
-            })
-            .child(button("savepoint", if self.uncommitted > 0 { format!("💾 Save point ({})", self.uncommitted) } else { "💾 Save point".into() }, if self.uncommitted > 0 { WARN } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
-                this.save_point();
-                cx.notify();
-            })))
-            .child(primary("build", format!("▶ {}", self.ship_build_label()), OK).on_click(cx.listener(|this, _, _, _| this.build_dev())))
-            .when(self.model.build_output.is_some(), |d| {
-                d.child(button("rungame", "▶ Run game (F5)", OK).on_click(cx.listener(|this, _, _, _| this.run_game())))
-            })
-            .child(button("openunity", "Open in Unity", ACCENT).on_click(cx.listener(|this, _, _, _| {
-                if let Some(s) = this.backend.studio() {
-                    this.backend.spawn("unity", async move { s.open_in_unity(None, None).await.map(|_| ()) });
-                }
-            })))
-            .when(!self.bundle_committed, |d| {
-                d.child(primary("commitbundle", "Commit studio bundle", WARN).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(s) = this.backend.studio() {
-                        if let Err(e) = s.commit_bundle() {
-                            this.backend.log(Level::Error, "git", format!("{e:#}"));
-                        }
-                    }
-                    this.scan_toolchain();
-                    cx.notify();
-                })))
-            })
-            .when(self.model.health.get("unity").is_some_and(|p| p.detail.contains("update to")), |d| {
-                d.child(button("updbridge", "Update Unity bridge", WARN).on_click(cx.listener(|this, _, _, _| {
-                    if let Some(s) = this.backend.studio() {
-                        if let Err(e) = s.update_bridge() {
-                            this.backend.log(Level::Error, "unity", format!("{e:#}"));
-                        }
-                    }
-                })))
-            })
-            .child(button("tools", "Setup", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                this.tab = Tab::Setup;
-                this.scan_toolchain();
-                this.backend.refresh_codex();
-                cx.notify();
-            })))
-            .child(button("palette", format!("⌘ {}+K", palette::MOD_LABEL), MUTED).on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
-    }
-
-    fn left(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cfg = self.backend.config();
-        let current = self.backend.studio().map(|s| s.paths.root.clone());
+    fn agents(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let health = self.model.health.probes.clone();
         let lanes: Vec<_> = self.model.lanes.values().cloned().collect();
         div()
-            .id("left")
-            .w(px(270.))
+            .id("agents")
+            .w(px(if self.nav.window_width >= 1100. { 270. } else { 214. }))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
@@ -848,44 +781,6 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("PROJECTS"))
-            .children(cfg.projects.iter().enumerate().map(|(i, p)| {
-                let path = p.path.clone();
-                let active = current.as_ref() == Some(&p.path);
-                div()
-                    .id(("proj", i as u64))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(PANEL2)))
-                    .hover(|d| d.bg(rgb(PANEL2)))
-                    .child(div().text_sm().text_color(rgb(if active { ACCENT } else { TEXT })).child(p.name.clone()))
-                    .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(p.path.display().to_string()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.backend.open_project(&path);
-                        cx.notify();
-                    }))
-            }))
-            .child(self.project_path.clone())
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(button("open", "Open", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let p = this.project_path.read(cx).text.trim().to_owned();
-                        if !p.is_empty() {
-                            this.backend.open_project(&PathBuf::from(p));
-                        }
-                    })))
-                    .child(primary("init", "Initialize Game Project", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let p = this.project_path.read(cx).text.trim().to_owned();
-                        let root = if p.is_empty() { this.backend.studio().map(|s| s.paths.root.clone()) } else { Some(PathBuf::from(p)) };
-                        if let Some(root) = root {
-                            this.backend.initialize_project(&root, this.use_lfs);
-                        }
-                    }))),
-            )
             .child(section("LIVE HEALTH"))
             .children(health.into_iter().map(|p| {
                 let c = match p.state {
@@ -900,7 +795,7 @@ impl StudioApp {
                     .gap_2()
                     .child(dot(c))
                     .child(div().w(px(56.)).text_xs().text_color(rgb(TEXT)).child(p.name))
-                    .child(div().flex_1().text_xs().text_color(rgb(MUTED)).truncate().child(p.detail))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(rgb(MUTED)).child(p.detail))
             }))
             .child(section("ACTIVE AGENT LANES"))
             .when(lanes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No agents running — only the agents a task needs are spun up.")))
@@ -1038,25 +933,28 @@ impl StudioApp {
         self.filtered = match self.filter {
             Filter::All => (0..self.model.rows.len()).collect(),
             Filter::Rpc => self.model.rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Rpc).map(|(i, _)| i).collect(),
+            Filter::Problems => self.model.rows.iter().enumerate().filter(|(_, r)| matches!(r.kind, RowKind::Log(Level::Warn | Level::Error))).map(|(i, _)| i).collect(),
             Filter::Logs => self.model.rows.iter().enumerate().filter(|(_, r)| r.kind != RowKind::Rpc).map(|(i, _)| i).collect(),
         };
         self.filtered_len_at = self.model.rows.len();
     }
 
-    fn center(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn activity(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let agents = self.agents(cx);
+        let stream = self.event_stream(cx);
+        div().flex_1().min_h_0().flex().child(agents).child(stream)
+    }
+
+    fn event_stream(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.recompute_filter();
-        let mic = self.mic_button(cx);
-        let dag = self.dag_view(cx);
         let count = self.filtered.len();
         if self.follow && count > 0 {
             self.stream.scroll_to_item(count - 1, ScrollStrategy::Bottom);
         }
-        let ideas: Vec<(String, String, Option<GateState>)> =
-            self.model.ideas.iter().rev().map(|(id, v)| (id.clone(), v.title.clone(), v.gate)).take(12).collect();
-        let selected = self.model.selected_idea.clone();
         let filter_btn = |id: &'static str, label: &'static str, f: Filter, cur: Filter| {
             button(id, label, if f == cur { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                 this.filter = f;
+                this.nav.event_detail = None;
                 this.filtered_len_at = usize::MAX;
                 cx.notify();
             }))
@@ -1072,97 +970,13 @@ impl StudioApp {
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .items_start()
-                    .child(div().flex_1().child(self.prompt.clone()))
-                    .child(mic)
-                    .child(primary("send", "Send", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.prompt.read(cx).text.trim().to_owned();
-                        if !t.is_empty() {
-                            this.submit_prompt(t, cx);
-                        }
-                    })))
-                    .child(button("quick", "⚡ Quick edit", WARN).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.prompt.read(cx).text.trim().to_owned();
-                        if !t.is_empty() {
-                            this.prompt.update(cx, |p, _| p.text.clear());
-                            this.quick_edit(t, cx);
-                        } else {
-                            this.backend.log(Level::Warn, "quick-edit", "type the tweak first, e.g. \"increase PlayerController.jumpHeight to 7\"");
-                        }
-                    })))
-                    .child(button("queue", "+ Backlog", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        let t = this.prompt.read(cx).text.trim().to_owned();
-                        if !t.is_empty() {
-                            this.prompt.update(cx, |p, _| p.text.clear());
-                            this.enqueue_text(t, false);
-                        }
-                        this.tab = Tab::Backlog;
-                        cx.notify();
-                    })))
-                    .child(button("issues", "Issues", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(s) = this.backend.studio() {
-                            let entity = cx.entity().downgrade();
-                            let tx = this.backend.tx.clone();
-                            let handle = this.backend.rt.spawn(async move { s.list_issues().await });
-                            cx.spawn(async move |_, cx| {
-                                match handle.await {
-                                    Ok(Ok(issues)) => {
-                                        let _ = entity.update(cx, |this, cx| {
-                                            this.issues = issues;
-                                            this.tab = Tab::Pitches;
-                                            cx.notify();
-                                        });
-                                    }
-                                    Ok(Err(e)) => {
-                                        let _ = tx.try_send(studio_core::events::StudioEvent::log(Level::Error, "issues", format!("{e:#}")));
-                                    }
-                                    Err(_) => {}
-                                }
-                            })
-                            .detach();
-                        }
-                    }))),
-            )
-            .child(
-                div().flex().flex_wrap().gap_1().children(ideas.into_iter().map(|(id, title, gate)| {
-                    let sel = selected.as_ref() == Some(&id);
-                    let c = match gate {
-                        Some(GateState::AwaitingApproval) => WARN,
-                        Some(GateState::Approved) => OK,
-                        Some(GateState::Rejected) => ERR,
-                        _ => MUTED,
-                    };
-                    let (done, running, total) = self.model.status_counts(&id);
-                    let idc = id.clone();
-                    div()
-                        .id(SharedString::from(format!("idea-{id}")))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(if sel { ACCENT } else { BORDER }))
-                        .cursor_pointer()
-                        .child(div().flex().gap_1().items_center().child(dot(c)).child(div().text_xs().text_color(rgb(TEXT)).child(title)))
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{done}/{total} done · {running} running")))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.model.selected_idea = Some(idc.clone());
-                            this.tab = Tab::Blueprint;
-                            this.refresh_lists();
-                            cx.notify();
-                        }))
-                })),
-            )
-            .child(dag)
-            .child(
-                div()
-                    .flex()
                     .items_center()
                     .gap_1()
-                    .child(section("EVENT STREAM"))
+                    .flex_wrap()
                     .child(filter_btn("f-all", "All", Filter::All, self.filter))
-                    .child(filter_btn("f-rpc", "JSON-RPC", Filter::Rpc, self.filter))
-                    .child(filter_btn("f-log", "Harness", Filter::Logs, self.filter))
+                    .child(filter_btn("f-err", "Warnings & errors", Filter::Problems, self.filter))
+                    .child(filter_btn("f-rpc", "Tools", Filter::Rpc, self.filter))
+                    .child(filter_btn("f-log", "Studio", Filter::Logs, self.filter))
                     .child(div().flex_1())
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{count} rows")))
                     .child(button("follow", if self.follow { "● Follow" } else { "○ Follow" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
@@ -1170,11 +984,20 @@ impl StudioApp {
                         cx.notify();
                     }))),
             )
+            .when_some(self.nav.event_detail.clone(), |d, detail| {
+                d.child(div().id("event-detail").max_h(px(150.)).overflow_scroll().p_2().bg(rgb(PANEL2))
+                    .child(button("close-event", "Close details", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                        this.nav.event_detail = None;
+                        cx.notify();
+                    })))
+                    .child(div().text_sm().child(detail)))
+            })
+            .when(count == 0, |d| d.child(div().text_sm().text_color(rgb(MUTED)).child("No matching events yet.")))
             .child(
                 uniform_list(
                     "stream",
                     count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _window, _cx| {
+                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
                         range
                             .filter_map(|ix| {
                                 let row = this.model.rows.get(*this.filtered.get(ix)?)?;
@@ -1184,12 +1007,19 @@ impl StudioApp {
                                     RowKind::Log(Level::Warn) => (WARN, "wrn"),
                                     RowKind::Log(_) => (MUTED, "log"),
                                 };
+                                let detail = format!("{}  {}\n{}", ts_label(row.ts), row.source, row.text);
                                 Some(
                                     div()
                                         .id(ix)
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(rgb(PANEL2)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.nav.event_detail = Some(detail.clone());
+                                            cx.notify();
+                                        }))
                                         .flex()
                                         .gap_2()
-                                        .h(px(18.))
+                                        .h(px(23.))
                                         .font_family(MONO)
                                         .text_xs()
                                         .whitespace_nowrap()
@@ -1212,12 +1042,15 @@ impl StudioApp {
             )
     }
 
-    fn right(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn workspace_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.tab_header(cx);
         let guide = self.guide_panel(cx);
         let body = match self.tab {
             Tab::Home => self.home_tab(cx).into_any_element(),
-            Tab::Blueprint => self.blueprint_tab(cx).into_any_element(),
+            Tab::Workflows => self.workflows(false, cx).into_any_element(),
+            Tab::Tools => self.tool_catalog(cx).into_any_element(),
+            Tab::Activity => self.activity(cx).into_any_element(),
+            Tab::Blueprint => div().flex().flex_col().gap_3().child(self.workflow_header(cx)).child(self.blueprint_tab(cx)).into_any_element(),
             Tab::Review => self.review_tab(cx).into_any_element(),
             Tab::Pitches => self.pitches_tab(cx).into_any_element(),
             Tab::Checkpoints => self.checkpoints_tab(cx).into_any_element(),
@@ -1281,32 +1114,27 @@ impl StudioApp {
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
-        div()
-            .id("right")
-            .w(px(560.))
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
-            .bg(rgb(PANEL))
-            .border_l_1()
-            .border_color(rgb(BORDER))
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(header)
-            .children(guide)
-            .child(body)
+        let page = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
+            .children(self.paint_marker()).child(header).children(guide);
+        if self.tab == Tab::Activity {
+            return page.child(body);
+        }
+        let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
+        let id = SharedString::from(format!("content-{}-{key}", nav::meta(self.tab).id));
+        let compact = matches!(self.tab, Tab::Home | Tab::Workflows | Tab::Tools);
+        page.child(div().id(id).flex_1().min_h_0().overflow_scroll()
+            .child(div().w_full().min_w(px(if compact { 360. } else { 560. }))
+                .p_3().child(body)))
     }
 
     fn blueprint_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(idea) = self.model.selected_idea.clone() else {
-            return div().text_xs().text_color(rgb(MUTED)).child("Send a prompt. Ideation goes straight to the Ideation agent; anything else gets a Feature Blueprint Card here for Tier-1 approval.");
+            return div().text_xs().text_color(rgb(MUTED)).child("Choose a workflow to see its plan and progress, or start a request on Home.");
         };
         let timeline = (!self.model.ideas.get(&idea).is_some_and(|v| v.quick)).then(|| self.timeline_section(&idea, cx));
         let v = self.model.ideas.get(&idea);
         let gate = v.and_then(|v| v.gate);
-        let merge = v.and_then(|v| v.merge.clone());
+        let merge = v.filter(|v| !v.discarded).and_then(|v| v.merge.clone());
         let pr = v.and_then(|v| v.pr.clone());
         if v.is_some_and(|v| v.quick) {
             return self.quick_card(idea, cx);
@@ -1321,7 +1149,13 @@ impl StudioApp {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{idea}: {:?} — drafting blueprint and running the adversarial critique…", gate.unwrap_or(GateState::Drafting))))
+                .child(div().text_sm().text_color(rgb(MUTED)).child(if gate == Some(GateState::Rejected) {
+                    "This request was rejected."
+                } else { "No approved plan yet. Check Activity for progress or errors." }))
+                .child(button("plan-logs", "View activity", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    this.go_tab(Tab::Activity);
+                    cx.notify();
+                })))
                 .children(timeline);
         };
         let awaiting = gate == Some(GateState::AwaitingApproval);
@@ -1331,59 +1165,20 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().flex().items_center().gap_2().child(div().text_lg().text_color(rgb(TEXT)).child(bp.title.clone())).child(chip(format!("{:?}", gate.unwrap_or(GateState::Drafting)), if awaiting { WARN } else { MUTED })))
+            .child(section("PLAN SUMMARY"))
             .child(div().text_sm().text_color(rgb(TEXT)).child(bp.summary.clone()))
-            .child(section("ACTIVATED AGENTS"))
-            .child(div().flex().flex_wrap().gap_1().children(bp.activated_agents.iter().map(|r| chip(r.display_name(), r.color()))))
-            .child(section("C# ARCHITECTURE"))
-            .children(bp.architecture.modules.iter().map(|m| {
-                div()
-                    .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{} · {} · asmdef {}", m.name, m.namespace, m.asmdef)))
-                    .children(m.classes.iter().map(|c| div().pl_2().text_xs().text_color(rgb(TEXT)).child(format!("{} [{}] — {}", c.name, c.kind, c.responsibility))))
-            }))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Event channels: {} · Save data: {}", bp.architecture.event_channels.join(", "), bp.architecture.save_data_impact)))
-            .child(section("ASSET & ANIMATION MANIFEST"))
-            .children(bp.assets.iter().map(|a| {
-                div().text_xs().text_color(rgb(TEXT)).child(format!(
-                    "{:?} · {} — {} [{}]{}",
-                    a.kind,
-                    a.name,
-                    a.description,
-                    a.budget,
-                    if a.clips.is_empty() { String::new() } else { format!(" clips: {}", a.clips.join(", ")) }
-                ))
-            }))
-            .child(section("UTF TEST PLAN"))
-            .children(bp.test_plan.iter().map(|t| div().text_xs().text_color(rgb(TEXT)).child(format!("[{}] {} — {}", t.kind, t.name, t.asserts))))
-            .child(section("SCOPE"))
-            .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
-                "{} scripts · {} models · {} animations · {} UI screens · {} SFX",
-                bp.scope.scripts, bp.scope.models, bp.scope.animations, bp.scope.ui_screens, bp.scope.sfx
-            )))
-            .when(!bp.critique.is_empty(), |d| {
-                d.child(section("ADVERSARIAL CRITIQUE (Unity Systems + QA)")).children(bp.critique.iter().map(|c| {
-                    div()
-                        .p_1()
-                        .rounded_sm()
-                        .border_l_4()
-                        .border_color(rgb(sev(&c.severity)))
-                        .child(div().text_xs().text_color(rgb(sev(&c.severity))).child(format!("{} · {} · {}", c.severity, c.role.badge(), c.title)))
-                        .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} → {}", c.detail, c.suggestion)))
-                }))
-            })
-            .when(!bp.risks.is_empty(), |d| d.child(section("RISKS")).children(bp.risks.iter().map(|r| div().text_xs().text_color(rgb(TEXT)).child(format!("• {r}")))))
-            .when(!bp.constraints.is_empty(), |d| d.child(section("HUMAN CONSTRAINTS")).children(bp.constraints.iter().map(|r| div().text_xs().text_color(rgb(WARN)).child(format!("• {r}")))))
+            .when(!bp.risks.is_empty(), |d| d.child(section("RISKS")).children(bp.risks.iter().map(|r| div().text_sm().text_color(rgb(WARN)).child(format!("• {r}")))))
             .when(awaiting && uncommitted > 0, |d| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(format!("{uncommitted} uncommitted change(s) in your project are invisible to agents (they start from your last commit). Use “Save point & approve” to include them.")))
             })
             .when(awaiting, |d| {
-                d.child(section("TIER-1 GATE"))
+                d.child(section("PLAN APPROVAL"))
                     .children(estimate)
                     .child(
                         div()
-                            .flex()
+                            .flex().flex_wrap()
                             .gap_2()
-                            .child(primary("approve", "✔ Approve Idea", OK).on_click(cx.listener(|this, _, _, cx| this.gate(GateDecision::Approve, cx))))
+                            .child(primary("approve", "Approve plan", OK).on_click(cx.listener(|this, _, _, cx| this.gate(GateDecision::Approve, cx))))
                             .when(uncommitted > 0, |d| {
                                 d.child(primary("sp-approve", format!("💾 Save point & approve ({uncommitted} changes)"), WARN).on_click(cx.listener(|this, _, _, cx| {
                                     let (Some(studio), Some(idea)) = (this.backend.studio(), this.model.selected_idea.clone()) else { return };
@@ -1392,7 +1187,7 @@ impl StudioApp {
                                     cx.notify();
                                 })))
                             })
-                            .child(button("reject", "✖ Reject", ERR).on_click(cx.listener(|this, _, _, cx| {
+                            .child(button("reject", "Reject", ERR).on_click(cx.listener(|this, _, _, cx| {
                                 let reason = this.feedback.update(cx, |f, _| f.take());
                                 this.gate(GateDecision::Reject { reason }, cx);
                             }))),
@@ -1436,6 +1231,45 @@ impl StudioApp {
                 })
             })
             .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url)))
+            .child(section("ACTIVATED AGENTS"))
+            .child(div().flex().flex_wrap().gap_1().children(bp.activated_agents.iter().map(|r| chip(r.display_name(), r.color()))))
+            .child(section("C# ARCHITECTURE"))
+            .children(bp.architecture.modules.iter().map(|m| {
+                div()
+                    .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{} · {} · asmdef {}", m.name, m.namespace, m.asmdef)))
+                    .children(m.classes.iter().map(|c| div().pl_2().text_xs().text_color(rgb(TEXT)).child(format!("{} [{}] — {}", c.name, c.kind, c.responsibility))))
+            }))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Event channels: {} · Save data: {}", bp.architecture.event_channels.join(", "), bp.architecture.save_data_impact)))
+            .child(section("ASSET & ANIMATION MANIFEST"))
+            .children(bp.assets.iter().map(|a| {
+                div().text_xs().text_color(rgb(TEXT)).child(format!(
+                    "{:?} · {} — {} [{}]{}",
+                    a.kind,
+                    a.name,
+                    a.description,
+                    a.budget,
+                    if a.clips.is_empty() { String::new() } else { format!(" clips: {}", a.clips.join(", ")) }
+                ))
+            }))
+            .child(section("UTF TEST PLAN"))
+            .children(bp.test_plan.iter().map(|t| div().text_xs().text_color(rgb(TEXT)).child(format!("[{}] {} — {}", t.kind, t.name, t.asserts))))
+            .child(section("SCOPE"))
+            .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
+                "{} scripts · {} models · {} animations · {} UI screens · {} SFX",
+                bp.scope.scripts, bp.scope.models, bp.scope.animations, bp.scope.ui_screens, bp.scope.sfx
+            )))
+            .when(!bp.critique.is_empty(), |d| {
+                d.child(section("ADVERSARIAL CRITIQUE (Unity Systems + QA)")).children(bp.critique.iter().map(|c| {
+                    div()
+                        .p_1()
+                        .rounded_sm()
+                        .border_l_4()
+                        .border_color(rgb(sev(&c.severity)))
+                        .child(div().text_xs().text_color(rgb(sev(&c.severity))).child(format!("{} · {} · {}", c.severity, c.role.badge(), c.title)))
+                        .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} → {}", c.detail, c.suggestion)))
+                }))
+            })
+            .when(!bp.constraints.is_empty(), |d| d.child(section("HUMAN CONSTRAINTS")).children(bp.constraints.iter().map(|r| div().text_xs().text_color(rgb(WARN)).child(format!("• {r}")))))
             .child(self.team_panel(&idea, cx))
             .when(gate == Some(GateState::Approved), |d| {
                 d.child(button("open-feature", "Open this feature in Unity (integration worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
@@ -1616,6 +1450,29 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
+            .child(button("issues", "Load GitHub issues", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = this.backend.studio() {
+                            let entity = cx.entity().downgrade();
+                            let tx = this.backend.tx.clone();
+                            let handle = this.backend.rt.spawn(async move { s.list_issues().await });
+                            cx.spawn(async move |_, cx| {
+                                match handle.await {
+                                    Ok(Ok(issues)) => {
+                                        let _ = entity.update(cx, |this, cx| {
+                                            this.issues = issues;
+                                            this.tab = Tab::Pitches;
+                                            cx.notify();
+                                        });
+                                    }
+                                    Ok(Err(e)) => {
+                                        let _ = tx.try_send(studio_core::events::StudioEvent::log(Level::Error, "issues", format!("{e:#}")));
+                                    }
+                                    Err(_) => {}
+                                }
+                            })
+                            .detach();
+                        }
+                    })))
             .when_some(latest, |d, t| d.child(section("IDEATION")).child(div().text_xs().text_color(rgb(TEXT)).child(t)))
             .child(section("PITCHES"))
             .children(self.pitches.iter().take(30).map(|p| {
@@ -1850,11 +1707,11 @@ impl StudioApp {
             }))
             .absolute()
             .bottom(px(12.))
-            .right(px(580.))
+            .right(px(16.))
             .flex()
             .flex_col()
             .gap_1()
-            .children(self.model.toasts.iter().rev().take(3).map(|(t, b)| {
+            .children(self.model.toasts.iter().rev().take(2).map(|(t, b)| {
                 div()
                     .w(px(300.))
                     .p_2()
@@ -1863,7 +1720,8 @@ impl StudioApp {
                     .border_1()
                     .border_color(rgb(WARN))
                     .child(div().text_xs().text_color(rgb(WARN)).child(t.clone()))
-                    .child(div().text_xs().text_color(rgb(TEXT)).child(b.clone()))
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(b.chars().take(230).collect::<String>()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Click to dismiss"))
             }))
     }
 }
@@ -1898,6 +1756,7 @@ fn diff_view(d: &studio_core::gitops::DiffSummary) -> gpui::Div {
 impl Render for StudioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.nav.window_width = f32::from(window.viewport_size().width);
+        self.nav.window_height = f32::from(window.viewport_size().height);
         self.track_tab_change();
         if self.palette_pending_blur {
             self.palette_pending_blur = false;
@@ -1905,11 +1764,24 @@ impl Render for StudioApp {
         }
         let top = self.top_bar(cx);
         let sidebar = self.sidebar(cx);
-        let left = self.left(cx);
-        let center = self.center(cx);
-        let right = self.right(cx);
+        let content = self.workspace_content(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
+        let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool()).map(|request| {
+            let decline = request.clone();
+            div().flex().flex_col().gap_1().p_2().bg(rgb(PANEL2))
+                .child(div().text_sm().text_color(rgb(WARN)).child(format!("Tool approval · {}", request.title)))
+                .child(div().id("tool-arguments").max_h(px(140.)).overflow_scroll().text_xs().child(request.details.clone()))
+                .child(div().flex().gap_2()
+                    .child(button("decline-tool", "Decline", MUTED).on_click(cx.listener(move |_, _, _, cx| {
+                        decline.answer(false);
+                        cx.notify();
+                    })))
+                    .child(button("allow-tool", "Allow once", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
+                        request.answer(true);
+                        cx.notify();
+                    }))))
+        });
         let budget_banner = self.budget_banner(cx);
         let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
         let jam_banner = self.jam_banner(cx);
@@ -1943,6 +1815,7 @@ impl Render for StudioApp {
                     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp") {
                         if !this.attachments.contains(p) {
                             this.attachments.push(p.clone());
+                            this.tab = Tab::Home;
                         }
                     } else if p.is_dir() && p.join("Assets").is_dir() {
                         this.backend.open_project(p);
@@ -1960,10 +1833,11 @@ impl Render for StudioApp {
             .text_color(rgb(TEXT))
             .font_family(UI)
             .child(top)
+            .children(tool_banner)
             .children(budget_banner)
             .children(jam_banner)
             .children(scene_banner)
-            .child(div().flex_1().min_h_0().flex().child(sidebar).child(left).child(center).child(right))
+            .child(div().flex_1().min_h_0().flex().child(sidebar).child(content))
             .child(self.toasts(cx))
             .children(review)
             .children(scene_overlay)
