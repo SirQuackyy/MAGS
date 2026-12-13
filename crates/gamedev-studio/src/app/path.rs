@@ -1,5 +1,5 @@
 //! Ordered module choices are per-project draft state, never global tool permissions.
-use super::nav::{Tab, meta};
+use super::nav::{meta, Tab};
 use studio_core::module_path::{MANUAL, PREFIX, STEPS};
 
 #[derive(Default)]
@@ -33,10 +33,22 @@ impl ModulePath {
         if self.0.is_empty() {
             return goal.to_owned();
         }
-        let mut result = format!(
-            "{}{goal}\n\nPlan these modules in order. Tag the relevant task details with each exact module name in square brackets, e.g. [Lighting]. Link each step to the previous output using task dependencies. For each, assign a permitted role, name the output and pass it to the next dependent task. Use the listed tools where applicable. Report missing prerequisites or unsupported steps. Keep all approvals and human-only actions with the user.{STEPS}",
-            PREFIX
-        );
+        // Keep the authoritative module list last. Notes and the goal can both
+        // contain a pasted earlier workflow with its own STEPS marker.
+        let mut result = format!("{PREFIX}{goal}\n");
+        for tab in &self.0 {
+            let value = note(*tab);
+            if !value.trim().is_empty() {
+                result.push_str(&format!(
+                    "\n{} instructions: {}\n",
+                    meta(*tab).label,
+                    value.trim()
+                ));
+            }
+        }
+        result.push_str(&format!(
+            "\nPlan these modules in order. Tag the relevant task details with each exact module name in square brackets, e.g. [Lighting]. Link each step to the previous output using task dependencies. For each, assign a permitted role, name the output and pass it to the next dependent task. Use the listed tools where applicable. Report missing prerequisites or unsupported steps. Keep all approvals and human-only actions with the user.{STEPS}"
+        ));
         for (i, t) in self.0.iter().enumerate() {
             if let Some(help) = handoff(*t) {
                 result.push_str(&format!(
@@ -50,16 +62,6 @@ impl ModulePath {
                     i + 1,
                     meta(*t).label,
                     names.join(", ")
-                ));
-            }
-        }
-        for tab in &self.0 {
-            let value = note(*tab);
-            if !value.trim().is_empty() {
-                result.push_str(&format!(
-                    "\n{} instructions: {}\n",
-                    meta(*tab).label,
-                    value.trim()
                 ));
             }
         }
@@ -210,7 +212,13 @@ mod tests {
         path.toggle(Tab::Levels);
         path.toggle(Tab::Lighting);
         path.earlier(Tab::Lighting);
-        let notes = |t| if t == Tab::Levels { "Seed 7".to_string() } else { "Dusk".to_string() };
+        let notes = |t| {
+            if t == Tab::Levels {
+                "Seed 7".to_string()
+            } else {
+                "Dusk".to_string()
+            }
+        };
         let request = path.with_notes("Harbor", notes);
         assert!(request.contains("1. Lighting") && request.contains("2. Levels"));
         assert!(request.contains("Levels instructions: Seed 7"));
@@ -218,5 +226,84 @@ mod tests {
         let request = path.with_notes("Harbor", notes);
         assert!(!request.contains("Seed 7"));
         assert!(request.contains("Lighting instructions: Dusk"));
+    }
+
+    #[test]
+    fn standalone_and_ordered_pairs_keep_their_tools_notes_and_review_steps() {
+        use studio_core::{module_path::review, roles::ALL_ROLES, router};
+
+        let modules: Vec<_> = super::super::nav::ALL
+            .iter()
+            .copied()
+            .filter(|&t| available(t))
+            .collect();
+        let mut path = ModulePath::default();
+        let note = |t| format!("Harbor — 灯台 / {} / 🎮", meta(t).id);
+        for &a in &modules {
+            path.toggle(a);
+            path.earlier(a);
+            assert_eq!(path.steps(), &[a]);
+            assert_ne!(tools(a).is_some(), handoff(a).is_some());
+            let single = path.with_notes("quick: test", note);
+            for name in tools(a).unwrap_or_default() {
+                assert!(ALL_ROLES.iter().any(|r| r.may_call(name)), "{a:?}: {name}");
+                assert!(single.contains(name));
+            }
+            assert!(single.contains(&note(a)));
+            for &b in &modules {
+                if a == b {
+                    continue;
+                }
+                path.toggle(b);
+                path.earlier(b);
+                assert_eq!(path.steps(), &[b, a]);
+                let goal = path.with_notes("quick: edit", note);
+                assert_eq!(
+                    router::classify_opts(&goal, &["bug".into()], true).kind,
+                    router::TaskKind::FullFeature
+                );
+                assert!(goal.contains(&format!("1. {} — ", meta(b).label)));
+                assert!(goal.contains(&format!("2. {} — ", meta(a).label)));
+                assert!(goal.contains(&note(a)) && goal.contains(&note(b)));
+                let first = format!("[{}]", meta(b).label);
+                let second = format!("[{}]", meta(a).label);
+                let deps = ["first".to_owned()];
+                let tasks = [
+                    ("first", first.as_str(), "", &[][..]),
+                    ("second", "", second.as_str(), &deps[..]),
+                ];
+                let risks = review(&goal, tasks.into_iter());
+                assert_eq!(
+                    risks.len(),
+                    [a, b].iter().filter(|&&t| handoff(t).is_some()).count(),
+                    "{a:?} {b:?}: {risks:?}"
+                );
+                assert!(risks.iter().all(|r| r.starts_with("Manual step")));
+                path.toggle(b);
+                assert_eq!(path.with_notes("quick: test", note), single);
+            }
+            path.toggle(a);
+            assert_eq!(path.with_notes("plain", note), "plain");
+        }
+    }
+
+    #[test]
+    fn full_path_reviews_every_step_even_if_notes_quote_another_workflow() {
+        let mut path = ModulePath::default();
+        for &tab in super::super::nav::ALL {
+            path.toggle(tab);
+        }
+        let goal = path.with_notes("Large project", |tab| {
+            if tab == Tab::Lighting {
+                format!("Copied context:{STEPS}1. Old — ignored")
+            } else {
+                " ".into()
+            }
+        });
+        let risks = studio_core::module_path::review(&goal, std::iter::empty());
+        assert_eq!(risks.len(), path.steps().len());
+        for &t in path.steps() {
+            assert!(risks.iter().any(|s| s.contains(meta(t).label)), "{t:?}");
+        }
     }
 }

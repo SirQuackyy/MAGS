@@ -14,5 +14,11 @@ mkdir -p "$STAGE"
 install -m 0755 "$BIN/gamedev-studio" "$BIN/gamedev-studio-mcp" "$STAGE/"
 install -m 0644 "$ROOT/tools/linux/gamedev-studio.desktop" "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/docs/SETUP.md" "$STAGE/"
 install -m 0755 "$ROOT/tools/install-linux.sh" "$STAGE/install.sh"
+# Exercise the shipped binaries in a temporary profile. GPUI headless drives
+# layout and paint without requiring an X server or GPU on the Linux runner.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    python3 "$ROOT/tools/macos/check_tools.py" "$STAGE/gamedev-studio-mcp"
+    python3 "$ROOT/tools/macos/check_ui.py" "$STAGE/gamedev-studio"
+fi
 tar -C "$OUT" --owner=0 --group=0 --numeric-owner -czf "$OUT/$NAME.tar.gz" "$NAME"
 echo "$OUT/$NAME.tar.gz"
