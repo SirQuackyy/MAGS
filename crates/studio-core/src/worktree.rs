@@ -265,8 +265,10 @@ pub(crate) fn carry_mac_packages(root: &Path, wt: &Path) -> Result<bool> {
     let src = &saved["dependencies"];
     let Some(deps) = next.get_mut("dependencies").and_then(|d| d.as_object_mut()) else { return Ok(false) };
     let mut paths = vec![MANIFEST];
-    let jolt = deps.get("com.seep.jolt").and_then(|v| v.as_str()) == Some(JOLT_PIN)
-        && src["com.seep.jolt"] == format!("file:{JOLT_ARCHIVE}");
+    let prior = deps.get("com.seep.jolt").and_then(|v| v.as_str());
+    let jolt = src["com.seep.jolt"] == format!("file:{JOLT_ARCHIVE}")
+        && (prior == Some(JOLT_PIN) || (prior == Some(crate::capabilities::PREVIOUS_JOLT)
+            && crate::capabilities::shipped_jolt_v1(wt)));
     let ui = deps.contains_key("com.tayx.graphy") && !deps.contains_key("com.unity.ugui")
         && src["com.unity.ugui"].as_str().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b == b'.' || b.is_ascii_digit()));
     if !jolt && !ui { return Ok(false); }
