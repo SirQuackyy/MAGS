@@ -1,0 +1,96 @@
+import Foundation
+
+final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
+    func urlSession(_ session:URLSession, task:URLSessionTask, willPerformHTTPRedirection response:HTTPURLResponse,
+                    newRequest request:URLRequest, completionHandler:@escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+    static let session = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
+}
+
+struct Transport {
+    let profile:Profile
+    let token:String
+    var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
+    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false) async throws -> Data {
+        _ = try profile.checked()
+        guard !token.isEmpty, let url=URL(string:profile.api+"/v1/projects/"+profile.projectID+"/"+path) else { throw Issue.invalid }
+        var req=URLRequest(url:url, cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:30)
+        req.httpMethod=method
+        req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
+        if let body {
+            req.httpBody=body
+            req.setValue(binary ? "application/octet-stream" : "application/json",forHTTPHeaderField:"Content-Type")
+            req.setValue(String(body.count),forHTTPHeaderField:"Content-Length")
+        }
+        let (data,response)=try await send(req)
+        guard let res=response as? HTTPURLResponse, res.url==url else { throw Issue.invalid }
+        if res.statusCode==409 { throw Issue.conflict }
+        if [401,403].contains(res.statusCode) { throw Issue.account }
+        guard (200..<300).contains(res.statusCode) else { throw Issue.server(res.statusCode) }
+        guard data.count<=8388608 else { throw Issue.oversized }
+        return data
+    }
+    func events(after:Int64) async throws -> [Event] {
+        let data=try await request("events?after=\(after)")
+        return try JSONDecoder().decode([Event].self,from:data)
+    }
+    func object(_ scope:String,_ hash:String) async throws -> Data {
+        guard scope.isRef,hash.isDigest else { throw Issue.invalid }
+        let data=try await request("objects/"+scope+"/"+hash)
+        guard data.count<=4194304,data.digest==hash else { throw Issue.invalid }
+        return data
+    }
+    private func upload(_ data:Data,to scope:String) async throws {
+        guard scope.isRef,!data.isEmpty,data.count<=4194304 else { throw Issue.oversized }
+        let receipt=try await request("objects/"+scope+"/"+data.digest,body:data,method:"PUT",binary:true)
+        struct Receipt:Decodable { let digest:String }
+        guard try JSONDecoder().decode(Receipt.self,from:receipt).digest==data.digest else { throw Issue.invalid }
+    }
+    func deliver(_ draft:Draft) async throws {
+        let command=draft.command
+        if let bytes=draft.payload {
+            guard let commit=command.commit,command.input==bytes.digest else { throw Issue.invalid }
+            try await upload(bytes,to:commit)
+        }
+        let data=try await request("commands", body:JSONEncoder().encode(command),method:"POST")
+        let event=try JSONDecoder().decode(Event.self,from:data)
+        guard event.job.id==command.job,event.type==command.type,event.seq>0,event.job.valid else { throw Issue.invalid }
+    }
+    func workspace(named name:String) async throws -> Workspace {
+        let scope=try Workspace.scope(for:name)
+        let head=try JSONDecoder().decode(Pointer.self,from:try await request("files/"+scope))
+        if head.revision==0 && head.digest.isEmpty {
+            return Workspace(scope:scope,head:head,manifest:Manifest(v:1,revision:0,parent:"",files:[]))
+        }
+        let raw=try await object(scope,head.digest)
+        let doc=try JSONDecoder().decode(Manifest.self,from:raw)
+        guard doc.v==1,doc.revision==head.revision,doc.revision>0,doc.files.count<=24000,
+              Set(doc.files.map { $0.path.lowercased() }).count==doc.files.count else { throw Issue.invalid }
+        return Workspace(scope:scope,head:head,manifest:doc)
+    }
+    func contents(_ entry:Entry,in space:Workspace) async throws -> Data {
+        guard let blob=entry.blob,blob.size<=16777216 else { throw Issue.oversized }
+        var bytes=Data()
+        for part in blob.parts { bytes.append(try await object(space.scope,part)) }
+        guard bytes.count==blob.size,bytes.digest==blob.h else { throw Issue.invalid }
+        return bytes
+    }
+    func saveNote(_ text:String,entry:Entry,in space:Workspace) async throws -> Workspace {
+        let data=Data(text.utf8)
+        guard entry.editable,entry.blob != nil,data.count<=262144,
+              let i=space.manifest.files.firstIndex(of:entry),space.head.revision<Int.max else { throw Issue.invalid }
+        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|sk-[a-z0-9_-]{24,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
+        guard text.range(of:blocked,options:.regularExpression)==nil else { throw Issue.invalid }
+        if !data.isEmpty { try await upload(data,to:space.scope) }
+        var doc=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
+        doc.files[i].blob=Entry.Blob(h:data.digest,size:data.count,parts:data.isEmpty ? [] : [data.digest])
+        let raw=try JSONEncoder().encode(doc)
+        try await upload(raw,to:space.scope)
+        let change=try JSONSerialization.data(withJSONObject:["expected":space.head.revision,"parent":space.head.digest,"digest":raw.digest])
+        let response=try await request("files/"+space.scope,body:change,method:"PUT")
+        let next=try JSONDecoder().decode(Pointer.self,from:response)
+        guard next.revision==doc.revision,next.digest==raw.digest else { throw Issue.invalid }
+        return Workspace(scope:space.scope,head:next,manifest:doc)
+    }
+}

@@ -1,0 +1,85 @@
+import Foundation
+
+func check(_ condition:@autoclosure () throws -> Bool,_ message:String = #function) rethrows {
+    if try !condition() {fatalError(message)}
+}
+func rejects(_ block:() throws -> Void) {
+    do { try block(); fatalError("Accepted invalid data") } catch {}
+}
+@main struct Contract {
+    static func main() async throws {
+        let commit=String(repeating:"c",count:40)
+        let profile=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:commit).checked()
+        rejects { _=try Profile(api:"https://fake.example.com",origin:profile.origin,clientId:profile.clientId,commit:commit).checked() }
+        rejects { _=try Workspace.scope(for:"../../tmp") }
+        rejects { _=try Draft.preview(commit:commit,width:129,height:50,seed:0,dress:false) }
+        rejects { _=try Draft.block(commit:commit,width:1,depth:-1,height:2) }
+        let item=try Draft.preview(commit:commit,width:48,height:32,seed:42,dress:true)
+        let cmd=item.command
+        let j=Job(id:cmd.job,state:"queued",commit:commit,input:cmd.input!,revision:1,index:0,plan:cmd.plan!,outputs:[])
+        let event=Event(seq:1,type:"submit",job:j)
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let journal=Journal(file:dir.appendingPathComponent("journal"))
+        let queue=try Snapshot().enqueue(item)
+        try journal.save(queue)
+        rejects { _=try queue.enqueue(item) }
+        let receipt=try JSONEncoder().encode(event)
+        var seen=[String]()
+        var api=Transport(profile:profile,token:"fixture") { req in
+            let url=req.url!
+            check(req.value(forHTTPHeaderField:"Authorization")=="Bearer fixture")
+            var data=Data()
+            switch req.httpMethod {
+            case "PUT":
+                check(req.httpBody?.digest==cmd.input)
+                data=try JSONEncoder().encode(["digest":cmd.input!])
+            case "POST":
+                let c=try JSONDecoder().decode(Command.self,from:req.httpBody!)
+                seen.append(c.id)
+                if seen.count==1 {throw Issue.lost}
+                data=receipt
+            default:data=try JSONEncoder().encode([event])
+            }
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        do {try await api.deliver(item);fatalError()}catch Issue.lost {}
+        var restored=try journal.load()
+        try await api.deliver(restored.outbox[0])
+        check(seen==[cmd.id,cmd.id])
+        check(restored.cursor==0)
+        restored.outbox.removeFirst()
+        let next=try restored.applying(await api.events(after:0))
+        try journal.save(next)
+        try check(journal.load().cursor==1)
+        rejects { _=try next.applying([event]) }
+        rejects { _=try next.applying([Event(seq:2,type:"finish",job:j)]) }
+        let ready=Job(id:j.id,state:"review",commit:commit,input:j.input,revision:5,index:2,plan:j.plan,outputs:[j.input,j.input])
+        rejects { _=try Draft.decision(ready,approve:true,displayed:"other") }
+        _=try Draft.decision(ready,approve:true,displayed:j.input)
+        let note=Data("First pass".utf8)
+        let blob:[String:Any]=["h":note.digest,"parts":[note.digest],"size":note.count]
+        let manifest=try JSONSerialization.data(withJSONObject:["revision":1,"v":1,"parent":"","files":[["Docs/test.md",blob],["Docs/deleted.md",NSNull()]]])
+        let pointer=Pointer(revision:1,digest:manifest.digest)
+        var fail=false
+        api.send={ req in
+            let url=req.url!
+            var data=Data(),status=200
+            if url.path.contains("/files/") {
+                if req.httpMethod=="PUT" {status=409} else {data=try JSONEncoder().encode(pointer)}
+            } else if req.httpMethod=="PUT" {data=try JSONEncoder().encode(["digest":req.httpBody!.digest])}
+            else {data = url.lastPathComponent==note.digest ? (fail ? Data() : note) : manifest}
+            return (data,HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!)
+        }
+        let space=try await api.workspace(named:"playtest")
+        check(space.visible.count==1)
+        let entry=space.visible[0]
+        let bytes=try await api.contents(entry,in:space)
+        check(bytes==note)
+        do { _=try await api.saveNote("Device edit",entry:entry,in:space);fatalError() } catch Issue.conflict {}
+        fail=true
+        do { _=try await api.contents(entry,in:space);fatalError() } catch Issue.invalid {}
+        print("PASS • profile, input limits, durable replay, feed ordering, approvals, files, conflicts and digest checks")
+    }
+}

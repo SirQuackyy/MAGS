@@ -1,0 +1,47 @@
+name: iPhone companion
+on:
+  push:
+    branches: [main, 'mobile/**']
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  companion:
+    runs-on: macos-latest
+    timeout-minutes: 24
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify replay, approvals and conflict handling
+        run: |
+          swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract"
+      - name: Build the device app without signing
+        run: |
+          xcodebuild -scheme MAGSCompanion -project MAGSCompanion.xcodeproj -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: Boot and launch on an iPhone Simulator
+        run: |
+          set -eo pipefail
+          xcodebuild -scheme MAGSCompanion -project MAGSCompanion.xcodeproj -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath build -quiet build
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$id" -b
+          app=build/Build/Products/Debug-iphonesimulator/MAGSCompanion.app
+          xcrun simctl install "$id" "$app"
+          result=$(xcrun simctl launch "$id" studio.mags.companion)
+          echo "$result"
+          sleep 6
+          ps -p "${result##* }" -o comm= | grep MAGSCompanion
+          xcrun simctl io "$id" screenshot "$RUNNER_TEMP/launch.png"
+          ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MAGS-iPhone-Simulator
+          path: |
+            ${{ runner.temp }}/MAGS-iPhone-Simulator.zip
+            ${{ runner.temp }}/launch.png
+          if-no-files-found: error
