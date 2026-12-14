@@ -15,7 +15,7 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full
+    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
     var errorDescription: String? {
         switch self {
         case .invalid: return "The service configuration or reply failed validation."
@@ -25,6 +25,8 @@ enum Issue: LocalizedError {
         case .server(let code): return "Service returned HTTP \(code)."
         case .oversized: return "This file is too large to open on this device."
         case .stale: return "This review changed. Open the latest result."
+        case .disabledPreview: return "This preview is disabled in the service profile."
+        case .notesFull: return "Eight notes are on this device. Sync or remove a draft to make room."
         case .full: return "Eight results are saved. Remove an offline copy to make room."
         case .busy: return "Wait for the current transfer to finish."
         }
@@ -34,9 +36,21 @@ enum Issue: LocalizedError {
 struct Profile: Codable, Equatable {
     let api, origin, clientId, commit: String
     var mesh: Bool?
+    var extraLayouts: Bool?
     var project: String?
     var projectID: String { project ?? "staging" }
     var namespace: String { Data([api, origin, clientId, projectID].joined(separator: "|").utf8).digest }
+    var hostedKinds:[PreviewKind] { extraLayouts==true ? PreviewKind.allCases : [.bsp] }
+    func permits(_ draft:Draft) -> Bool {
+        let command=draft.command
+        if command.type != "submit" { return command.type=="approve" || command.type=="cancel" }
+        guard let data=draft.payload,let first=command.plan?.first else { return false }
+        if first=="mesh.block" { return mesh==true }
+        guard first=="level.preview",
+              let input=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let name=input["kind"] as? String,let kind=PreviewKind(rawValue:name) else { return false }
+        return hostedKinds.contains(kind)
+    }
     func checked() throws -> Self {
         guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
               origin.matches(#"https://[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com"#),
@@ -256,5 +270,64 @@ struct SavedResults {
         let fm=FileManager.default
         guard fm.fileExists(atPath:directory.path) else { return }
         for hash in try fm.contentsOfDirectory(atPath:directory.path) where hash.isDigest { try remove(hash) }
+    }
+}
+
+// Only an explicit save for sync makes a note eligible for upload. The original
+// file digest guards edits even if other files have moved the checkpoint on.
+struct WorkspaceNote: Codable, Equatable, Identifiable {
+    let id: UUID
+    let path, original, text: String
+    let queued: Bool
+
+    init(path:String, original:String, text:String, queued:Bool) throws {
+        guard Entry(path:path,blob:nil).editable, original.isDigest else { throw Issue.invalid }
+        try Self.validate(text)
+        self.id=UUID()
+        self.path=path
+        self.original=original
+        self.text=text
+        self.queued=queued
+    }
+
+    static func validate(_ text:String) throws {
+        guard text.utf8.count<=262144 else { throw Issue.oversized }
+        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|sk-[a-z0-9_-]{24,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
+        guard text.range(of:blocked,options:.regularExpression)==nil else { throw Issue.invalid }
+    }
+
+    func conflicts(with space:Workspace?) -> Bool {
+        guard let space else { return false }
+        guard let hash=space.manifest.files.first(where:{$0.path==path})?.blob?.h else { return true }
+        return hash != original && hash != Data(text.utf8).digest
+    }
+}
+
+// Keep note bodies out of the event log. A workspace belongs to an account
+// journal, and two pairings on that account may have identical filenames.
+struct NoteStore {
+    let file:URL
+    let scope:String
+    init(journal:Journal, name:String) throws {
+        scope=try Workspace.scope(for:name)
+        file=journal.file.appendingPathExtension(scope+".notes")
+    }
+    func load() throws -> [WorkspaceNote] {
+        guard FileManager.default.fileExists(atPath:file.path) else { return [] }
+        let notes=try JSONDecoder().decode([WorkspaceNote].self,from:Data(contentsOf:file))
+        guard notes.count<=8,Set(notes.map(\.path)).count==notes.count else { throw Issue.invalid }
+        for note in notes {
+            guard note.original.isDigest,Entry(path:note.path,blob:nil).editable else { throw Issue.invalid }
+            try WorkspaceNote.validate(note.text)
+        }
+        return notes
+    }
+    func save(_ notes:[WorkspaceNote]) throws {
+        guard notes.count<=8 else { throw Issue.notesFull }
+        #if os(iOS)
+        try JSONEncoder().encode(notes).write(to:file,options:[.atomic,.completeFileProtection])
+        #else
+        try JSONEncoder().encode(notes).write(to:file,options:.atomic)
+        #endif
     }
 }

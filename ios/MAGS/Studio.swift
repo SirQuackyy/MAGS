@@ -11,7 +11,73 @@ import SwiftUI
     @Published var syncing=false
     @Published var note:String?
     @Published var last:Date?
-    @Published var conflict=false
+    @Published private(set) var conflictID:String?
+    var conflict:Bool { conflictID != nil }
+    @Published private(set) var notes:[WorkspaceNote]=[]
+    @Published private(set) var sendingNote:UUID?
+    @Published private(set) var noteStorageError:String?
+    @Published private(set) var noteReceipt:String?
+    private var noteStore:NoteStore?
+
+    private func openNotes(_ journal:Journal) {
+        notes=[]
+        noteReceipt=nil
+        noteStore=nil
+        noteStorageError=nil
+        do {
+            let store=try NoteStore(journal:journal,name:workspaceName)
+            notes=try store.load()
+            noteStore=store
+        } catch {
+            noteStorageError="Couldn’t read the drafts on this device. Reopen the app to retry."
+        }
+    }
+    private func persist(_ next:[WorkspaceNote]) throws {
+        guard let store=noteStore,try Workspace.scope(for:workspaceName)==store.scope else { throw Issue.account }
+        try store.save(next)
+        notes=next
+    }
+    func keep(_ item:WorkspaceNote,replacing previous:WorkspaceNote?) throws {
+        let existing=notes.first { $0.path==item.path }
+        guard existing==previous else { throw Issue.stale }
+        if let previous,previous.id==sendingNote { throw Issue.busy }
+        var next=notes.filter{$0.path != item.path}
+        next.append(item)
+        try persist(next)
+        noteReceipt=nil
+    }
+    func discard(_ item:WorkspaceNote) throws {
+        guard sendingNote != item.id else { throw Issue.busy }
+        guard notes.contains(item) else { throw Issue.stale }
+        try persist(notes.filter{$0.id != item.id})
+    }
+    private func sendNotes(_ api:Transport) async throws {
+        // Work from a fixed list. During a suspension the user may remove a
+        // later draft or replace it with a new version, which gets a new ID.
+        for item in notes where item.queued {
+            try Task.checkCancellation()
+            guard !busy,let base=space,base.scope==noteStore?.scope else { return }
+            guard notes.contains(item),let entry=base.visible.first(where:{$0.path==item.path}),
+                  let blob=entry.blob else { continue }
+            let body=Data(item.text.utf8)
+            guard blob.h==body.digest || blob.h==item.original else { continue }
+            sendingNote=item.id
+            busy=true
+            defer { sendingNote=nil;busy=false }
+            if blob.h==body.digest {
+                // The last publish may have committed before the app quit.
+                // Verify the stored bytes before retiring the local copy.
+                guard try await api.contents(entry,in:base)==body else { throw Issue.invalid }
+            } else {
+                let updated=try await api.saveNote(item.text,entry:entry,in:base)
+                try accept(updated)
+            }
+            try Task.checkCancellation()
+            try persist(notes.filter{$0.id != item.id})
+            noteReceipt="\(item.path) synced in checkpoint \(space?.head.revision ?? base.head.revision)."
+        }
+    }
+
     private let login=SignIn()
     private var journal:Journal?
     var savedResults:SavedResults? { journal.map { SavedResults(journal:$0) } }
@@ -29,10 +95,12 @@ import SwiftUI
     private var profileKey:String { "MAGS.connection" }
 
     #if COMPANION_TEST
+    var testTransport:Transport?
     init(journal:Journal,workspaceName:String) throws {
         self.journal=journal
         snapshot=try journal.load()
         self.workspaceName=workspaceName
+        openNotes(journal)
     }
     #endif
     init(){
@@ -71,6 +139,7 @@ import SwiftUI
         let store=Journal(file:dir.appendingPathComponent(key+".json"))
         snapshot=try store.load()
         journal=store
+        openNotes(store)
         credentials=grant
         paired=true
     }
@@ -94,10 +163,14 @@ import SwiftUI
         monitor(false)
         refresh?.cancel();refresh=nil
         generation=UUID()
-        paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflict=false
+        paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflictID=nil
         snapshot=Snapshot()
+        notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
     }
     func client() async throws -> Transport {
+        #if COMPANION_TEST
+        if let testTransport { return testTransport }
+        #endif
         guard let p=profile,let grant=credentials else { throw Issue.account }
         if grant.expires.timeIntervalSinceNow>60 { return Transport(profile:p,token:grant.access) }
         let id=generation
@@ -120,9 +193,14 @@ import SwiftUI
         return Transport(profile:p,token:fresh.access)
     }
     func monitor(_ on:Bool){
-        timer?.cancel()
+        let previous=timer
+        previous?.cancel()
         guard on,paired else { return }
         timer=Task { [weak self] in
+            // A cancelled request can still be unwinding when the scene
+            // becomes active again. Let it release syncing before the first
+            // foreground poll, or sync() will skip that poll entirely.
+            await previous?.value
             var delay=10
             while !Task.isCancelled {
                 guard let self else { return }
@@ -139,15 +217,20 @@ import SwiftUI
     }
     func queue(_ draft:Draft) async {
         do {
+            guard profile?.permits(draft)==true else { throw Issue.disabledPreview }
             try save(snapshot.enqueue(draft))
             await sync()
         } catch { note=error.localizedDescription }
     }
-    func discardStale() async {
-        guard conflict,!syncing,!snapshot.outbox.isEmpty else { return }
+    func discardRequest(_ item:Draft) async {
+        guard !syncing,let profile,conflictID==item.id || !profile.permits(item) else { return }
         var next=snapshot
-        next.outbox.removeFirst()
-        do { try save(next);conflict=false;await sync() } catch { note=error.localizedDescription }
+        next.outbox.removeAll { $0.id==item.id }
+        do {
+            try save(next)
+            if conflictID==item.id { conflictID=nil }
+            await sync()
+        } catch { note=error.localizedDescription }
     }
     private func pull(_ api:Transport) async throws {
         while true {
@@ -182,11 +265,13 @@ import SwiftUI
         try await pull(api)
         var delivered=false
         var deliveryError:Error?
-        while !conflict,let first=snapshot.outbox.first {
+        // Older builds could queue a generator the paired service cannot run.
+        // Preserve these entries without blocking decisions for other jobs.
+        while !conflict,let first=snapshot.outbox.first(where:api.profile.permits) {
             do {
                 try await api.deliver(first)
             } catch Issue.conflict {
-                conflict=true
+                conflictID=first.id
                 break
             } catch {
                 try Task.checkCancellation()
@@ -196,7 +281,7 @@ import SwiftUI
             }
             try Task.checkCancellation()
             var next=snapshot
-            next.outbox.removeFirst()
+            next.outbox.removeAll { $0.id==first.id }
             try save(next)
             delivered=true
         }
@@ -206,6 +291,7 @@ import SwiftUI
         try Task.checkCancellation()
         try accept(latest)
         if let deliveryError { throw deliveryError }
+        try await sendNotes(api)
         if conflict { throw Issue.conflict }
     }
     func sync() async {
@@ -218,7 +304,9 @@ import SwiftUI
             last=Date()
             note=nil
         } catch is CancellationError { }
-          catch Issue.conflict { note="A queued decision is out of date. Open Sync to review the queue. Files still refresh." }
+          catch Issue.conflict {
+            note=conflict ? "A queued decision is out of date. Open Sync to review the queue. Files still refresh." : "The workspace changed while saving. Your note is safe in Files."
+        }
           catch { if !Task.isCancelled { note=error.localizedDescription } }
     }
 }
