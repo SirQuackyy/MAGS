@@ -11,7 +11,8 @@ import SwiftUI
     @Published var syncing=false
     @Published var note:String?
     @Published var last:Date?
-    @Published var conflict=false
+    @Published private(set) var conflictID:String?
+    var conflict:Bool { conflictID != nil }
     @Published private(set) var notes:[WorkspaceNote]=[]
     @Published private(set) var sendingNote:UUID?
     @Published private(set) var noteStorageError:String?
@@ -161,7 +162,7 @@ import SwiftUI
         monitor(false)
         refresh?.cancel();refresh=nil
         generation=UUID()
-        paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflict=false
+        paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflictID=nil
         snapshot=Snapshot()
         notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
     }
@@ -207,15 +208,20 @@ import SwiftUI
     }
     func queue(_ draft:Draft) async {
         do {
+            guard profile?.permits(draft)==true else { throw Issue.disabledPreview }
             try save(snapshot.enqueue(draft))
             await sync()
         } catch { note=error.localizedDescription }
     }
-    func discardStale() async {
-        guard conflict,!syncing,!snapshot.outbox.isEmpty else { return }
+    func discardRequest(_ item:Draft) async {
+        guard !syncing,let profile,conflictID==item.id || !profile.permits(item) else { return }
         var next=snapshot
-        next.outbox.removeFirst()
-        do { try save(next);conflict=false;await sync() } catch { note=error.localizedDescription }
+        next.outbox.removeAll { $0.id==item.id }
+        do {
+            try save(next)
+            if conflictID==item.id { conflictID=nil }
+            await sync()
+        } catch { note=error.localizedDescription }
     }
     private func pull(_ api:Transport) async throws {
         while true {
@@ -250,11 +256,13 @@ import SwiftUI
         try await pull(api)
         var delivered=false
         var deliveryError:Error?
-        while !conflict,let first=snapshot.outbox.first {
+        // Older builds could queue a generator the paired service cannot run.
+        // Preserve these entries without blocking decisions for other jobs.
+        while !conflict,let first=snapshot.outbox.first(where:api.profile.permits) {
             do {
                 try await api.deliver(first)
             } catch Issue.conflict {
-                conflict=true
+                conflictID=first.id
                 break
             } catch {
                 try Task.checkCancellation()
@@ -264,7 +272,7 @@ import SwiftUI
             }
             try Task.checkCancellation()
             var next=snapshot
-            next.outbox.removeFirst()
+            next.outbox.removeAll { $0.id==first.id }
             try save(next)
             delivered=true
         }

@@ -15,7 +15,7 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull
+    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
     var errorDescription: String? {
         switch self {
         case .invalid: return "The service configuration or reply failed validation."
@@ -25,6 +25,7 @@ enum Issue: LocalizedError {
         case .server(let code): return "Service returned HTTP \(code)."
         case .oversized: return "This file is too large to open on this device."
         case .stale: return "This review changed. Open the latest result."
+        case .disabledPreview: return "This preview is disabled in the service profile."
         case .notesFull: return "Eight notes are on this device. Sync or remove a draft to make room."
         case .full: return "Eight results are saved. Remove an offline copy to make room."
         case .busy: return "Wait for the current transfer to finish."
@@ -35,9 +36,21 @@ enum Issue: LocalizedError {
 struct Profile: Codable, Equatable {
     let api, origin, clientId, commit: String
     var mesh: Bool?
+    var extraLayouts: Bool?
     var project: String?
     var projectID: String { project ?? "staging" }
     var namespace: String { Data([api, origin, clientId, projectID].joined(separator: "|").utf8).digest }
+    var hostedKinds:[PreviewKind] { extraLayouts==true ? PreviewKind.allCases : [.bsp] }
+    func permits(_ draft:Draft) -> Bool {
+        let command=draft.command
+        if command.type != "submit" { return command.type=="approve" || command.type=="cancel" }
+        guard let data=draft.payload,let first=command.plan?.first else { return false }
+        if first=="mesh.block" { return mesh==true }
+        guard first=="level.preview",
+              let input=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let name=input["kind"] as? String,let kind=PreviewKind(rawValue:name) else { return false }
+        return hostedKinds.contains(kind)
+    }
     func checked() throws -> Self {
         guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
               origin.matches(#"https://[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com"#),

@@ -14,9 +14,23 @@ func rejects(_ block:() throws -> Void) {
         rejects { _=try Workspace.scope(for:"../../tmp") }
         rejects { _=try Draft.preview(commit:commit,width:129,height:50,seed:0,dress:false) }
         rejects { _=try Draft.block(commit:commit,width:1,depth:-1,height:2) }
+        var enabled=profile
+        enabled.extraLayouts=true
+        let mesh=try Draft.block(commit:commit,width:1,depth:2,height:3)
+        check(!profile.permits(mesh) && !enabled.permits(mesh))
+        enabled.mesh=true
+        check(enabled.permits(mesh))
+        check(profile.hostedKinds==[.bsp] && enabled.hostedKinds==PreviewKind.allCases)
+        let closed=Transport(profile:profile,token:"fixture") { _ in fatalError("Disabled request touched the network") }
+        do { try await closed.deliver(mesh);fatalError() } catch Issue.disabledPreview {}
         for kind in PreviewKind.allCases {
             for dress in [false,true] {
                 let sample=try Draft.preview(commit:commit,width:kind.limit,height:24,seed:2147483647,dress:dress,kind:kind)
+                check(enabled.permits(sample))
+                check(profile.permits(sample)==(kind == .bsp))
+                if kind != .bsp {
+                    do { try await closed.deliver(sample);fatalError() } catch Issue.disabledPreview {}
+                }
                 let bytes=sample.payload!
                 let input=try JSONSerialization.jsonObject(with:bytes) as! [String:Any]
                 check(input.keys.sorted()==["height","kind","seed","width"])

@@ -28,13 +28,17 @@ struct SignIn {
         var objects=[first.digest:first,old.digest:old]
         let job=Job(id:"level",state:"queued",commit:p.commit,input:old.digest,revision:1,index:0,plan:["level.preview","review"],outputs:[])
         let snap=try Snapshot().applying([Event(seq:1,type:"submit",job:job)])
-        try journal.save(snap.enqueue(Draft.decision(job,approve:false,displayed:nil)))
+        let held=try Draft.preview(commit:p.commit,width:48,height:32,seed:42,dress:false,kind:.graybox)
+        let cancel=try Draft.decision(job,approve:false,displayed:nil)
+        try journal.save(snap.enqueue(held).enqueue(cancel))
         let studio=try Studio(journal:journal,workspaceName:"playtest")
         var writes=0,reads=0,decisions=0,heads=0
         let api=Transport(profile:p,token:"fixture") { req in
             let url=req.url!
             var status=200,data=Data()
             if url.path.contains("/commands") {
+                let sent=try JSONDecoder().decode(Command.self,from:req.httpBody!)
+                precondition(sent.id==cancel.id)
                 decisions+=1
                 status=409
             } else if url.path.contains("/events") {
@@ -68,7 +72,7 @@ struct SignIn {
         }
         precondition(studio.conflict && decisions==1 && reads==1 && heads==100)
         let saved=try journal.load()
-        precondition(saved.outbox.count==1)
+        precondition(saved.outbox.map(\.id)==[held.id,cancel.id] && studio.conflictID==cancel.id)
         guard let space=studio.space else { fatalError("Missing checkpoint") }
         let change="Rehearse jump on platform B"
         let updated=try await api.saveNote(change,entry:file,in:space)

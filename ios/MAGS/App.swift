@@ -204,13 +204,16 @@ struct Composer:View {
                 } else {
                     Section("Layout"){
                         Picker("Generator",selection:$kind) {
-                            ForEach(PreviewKind.allCases,id:\.rawValue){ choice in
+                            ForEach(s.profile?.hostedKinds ?? [.bsp],id:\.rawValue){ choice in
                                 Text(choice.title).tag(choice)
                             }
                         }
                         .onChange(of:kind){ _,choice in
                             width=min(width,choice.limit)
                             height=min(height,choice.limit)
+                        }
+                        if s.profile?.extraLayouts != true {
+                            Text("More generators are available offline in Levels.").font(.footnote).foregroundStyle(.secondary)
                         }
                         Stepper("Width \(width)",value:$width,in:24...kind.limit)
                         Stepper("Height \(height)",value:$height,in:24...kind.limit)
@@ -248,6 +251,7 @@ struct Composer:View {
 }
 struct Account:View {
     @State private var removing=false
+    @State private var discard:Draft?
     @EnvironmentObject var s:Studio
     var body:some View {
         NavigationStack {
@@ -267,8 +271,19 @@ struct Account:View {
                         Text("Review local drafts and conflicts in Files.").font(.footnote).foregroundStyle(.secondary)
                     }
                     if s.snapshot.outbox.isEmpty { Text("No pending commands").foregroundStyle(.secondary) }
-                    ForEach(s.snapshot.outbox){ d in LabeledContent(d.command.type.capitalized,value:String(d.command.job.suffix(8))) }
-                    if s.conflict { Button("Discard first conflicting request",role:.destructive){ Task { await s.discardStale() } } }
+                    ForEach(s.snapshot.outbox){ d in
+                        LabeledContent(d.command.type.capitalized,value:String(d.command.job.suffix(8)))
+                        if s.conflictID==d.id || s.profile?.permits(d)==false {
+                            Text(s.conflictID==d.id ? "The job changed on another device." : "Paused. This profile does not enable this preview.")
+                                .font(.footnote).foregroundStyle(.orange)
+                            Button("Discard request",role:.destructive){ discard=d }.disabled(s.syncing)
+                        }
+                    }
+                }
+                .confirmationDialog("Remove this request from the device?",isPresented:Binding(get:{ discard != nil },set:{ if !$0 {discard=nil} }),titleVisibility:.visible,presenting:discard) { item in
+                    Button("Remove from queue",role:.destructive){ Task { await s.discardRequest(item) } }
+                } message: { _ in
+                    Text("This leaves jobs already received by the service in place.")
                 }
                 Section("Offline results") {
                     Text("Save up to eight verified outputs from a job. Copies stay on this device for this account and service project after sign-out.").font(.footnote)

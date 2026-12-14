@@ -48,6 +48,7 @@ struct Transport {
         guard try JSONDecoder().decode(Receipt.self,from:receipt).digest==data.digest else { throw Issue.invalid }
     }
     func deliver(_ draft:Draft) async throws {
+        guard profile.permits(draft) else { throw Issue.disabledPreview }
         let command=draft.command
         if let bytes=draft.payload {
             guard let commit=command.commit,command.input==bytes.digest else { throw Issue.invalid }
