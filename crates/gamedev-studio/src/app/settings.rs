@@ -6,7 +6,70 @@ use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use studio_core::config::StudioConfig;
 use studio_core::events::Level;
 
+#[derive(Default, Clone)]
+struct Connection {
+    message: String,
+    head: String,
+    route: String,
+    jobs: String,
+    requests: Vec<(String, String)>,
+}
+type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
+
+fn valid_workspace(name: &str) -> bool {
+    (3..=80).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+}
+
+// Only typed messages reach Activity. Ignore unknown output, including raw diagnostics.
+fn session_message(line: &str) -> Option<(Level, String)> {
+    let info = |s: &str| Some((Level::Info, s.to_owned()));
+    let warn = |s: &str| Some((Level::Warn, s.to_owned()));
+    match line {
+        "MAGS_IMPORTED" => info("Service profile saved. Test the connection before pairing."),
+        "MAGS_CONNECTED" => info("Connected. Watching for changes."),
+        "MAGS_VERIFIED" => info("Account, event feed and workspace verified."),
+        "MAGS_EMPTY" => info("Access verified. No checkpoint yet. Start with Pair local first."),
+        "MAGS_SYNCED" => info("Project checkpoint verified."),
+        "MAGS_CONFLICT" => warn("Conflicting edits. Review both copies before resuming."),
+        "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
+        "MAGS_UNPAIRED" => warn("Enter a pairing name to connect this folder."),
+        "MAGS_ACTIVE" => info("Session already active. Disconnect to retest or switch mode."),
+        "MAGS_MISMATCH" => warn("This folder already has a different pairing. Use its original name."),
+        "MAGS_NO_REMOTE" => warn("Cloud project missing. Check the name or pair local first."),
+        _ => {
+            let tokens: Vec<_> = line.split(' ').collect();
+            match tokens.as_slice() {
+                ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", rev.parse::<u64>().ok()?)),
+                ["MAGS_JOBS", active, review] => info(&format!("{} active · {} to review",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
+                ["MAGS_ROUTE", mode @ ("cloud" | "local"), name] if valid_workspace(name) =>
+                    info(&format!("{} · {name}", if *mode == "cloud" { "Cloud project" } else { "Local first" })),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn briefs(root: &std::path::Path) -> Vec<(String, String)> {
+    let dir = root.join("Docs").join("Requests");
+    if ![root.join("Docs"), dir.clone()].iter().all(|p| p.symlink_metadata().is_ok_and(|s| s.is_dir())) { return vec![]; }
+    let Ok(files) = dir.read_dir() else { return vec![] };
+    let mut briefs = files.flatten().filter_map(|f| {
+        let name = f.file_name().into_string().ok()?;
+        let id = name.strip_suffix(".md")?;
+        if id.len() != 24 || !id.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
+        let meta = f.path().symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > 8400 { return None; }
+        let text = std::fs::read_to_string(f.path()).ok()?;
+        if !text.starts_with("# ") || text.contains('\0') { return None; }
+        Some((meta.modified().ok()?, id.to_owned(), text))
+    }).collect::<Vec<_>>();
+    briefs.sort_by_key(|r| std::cmp::Reverse(r.0));
+    briefs.into_iter().take(8).map(|(_,id,text)| (id,text)).collect()
+}
+
 pub struct SettingsForm {
+    workspace: Entity<TextInput>,
+    connections: Connections,
     pub unity_path: Entity<TextInput>,
     pub build_dir: Entity<TextInput>,
     pub parallel: Entity<TextInput>,
@@ -34,6 +97,8 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
+            workspace: input(cx, "Pairing name from your desktop or phone", String::new()),
+            connections: Default::default(),
             unity_path: input(cx, r"Auto-detect from Unity Hub", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             build_dir: input(cx, "Build output folder (relative to project)", cfg.unity.build_output_dir.clone()),
             parallel: input(cx, "Max agents running at once", cfg.harness.max_parallel_agents.to_string()),
@@ -70,44 +135,136 @@ impl StudioApp {
             }))
     }
 
-    fn project_session(&self, root: &std::path::Path, action: &'static str) {
+    fn project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>) {
         if !self.backend.studio().is_some_and(|s| s.paths.root == root) { return; }
+        let state = self.settings.connections.clone();
         let cfg = self.backend.config();
         let Some(adapter) = cfg.harness.studio_mcp_exe.as_ref().filter(|path| {
             studio_core::config::studio_config_dir().is_some_and(|dir| trusted_adapter(path, &dir))
         }).cloned() else {
-            self.backend.log(Level::Warn, "sync", "Pair this project with a compatible service adapter first. Local tools remain available.");
+            let msg = "Install the MAGS service adapter and restart the app to connect.";
+            state.lock().unwrap().entry(root.to_owned()).or_default().message = msg.into();
+            self.backend.log(Level::Warn, "sync", msg);
             return;
         };
         let root = root.to_owned();
         let b = self.backend.clone();
-        b.log(Level::Info, "sync", if action == "stop" { "Requesting disconnect." } else { "Checking project pairing. Complete sign-in in your browser if requested." });
+        let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
+        state.lock().unwrap().entry(root.clone()).or_default().message = start.into();
+        b.log(Level::Info, "sync", start);
         self.backend.spawn("sync", async move {
             use tokio::io::{AsyncBufReadExt, BufReader};
             use std::process::Stdio;
-            let mut child = studio_proc::tokio_command(&adapter)
-                .args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string())
-                .current_dir(adapter.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-                .spawn()?;
-            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-            while let Some(line) = lines.next_line().await? {
-                // Never relay raw adapter output, credentials, URLs or filenames to the event log.
-                match line.as_str() {
-                    "MAGS_CONNECTED" => b.log(Level::Info, "sync", "Project connected. Local tools have priority."),
-                    "MAGS_SYNCED" => b.log(Level::Info, "sync", "Project checkpoint verified."),
-                    "MAGS_CONFLICT" => b.log(Level::Warn, "sync", "Conflicting edits. Check both devices before resuming."),
-                    "MAGS_RETRY" => b.log(Level::Warn, "sync", "Checkpoint incomplete. Keeping local edits and retrying."),
-                    "MAGS_UNPAIRED" => b.log(Level::Warn, "sync", "This project has no saved pairing. Enable it through your service adapter."),
-                    "MAGS_ACTIVE" => b.log(Level::Info, "sync", "A session is already active for this project."),
-                    _ => {}
+            let result: anyhow::Result<()> = async {
+                let mut child = studio_proc::tokio_command(&adapter)
+                    .args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
+                    .current_dir(adapter.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                    .kill_on_drop(true).spawn()?;
+                let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+                let mut watching = false;
+                while let Some(line) = lines.next_line().await? {
+                    if line == "MAGS_CONNECTED" { watching = true; }
+                    if let Some((level, text)) = session_message(&line) {
+                        let mut map = state.lock().unwrap();
+                        let view = map.entry(root.clone()).or_default();
+                        if line.starts_with("MAGS_HEAD ") {
+                            view.head = text.clone();
+                            view.requests = briefs(&root);
+                            view.message = "Project checked".into();
+                        } else if line.starts_with("MAGS_JOBS ") { view.jobs = text.clone(); }
+                        else if line.starts_with("MAGS_ROUTE ") { view.route = text.clone(); }
+                        else { view.message = text.clone(); }
+                        drop(map);
+                        b.log(level, "sync", text);
+                    }
                 }
+                anyhow::ensure!(child.wait().await?.success(), "Check pairing, browser sign-in, network and adapter version.");
+                let mut map = state.lock().unwrap();
+                let view = map.entry(root.clone()).or_default();
+                if action == "stop" || (watching && !view.message.starts_with("Conflicting")) {
+                    view.message = "Disconnected".into();
+                    view.jobs.clear();
+                }
+                Ok(())
+            }.await;
+            if result.is_err() {
+                state.lock().unwrap().entry(root).or_default().message =
+                    "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into();
             }
-            anyhow::ensure!(child.wait().await?.success(), "Session request failed. Check pairing, sign-in, branch and adapter version.");
             b.log(Level::Info, "sync", "Session request finished.");
-            Ok(())
+            result
         });
     }
 
+    pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let panel = self.nav.sections.panel("Project sync");
+        let Some(studio) = self.backend.studio() else {
+            return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Open or create the desktop project, then connect it here. Use the same pairing name on iPhone."));
+        };
+        let root = studio.paths.root.clone();
+        let view = self.settings.connections.lock().unwrap().get(&root).cloned().unwrap_or_default();
+        let action = |id: &'static str, label: &'static str, verb: &'static str, cx: &mut Context<Self>| {
+            let path = root.clone();
+            button(id, label, if verb == "watch" { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                let name = this.settings.workspace.read(cx).text.trim().to_string();
+                let arg = if verb.starts_with("pair-") || (verb == "verify" && !name.is_empty()) {
+                    if !valid_workspace(&name) {
+                        this.settings.connections.lock().unwrap().entry(path.clone()).or_default().message =
+                            "Use 3–80 letters, numbers, underscores or hyphens.".into();
+                        cx.notify();
+                        return;
+                    }
+                    Some(name.into())
+                } else { None };
+                this.project_session(&path, verb, arg);
+            }))
+        };
+        let import_root = root.clone();
+        let mut panel = panel
+            .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Install the service adapter once. Import a trusted profile, enter a pairing name, then test access. Pairing starts two-way file sync and may use paid cloud tools."))
+            .child(div().flex().gap_2().items_center()
+                .child(button("sync-import", "Import profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
+                    let folder = import_root.clone();
+                    let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select trusted service JSON".into()) });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await {
+                            if let Some(path) = paths.into_iter().next().filter(|p| p.extension().is_some_and(|s| s == "json")) {
+                                let _ = this.update(cx, |app, _| app.project_session(&folder, "import", Some(path.into_os_string())));
+                            }
+                        }
+                    }).detach();
+                })))
+                .child(div().flex_1().child(self.settings.workspace.clone()))
+                .child(action("sync-test","Test connection","verify",cx)))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Local first tries desktop tools before hosted alternatives. Cloud projects require an existing checkpoint and only run supported adapter tools remotely. Disconnect before changing modes."))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(action("sync-local","Pair local first","pair-local",cx))
+                .child(action("sync-cloud","Pair cloud project","pair-cloud",cx))
+                .child(action("sync-start","Reconnect","watch",cx))
+                .child(action("sync-once","Sync once","sync",cx))
+                .child(action("sync-stop","Disconnect","stop",cx)))
+            .child(div().text_sm().text_color(rgb(TEXT)).child(if view.message.is_empty() { "Ready to check access".into() } else {view.message}))
+            .child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
+        for (id,text) in view.requests {
+            let folder = root.clone();
+            let preview = text.chars().take(150).collect::<String>();
+            panel = panel.child(div().flex().flex_col().gap_1()
+                .child(div().text_sm().text_color(rgb(TEXT)).child(preview))
+                .child(button(SharedString::from(format!("brief-{id}")), "Review in New request", ACCENT)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.backend.studio().is_some_and(|s| s.paths.root == folder) { return; }
+                        if !this.prompt.read(cx).text.is_empty() || !this.attachments.is_empty() {
+                            this.backend.log(Level::Warn, "sync", "Finish your current draft before opening another request.");
+                            return;
+                        }
+                        this.prompt.update(cx, |input, _| input.text = text.clone());
+                        this.go_tab(super::Tab::Home);
+                        cx.notify();
+                    }))));
+        }
+        panel
+    }
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let models: Vec<String> = self.backend.codex.lock().unwrap().models.iter().map(|m| m.model.clone()).collect();
@@ -234,18 +391,7 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(WARN)).child("Applies immediately to pending and future MCP calls, including edits, code execution and tools that use provider credits. Only enable this for a trusted project."))
                 .child(div().flex().child(self.tool_mode_button("settings-tool-mode", studio, cx)))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Saved on this device. Sign-ins, sandbox permissions and budget stops stay separate. Configure plan, asset and merge rules under Automation."))))
-            .when_some(self.backend.studio(), |d, studio| {
-                let root = studio.paths.root.clone();
-                let once = root.clone();
-                let stop = root.clone();
-                d.child(sections.panel("Project sync")
-                    .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Requires a paired adapter. Sync exchanges source files and assets. A connected session can use paid hosted tools when local execution fails. Check Activity for results."))
-                    .child(div().flex().flex_wrap().gap_2()
-                        .child(button("sync-start", "Connect", ACCENT).on_click(cx.listener(move |this, _, _, _| this.project_session(&root, "watch"))))
-                        .child(button("sync-once", "Sync once", MUTED).on_click(cx.listener(move |this, _, _, _| this.project_session(&once, "sync"))))
-                        .child(button("sync-stop", "Disconnect", MUTED).on_click(cx.listener(move |this, _, _, _| this.project_session(&stop, "stop"))))))
-            })
+            .child(self.cloud_panel(cx))
             .child(sections.panel("Default model")
                 .child(div().flex().flex_wrap().gap_1().children(default_models))
                 .when(models.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Sign in (Setup tab) to load the models your subscription offers."))))
@@ -296,6 +442,28 @@ fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> bool {
 #[cfg(test)]
 mod project_session_tests {
     use super::*;
+    #[test]
+    fn desktop_status_never_relays_unstructured_text() {
+        for line in ["Bearer test", "MAGS_HEAD -1", "MAGS_ROUTE local a/b", "MAGS_ROUTE cloud bad name", "MAGS_JOBS 1 key", "MAGS_HEAD 3 secret"] {
+            assert!(session_message(line).is_none());
+        }
+        assert!(session_message("MAGS_HEAD 3").unwrap().1.contains('3'));
+        assert!(session_message("MAGS_ROUTE local hello").is_some());
+        assert!(session_message("MAGS_JOBS 0 5").is_some());
+        assert!(!valid_workspace("hi") && !valid_workspace(&"z".repeat(81)));
+    }
+    #[test]
+    fn only_small_named_briefs_appear_for_manual_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Docs/Requests");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("ab".repeat(12)+".md"), "# Unity Editor request").unwrap();
+        std::fs::write(path.join("ac".repeat(12)+".md"), "# ".repeat(5000)).unwrap();
+        std::fs::write(path.join("random.md"), "# Not a request").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(path.join("ab".repeat(12)+".md"), path.join("cd".repeat(12)+".md")).unwrap();
+        assert_eq!(briefs(tmp.path()).len(),1);
+    }
     #[test]
     fn only_the_registered_user_adapter_is_a_session_target() {
         let dir = std::env::temp_dir().join(format!("mags-route-test-{}", std::process::id()));

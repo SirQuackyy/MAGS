@@ -566,7 +566,7 @@ impl StudioApp {
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(TEXT)).child("A team of AI agents builds your Unity game with you — and you approve every step."))
-                .child(div().text_xs().text_color(rgb(MUTED)).child("This takes about five minutes: sign in to Codex, pick a project, check your tools, and optionally start from a kit and try a first feature. You can leave at any time and resume from Home."))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Sign in to Codex, open a project and choose local-first or cloud sync in Setup. Pair your iPhone with the same name. You can leave at any time and resume from Home."))
                 .into_any_element(),
             Step::SignIn => div()
                 .flex()
@@ -593,6 +593,11 @@ impl StudioApp {
                 .flex_col()
                 .gap_2()
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Drop a Unity project folder here or open Setup to browse and create projects. You can choose a starter kit for a playable sample."))
+                .when(done, |d| d.child(button("wiz-sync", "Set up cloud and iPhone sync", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    this.onboarding.open = false;
+                    this.go_tab(Tab::Setup);
+                    cx.notify();
+                }))))
                 .child(if done {
                     chip(format!("✓ {}", self.backend.studio().map(|s| s.paths.root.display().to_string()).unwrap_or_default()), OK).into_any_element()
                 } else {

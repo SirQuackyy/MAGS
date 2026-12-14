@@ -306,6 +306,7 @@ impl StudioApp {
                         }))
                     })),
             )))
+            .child(self.cloud_panel(cx))
             .child(sections.panel("Connections")
                 .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{required_done} of {required_total} required steps done. Follow the arrows for steps that need your input."
