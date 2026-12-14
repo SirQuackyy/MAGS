@@ -1,0 +1,106 @@
+name: iPhone companion
+on:
+  push:
+    branches: [main, 'mobile/**']
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  companion:
+    runs-on: macos-latest
+    timeout-minutes: 32
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Export portable Xcode source with the matching shared engine
+        run: |
+          git -C .. archive --format=zip --prefix=MAGS-iOS/ -o "$RUNNER_TEMP/MAGS-iOS-Source.zip" HEAD ios crates/studio-core/src/levelgen rust-toolchain.toml LICENSE NOTICE
+          unzip -qq "$RUNNER_TEMP/MAGS-iOS-Source.zip" -d "$RUNNER_TEMP"
+          test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGSCompanion.xcodeproj/project.pbxproj"
+          test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGS/Assets.xcassets/AppIcon.appiconset/Contents.json"
+          test -s "$RUNNER_TEMP/MAGS-iOS/ios/Engine/Cargo.lock"
+      - name: Verify shared level generators and Swift interop
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          cargo test --locked --manifest-path Engine/Cargo.toml -- --include-ignored
+          cargo build --locked --manifest-path Engine/Cargo.toml
+          swiftc -import-objc-header Engine/Level.h MAGS/Project.swift MAGS/Level.swift Tests/Engine.swift Engine/target/debug/libmags_level.a -o "$RUNNER_TEMP/engine"
+          "$RUNNER_TEMP/engine"
+      - name: Verify replay, approvals and conflict handling
+        run: |
+          swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract"
+      - name: Build the device app without signing
+        run: |
+          xcodebuild -scheme MAGSCompanion -project MAGSCompanion.xcodeproj -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: Boot and launch on an iPhone Simulator
+        run: |
+          set -eo pipefail
+          xcodebuild -scheme MAGSCompanion -project MAGSCompanion.xcodeproj -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath build -quiet build
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$id" -b
+          app=build/Build/Products/Debug-iphonesimulator/MAGSCompanion.app
+          xcrun simctl install "$id" "$app"
+          result=$(xcrun simctl launch "$id" studio.mags.companion)
+          echo "$result"
+          sleep 6
+          ps -p "${result##* }" -o comm= | grep MAGSCompanion
+          xcrun simctl io "$id" screenshot "$RUNNER_TEMP/launch.png"
+          xcrun simctl terminate "$id" studio.mags.companion
+          container=$(xcrun simctl get_app_container "$id" studio.mags.companion data)
+          proof="$container/Documents/verified-layout.json"
+          test ! -e "$proof"
+          xcrun simctl launch "$id" studio.mags.companion --verify-offline
+          for i in {1..45}; do test -s "$proof" && break; sleep 1; done
+          python3 - "$proof" <<'PY'
+          import json,sys
+          data=json.load(open(sys.argv[1]))
+          assert (data["seed"],data["width"],data["height"])==(42,48,32)
+          assert len(data["rooms"])==14 and data["validation"]["pathLength"]==73
+          assert data["validation"]["goalReachable"] and data["validation"]["ok"]
+          print("iPhone Simulator generated a verified native layout")
+          PY
+          sleep 2
+          xcrun simctl io "$id" screenshot "$RUNNER_TEMP/layout.png"
+          ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MAGS-iPhone-Simulator
+          path: |
+            ${{ runner.temp }}/MAGS-iOS-Source.zip
+            ${{ runner.temp }}/MAGS-iPhone-Simulator.zip
+            ${{ runner.temp }}/launch.png
+            ${{ runner.temp }}/layout.png
+          if-no-files-found: error
+
+  publish:
+    needs: companion
+    if: github.repository == 'SirQuackyy/MAGS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Ship MAGS iOS companion for v0.4.0')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MAGS-iPhone-Simulator
+      - name: Attach simulator and Xcode source to the matching stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/v0.4.0" --jq .sha)" = "5e14e25e363fa3e2b0c90ffff331652d2240ad2d"
+          test "$(gh release view v0.4.0 --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          unzip -tq MAGS-iOS-Source.zip
+          unzip -tq MAGS-iPhone-Simulator.zip
+          sha256sum MAGS-iOS-Source.zip MAGS-iPhone-Simulator.zip > MAGS-iOS-SHA256SUMS
+          cat MAGS-iOS-SHA256SUMS
+          gh release upload v0.4.0 MAGS-iPhone-Simulator.zip MAGS-iOS-Source.zip MAGS-iOS-SHA256SUMS
+          gh release view v0.4.0 --json url,assets --jq '.url, (.assets[]|.name)'

@@ -1,0 +1,201 @@
+import Foundation
+import CryptoKit
+
+extension Data {
+    var digest: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
+    var web64: String { base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+}
+extension String {
+    func matches(_ expression: String) -> Bool {
+        range(of: expression, options: .regularExpression) == startIndex..<endIndex
+    }
+    var isDigest: Bool { matches("[a-f0-9]{64}") }
+    var isRef: Bool { matches("[a-f0-9]{40}") }
+    var isLabel: Bool { matches("[a-zA-Z0-9_-]{1,96}") }
+}
+
+enum Issue: LocalizedError {
+    case invalid, conflict, lost, account, server(Int), oversized, stale, busy
+    var errorDescription: String? {
+        switch self {
+        case .invalid: return "The service configuration or reply failed validation."
+        case .conflict: return "Another device changed this version. Your draft is still here. Refresh before trying again."
+        case .lost: return "The connection dropped. Saved commands will retry with the same receipt."
+        case .account: return "Sign in again to continue syncing."
+        case .server(let code): return "Service returned HTTP \(code)."
+        case .oversized: return "This file is too large to open on this device."
+        case .stale: return "This review changed. Open the latest result."
+        case .busy: return "Wait for the current transfer to finish."
+        }
+    }
+}
+
+struct Profile: Codable, Equatable {
+    let api, origin, clientId, commit: String
+    var mesh: Bool?
+    var project: String?
+    var projectID: String { project ?? "staging" }
+    var namespace: String { Data([api, origin, clientId, projectID].joined(separator: "|").utf8).digest }
+    func checked() throws -> Self {
+        guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
+              origin.matches(#"https://[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com"#),
+              clientId.matches("[a-z0-9]{8,128}"), commit.isRef, projectID.isLabel
+        else { throw Issue.invalid }
+        return self
+    }
+}
+
+struct Job: Codable, Identifiable, Equatable {
+    let id, state, commit, input: String
+    let revision, index: Int
+    let plan, outputs: [String]
+    var title: String {
+        switch plan.first {
+        case "level.preview": return plan.contains("dressing.preview") ? "Level & dressing" : "Level layout"
+        case "mesh.block": return "Block mesh"
+        default: return plan.first?.replacingOccurrences(of: ".", with: " ").capitalized ?? "Project job"
+        }
+    }
+    var artifact: String { outputs.last ?? input }
+    var canCancel: Bool { ["queued","running","review"].contains(state) }
+    var canApprove: Bool { state == "review" && index + 1 == plan.count && plan.last == "review" }
+    var valid: Bool {
+        id.isLabel && commit.isRef && input.isDigest && revision > 0 && (1...32).contains(plan.count)
+        && (0...plan.count).contains(index) && outputs.allSatisfy(\.isDigest)
+    }
+}
+struct Event: Codable {
+    let seq: Int64
+    let type: String
+    let job: Job
+}
+struct Command: Codable, Identifiable {
+    var id = UUID().uuidString.lowercased()
+    let type, job: String
+    var revision: Int?
+    var artifact, input, commit: String?
+    var plan: [String]?
+}
+struct Draft: Codable, Identifiable {
+    var id: String { command.id }
+    let command: Command
+    var payload: Data?
+    static func preview(commit: String, width: Int, height: Int, seed: Int, dress: Bool) throws -> Self {
+        guard (24...128).contains(width), (24...128).contains(height), (0...2147483647).contains(seed) else { throw Issue.invalid }
+        let payload = try JSONSerialization.data(withJSONObject: ["width":width,"height":height,"kind":"bsp","seed":seed],options:.sortedKeys)
+        let plan = dress ? ["level.preview","dressing.preview","review"] : ["level.preview","review"]
+        return try submit(commit:commit, data:payload, plan:plan)
+    }
+    static func block(commit: String, width: Double, depth: Double, height: Double) throws -> Self {
+        guard [width, depth, height].allSatisfy({ (0.01...100).contains($0) }) else { throw Issue.invalid }
+        return try submit(commit:commit, data:JSONEncoder().encode(["width":width,"depth":depth,"height":height]), plan:["mesh.block","review"])
+    }
+    private static func submit(commit:String, data:Data, plan:[String]) throws -> Self {
+        guard commit.isRef else { throw Issue.invalid }
+        let id = "preview-" + UUID().uuidString.lowercased()
+        return Draft(command:Command(type:"submit",job:id,input:data.digest,commit:commit,plan:plan),payload:data)
+    }
+    static func decision(_ job:Job, approve:Bool, displayed:String?) throws -> Self {
+        guard job.valid, approve ? job.canApprove && displayed == job.artifact : job.canCancel else { throw Issue.stale }
+        return Draft(command: Command(type: approve ? "approve" : "cancel", job:job.id, revision:job.revision, artifact:approve ? displayed : nil))
+    }
+}
+
+struct Snapshot: Codable {
+    var cursor: Int64 = 0
+    var jobs: [String:Job] = [:]
+    var recent: [String] = []
+    var outbox: [Draft] = []
+    func applying(_ page:[Event]) throws -> Self {
+        guard page.count <= 100 else { throw Issue.invalid }
+        var next = self
+        for event in page {
+            let j = event.job
+            guard next.cursor < Int64.max, event.seq == next.cursor+1, j.valid,
+                  (next.jobs[j.id]?.revision ?? 0) == j.revision-1 else { throw Issue.invalid }
+            next.cursor = event.seq
+            next.jobs[j.id] = j
+            next.recent.removeAll { $0 == j.id }
+            next.recent.insert(j.id,at:0)
+        }
+        return next
+    }
+    func enqueue(_ item:Draft) throws -> Self {
+        guard !outbox.contains(where: { $0.command.job == item.command.job }) else { throw Issue.busy }
+        if let revision = item.command.revision, jobs[item.command.job]?.revision != revision { throw Issue.stale }
+        var next = self
+        next.outbox.append(item)
+        return next
+    }
+}
+
+// The cursor, outbox and projection are committed together. A failed network
+// attempt cannot erase a command or move the replay cursor past a missing row.
+struct Journal {
+    let file: URL
+    func load() throws -> Snapshot {
+        guard FileManager.default.fileExists(atPath:file.path) else { return Snapshot() }
+        return try JSONDecoder().decode(Snapshot.self, from:Data(contentsOf:file))
+    }
+    func save(_ snapshot:Snapshot) throws {
+        #if os(iOS)
+        try JSONEncoder().encode(snapshot).write(to:file,options:[.atomic,.completeFileProtection])
+        #else
+        try JSONEncoder().encode(snapshot).write(to:file,options:.atomic)
+        #endif
+    }
+}
+
+struct Entry: Codable, Identifiable, Equatable {
+    struct Blob: Codable, Equatable {
+        let h: String
+        let size: Int
+        let parts: [String]
+    }
+    let path:String
+    var blob:Blob?
+    var id:String { path }
+    init(path:String,blob:Blob?) {
+        self.path=path
+        self.blob=blob
+    }
+    init(from decoder:Decoder) throws {
+        var pair = try decoder.unkeyedContainer()
+        path = try pair.decode(String.self)
+        blob = try pair.decodeIfPresent(Blob.self)
+        guard pair.isAtEnd, !path.isEmpty, path.count <= 500 else { throw Issue.invalid }
+        if let blob {
+            guard blob.h.isDigest, (0...268435456).contains(blob.size),
+                  blob.parts.count == (blob.size+4194303)/4194304, blob.parts.allSatisfy(\.isDigest) else { throw Issue.invalid }
+        }
+    }
+    func encode(to encoder:Encoder) throws {
+        var pair = encoder.unkeyedContainer()
+        try pair.encode(path)
+        try pair.encode(blob)
+    }
+    var editable:Bool {
+        (path.hasPrefix("Docs/") || path.hasPrefix("Design/")) &&
+        (path.hasSuffix(".md") || path.hasSuffix(".txt")) &&
+        !path.split(separator:"/",omittingEmptySubsequences:false).contains { $0.isEmpty || $0.hasPrefix(".") }
+    }
+}
+struct Manifest: Codable {
+    let v,revision:Int
+    let parent:String
+    var files:[Entry]
+}
+struct Pointer: Codable, Equatable {
+    let revision:Int
+    let digest:String
+}
+struct Workspace {
+    let scope:String
+    let head:Pointer
+    let manifest:Manifest
+    var visible:[Entry] { manifest.files.filter { $0.blob != nil } }
+    static func scope(for name:String) throws -> String {
+        guard name.matches("[a-zA-Z0-9_-]{3,80}") else { throw Issue.invalid }
+        return String(Data(("mags-workspace-v1/"+name).utf8).digest.prefix(40))
+    }
+}
