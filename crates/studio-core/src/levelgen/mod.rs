@@ -429,7 +429,10 @@ pub(crate) struct Base {
 /// attempt validates, the last generated layout is returned with `validation.ok == false`.
 pub fn generate(p: &GenParams) -> Result<Layout> {
     check_params(p)?;
-    let attempts = p.max_attempts.unwrap_or(12).clamp(1, 64);
+    // Graybox corridors can reject several elevation assignments in a row.
+    // Keep the same seed sequence and only extend the default for this mode.
+    let default_attempts = if p.kind == LevelKind::Graybox { 32 } else { 12 };
+    let attempts = p.max_attempts.unwrap_or(default_attempts).clamp(1, 64);
     let mut last: Option<Layout> = None;
     let mut last_err = String::new();
     for a in 0..attempts {
@@ -880,6 +883,22 @@ mod tests {
             let j = serde_json::to_string(&a).unwrap();
             assert_eq!(serde_json::from_str::<Layout>(&j).unwrap(), a);
         }
+    }
+
+    #[test]
+    fn graybox_recovers_after_repeated_ramp_rejections() {
+        let mut p = GenParams::new(LevelKind::Graybox, 68, 40, 1_704_009_461);
+        p.enemy_density = Some(1.2);
+        let layout = generate(&p).unwrap();
+        assert!(layout.validation.ok && layout.validation.goal_reachable);
+        assert_eq!(layout.validation.path_length, Some(116));
+        assert_eq!(layout.validation.attempts, 13);
+        assert_eq!(layout.seed, p.seed);
+        assert_eq!(layout.used_seed, derive(p.seed, 12));
+        p.max_attempts = Some(12);
+        assert!(generate(&p).is_err(), "an explicit attempt limit must still apply");
+        p.max_attempts = Some(13);
+        assert_eq!(generate(&p).unwrap(), layout);
     }
 
     #[test]

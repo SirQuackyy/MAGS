@@ -2,6 +2,10 @@ import Foundation
 
 @main struct VerifyEngine {
     static func main() throws {
+        let rare=try Generated.make(mode:3,width:68,height:40,seed:1704009461,density:120)
+        let route=try Course(rare.level)
+        precondition(route.distance[route.start]==116)
+        print("Verified a 116-step graybox after 12 rejected ramp arrangements")
         var checked=0
         for mode in 0..<4 {
             let limit=Generated.sideLimit(mode:mode)
