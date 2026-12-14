@@ -134,11 +134,20 @@ struct Transport {
         }
         throw URLError(.timedOut)
     }
-    func checkConnection(_ name:String,previous:Workspace?=nil) async throws -> Workspace {
+    func catalog() async throws -> [ProjectTool] {
+        let items=try JSONDecoder().decode([ProjectTool].self,from:try await request("catalog"))
+        guard items.count<=1000,Set(items).count==items.count,items.allSatisfy({$0.role.isLabel && $0.tool.isLabel}) else { throw Issue.invalid }
+        return items
+    }
+    func checkConnection(_ name:String,previous:Workspace?=nil,create:Bool=false) async throws -> Workspace {
         _ = try Workspace.scope(for:name)
         let page=try await events(after:0)
         _ = try Snapshot().applying(page)
         let latest=try await workspace(named:name,previous:previous)
+        if create {
+            guard latest.head.revision==0 else { throw Issue.conflict }
+            return try await insert("Docs/Project.md",Data(("# "+name+"\n").utf8),in:latest)
+        }
         guard latest.head.revision>0 else { throw Issue.noCheckpoint }
         return latest
     }
@@ -151,10 +160,6 @@ struct Transport {
     }
     func addAsset(_ kind:CloudAsset,data:Data,in space:Workspace) async throws -> Workspace {
         try await insert(kind.path(data),data,in:space)
-    }
-    func addRequest(_ kind:StudioRequest,prompt:String,in space:Workspace) async throws -> Workspace {
-        let (path,data)=try kind.document(prompt)
-        return try await insert(path,data,in:space)
     }
     func addBlock(_ bytes:Data,job:Job,in space:Workspace) async throws -> Workspace {
         guard job.valid,job.state=="done",job.plan.first=="mesh.block",job.outputs.last==bytes.digest,

@@ -165,7 +165,7 @@ import SwiftUI
             connectionCheck="Account, events and workspace verified at checkpoint \(verified.head.revision)."
         } catch { connectionCheck=error.localizedDescription }
     }
-    func connect() async {
+    func connect(create:Bool=false) async {
         guard let p=profile,!busy else { return }
         busy=true
         defer { busy=false }
@@ -173,7 +173,7 @@ import SwiftUI
             _ = try Workspace.scope(for:workspaceName)
             let grant=try await login.login(p)
             let api=Transport(profile:p,token:grant.access)
-            let verified=try await api.checkConnection(workspaceName)
+            let verified=try await api.checkConnection(workspaceName,create:create)
             try KeyStore.save(grant,key:p.namespace)
             try activate(p,grant)
             space=verified
@@ -250,6 +250,11 @@ import SwiftUI
             await sync()
         } catch { note=error.localizedDescription }
     }
+    func submitTask(_ item:Draft) async throws {
+        guard paired,profile?.permits(item)==true,item.command.plan==["project.run"] else { throw Issue.invalid }
+        try save(snapshot.enqueue(item))
+        await sync()
+    }
     func discardRequest(_ item:Draft) async {
         guard !syncing,let profile,conflictID==item.id || !profile.permits(item) else { return }
         var next=snapshot
@@ -303,7 +308,10 @@ import SwiftUI
                 break
             } catch {
                 try Task.checkCancellation()
-                if case Issue.account=error { throw error }
+                if case Issue.account=error {
+                    if first.command.plan==["project.run"] { conflictID=first.id;break }
+                    throw error
+                }
                 deliveryError=error
                 break
             }

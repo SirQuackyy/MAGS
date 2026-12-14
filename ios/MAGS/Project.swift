@@ -19,7 +19,7 @@ enum Issue: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .desktopProfile: return "This is a desktop profile. Import a phone profile or a shared profile with a mobile client ID."
-        case .noCheckpoint: return "No checkpoint yet. Sync once on desktop and check the pairing name."
+        case .noCheckpoint: return "No checkpoint yet. Check the name or create a new cloud workspace."
         case .invalid: return "The service configuration or reply failed validation."
         case .conflict: return "Another device changed this version. Your draft is still here. Refresh before trying again."
         case .lost: return "The connection dropped. Saved commands will retry with the same receipt."
@@ -47,6 +47,7 @@ struct Profile: Codable, Equatable {
         let command=draft.command
         if command.type != "submit" { return command.type=="approve" || command.type=="cancel" }
         guard let data=draft.payload,let first=command.plan?.first else { return false }
+        if first=="project.run" { return command.plan==["project.run"] && data.count<=65536 }
         if first=="mesh.block" { return mesh==true }
         guard first=="level.preview",
               let input=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -79,6 +80,7 @@ struct Job: Codable, Identifiable, Equatable {
     var title: String {
         switch plan.first {
         case "level.preview": return plan.contains("dressing.preview") ? "Level & dressing" : "Level layout"
+        case "project.run": return "Cloud project task"
         case "mesh.block": return "Block mesh"
         default: return plan.first?.replacingOccurrences(of: ".", with: " ").capitalized ?? "Project job"
         }
@@ -362,13 +364,26 @@ enum CloudAsset:String,CaseIterable {
         }
     }
 }
-enum StudioRequest:String,CaseIterable {
-    case codex="Codex", code="Code", unity="Unity Editor", art="Art", model="Modeling", other="Other"
-    func document(_ prompt:String) throws -> (String,Data) {
-        let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty,text.utf8.count<=8192 else { throw Issue.invalid }
+struct ProjectTool:Codable,Hashable,Identifiable {
+    let role,tool:String
+    var id:String { role+"/"+tool }
+    var codex:Bool { id=="studio/codex" }
+    func draft(input:String,space:Workspace,commit:String) throws -> Draft {
+        guard space.head.revision>0,space.head.digest.isDigest,space.scope.isRef,role.isLabel,tool.isLabel,commit.isRef else { throw Issue.invalid }
+        let text=input.trimmingCharacters(in:.whitespacesAndNewlines)
         try WorkspaceNote.validate(text)
-        let bytes=Data(("# "+rawValue+" request\n\n"+text+"\n").utf8)
-        return ("Docs/Requests/"+String(bytes.digest.prefix(24))+".md",bytes)
+        let args:[String:Any]
+        if codex {
+            guard !text.isEmpty,text.utf8.count<=8192 else { throw Issue.invalid }
+            args=["prompt":text]
+        } else {
+            guard let object=try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any] else { throw Issue.invalid }
+            args=object
+        }
+        let bytes=try JSONSerialization.data(withJSONObject:["role":role,"tool":tool,"args":args,"scope":space.scope,
+            "digest":space.head.digest,"revision":space.head.revision],options:[.sortedKeys,.withoutEscapingSlashes])
+        guard bytes.count<=65536 else { throw Issue.oversized }
+        return Draft(command:Command(type:"submit",job:"cloud-"+UUID().uuidString.lowercased(),input:bytes.digest,
+            commit:commit,plan:["project.run"]),payload:bytes)
     }
 }

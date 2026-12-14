@@ -60,6 +60,7 @@ struct Blueprint:View {
 struct Welcome:View {
     @EnvironmentObject var s:Studio
     @State private var importing=false
+    @State private var creatingWorkspace=false
     #if DEBUG && targetEnvironment(simulator)
     @State private var local=ProcessInfo.processInfo.arguments.contains("--verify-offline")
     #else
@@ -72,18 +73,23 @@ struct Welcome:View {
                 Blueprint().frame(height:184)
                 Text("Your studio,\non the move.").font(.system(.largeTitle,design:.rounded,weight:.bold))
                 Label("Connect to MAGS Cloud",systemImage:"icloud").font(.title2.bold())
-                Text("Sync once on your computer. Import its shared profile here and use the same pairing name. Your phone sends work through the cloud.").foregroundStyle(.secondary)
+                Text("Import your cloud profile. Open an existing project or start a new workspace here. Cloud jobs can run while your computer is off.").foregroundStyle(.secondary)
                 if let p=s.profile {
                     VStack(alignment:.leading,spacing:10){
                         Label("Service profile",systemImage:"checkmark.seal").foregroundStyle(Color.signal)
                         Text(p.api).font(.caption.monospaced()).textSelection(.enabled)
                         Text(p.origin).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        TextField("Desktop pairing name",text:$s.workspaceName).textInputAutocapitalization(.never)
+                        TextField("Workspace name",text:$s.workspaceName).textInputAutocapitalization(.never)
                             .autocorrectionDisabled().textFieldStyle(.roundedBorder).disabled(s.busy)
                     }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:18))
                     Button { Task { await s.connect() } } label:{
                         Text(s.busy ? "Checking access…" : "Sign in and verify workspace").frame(maxWidth:.infinity)
                     }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(s.busy || s.workspaceName.isEmpty)
+                    Button("Create a new cloud workspace") { creatingWorkspace=true }
+                        .disabled(s.busy || s.workspaceName.isEmpty)
+                        .confirmationDialog("Start a new shared workspace named \(s.workspaceName)?",isPresented:$creatingWorkspace,titleVisibility:.visible){
+                            Button("Sign in and create") { Task { await s.connect(create:true) } }
+                        }
                 }
                 Button { importing=true } label:{
                     Label(s.profile==nil ? "Import service profile" : "Choose a different profile",systemImage:"square.and.arrow.down")
@@ -314,7 +320,12 @@ struct CloudTools:View {
     @State private var tool=CloudAsset.sprite
     @State private var value=120
     @State private var result:Data?
-    @State private var kind=StudioRequest.codex
+    @State private var tools:[ProjectTool]=[]
+    @State private var selection=""
+    @State private var pending:Draft?
+    @State private var confirming=false
+    @State private var catalogStatus="Checking enabled tools…"
+    private var chosen:ProjectTool? { tools.first { $0.id==selection } }
     @State private var prompt=""
     @State private var status:String?
     @State private var running=false
@@ -336,19 +347,30 @@ struct CloudTools:View {
                         Button("Save to shared project") { Task { await save(result) } }
                     }
                 }
-                Section("Request desktop work") {
-                    Text("Send a brief through the shared project. Review it on your computer before using Codex, provider credits or the Unity Editor.").font(.footnote)
-                    Picker("Tool",selection:$kind) {
-                        ForEach(StudioRequest.allCases,id:\.rawValue){ Text($0.rawValue).tag($0) }
+                Section("Cloud project tasks") {
+                    Text(catalogStatus).font(.footnote)
+                    Button("Refresh available tools"){ Task { await loadTools() } }
+                    if let chosen {
+                        Picker("Tool",selection:$selection) {
+                            ForEach(tools){ item in Text(item.codex ? "Codex" : item.id).tag(item.id) }
+                        }.onChange(of:selection){ _,_ in prompt="";status=nil }
+                        TextField(chosen.codex ? "Describe the change and tests" : "Tool arguments as JSON, e.g. {}",text:$prompt,axis:.vertical).lineLimit(3...10)
+                        Button("Run in cloud"){
+                            guard let space=s.space,let p=s.profile else { return }
+                            do {
+                                pending=try chosen.draft(input:prompt,space:space,commit:p.commit)
+                                confirming=true
+                            } catch { status=error.localizedDescription }
+                        }.disabled(prompt.isEmpty)
+                        .confirmationDialog("Run \(chosen.id) on this version of \(s.workspaceName)? This may use credits and change project files.",isPresented:$confirming,titleVisibility:.visible){
+                            Button("Queue cloud task"){ if let pending { Task { await submit(pending) } } }
+                        }
                     }
-                    TextField("Describe the change and how to test it",text:$prompt,axis:.vertical).lineLimit(3...8)
-                    Button("Send to Docs/Requests") { Task { await save(nil) } }
-                        .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || prompt.utf8.count>8192)
                 }
                 if running { ProgressView() }
                 if let status { Text(status).font(.callout).textSelection(.enabled) }
             }.disabled(running || s.busy || s.space==nil)
-            .navigationTitle("Tools").sheet(isPresented:$preview){ Composer() }
+            .navigationTitle("Tools").task { await loadTools() }.sheet(isPresented:$preview){ Composer() }
         }
     }
     private func generate() async {
@@ -361,17 +383,33 @@ struct CloudTools:View {
         } catch Issue.server(404) { status="This service needs the cloud generator update." }
           catch { status=error.localizedDescription }
     }
-    private func save(_ data:Data?) async {
+    private func loadTools() async {
+        do {
+            let api=try await s.client()
+            tools=try await api.catalog()
+            if chosen==nil { selection=tools.first(where:{$0.codex})?.id ?? tools.first?.id ?? "";prompt="" }
+            catalogStatus=tools.isEmpty ? "No cloud project tools enabled for this account." : "Runs on an independent cloud worker. Review progress in Studio."
+        } catch {
+            tools=[];selection="";catalogStatus="Cloud tool catalog unavailable. Check your service deployment and account."
+        }
+    }
+    private func submit(_ item:Draft) async {
+        guard !running else { return }
+        running=true
+        defer { running=false }
+        do {
+            try await s.submitTask(item)
+            prompt=""
+            status=s.snapshot.outbox.contains(where:{$0.id==item.id}) ? "Waiting for delivery. Check Sync." : "Submitted. Follow this task in Studio."
+        } catch { status=error.localizedDescription }
+    }
+    private func save(_ data:Data) async {
         guard !running,let base=s.space else { return }
         running=true;status=nil
         defer { running=false }
         do {
-            let updated=try await s.write(in:base) { api in
-                if let data { return try await api.addAsset(tool,data:data,in:base) }
-                return try await api.addRequest(kind,prompt:prompt,in:base)
-            }
-            if data==nil { prompt="" }
-            status="Checkpoint \(updated.head.revision) · "+(data==nil ? "Waiting for desktop review." : "Saved to the project.")
+            let updated=try await s.write(in:base) { api in try await api.addAsset(tool,data:data,in:base) }
+            status="Saved to checkpoint \(updated.head.revision)."
         } catch { status=error.localizedDescription }
     }
 }
