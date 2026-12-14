@@ -955,7 +955,21 @@ pub fn package_requirements(caps: &ProjectCapabilities, editor_version: Option<&
 }
 
 pub const JOLT_PIN: &str = "https://github.com/seep/JoltPhysicsUnity.git#v0.6.0";
-pub const JOLT_ARCHIVE: &str = "com.seep.jolt-0.6.0-mags1.tgz";
+pub const JOLT_ARCHIVE: &str = "com.seep.jolt-0.6.0-mags2.tgz";
+pub(crate) const PREVIOUS_JOLT: &str = "file:com.seep.jolt-0.6.0-mags1.tgz";
+
+// A custom rebuild can have the same name. Only migrate the two distributed
+// v0.3.0 archives. Keep the previous tarball intact for rollback.
+pub(crate) fn shipped_jolt_v1(root: &Path) -> bool {
+    let packages = root.join("Packages");
+    let path = packages.join(PREVIOUS_JOLT.trim_start_matches("file:"));
+    if packages.is_symlink() || path.is_symlink() || !path.is_file() || !path.metadata().is_ok_and(|m| m.len() < 64 << 20) {
+        return false;
+    }
+    std::fs::read(path).is_ok_and(|data| matches!(hex(&Sha256::digest(data)).as_str(),
+        "f02fd62140bec4e94f99d63eaba65b07ffae7ea85fd986dc22f0b90d315b7a12" |
+        "4d36e8c65a3e9ceecb1104b775a27fd499e98814191ea36f82bdbe0e9b5ef4a6"))
+}
 
 /// Only replace the specific unsupported package MAGS installed. Respect custom forks,
 /// embedded packages, disabled auto-install and any other user-chosen version.
@@ -969,7 +983,8 @@ pub fn install_mac_jolt(root: &Path, archive: &Path, manifest: &str) -> Result<b
     let target = packages.join(JOLT_ARCHIVE);
     let current = deps.get("com.seep.jolt").and_then(|v| v.as_str());
     let already_local = current == Some(local.as_str());
-    if !already_local && current.is_some() && current != Some(JOLT_PIN) { return Ok(false); }
+    if !already_local && current.is_some() && current != Some(JOLT_PIN)
+        && !(current == Some(PREVIOUS_JOLT) && shipped_jolt_v1(root)) { return Ok(false); }
     if path.is_symlink() || target.is_symlink() { anyhow::bail!("Refusing to update a symlinked Jolt package or manifest"); }
     if already_local && target.is_file() { return Ok(false); }
     if !archive.is_file() { anyhow::bail!("This build is missing the Apple Silicon Jolt archive. Run tools/macos/bundle.sh on an ARM Mac."); }
@@ -1490,7 +1505,9 @@ mod tests {
         std::fs::create_dir(root.join("Packages")).unwrap();
         let archive = root.join("package.tgz");
         std::fs::write(&archive, "build").unwrap();
-        for spec in ["file:custom", JOLT_PIN] {
+        let custom = root.join("Packages").join(PREVIOUS_JOLT.trim_start_matches("file:"));
+        std::fs::write(&custom, "custom rebuild").unwrap();
+        for spec in ["file:custom", PREVIOUS_JOLT, JOLT_PIN] {
             let before = serde_json::json!({"dependencies":{"com.seep.jolt":spec,"other":"1"}}).to_string();
             std::fs::write(&path, &before).unwrap();
             assert_eq!(install_mac_jolt(root, &archive, &before).unwrap(), spec == JOLT_PIN);
