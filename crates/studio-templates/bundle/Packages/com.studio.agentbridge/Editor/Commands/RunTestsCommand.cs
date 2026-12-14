@@ -38,13 +38,21 @@ namespace Studio.AgentBridge
                     string[] assemblies = CliArgs.StrArray(job.Args, "assemblies");
                     if (assemblies != null && assemblies.Length > 0) filter.assemblyNames = assemblies;
 
-                    job.Phase = "running";
+                    job.Phase = "waiting-for-start";
                     job.Save(); // PlayMode runs reload the domain; the callbacks below find this job again.
                     TestRunCallbacks.Api.Execute(new ExecutionSettings(filter));
                     return;
                 }
+                case "waiting-for-start":
                 case "running":
+                case "waiting-for-editor":
                 {
+                    string failure = (string)job.State["runnerError"];
+                    if (!string.IsNullOrEmpty(failure))
+                    {
+                        job.Fail(failure);
+                        return;
+                    }
                     JToken result = job.State["result"];
                     if (JUtil.IsNull(result)) return;
                     if (!PlayModeHelper.IsStopped) return; // wait until the runner has left play mode
@@ -119,24 +127,47 @@ namespace Studio.AgentBridge
             Api.RegisterCallbacks(new Callbacks());
         }
 
-        sealed class Callbacks : ICallbacks
+        sealed class Callbacks : IErrorCallbacks
         {
+            static CliJobContext Current()
+            {
+                return JobStore.FindActive("run_tests", j =>
+                    (j.Phase == "waiting-for-start" || j.Phase == "running") &&
+                    JUtil.IsNull(j.State["runnerError"]) && JUtil.IsNull(j.State["result"]));
+            }
+
+            // Unity may signal setup/build failures through OnError without
+            // ever sending RunFinished. Persist the verdict for the next tick.
+            public void OnError(string message)
+            {
+                CliJobContext job = Current();
+                if (job == null) return;
+                job.State["runnerError"] = "Unity Test Runner failed (" + job.Phase + "): " +
+                    (string.IsNullOrEmpty(message) ? "no details provided" : message);
+                job.Save();
+            }
+
             public void RunStarted(ITestAdaptor testsToRun)
             {
+                CliJobContext job = Current();
+                if (job == null) return;
+                job.Phase = "running";
+                job.Save();
             }
 
             public void RunFinished(ITestResultAdaptor result)
             {
                 try
                 {
-                    CliJobContext job = JobStore.FindActive("run_tests", j => j.Phase == "running");
+                    CliJobContext job = Current();
                     if (job == null) return;
                     job.State["result"] = RunTestsJob.Summarize(result, (string)job.State["mode"]);
+                    job.Phase = "waiting-for-editor";
                     job.Save();
                 }
                 catch (Exception e)
                 {
-                    Debug.LogWarning("[AgentBridge] failed to record test results: " + e.Message);
+                    OnError("Could not summarize test results: " + e.Message);
                 }
             }
 
