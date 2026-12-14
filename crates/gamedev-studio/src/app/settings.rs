@@ -13,7 +13,7 @@ struct Connection {
     head: String,
     route: String,
     jobs: String,
-    requests: Vec<(String, String)>,
+    receipt: String,
 }
 type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
 
@@ -45,6 +45,8 @@ fn session_message(line: &str) -> Option<(Level, String)> {
             match tokens.as_slice() {
                 ["MAGS_PHONE", code] if code.len()==16 && code.bytes().all(|c| c.is_ascii_hexdigit()) =>
                     info(&format!("On iPhone, enter {code} in Sync → Test both directions.")),
+                ["MAGS_QUEUED", id] if id.starts_with("cloud-") && valid_workspace(id) =>
+                    info(&format!("Submitted to cloud · {id}")),
                 ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", rev.parse::<u64>().ok()?)),
                 ["MAGS_JOBS", active, review] => info(&format!("{} active · {} to review",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
                 ["MAGS_ROUTE", mode @ ("cloud" | "local"), name] if valid_workspace(name) =>
@@ -55,26 +57,20 @@ fn session_message(line: &str) -> Option<(Level, String)> {
     }
 }
 
-fn briefs(root: &std::path::Path) -> Vec<(String, String)> {
-    let dir = root.join("Docs").join("Requests");
-    if ![root.join("Docs"), dir.clone()].iter().all(|p| p.symlink_metadata().is_ok_and(|s| s.is_dir())) { return vec![]; }
-    let Ok(files) = dir.read_dir() else { return vec![] };
-    let mut briefs = files.flatten().filter_map(|f| {
-        let name = f.file_name().into_string().ok()?;
-        let id = name.strip_suffix(".md")?;
-        if id.len() != 24 || !id.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
-        let meta = f.path().symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() > 8400 { return None; }
-        let text = std::fs::read_to_string(f.path()).ok()?;
-        if !text.starts_with("# ") || text.contains('\0') { return None; }
-        Some((meta.modified().ok()?, id.to_owned(), text))
-    }).collect::<Vec<_>>();
-    briefs.sort_by_key(|r| std::cmp::Reverse(r.0));
-    briefs.into_iter().take(8).map(|(_,id,text)| (id,text)).collect()
+fn cloud_payload(action: &str, input: &str) -> Option<String> {
+    let (role, tool) = action.split_once('/')?;
+    if !valid_workspace(role) || !valid_workspace(tool) || input.trim().is_empty() { return None; }
+    if action == "studio/codex" {
+        if input.len() > 8192 { return None; }
+    } else if !serde_json::from_str::<serde_json::Value>(input).ok()?.is_object() { return None; }
+    let json = serde_json::json!({"action":action,"input":input}).to_string();
+    (json.len() <= 65536).then_some(json)
 }
 
 pub struct SettingsForm {
     workspace: Entity<TextInput>,
+    cloud_action: Entity<TextInput>,
+    cloud_request: Entity<TextInput>,
     connections: Connections,
     pub unity_path: Entity<TextInput>,
     pub build_dir: Entity<TextInput>,
@@ -104,6 +100,8 @@ impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
             workspace: input(cx, "Pairing name from your desktop or phone", String::new()),
+            cloud_action: input(cx, "role/tool", "studio/codex".into()),
+            cloud_request: cx.new(|cx| TextInput::new(cx, "Codex request or tool arguments as JSON", true)),
             connections: Default::default(),
             unity_path: input(cx, r"Auto-detect from Unity Hub", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             build_dir: input(cx, "Build output folder (relative to project)", cfg.unity.build_output_dir.clone()),
@@ -159,13 +157,20 @@ impl StudioApp {
         state.lock().unwrap().entry(root.clone()).or_default().message = start.into();
         b.log(Level::Info, "sync", start);
         self.backend.spawn("sync", async move {
-            use tokio::io::{AsyncBufReadExt, BufReader};
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             use std::process::Stdio;
             let result: anyhow::Result<()> = async {
+                let mut argument = argument;
+                let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let mut child = studio_proc::tokio_command(&adapter)
                     .args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
-                    .current_dir(adapter.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                    .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     .kill_on_drop(true).spawn()?;
+                if let Some(input) = input {
+                    let mut stdin = child.stdin.take().unwrap();
+                    stdin.write_all(input.as_bytes()).await?;
+                    stdin.shutdown().await?;
+                }
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
@@ -173,7 +178,10 @@ impl StudioApp {
                     if let Some((level, text)) = session_message(&line) {
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
-                        if line.starts_with("MAGS_PHONE") {
+                        if line.starts_with("MAGS_QUEUED ") {
+                            view.receipt = text.clone();
+                            view.message = "Follow the job from either device.".into();
+                        } else if line.starts_with("MAGS_PHONE") {
                             view.phone = text.clone();
                             if line != "MAGS_PHONE_OK" {
                                 drop(map);
@@ -182,7 +190,7 @@ impl StudioApp {
                             }
                         } else if line.starts_with("MAGS_HEAD ") {
                             view.head = text.clone();
-                            view.requests = briefs(&root);
+
                             view.message = "Project checked".into();
                         } else if line.starts_with("MAGS_JOBS ") { view.jobs = text.clone(); }
                         else if line.starts_with("MAGS_ROUTE ") { view.route = text.clone(); }
@@ -205,6 +213,7 @@ impl StudioApp {
                 let entry = map.entry(root).or_default();
                 match action {
                     "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
+                    "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),
                     "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
                     _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
                 }
@@ -221,7 +230,7 @@ impl StudioApp {
         if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") { return "Check sync".into(); }
         if view.message.starts_with("Disconnected") { return "Reconnect".into(); }
         if view.head.is_empty() { return "Sync".into() }
-        format!("Sync · {} · {} briefs", view.head, view.requests.len())
+        format!("Sync · {}", view.head)
     }
 
     pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -249,7 +258,7 @@ impl StudioApp {
         };
         let import_root = root.clone();
         let export_root = root.clone();
-        let mut panel = panel
+        let panel = panel
             .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Install the service adapter once. Import a trusted profile, enter a pairing name, then test access. Pairing starts two-way file sync and may use paid cloud tools."))
             .child(div().flex().gap_2().items_center()
@@ -289,25 +298,23 @@ impl StudioApp {
             .when(!view.phone.is_empty(), |d| d.child(div().text_sm().text_color(rgb(ACCENT)).child(view.phone)))
             .child(div().text_sm().text_color(rgb(TEXT)).child(if view.message.is_empty() { "Ready to check access".into() } else {view.message}))
             .child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
-        for (id,text) in view.requests {
-            let folder = root.clone();
-            let preview = text.chars().take(150).collect::<String>();
-            panel = panel.child(div().flex().flex_col().gap_1()
-                .child(div().text_sm().text_color(rgb(TEXT)).child(preview))
-                .child(button(SharedString::from(format!("brief-{id}")), "Review in New request", ACCENT)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.backend.studio().is_some_and(|s| s.paths.root == folder) { return; }
-                        if !this.prompt.read(cx).text.is_empty() || !this.attachments.is_empty() {
-                            this.backend.log(Level::Warn, "sync", "Finish your current draft before opening another request.");
-                            return;
-                        }
-                        this.prompt.update(cx, |input, _| input.text = text.clone());
-                        this.go_tab(super::Tab::Home);
-                        cx.notify();
-                    }))));
-        }
         panel
+            .child(div().text_sm().text_color(rgb(TEXT)).child("Independent cloud task"))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Uses the last synced version. Choose studio/codex with a prompt or enter an enabled role/tool with JSON arguments. The cloud may change files and consume credits. Keep this connection open until you see a receipt."))
+            .child(self.settings.cloud_action.clone())
+            .child(self.settings.cloud_request.clone())
+            .child(button("cloud-submit", "Run on cloud checkpoint", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                let action = this.settings.cloud_action.read(cx).text.trim();
+                let request = this.settings.cloud_request.read(cx).text.trim();
+                if let Some(body) = cloud_payload(action, request) {
+                    this.project_session(&root, "submit", Some(body.into()));
+                } else {
+                    this.backend.log(Level::Warn,"sync","Enter studio/codex and a prompt or role/tool and a JSON object.");
+                }
+            })))
+            .when(!view.receipt.is_empty(), |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child(view.receipt)))
     }
+
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let models: Vec<String> = self.backend.codex.lock().unwrap().models.iter().map(|m| m.model.clone()).collect();
@@ -498,16 +505,13 @@ mod project_session_tests {
         assert!(!valid_workspace("hi") && !valid_workspace(&"z".repeat(81)));
     }
     #[test]
-    fn only_small_named_briefs_appear_for_manual_review() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("Docs/Requests");
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("ab".repeat(12)+".md"), "# Unity Editor request").unwrap();
-        std::fs::write(path.join("ac".repeat(12)+".md"), "# ".repeat(5000)).unwrap();
-        std::fs::write(path.join("random.md"), "# Not a request").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(path.join("ab".repeat(12)+".md"), path.join("cd".repeat(12)+".md")).unwrap();
-        assert_eq!(briefs(tmp.path()).len(),1);
+    fn typed_cloud_tasks_are_bounded_and_never_accept_a_command_path() {
+        assert!(cloud_payload("studio/codex","Generate a C# movement script").is_some());
+        assert!(cloud_payload("unity-systems/unity_compile", "{}").is_some());
+        assert!(cloud_payload("../role/tool","{}").is_none());
+        assert!(cloud_payload("studio/codex", &"x".repeat(8193)).is_none());
+        assert!(cloud_payload("unity-systems/unity_compile", "untyped").is_none());
+        assert!(session_message("MAGS_QUEUED cloud-demo").is_some());
     }
     #[test]
     fn only_the_registered_user_adapter_is_a_session_target() {
