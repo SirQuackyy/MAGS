@@ -60,7 +60,11 @@ struct Blueprint:View {
 struct Welcome:View {
     @EnvironmentObject var s:Studio
     @State private var importing=false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var local=ProcessInfo.processInfo.arguments.contains("--verify-offline")
+    #else
     @State private var local=false
+    #endif
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
@@ -77,7 +81,7 @@ struct Welcome:View {
                         Text(p.api).font(.caption.monospaced()).textSelection(.enabled)
                         Text(p.origin).font(.caption.monospaced()).foregroundStyle(.secondary)
                         TextField("Desktop pairing name",text:$s.workspaceName).textInputAutocapitalization(.never)
-                            .autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled().textFieldStyle(.roundedBorder).disabled(s.busy)
                     }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:18))
                     Button { Task { await s.connect() } } label:{
                         Text(s.busy ? "Signing in…" : "Sign in").frame(maxWidth:.infinity)

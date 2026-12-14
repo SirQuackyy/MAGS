@@ -6,8 +6,8 @@ Install the repository Rust toolchain and run `rustup target add aarch64-apple-i
 
 ## Connect to a trusted service
 
-1. Register the exact callback `mags-companion://auth/callback` for the existing public Cognito app client. Keep the desktop callback. Enable authorization code flow with PKCE and the scopes `openid` and `mags/sync`. Confirm the service grants your account access to the project.
-2. Import the operator-provided JSON profile in Files. It contains an HTTPS Worker origin in `api`, Cognito hosted login origin in `origin`, `clientId`, a 40-character lowercase Git SHA in `commit`, optional service `project` and optional `mesh` flag. The default service project is staging. Never include a password, private key or token.
+1. Register the exact callback `mags-companion://auth/callback` for a dedicated mobile Cognito public client. Enable its client ID on the service alongside the desktop client. Keep the desktop callback. Enable authorization code flow with PKCE and the scopes `openid` and `mags/sync`. Confirm the service grants your account access to the project.
+2. Import the operator-provided JSON profile in Files. It contains an HTTPS Worker origin in `api`, Cognito hosted login origin in `origin`, a mobile `clientId` (or `mobileClientId` in a shared desktop profile), a 40-character lowercase Git SHA in `commit`, optional service `project` and optional `mesh` flag. The default service project is staging. Never include a password, private key or token.
 3. Check the displayed addresses and enter the exact pairing name used on your desktop. Sign in through the system browser. The first desktop checkpoint must be published before its files appear.
 
 ## What sync covers
@@ -25,4 +25,4 @@ swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o /tmp/mags
 /tmp/mags-contract
 ```
 
-The checks use an injected HTTP transport. They cover a dropped acknowledgement, a journal restart, invalid event order, stale reviews, digest mismatches and a competing workspace edit. The iPhone workflow also builds for a generic device and opens the app in the simulator. These checks do not provision an identity provider or exercise a production account.
+The checks use an injected HTTP transport. They cover a dropped acknowledgement, a journal restart, invalid event order, stale reviews, digest mismatches and a competing workspace edit. The iPhone workflow also builds for a generic device and verifies a generated level in the running iPhone Simulator app. These checks do not provision an identity provider or exercise a production account.

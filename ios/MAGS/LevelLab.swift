@@ -111,6 +111,12 @@ struct LevelLab:View {
                     try Generated.make(mode:kind,width:w,height:h,seed:n,density:d)
                 }.value
                 madeWith=config
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--verify-offline"),let result {
+                    let url=URL.documentsDirectory.appending(path:"verified-layout.json")
+                    try result.bytes.write(to:url,options:.atomic)
+                }
+                #endif
             } catch {message="No valid route for this combination. Try a different seed or size."}
         }
     }

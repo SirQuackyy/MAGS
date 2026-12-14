@@ -17,6 +17,7 @@ import SwiftUI
     private var credentials:Credential?
     private var timer:Task<Void,Never>?
     private var generation=UUID()
+    private var refresh:Task<Credential,Error>?
     private var profileKey:String { "MAGS.connection" }
 
     init(){
@@ -32,11 +33,14 @@ import SwiftUI
     var jobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
     var ready:[Job] { jobs.filter { $0.state=="review" } }
     func importProfile(_ url:URL) throws {
-        guard !paired else { throw Issue.busy }
+        guard !paired,!busy else { throw Issue.busy }
         let scoped=url.startAccessingSecurityScopedResource()
         defer { if scoped {url.stopAccessingSecurityScopedResource()} }
         guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<65536 else { throw Issue.invalid }
-        let config=try JSONDecoder().decode(Profile.self,from:Data(contentsOf:url)).checked()
+        let bytes=try Data(contentsOf:url)
+        guard var fields=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw Issue.invalid }
+        if let mobile=fields["mobileClientId"] { fields["clientId"]=mobile }
+        let config=try JSONDecoder().decode(Profile.self,from:JSONSerialization.data(withJSONObject:fields)).checked()
         profile=config
         workspaceName=UserDefaults.standard.string(forKey:config.namespace) ?? ""
         note=nil
@@ -73,6 +77,7 @@ import SwiftUI
         guard !busy,!syncing,let p=profile else { return }
         do { try KeyStore.delete(p.namespace) } catch { note=error.localizedDescription;return }
         monitor(false)
+        refresh?.cancel();refresh=nil
         generation=UUID()
         paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflict=false
         snapshot=Snapshot()
@@ -81,10 +86,22 @@ import SwiftUI
         guard let p=profile,let grant=credentials else { throw Issue.account }
         if grant.expires.timeIntervalSinceNow>60 { return Transport(profile:p,token:grant.access) }
         let id=generation
-        let fresh=try await login.renew(p,old:grant)
+        if let refresh {
+            let fresh=try await refresh.value
+            guard id==generation else { throw Issue.account }
+            return Transport(profile:p,token:fresh.access)
+        }
+        let request=Task {
+            let fresh=try await login.renew(p,old:grant)
+            guard id==generation,fresh.subject==grant.subject else { throw Issue.account }
+            try KeyStore.save(fresh,key:p.namespace)
+            credentials=fresh
+            return fresh
+        }
+        refresh=request
+        defer { if id==generation { refresh=nil } }
+        let fresh=try await request.value
         guard id==generation else { throw Issue.account }
-        try KeyStore.save(fresh,key:p.namespace)
-        credentials=fresh
         return Transport(profile:p,token:fresh.access)
     }
     func monitor(_ on:Bool){

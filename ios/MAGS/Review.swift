@@ -137,20 +137,25 @@ struct FileDetail:View {
     @State private var note:String?
     @State private var saving=false
     @State private var saved=false
+    @State private var base:Workspace?
     var body:some View {
         List {
-            Section("Checkpoint \(space.head.revision)"){
+            Section("Checkpoint \((base ?? space).head.revision)"){
                 Text(entry.path).font(.caption.monospaced()).textSelection(.enabled)
                 if let data=content {
                     if let draft=edit {
-                        TextEditor(text:Binding(get:{edit ?? ""},set:{edit=$0})).frame(minHeight:250).disabled(saving)
+                        TextEditor(text:Binding(get:{edit ?? ""},set:{edit=$0;saved=false;note=nil})).frame(minHeight:250).disabled(saving)
                         Button(saved ? "Saved" : "Save to workspace") {
                             saving=true
                             Task {
                                 defer {saving=false}
                                 do {
-                                    let updated=try await s.client().saveNote(draft,entry:entry,in:space)
-                                    if s.space?.scope==space.scope && (s.space?.head.revision ?? 0) <= updated.head.revision { s.space=updated }
+                                    guard let base,let original=base.visible.first(where:{$0.path==entry.path}),
+                                          s.space?.scope==base.scope else {throw Issue.conflict}
+                                    let updated=try await s.client().saveNote(draft,entry:original,in:base)
+                                    self.base=updated
+                                    content=Data(draft.utf8)
+                                    if s.space?.scope==base.scope && (s.space?.head.revision ?? 0) <= updated.head.revision { s.space=updated }
                                     saved=true;note="Saved in checkpoint \(updated.head.revision)."
                                 } catch {note=error.localizedDescription}
                             }
@@ -163,7 +168,9 @@ struct FileDetail:View {
         }.navigationTitle((entry.path as NSString).lastPathComponent)
         .task {
             do {
+                guard content==nil else {return}
                 let data=try await s.client().contents(entry,in:space)
+                base=space
                 content=data
                 if entry.editable && data.count<=262144 { edit=String(data:data,encoding:.utf8) }
             } catch { note=error.localizedDescription }

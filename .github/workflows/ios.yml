@@ -45,6 +45,22 @@ jobs:
           sleep 6
           ps -p "${result##* }" -o comm= | grep MAGSCompanion
           xcrun simctl io "$id" screenshot "$RUNNER_TEMP/launch.png"
+          xcrun simctl terminate "$id" studio.mags.companion
+          container=$(xcrun simctl get_app_container "$id" studio.mags.companion data)
+          proof="$container/Documents/verified-layout.json"
+          test ! -e "$proof"
+          xcrun simctl launch "$id" studio.mags.companion --verify-offline
+          for i in {1..45}; do test -s "$proof" && break; sleep 1; done
+          python3 - "$proof" <<'PY'
+          import json,sys
+          data=json.load(open(sys.argv[1]))
+          assert (data["seed"],data["width"],data["height"])==(42,48,32)
+          assert len(data["rooms"])==14 and data["validation"]["pathLength"]==73
+          assert data["validation"]["goalReachable"] and data["validation"]["ok"]
+          print("iPhone Simulator generated a verified native layout")
+          PY
+          sleep 2
+          xcrun simctl io "$id" screenshot "$RUNNER_TEMP/layout.png"
           ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -52,4 +68,5 @@ jobs:
           path: |
             ${{ runner.temp }}/MAGS-iPhone-Simulator.zip
             ${{ runner.temp }}/launch.png
+            ${{ runner.temp }}/layout.png
           if-no-files-found: error
