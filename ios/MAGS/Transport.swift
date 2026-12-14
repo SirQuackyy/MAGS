@@ -85,6 +85,25 @@ struct Transport {
         if !data.isEmpty { try await upload(data,to:space.scope) }
         var doc=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
         doc.files[i].blob=Entry.Blob(h:data.digest,size:data.count,parts:data.isEmpty ? [] : [data.digest])
+        return try await publish(doc,in:space)
+    }
+    func addLayout(_ bytes:Data,in space:Workspace) async throws -> Workspace {
+        guard space.head.revision<Int.max,space.manifest.files.count<24000,bytes.count<=2097152,
+              let object=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+              let kind=object["kind"] as? String,["bsp","cave","wfc","graybox"].contains(kind),
+              let checks=object["validation"] as? [String:Any],checks["ok"] as? Bool==true else { throw Issue.invalid }
+        let path="Assets/_Project/Levels/"+kind+"-"+bytes.digest.prefix(16)+".level.json"
+        if let existing=space.manifest.files.first(where:{$0.path.lowercased()==path.lowercased()}) {
+            guard existing.path==path && existing.blob?.h==bytes.digest else { throw Issue.conflict }
+            return space
+        }
+        try await upload(bytes,to:space.scope)
+        var doc=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
+        doc.files.append(Entry(path:path,blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])))
+        doc.files.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+        return try await publish(doc,in:space)
+    }
+    private func publish(_ doc:Manifest,in space:Workspace) async throws -> Workspace {
         let raw=try JSONEncoder().encode(doc)
         try await upload(raw,to:space.scope)
         let change=try JSONSerialization.data(withJSONObject:["expected":space.head.revision,"parent":space.head.digest,"digest":raw.digest])

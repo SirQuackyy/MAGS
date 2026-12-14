@@ -155,6 +155,10 @@ struct Entry: Codable, Identifiable, Equatable {
     let path:String
     var blob:Blob?
     var id:String { path }
+    init(path:String,blob:Blob?) {
+        self.path=path
+        self.blob=blob
+    }
     init(from decoder:Decoder) throws {
         var pair = try decoder.unkeyedContainer()
         path = try pair.decode(String.self)

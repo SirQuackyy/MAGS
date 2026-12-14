@@ -15,6 +15,7 @@ extension Color {
                 if studio.paired {
                     TabView {
                         Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }
+                        NavigationStack { LevelLab() }.tabItem { Label("Levels",systemImage:"map.fill") }
                         Files().tabItem { Label("Files",systemImage:"folder.fill") }
                         Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }
                     }
@@ -59,6 +60,7 @@ struct Blueprint:View {
 struct Welcome:View {
     @EnvironmentObject var s:Studio
     @State private var importing=false
+    @State private var local=false
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
@@ -66,6 +68,9 @@ struct Welcome:View {
                 Blueprint().frame(height:184)
                 Text("Your studio,\non the move.").font(.system(.largeTitle,design:.rounded,weight:.bold))
                 Text("Run level previews, review results and check the latest files from a paired project.").foregroundStyle(.secondary)
+                Button { local=true } label:{
+                    Label("Build a level offline",systemImage:"map.fill").frame(maxWidth:.infinity)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large)
                 if let p=s.profile {
                     VStack(alignment:.leading,spacing:10){
                         Label("Service profile",systemImage:"checkmark.seal").foregroundStyle(Color.signal)
@@ -86,6 +91,9 @@ struct Welcome:View {
                 if let note=s.note { Text(note).foregroundStyle(.orange).font(.callout) }
             }.padding(26)
         }.background(Color.ink.ignoresSafeArea())
+        .sheet(isPresented:$local){
+            NavigationStack { LevelLab().toolbar { Button("Close"){local=false} } }
+        }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){ result in
             do { try s.importProfile(result.get()) } catch { s.note="Couldn’t read this service profile." }
         }

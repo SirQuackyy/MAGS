@@ -17,6 +17,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify shared level generators and Swift interop
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          cargo test --locked --manifest-path Engine/Cargo.toml -- --include-ignored
+          cargo build --locked --manifest-path Engine/Cargo.toml
+          swiftc -import-objc-header Engine/Level.h MAGS/Project.swift MAGS/Level.swift Tests/Engine.swift Engine/target/debug/libmags_level.a -o "$RUNNER_TEMP/engine"
+          "$RUNNER_TEMP/engine"
       - name: Verify replay, approvals and conflict handling
         run: |
           swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o "$RUNNER_TEMP/contract"

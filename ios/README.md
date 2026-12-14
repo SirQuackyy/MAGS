@@ -1,6 +1,8 @@
 # MAGS for iPhone and iPad
 
-Open `MAGSCompanion.xcodeproj` in Xcode and select the MAGSCompanion scheme. The minimum OS is iOS 17. The project is checked in. To regenerate the project after moving files, use `xcodegen generate` from this directory. A physical device requires Apple signing and provisioning for the bundle ID.
+The Level builder works offline without a service profile. It uses Studio’s Rust generators for rooms, caves, dungeons and 3D grayboxes. Export a validated layout as JSON or add it to a connected workspace. Studio can build the exported layout with its Unity level tools.
+
+Install the repository Rust toolchain and run `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios` in this directory. Open `MAGSCompanion.xcodeproj` in Xcode and select the MAGSCompanion scheme. The minimum OS is iOS 17. The project is checked in. To regenerate the project after moving files, use `xcodegen generate` from this directory. A physical device requires Apple signing and provisioning for the bundle ID.
 
 ## Connect to a trusted service
 

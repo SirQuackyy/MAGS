@@ -8,8 +8,15 @@ targets:
     type: application
     platform: iOS
     sources: [MAGS]
+    preBuildScripts:
+      - name: Build shared level generators
+        script: bash "$SRCROOT/Engine/build.sh"
+        basedOnDependencyAnalysis: false
+        outputFiles: ["$(DERIVED_FILE_DIR)/libmags_level.a"]
     settings:
       base:
+        SWIFT_OBJC_BRIDGING_HEADER: Engine/Level.h
+        OTHER_LDFLAGS: '$(inherited) "$(DERIVED_FILE_DIR)/libmags_level.a"'
         SWIFT_VERSION: "5.0"
         PRODUCT_BUNDLE_IDENTIFIER: studio.mags.companion
         CODE_SIGN_STYLE: Automatic
