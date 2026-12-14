@@ -4,7 +4,13 @@ The Level builder works offline without a service profile. It uses Studio’s Ru
 
 Install the repository Rust toolchain and run `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios` in this directory. Open `MAGSCompanion.xcodeproj` in Xcode and select the MAGSCompanion scheme. The minimum OS is iOS 17. The project is checked in. To regenerate the project after moving files, use `xcodegen generate` from this directory. A physical device requires Apple signing and provisioning for the bundle ID.
 
-The two mobile release downloads serve different purposes. `MAGS-iPhone-Simulator.zip` contains an app for Xcode Simulator on a Mac. Unzip it, boot an iPhone simulator and drag the app onto its window. `MAGS-iOS-Source.zip` includes the Xcode project and shared Rust code. Build it with an Apple development team for a device. Verify downloads with `shasum -a 256 -c MAGS-iOS-SHA256SUMS` in a folder containing both ZIP files.
+For v0.4.0 build 2 use [Xcode source](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-Source-b2.zip), [Simulator](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iPhone-Simulator-b2.zip) and [checksums](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-SHA256SUMS-b2). The original unnumbered files are build 1. `MAGS-iPhone-Simulator-b2.zip` contains an app for Xcode Simulator on a Mac. Unzip it, boot an iPhone simulator and drag the app onto its window. `MAGS-iOS-Source-b2.zip` includes the Xcode project and shared Rust code. Build it with an Apple development team for a device. Verify downloads with `shasum -a 256 -c MAGS-iOS-SHA256SUMS-b2` in a folder containing both ZIP files.
+
+## Playtest a level
+
+Choose **Build a level offline**, generate a layout and tap **Playtest route**. Swipe or hold the arrows to move. Zoom out for the full map. Hint draws a shortest route from your position. Walk follows it until you pause or reach the goal. A green disc marks your position. The yellow square is the goal. Cyan pickups and pink or orange risk markers count once per tile. Ramps have two traversable ends. The preview verifies its route against the layout before enabling movement. It tests traversal and marker placement. Unity game logic runs on the desktop.
+
+You can also play verified layouts from Files or a preview's Level layout artifact. The route check runs locally. No hosted job is needed to play a layout.
 
 ## Connect to a trusted service
 
@@ -16,7 +22,7 @@ The two mobile release downloads serve different purposes. `MAGS-iPhone-Simulato
 
 The Studio tab reads jobs for the service project. Create layout previews with optional dressing and, where provisioned, block meshes. Review verified artifacts and approve a final review or request cancellation. Each hosted job can incur project charges. After approval, select Level layout and choose Add layout to project to publish a checkpoint. The Files tab reads the selected workspace and verifies its file chunks. View and share files up to 16 MiB. Edit existing Markdown and text notes under Docs and Design up to 256 KiB. Save uses the exact checkpoint you opened. If another device advances the checkpoint, copy your draft before reopening the file.
 
-Refresh runs in the foreground, on return and on pull to refresh. The protected local journal stores job history and pending commands across restarts. Failed deliveries reuse the same identifier. Signing out removes the local Keychain credential. Queued commands remain scoped to the same account and project. iOS suspension can delay refresh. The service must be online to load file content, publish a note or run commands.
+Refresh runs in the foreground, on return and on pull to refresh. The app checks the latest checkpoint pointer and reuses the verified manifest when unchanged. A conflicting decision pauses delivery of queued commands while files and job events continue refreshing. Resolve the conflict in Sync before submitting a new decision. If a network interruption hides a successful file save, the app checks the exact revision and digest before reporting success. The protected local journal stores job history and pending commands across restarts. Failed deliveries reuse the same identifier. Signing out removes the local Keychain credential. Queued commands remain scoped to the same account and project. iOS suspension can delay refresh. The service must be online to load file content, publish a note or run commands.
 
 The companion does not run a local Unity Editor or Blender. The desktop and service determine which actions can be run remotely. The CI archive targets the iOS Simulator. It is unsigned for distribution and cannot be installed on an iPhone.
 
@@ -25,6 +31,8 @@ The companion does not run a local Unity Editor or Blender. The desktop and serv
 ```sh
 swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o /tmp/mags-contract
 /tmp/mags-contract
+swiftc -D COMPANION_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/Studio.swift Tests/Sync.swift -o /tmp/mags-sync
+/tmp/mags-sync
 ```
 
 The checks use an injected HTTP transport. They cover a dropped acknowledgement, a journal restart, invalid event order, stale reviews, digest mismatches and a competing workspace edit. The iPhone workflow also builds for a generic device and verifies a generated level in the running iPhone Simulator app. These checks do not provision an identity provider or exercise a production account.

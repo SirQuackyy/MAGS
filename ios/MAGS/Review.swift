@@ -85,8 +85,7 @@ struct Detail:View {
                         Task {
                             defer {posting=false}
                             do {
-                                let updated=try await s.client().addLayout(bytes,in:space)
-                                if s.space?.scope==space.scope && (s.space?.head.revision ?? 0)<=updated.head.revision {s.space=updated}
+                                let updated=try await s.write(in:space) { try await $0.addLayout(bytes,in:space) }
                                 posted="Available in checkpoint \(updated.head.revision)."
                             } catch { posted=error.localizedDescription }
                         }
@@ -117,6 +116,10 @@ struct Payload:View {
                 }
             }.frame(height:210).background(Color.ink).clipShape(RoundedRectangle(cornerRadius:12))
             Text("\(grid.count) rows · \((object["rooms"] as? [Any])?.count ?? 0) rooms").font(.caption)
+        }
+        if data.count<=2097152,let map=try? JSONDecoder().decode(Floorplan.self,from:data),
+           map.validation.ok,map.validation.goalReachable {
+            PlaytestLink(map:map)
         }
         if let image=UIImage(data:data) {
             Image(uiImage:image).resizable().scaledToFit()
@@ -180,10 +183,9 @@ struct FileDetail:View {
                                 do {
                                     guard let base,let original=base.visible.first(where:{$0.path==entry.path}),
                                           s.space?.scope==base.scope else {throw Issue.conflict}
-                                    let updated=try await s.client().saveNote(draft,entry:original,in:base)
+                                    let updated=try await s.write(in:base) { try await $0.saveNote(draft,entry:original,in:base) }
                                     self.base=updated
                                     content=Data(draft.utf8)
-                                    if s.space?.scope==base.scope && (s.space?.head.revision ?? 0) <= updated.head.revision { s.space=updated }
                                     saved=true;note="Saved in checkpoint \(updated.head.revision)."
                                 } catch {note=error.localizedDescription}
                             }

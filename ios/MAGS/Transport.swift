@@ -57,9 +57,18 @@ struct Transport {
         let event=try JSONDecoder().decode(Event.self,from:data)
         guard event.job.id==command.job,event.type==command.type,event.seq>0,event.job.valid else { throw Issue.invalid }
     }
-    func workspace(named name:String) async throws -> Workspace {
+    private func pointer(_ scope:String) async throws -> Pointer {
+        guard scope.isRef else { throw Issue.invalid }
+        return try JSONDecoder().decode(Pointer.self,from:try await request("files/"+scope))
+    }
+    func workspace(named name:String,previous:Workspace?=nil) async throws -> Workspace {
         let scope=try Workspace.scope(for:name)
-        let head=try JSONDecoder().decode(Pointer.self,from:try await request("files/"+scope))
+        let head=try await pointer(scope)
+        // Reuse only a verified manifest from this workspace and this exact revision.
+        if let previous,previous.scope==scope {
+            if previous.head==head { return previous }
+            guard head.revision>previous.head.revision else { throw Issue.invalid }
+        }
         if head.revision==0 && head.digest.isEmpty {
             return Workspace(scope:scope,head:head,manifest:Manifest(v:1,revision:0,parent:"",files:[]))
         }
@@ -104,12 +113,24 @@ struct Transport {
         return try await publish(doc,in:space)
     }
     private func publish(_ doc:Manifest,in space:Workspace) async throws -> Workspace {
-        let raw=try JSONEncoder().encode(doc)
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+        let raw=try encoder.encode(doc)
         try await upload(raw,to:space.scope)
         let change=try JSONSerialization.data(withJSONObject:["expected":space.head.revision,"parent":space.head.digest,"digest":raw.digest])
-        let response=try await request("files/"+space.scope,body:change,method:"PUT")
-        let next=try JSONDecoder().decode(Pointer.self,from:response)
-        guard next.revision==doc.revision,next.digest==raw.digest else { throw Issue.invalid }
-        return Workspace(scope:space.scope,head:next,manifest:doc)
+        let expected=Pointer(revision:doc.revision,digest:raw.digest)
+        let response:Data
+        do {
+            response=try await request("files/"+space.scope,body:change,method:"PUT")
+        } catch {
+            // A committed checkpoint can outlive its reply. Confirm exactly the intended
+            // revision and digest without writing again or rebasing over a desktop edit.
+            try Task.checkCancellation()
+            if case Issue.account=error { throw error }
+            guard let current=try? await pointer(space.scope),current==expected else { throw error }
+            return Workspace(scope:space.scope,head:expected,manifest:doc)
+        }
+        guard try JSONDecoder().decode(Pointer.self,from:response)==expected else { throw Issue.invalid }
+        return Workspace(scope:space.scope,head:expected,manifest:doc)
     }
 }

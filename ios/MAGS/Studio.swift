@@ -20,6 +20,13 @@ import SwiftUI
     private var refresh:Task<Credential,Error>?
     private var profileKey:String { "MAGS.connection" }
 
+    #if COMPANION_TEST
+    init(journal:Journal,workspaceName:String) throws {
+        self.journal=journal
+        snapshot=try journal.load()
+        self.workspaceName=workspaceName
+    }
+    #endif
     init(){
         if let raw=UserDefaults.standard.data(forKey:profileKey),
            let saved=try? JSONDecoder().decode(Profile.self,from:raw).checked() {
@@ -112,7 +119,7 @@ import SwiftUI
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.sync()
-                delay=self.note==nil ? 15 : min(120,delay*2)
+                delay=self.note==nil || self.conflict ? 15 : min(120,delay*2)
                 try? await Task.sleep(for:.seconds(delay))
             }
         }
@@ -142,31 +149,68 @@ import SwiftUI
             if page.count<100 { return }
         }
     }
+    func write(in base:Workspace,action:(Transport) async throws -> Workspace) async throws -> Workspace {
+        guard !busy else { throw Issue.busy }
+        guard paired,space?.scope==base.scope else { throw Issue.account }
+        busy=true
+        defer { busy=false }
+        let api=try await client()
+        let updated=try await action(api)
+        guard updated.scope==base.scope else { throw Issue.invalid }
+        try accept(updated)
+        return updated
+    }
+    private func accept(_ latest:Workspace) throws {
+        if let old=space {
+            guard old.scope==latest.scope else { throw Issue.invalid }
+            // A foreground refresh can finish after a newer local write.
+            if latest.head.revision<old.head.revision { return }
+            if latest.head==old.head { return }
+            guard latest.head.revision>old.head.revision else { throw Issue.invalid }
+        }
+        space=latest
+    }
+    func exchange(_ api:Transport) async throws {
+        try await pull(api)
+        var delivered=false
+        var deliveryError:Error?
+        while !conflict,let first=snapshot.outbox.first {
+            do {
+                try await api.deliver(first)
+            } catch Issue.conflict {
+                conflict=true
+                break
+            } catch {
+                try Task.checkCancellation()
+                if case Issue.account=error { throw error }
+                deliveryError=error
+                break
+            }
+            try Task.checkCancellation()
+            var next=snapshot
+            next.outbox.removeFirst()
+            try save(next)
+            delivered=true
+        }
+        if delivered { try await pull(api) }
+        // A pending decision cannot block read-only refreshes of the project files.
+        let latest=try await api.workspace(named:workspaceName,previous:space)
+        try Task.checkCancellation()
+        try accept(latest)
+        if let deliveryError { throw deliveryError }
+        if conflict { throw Issue.conflict }
+    }
     func sync() async {
         guard paired,!syncing else { return }
         syncing=true
         defer { syncing=false }
         do {
             let api=try await client()
-            try await pull(api)
-            while let first=snapshot.outbox.first {
-                do { try await api.deliver(first) }
-                catch Issue.conflict { conflict=true;throw Issue.conflict }
-                try Task.checkCancellation()
-                var next=snapshot
-                next.outbox.removeFirst()
-                try save(next)
-                conflict=false
-            }
-            try await pull(api)
-            let latest=try await api.workspace(named:workspaceName)
-            try Task.checkCancellation()
-            if let old=space,latest.head.revision<old.head.revision ||
-                (latest.head.revision==old.head.revision && latest.head.digest != old.head.digest) { throw Issue.invalid }
-            space=latest
+            try await exchange(api)
             last=Date()
             note=nil
         } catch is CancellationError { }
+          catch Issue.conflict { note="A queued decision is out of date. Open Sync to review the queue. Files still refresh." }
           catch { if !Task.isCancelled { note=error.localizedDescription } }
     }
 }
