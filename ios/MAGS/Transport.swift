@@ -89,8 +89,7 @@ struct Transport {
         let data=Data(text.utf8)
         guard entry.editable,entry.blob != nil,data.count<=262144,
               let i=space.manifest.files.firstIndex(of:entry),space.head.revision<Int.max else { throw Issue.invalid }
-        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|sk-[a-z0-9_-]{24,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
-        guard text.range(of:blocked,options:.regularExpression)==nil else { throw Issue.invalid }
+        try WorkspaceNote.validate(text)
         if !data.isEmpty { try await upload(data,to:space.scope) }
         var doc=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
         doc.files[i].blob=Entry.Blob(h:data.digest,size:data.count,parts:data.isEmpty ? [] : [data.digest])

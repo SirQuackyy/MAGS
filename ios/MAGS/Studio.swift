@@ -12,6 +12,71 @@ import SwiftUI
     @Published var note:String?
     @Published var last:Date?
     @Published var conflict=false
+    @Published private(set) var notes:[WorkspaceNote]=[]
+    @Published private(set) var sendingNote:UUID?
+    @Published private(set) var noteStorageError:String?
+    @Published private(set) var noteReceipt:String?
+    private var noteStore:NoteStore?
+
+    private func openNotes(_ journal:Journal) {
+        notes=[]
+        noteReceipt=nil
+        noteStore=nil
+        noteStorageError=nil
+        do {
+            let store=try NoteStore(journal:journal,name:workspaceName)
+            notes=try store.load()
+            noteStore=store
+        } catch {
+            noteStorageError="Couldn’t read the drafts on this device. Reopen the app to retry."
+        }
+    }
+    private func persist(_ next:[WorkspaceNote]) throws {
+        guard let store=noteStore,try Workspace.scope(for:workspaceName)==store.scope else { throw Issue.account }
+        try store.save(next)
+        notes=next
+    }
+    func keep(_ item:WorkspaceNote,replacing previous:WorkspaceNote?) throws {
+        let existing=notes.first { $0.path==item.path }
+        guard existing==previous else { throw Issue.stale }
+        if let previous,previous.id==sendingNote { throw Issue.busy }
+        var next=notes.filter{$0.path != item.path}
+        next.append(item)
+        try persist(next)
+        noteReceipt=nil
+    }
+    func discard(_ item:WorkspaceNote) throws {
+        guard sendingNote != item.id else { throw Issue.busy }
+        guard notes.contains(item) else { throw Issue.stale }
+        try persist(notes.filter{$0.id != item.id})
+    }
+    private func sendNotes(_ api:Transport) async throws {
+        // Work from a fixed list. During a suspension the user may remove a
+        // later draft or replace it with a new version, which gets a new ID.
+        for item in notes where item.queued {
+            try Task.checkCancellation()
+            guard !busy,let base=space,base.scope==noteStore?.scope else { return }
+            guard notes.contains(item),let entry=base.visible.first(where:{$0.path==item.path}),
+                  let blob=entry.blob else { continue }
+            let body=Data(item.text.utf8)
+            guard blob.h==body.digest || blob.h==item.original else { continue }
+            sendingNote=item.id
+            busy=true
+            defer { sendingNote=nil;busy=false }
+            if blob.h==body.digest {
+                // The last publish may have committed before the app quit.
+                // Verify the stored bytes before retiring the local copy.
+                guard try await api.contents(entry,in:base)==body else { throw Issue.invalid }
+            } else {
+                let updated=try await api.saveNote(item.text,entry:entry,in:base)
+                try accept(updated)
+            }
+            try Task.checkCancellation()
+            try persist(notes.filter{$0.id != item.id})
+            noteReceipt="\(item.path) synced in checkpoint \(space?.head.revision ?? base.head.revision)."
+        }
+    }
+
     private let login=SignIn()
     private var journal:Journal?
     var savedResults:SavedResults? { journal.map { SavedResults(journal:$0) } }
@@ -33,6 +98,7 @@ import SwiftUI
         self.journal=journal
         snapshot=try journal.load()
         self.workspaceName=workspaceName
+        openNotes(journal)
     }
     #endif
     init(){
@@ -71,6 +137,7 @@ import SwiftUI
         let store=Journal(file:dir.appendingPathComponent(key+".json"))
         snapshot=try store.load()
         journal=store
+        openNotes(store)
         credentials=grant
         paired=true
     }
@@ -96,6 +163,7 @@ import SwiftUI
         generation=UUID()
         paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflict=false
         snapshot=Snapshot()
+        notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
     }
     func client() async throws -> Transport {
         guard let p=profile,let grant=credentials else { throw Issue.account }
@@ -206,6 +274,7 @@ import SwiftUI
         try Task.checkCancellation()
         try accept(latest)
         if let deliveryError { throw deliveryError }
+        try await sendNotes(api)
         if conflict { throw Issue.conflict }
     }
     func sync() async {
@@ -218,7 +287,9 @@ import SwiftUI
             last=Date()
             note=nil
         } catch is CancellationError { }
-          catch Issue.conflict { note="A queued decision is out of date. Open Sync to review the queue. Files still refresh." }
+          catch Issue.conflict {
+            note=conflict ? "A queued decision is out of date. Open Sync to review the queue. Files still refresh." : "The workspace changed while saving. Your note is safe in Files."
+        }
           catch { if !Task.isCancelled { note=error.localizedDescription } }
     }
 }

@@ -262,6 +262,10 @@ struct Account:View {
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
                 }
                 Section("Waiting on this device"){
+                    if !s.notes.isEmpty {
+                        LabeledContent("Notes waiting to sync",value:String(s.notes.filter { $0.queued }.count))
+                        Text("Review local drafts and conflicts in Files.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if s.snapshot.outbox.isEmpty { Text("No pending commands").foregroundStyle(.secondary) }
                     ForEach(s.snapshot.outbox){ d in LabeledContent(d.command.type.capitalized,value:String(d.command.job.suffix(8))) }
                     if s.conflict { Button("Discard first conflicting request",role:.destructive){ Task { await s.discardStale() } } }

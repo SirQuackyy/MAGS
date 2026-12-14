@@ -168,9 +168,37 @@ struct Files:View {
     var body:some View {
         NavigationStack {
             List {
+                if let receipt=s.noteReceipt {
+                    Label(receipt,systemImage:"checkmark.circle").foregroundStyle(Color.signal).font(.footnote)
+                }
+                if let issue=s.noteStorageError { Text(issue).foregroundStyle(.orange) }
+                if !s.notes.isEmpty {
+                    Section("On this device") {
+                        ForEach(s.notes.filter { search.isEmpty || $0.path.localizedCaseInsensitiveContains(search) }) { item in
+                            NavigationLink {
+                                List {
+                                    Section(item.path) {
+                                        NoteEditor(path:item.path,original:item.original,text:item.text,previous:item)
+                                    }
+                                }.navigationTitle("Local note")
+                            } label: {
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(item.path).lineLimit(2)
+                                    if item.conflicts(with:s.space) {
+                                        Label("Review changes",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                                    } else if item.queued {
+                                        Label("Waiting to sync",systemImage:"arrow.triangle.2.circlepath").foregroundStyle(Color.signal)
+                                    } else {
+                                        Label("Draft",systemImage:"pencil").foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if let space=s.space {
                     Section("Checkpoint \(space.head.revision)"){
-                        ForEach(space.visible.filter {search.isEmpty || $0.path.localizedCaseInsensitiveContains(search)}){ entry in
+                        ForEach(space.visible.filter { entry in (search.isEmpty || entry.path.localizedCaseInsensitiveContains(search)) && !s.notes.contains(where:{$0.path==entry.path}) }){ entry in
                             NavigationLink { FileDetail(space:space,entry:entry) } label:{
                                 Label {
                                     VStack(alignment:.leading,spacing:6){
@@ -193,46 +221,126 @@ struct FileDetail:View {
     let space:Workspace
     let entry:Entry
     @State private var content:Data?
-    @State private var edit:String?
     @State private var note:String?
-    @State private var saving=false
-    @State private var saved=false
-    @State private var base:Workspace?
+    @State private var attempt=0
     var body:some View {
         List {
-            Section("Checkpoint \((base ?? space).head.revision)"){
+            Section("Checkpoint \(space.head.revision)"){
                 Text(entry.path).font(.caption.monospaced()).textSelection(.enabled)
                 if let data=content {
-                    if let draft=edit {
-                        TextEditor(text:Binding(get:{edit ?? ""},set:{edit=$0;saved=false;note=nil})).frame(minHeight:250).disabled(saving)
-                        Button(saved ? "Saved" : "Save to workspace") {
-                            saving=true
-                            Task {
-                                defer {saving=false}
-                                do {
-                                    guard let base,let original=base.visible.first(where:{$0.path==entry.path}),
-                                          s.space?.scope==base.scope else {throw Issue.conflict}
-                                    let updated=try await s.write(in:base) { try await $0.saveNote(draft,entry:original,in:base) }
-                                    self.base=updated
-                                    content=Data(draft.utf8)
-                                    saved=true;note="Saved in checkpoint \(updated.head.revision)."
-                                } catch {note=error.localizedDescription}
-                            }
-                        }.disabled(saving || saved || Data(draft.utf8)==data)
-                        ShareLink(item:draft)
+                    if entry.editable,let original=entry.blob?.h,data.count<=262144,let text=String(data:data,encoding:.utf8) {
+                        NoteEditor(path:entry.path,original:original,text:text,previous:nil)
                     } else { Payload(data:data) }
-                } else if note==nil { ProgressView("Checking file…") }
-                if let note { Text(note).foregroundStyle(saved ? Color.signal : Color.orange) }
+                } else if let note {
+                    Text(note).foregroundStyle(.orange)
+                    Button("Retry download"){ attempt &+= 1 }
+                } else { ProgressView("Checking file…") }
             }
         }.navigationTitle((entry.path as NSString).lastPathComponent)
-        .task {
+        .task(id:attempt) {
             do {
                 guard content==nil else {return}
+                note=nil
                 let data=try await s.client().contents(entry,in:space)
-                base=space
+                try Task.checkCancellation()
                 content=data
-                if entry.editable && data.count<=262144 { edit=String(data:data,encoding:.utf8) }
-            } catch { note=error.localizedDescription }
+            } catch { if !Task.isCancelled { note=error.localizedDescription } }
         }
+    }
+}
+
+struct NoteEditor:View {
+    @EnvironmentObject var s:Studio
+    @Environment(\.dismiss) var dismiss
+    let path:String
+    let previous:WorkspaceNote?
+    @State private var text:String
+    @State private var original:String
+    @State private var error:String?
+    @State private var removing=false
+    @State private var fetching=false
+    @State private var comparison:String?
+    @State private var comparedHash:String?
+
+    init(path:String,original:String,text:String,previous:WorkspaceNote?) {
+        self.path=path
+        self.previous=previous
+        _original=State(initialValue:original)
+        _text=State(initialValue:text)
+    }
+    private var current:Entry? { s.space?.visible.first { $0.path==path } }
+    private var changed:Bool { s.space != nil && current?.blob?.h != original }
+    private var locked:Bool {
+        if let previous,s.sendingNote==previous.id { return true }
+        return s.notes.first(where:{$0.path==path}) != previous || s.noteStorageError != nil
+    }
+    var body:some View {
+        if locked {
+            if let issue=s.noteStorageError { Text(issue).foregroundStyle(.orange) }
+            else if let previous,s.sendingNote==previous.id { ProgressView("Syncing note…") }
+            else { Text("This draft changed. Reopen it from Files before saving. You can still copy your text.").foregroundStyle(.orange) }
+        }
+        if previous?.queued==true {
+            Text("Pause sync before editing this queued copy.").font(.footnote).foregroundStyle(.secondary)
+            Text(text.isEmpty ? "(Empty file)" : text).textSelection(.enabled)
+            Button("Pause sync and keep draft"){ save(queued:false) }.disabled(locked)
+        } else {
+            TextEditor(text:$text).frame(minHeight:225).accessibilityLabel("Note text")
+        }
+        Text("\(text.utf8.count) / 262144 bytes").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        if previous?.queued != true {
+            if changed { comparisonView }
+            Button("Save and sync") { save(queued:true) }
+                .disabled(locked || changed || text.utf8.count>262144)
+            Button("Keep draft on device") { save(queued:false) }
+                .disabled(locked || text.utf8.count>262144)
+        }
+        Text("Save and sync keeps a copy here until the workspace confirms it. Drafts stay on this device until you choose to sync.").font(.footnote).foregroundStyle(.secondary)
+        if let previous {
+            Button("Discard local copy",role:.destructive){ removing=true }
+                .disabled(locked)
+                .confirmationDialog("Discard this copy and stop retrying?",isPresented:$removing,titleVisibility:.visible) {
+                    Button("Discard local copy",role:.destructive) {
+                        do { try s.discard(previous);dismiss() } catch { self.error=error.localizedDescription }
+                    }
+                } message: { Text("This leaves any changes already received by the workspace in place.") }
+        }
+        ShareLink(item:text)
+        if let error { Text(error).foregroundStyle(.orange) }
+    }
+    @ViewBuilder private var comparisonView:some View {
+        if let space=s.space,let entry=current,let blob=entry.blob,blob.size<=262144 {
+            Label("Workspace note changed",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            if let comparison,comparedHash==blob.h {
+                Text("Workspace copy").font(.headline)
+                Text(comparison.isEmpty ? "(Empty file)" : comparison).textSelection(.enabled)
+                Text("Merge the text you want into your draft above. Use this version as the starting point, then save to replace it.").font(.footnote)
+                Button("Use reviewed version as base") { original=blob.h;error=nil }
+            } else {
+                Button(fetching ? "Loading…" : "Compare workspace copy") {
+                    fetching=true
+                    Task {
+                        defer { fetching=false }
+                        do {
+                            let bytes=try await s.client().contents(entry,in:space)
+                            guard let remote=String(data:bytes,encoding:.utf8) else { throw Issue.invalid }
+                            comparison=remote
+                            comparedHash=blob.h
+                            error=nil
+                        } catch { self.error=error.localizedDescription }
+                    }
+                }.disabled(fetching)
+            }
+        } else {
+            Text("The workspace copy was removed or is too large to edit. Keep your draft here or share it.").foregroundStyle(.orange)
+        }
+    }
+    private func save(queued:Bool) {
+        do {
+            let item=try WorkspaceNote(path:path,original:original,text:text,queued:queued)
+            try s.keep(item,replacing:previous)
+            dismiss()
+            if queued { Task { await s.sync() } }
+        } catch { self.error=error.localizedDescription }
     }
 }

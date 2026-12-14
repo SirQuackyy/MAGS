@@ -20,6 +20,7 @@ struct SignIn {
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
         try await offlineReview(p,dir)
+        try await offlineNotes(p,dir)
         let old=Data("Desktop draft".utf8)
         let file=Entry(path:"Docs/level.md",blob:.init(h:old.digest,size:old.count,parts:[old.digest]))
         let first=try JSONEncoder().encode(Manifest(v:1,revision:1,parent:"",files:[file]))
@@ -154,5 +155,103 @@ extension Reconnect {
         let removed=try store.read(hash)
         precondition(removed==nil)
         print("PASS • protected result isolation, corruption, capacity, approval restart and one simulated application")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func offlineNotes(_ p:Profile,_ dir:URL) async throws {
+        let journal=Journal(file:dir.appendingPathComponent("notes.json"))
+        func open(_ name:String="island") throws -> Studio {
+            try Studio(journal:journal,workspaceName:name)
+        }
+        let initial=Data("Start".utf8)
+        let a="Docs/layout.md",b="Design/art.txt",c="Docs/sound.md"
+        func entry(_ path:String,_ data:Data)->Entry {
+            Entry(path:path,blob:.init(h:data.digest,size:data.count,parts:[data.digest]))
+        }
+        var objects=[initial.digest:initial]
+        var head=Pointer(revision:0,digest:"")
+        func desktop(_ files:[Entry]) throws {
+            let raw=try JSONEncoder().encode(Manifest(v:1,revision:head.revision+1,parent:head.digest,files:files))
+            objects[raw.digest]=raw
+            head=Pointer(revision:head.revision+1,digest:raw.digest)
+        }
+        let first=try open()
+        let local=try WorkspaceNote(path:a,original:initial.digest,text:"Phone",queued:false)
+        try first.keep(local,replacing:nil)
+        let reopened=try open(),other=try open("other")
+        let account=try Studio(journal:Journal(file:dir.appendingPathComponent("other-account")),workspaceName:"island")
+        precondition(reopened.notes==[local] && other.notes.isEmpty && account.notes.isEmpty)
+        let queued=try WorkspaceNote(path:a,original:initial.digest,text:local.text,queued:true)
+        try reopened.keep(queued,replacing:local)
+        do { try reopened.keep(local,replacing:local);fatalError("Old edit replaced a new one") } catch Issue.stale {}
+        do { try reopened.discard(local);fatalError("Stale discard") } catch Issue.stale {}
+        let second=try WorkspaceNote(path:b,original:initial.digest,text:"Color",queued:true)
+        let retained=try WorkspaceNote(path:c,original:initial.digest,text:"Music",queued:false)
+        try reopened.keep(second,replacing:nil)
+        try reopened.keep(retained,replacing:nil)
+        let original=Data("Desktop".utf8)
+        objects[original.digest]=original
+        try desktop([entry(a,original),entry(b,initial),entry(c,initial)])
+        var offline=false,writes=0
+        let api=Transport(profile:p,token:"fixture") { req in
+            if offline { throw Issue.lost }
+            let url=req.url!
+            var data=Data()
+            if url.path.contains("/events") { data=Data("[]".utf8) }
+            else if url.path.contains("/files/") {
+                if req.httpMethod=="PUT" {
+                    let body=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+                    precondition(body["expected"] as? Int==head.revision && body["parent"] as? String==head.digest)
+                    head=Pointer(revision:head.revision+1,digest:body["digest"] as! String)
+                    writes+=1
+                    if writes==1 {
+                        // Both the reply and the verification read are lost.
+                        offline=true
+                        throw Issue.lost
+                    }
+                }
+                data=try JSONEncoder().encode(head)
+            } else if req.httpMethod=="PUT" {
+                let raw=req.httpBody!
+                objects[raw.digest]=raw
+                data=try JSONEncoder().encode(["digest":raw.digest])
+            } else { data=objects[url.lastPathComponent]! }
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        let device=try open()
+        do { try await device.exchange(api);fatalError() } catch Issue.lost {}
+        precondition(device.notes.count==3 && device.sendingNote==nil && !device.busy)
+        precondition(objects[Data("Phone".utf8).digest]==nil && objects[Data("Music".utf8).digest]==nil)
+        offline=false
+        let restored=try open()
+        try await restored.exchange(api)
+        precondition(restored.notes==[queued,retained] && writes==1 && head.revision==2)
+        precondition(queued.conflicts(with:restored.space))
+        let merged=try WorkspaceNote(path:a,original:original.digest,text:"Desktop + Phone",queued:true)
+        try restored.keep(merged,replacing:queued)
+        try await restored.exchange(api)
+        precondition(writes==2 && head.revision==3 && restored.notes==[retained])
+        let files=restored.space!.visible
+        precondition(files[0].blob?.h==Data(merged.text.utf8).digest && files[1].blob?.h==Data(second.text.utf8).digest)
+        // Deletion must not be mistaken for a file with empty text.
+        try desktop(Array(files.prefix(2)))
+        let empty=try WorkspaceNote(path:c,original:initial.digest,text:"",queued:true)
+        try restored.keep(empty,replacing:retained)
+        try await restored.exchange(api)
+        precondition(restored.notes==[empty] && empty.conflicts(with:restored.space) && writes==2)
+        try restored.discard(empty)
+        let cleared=try open()
+        precondition(cleared.notes.isEmpty)
+        for path in ["Assets/scene.md","Docs/../x.txt","Docs/.hidden.md","Design/a.cs"] {
+            do { _=try WorkspaceNote(path:path,original:original.digest,text:"",queued:true);fatalError() } catch Issue.invalid {}
+        }
+        do { try WorkspaceNote.validate(String(repeating:"é",count:131073));fatalError() } catch Issue.oversized {}
+        do { try WorkspaceNote.validate("api_key=fixture");fatalError() } catch Issue.invalid {}
+        for i in 0..<8 {
+            try cleared.keep(WorkspaceNote(path:"Docs/\(i).md",original:original.digest,text:"",queued:false),replacing:nil)
+        }
+        do { try cleared.keep(local,replacing:nil);fatalError() } catch Issue.notesFull {}
+        print("PASS • offline drafts, account and workspace isolation, restart after lost receipt, conflict merge, deletion and capacity")
     }
 }
