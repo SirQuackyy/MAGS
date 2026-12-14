@@ -26,13 +26,22 @@ struct LevelLab:View {
     @State private var sending=false
     @State private var markers=true
     @State private var madeWith=""
+    var sideLimit:Int { Generated.sideLimit(mode:mode) }
+    func limitSize() {
+        width=min(width,sideLimit)
+        height=min(height,sideLimit)
+    }
     var settings:String { "\(mode)/\(width)/\(height)/\(seed)/\(density)" }
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18){
                 Picker("Type",selection:$mode){
                     Text("Rooms").tag(0); Text("Cave").tag(1); Text("Dungeon").tag(2); Text("Graybox").tag(3)
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).disabled(working)
+                    .onChange(of:mode) { _,_ in limitSize();build() }
+                if mode==2 {
+                    Text("Dungeons support up to 64 tiles per side.").font(.footnote).foregroundStyle(.secondary)
+                }
                 if let map=result?.level {
                     BoardMap(map:map,markers:markers)
                         .overlay { if working { ProgressView().padding().background(.ultraThinMaterial,in:Circle()) } }
@@ -62,8 +71,8 @@ struct LevelLab:View {
                         Button { seed=String(Int.random(in:0...2147483647));build() } label:{ Image(systemName:"dice.fill") }
                             .accessibilityLabel("Roll a new seed").disabled(working)
                     }
-                    Stepper("Width   \(width)",value:$width,in:24...96,step:4)
-                    Stepper("Height   \(height)",value:$height,in:24...96,step:4)
+                    Stepper("Width   \(width)",value:$width,in:24...sideLimit,step:4)
+                    Stepper("Height   \(height)",value:$height,in:24...sideLimit,step:4)
                     HStack {
                         Text("Enemies")
                         Slider(value:$density,in:0...200,step:10)
@@ -89,7 +98,7 @@ struct LevelLab:View {
         }
         .scrollDismissesKeyboard(.immediately).background(Color.ink)
         .navigationTitle("Level builder").navigationBarTitleDisplayMode(.inline)
-        .onAppear { if result==nil && !working {build()} }
+        .onAppear { limitSize();if result==nil && !working {build()} }
         .fileExporter(isPresented:$exporting,document:result.map{LayoutFile($0.bytes)},contentType:.json,
                       defaultFilename:result?.name ?? "Layout.level.json") { response in
             if case .failure(let e)=response {message=e.localizedDescription}

@@ -8,6 +8,9 @@ struct Detail:View {
     @State private var errorText:String?
     @State private var cancelling=false
     @State private var approving=false
+    @State private var publishing=false
+    @State private var posting=false
+    @State private var posted:String?
     @State private var selected=0
     private var job:Job? { s.snapshot.jobs[id] }
     var body:some View {
@@ -30,13 +33,14 @@ struct Detail:View {
                     if ordered.count>1 {
                         Picker("Artifact",selection:$selected){
                             ForEach(ordered.indices,id:\.self){ n in
-                                Text(n==0 ? "Latest result" : ordered[n]==j.input ? "Input" : "Output \(n)").tag(n)
+                                Text(ordered[n]==j.input ? "Input" : j.plan.first=="level.preview" && j.outputs.first==ordered[n] ? "Level layout" : n==0 ? "Latest result" : "Output \(n)").tag(n)
                             }
                         }
                     }
                     if let bytes,let verified {
                         Payload(data:bytes)
                         Label(String(verified.prefix(20))+"…",systemImage:"checkmark.shield").font(.caption.monospaced()).foregroundStyle(Color.signal)
+                        layoutAction(j,bytes,verified)
                         if j.canApprove && verified==j.artifact {
                             Button("Approve this result"){ approving=true }
                                 .disabled(s.snapshot.outbox.contains{$0.command.job==j.id})
@@ -47,7 +51,7 @@ struct Detail:View {
                     } else if let errorText { Text(errorText).foregroundStyle(.orange) }
                     else { ProgressView("Checking the result…") }
                 }.task(id:"\(j.revision)-\(selected)") {
-                    verified=nil;bytes=nil;errorText=nil
+                    verified=nil;bytes=nil;errorText=nil;posted=nil
                     let ordered=[j.artifact]+Array(Set(j.outputs+[j.input])).sorted().filter{$0 != j.artifact}
                     guard ordered.indices.contains(selected) else { selected=0;return }
                     let hash=ordered[selected]
@@ -66,6 +70,30 @@ struct Detail:View {
                 if let note=s.note { Text(note).foregroundStyle(.orange) }
             }
         }.navigationTitle(job?.title ?? "Job").refreshable{ await s.sync() }
+    }
+    @ViewBuilder
+    private func layoutAction(_ j:Job,_ bytes:Data,_ verified:String)->some View {
+        if j.state=="done",j.plan.first=="level.preview",verified==j.outputs.first,
+           let space=s.space,let map=try? JSONDecoder().decode(Floorplan.self,from:bytes),
+           map.validation.ok,map.validation.goalReachable {
+            Button("Add layout to project") { publishing=true }
+                .disabled(posting)
+                .confirmationDialog("Add this layout to Assets/_Project/Levels in \(s.workspaceName)?",isPresented:$publishing) {
+                    Button("Publish checkpoint") {
+                        guard !posting,job==j,self.verified==verified else { return }
+                        posting=true
+                        Task {
+                            defer {posting=false}
+                            do {
+                                let updated=try await s.client().addLayout(bytes,in:space)
+                                if s.space?.scope==space.scope && (s.space?.head.revision ?? 0)<=updated.head.revision {s.space=updated}
+                                posted="Available in checkpoint \(updated.head.revision)."
+                            } catch { posted=error.localizedDescription }
+                        }
+                    }
+                }
+            if let posted { Text(posted).font(.footnote) }
+        }
     }
     func decide(_ displayed:Job,_ approve:Bool){
         guard job==displayed, let item=try? Draft.decision(displayed,approve:approve,displayed:verified)

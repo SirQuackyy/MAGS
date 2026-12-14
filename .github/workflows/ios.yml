@@ -9,7 +9,7 @@ permissions:
 jobs:
   companion:
     runs-on: macos-latest
-    timeout-minutes: 24
+    timeout-minutes: 32
     defaults:
       run:
         working-directory: ios
@@ -17,6 +17,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Export portable Xcode source with the matching shared engine
+        run: |
+          git -C .. archive --format=zip --prefix=MAGS-iOS/ -o "$RUNNER_TEMP/MAGS-iOS-Source.zip" HEAD ios crates/studio-core/src/levelgen rust-toolchain.toml LICENSE NOTICE
+          unzip -qq "$RUNNER_TEMP/MAGS-iOS-Source.zip" -d "$RUNNER_TEMP"
+          test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGSCompanion.xcodeproj/project.pbxproj"
+          test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGS/Assets.xcassets/AppIcon.appiconset/Contents.json"
+          test -s "$RUNNER_TEMP/MAGS-iOS/ios/Engine/Cargo.lock"
       - name: Verify shared level generators and Swift interop
         run: |
           rustup toolchain install
@@ -66,7 +73,34 @@ jobs:
         with:
           name: MAGS-iPhone-Simulator
           path: |
+            ${{ runner.temp }}/MAGS-iOS-Source.zip
             ${{ runner.temp }}/MAGS-iPhone-Simulator.zip
             ${{ runner.temp }}/launch.png
             ${{ runner.temp }}/layout.png
           if-no-files-found: error
+
+  publish:
+    needs: companion
+    if: github.repository == 'SirQuackyy/MAGS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Ship MAGS iOS companion for v0.4.0')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MAGS-iPhone-Simulator
+      - name: Attach simulator and Xcode source to the matching stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/v0.4.0" --jq .sha)" = "5e14e25e363fa3e2b0c90ffff331652d2240ad2d"
+          test "$(gh release view v0.4.0 --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          unzip -tq MAGS-iOS-Source.zip
+          unzip -tq MAGS-iPhone-Simulator.zip
+          sha256sum MAGS-iOS-Source.zip MAGS-iPhone-Simulator.zip > MAGS-iOS-SHA256SUMS
+          cat MAGS-iOS-SHA256SUMS
+          gh release upload v0.4.0 MAGS-iPhone-Simulator.zip MAGS-iOS-Source.zip MAGS-iOS-SHA256SUMS
+          gh release view v0.4.0 --json url,assets --jq '.url, (.assets[]|.name)'

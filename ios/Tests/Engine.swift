@@ -2,6 +2,29 @@ import Foundation
 
 @main struct VerifyEngine {
     static func main() throws {
+        var checked=0
+        for mode in 0..<4 {
+            let limit=Generated.sideLimit(mode:mode)
+            precondition(limit==(mode==2 ? 64 : 96))
+            for (w,h) in [(24,24),(48,32),(24,limit),(limit,24),(limit,limit)] {
+                for seed in [0,1,42,777,2147483647] {
+                    for density in [0,100,200] {
+                        let sample=try Generated.make(mode:mode,width:w,height:h,seed:seed,density:density)
+                        let again=try Generated.make(mode:mode,width:w,height:h,seed:seed,density:density)
+                        precondition(sample.bytes==again.bytes)
+                        let tiles=sample.level.grid.joined()
+                        precondition(tiles.filter{$0=="S"}.count==1 && tiles.filter{$0=="G"}.count==1)
+                        precondition((sample.level.validation.pathLength ?? 0)>0)
+                        checked+=1
+                    }
+                }
+            }
+            do {
+                _=try Generated.make(mode:mode,width:limit+1,height:24,seed:0,density:100)
+                fatalError("Unsupported width was accepted")
+            } catch Issue.invalid {}
+        }
+        print("Verified \(checked) reproducible playable layouts")
         for mode in 0..<4 {
             let a=try Generated.make(mode:mode,width:48,height:32,seed:42,density:100)
             print(a.name,a.level.rooms.count,a.level.validation.pathLength ?? 0)

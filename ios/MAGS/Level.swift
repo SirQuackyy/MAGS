@@ -18,8 +18,9 @@ struct Generated:Sendable {
     let bytes:Data
     let level:Floorplan
     var name:String { "\(level.kind)-\(level.seed)-\(bytes.digest.prefix(8)).level.json" }
+    static func sideLimit(mode:Int)->Int { mode==2 ? 64 : 96 }
     static func make(mode:Int,width:Int,height:Int,seed:Int,density:Int) throws -> Generated {
-        guard (0...3).contains(mode),(24...96).contains(width),(24...96).contains(height),
+        guard (0...3).contains(mode),(24...sideLimit(mode:mode)).contains(width),(24...sideLimit(mode:mode)).contains(height),
               (0...2147483647).contains(seed),(0...200).contains(density),
               let value=mags_layout(UInt32(mode),UInt32(width),UInt32(height),UInt32(seed),UInt32(density)) else { throw Issue.invalid }
         defer { mags_layout_free(value) }
