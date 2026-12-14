@@ -12,7 +12,7 @@
 //!
 //! `Authorization: Bearer <TRIPO_API_KEY>` only ever goes to `openapi.tripo3d.ai` (exact host,
 //! no redirects); result files are short-lived signed URLs downloaded **without** auth from
-//! `tripo3d.ai` hosts only (docs show `cdn.tripo3d.ai`).
+//! `tripo3d.ai` or the exact v3 result host. Neither is an additional API origin.
 
 use crate::genapi::{self, ApiClient, ApiResponse, Auth};
 use anyhow::{bail, Context, Result};
@@ -29,6 +29,10 @@ pub const MODELS: &[&str] = &["v3.1-20260211", "v3.0-20250812"];
 pub const TERMS_URL: &str = "https://developers.tripo3d.ai/en/terms";
 /// Domain result downloads must come from (signed CDN URLs, no auth header).
 pub const DOWNLOAD_DOMAIN: &str = "tripo3d.ai";
+
+fn result_host(host: &str) -> bool {
+    genapi::host_within(host, DOWNLOAD_DOMAIN) || host.eq_ignore_ascii_case("openapi-dl.data.tripo3d.com")
+}
 pub const MAX_IMAGE_BYTES: usize = 20 << 20;
 /// Cap for a downloaded model (8K PBR textures can be large).
 pub const MAX_MODEL_BYTES: u64 = 300 << 20;
@@ -348,7 +352,7 @@ impl TripoClient {
 
     /// Download a result URL (signed, unauthenticated) to `dest`.
     pub fn download(&self, url: &str, dest: &Path) -> Result<u64> {
-        let r = self.api.download(url, |h| genapi::host_within(h, DOWNLOAD_DOMAIN))?;
+        let r = self.api.download(url, result_host)?;
         if !r.ok() {
             bail!("downloading the Tripo result failed: HTTP {}", r.status);
         }
@@ -363,6 +367,22 @@ impl TripoClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v3_downloads_do_not_expand_api_authority() {
+        let asset = "https://openapi-dl.data.tripo3d.com/path/model.glb?signature=test";
+        assert!(genapi::check_download_url(asset, result_host).is_ok());
+        assert!(genapi::check_api_url(asset).is_err());
+        for unsafe_url in [
+            "http://openapi-dl.data.tripo3d.com/m.glb",
+            "https://openapi-dl.data.tripo3d.com:8443/m.glb",
+            "https://openapi-dl.data.tripo3d.com.example.org/m.glb",
+            "https://other.data.tripo3d.com/m.glb",
+            "https://tripo3d.com/m.glb",
+        ] {
+            assert!(genapi::check_download_url(unsafe_url, result_host).is_err());
+        }
+    }
 
     #[test]
     fn body_and_validation() {
@@ -397,7 +417,7 @@ mod tests {
         assert_eq!(t.progress, 100);
         assert_eq!(t.model_url.as_deref(), Some("https://cdn.tripo3d.ai/output/model_pbr.glb"));
         assert_eq!(t.cost_usd(), Some(0.30));
-        assert!(genapi::check_download_url(t.model_url.as_deref().unwrap(), |h| genapi::host_within(h, DOWNLOAD_DOMAIN)).is_ok());
+        assert!(genapi::check_download_url(t.model_url.as_deref().unwrap(), result_host).is_ok());
         assert_eq!(parse_create(&json!({"code":0,"data":{"task_id":"t-1"}})).unwrap(), "t-1");
         assert_eq!(parse_upload(&json!({"code":0,"data":{"file_token":"file_abc123"}})).unwrap(), "file_abc123");
         assert!(parse_create(&json!({"code":2010,"message":"Insufficient balance"})).unwrap_err().to_string().contains("2010"));

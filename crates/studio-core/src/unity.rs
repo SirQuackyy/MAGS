@@ -103,9 +103,24 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 /// On a case-insensitive Mac, a PATH lookup for Unity may select the
 /// unrelated Homebrew unity CLI. Resolve the Editor bundle for this project.
 #[cfg(any(target_os = "macos", test))]
-fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf]) -> Option<PathBuf> {
+fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf], validate: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut checked = Vec::new();
+    let mut usable = |exe: &Path| {
+        if checked.iter().any(|seen: &PathBuf| seen == exe) { return false; }
+        checked.push(exe.to_owned());
+        exe.is_file() && exe.ancestors().nth(2).is_some_and(|c| c.join("Info.plist").is_file()) && validate(exe)
+    };
+    // An explicit non-bundle command may be a custom launcher. Do not
+    // reinterpret it as a Hub install or silently replace a pinned upgrade.
+    let mut roots = hubs.to_vec();
     if let Some(p) = configured {
-        return Some(if p.extension().is_some_and(|x| x == "app") { p.join("Contents/MacOS/Unity") } else { p });
+        let exe = if p.extension().is_some_and(|x| x == "app") { p.join("Contents/MacOS/Unity") } else { p };
+        if !exe.ends_with("Contents/MacOS/Unity") { return Some(exe); }
+        if usable(&exe) { return Some(exe); }
+        if crate::upgrade::editor_override(project).is_some() { return None; }
+        if let Some(root) = exe.ancestors().nth(5).filter(|r| r.ends_with("Hub/Editor")) {
+            roots.insert(0, root.to_owned());
+        }
     }
     let text = std::fs::read_to_string(project.join("ProjectSettings/ProjectVersion.txt")).ok()?;
     let version = text.lines().find_map(|l| l.strip_prefix("m_EditorVersion:").map(str::trim))?;
@@ -113,13 +128,31 @@ fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf]) -> 
         return None;
     }
     let suffix = if cfg!(target_arch = "aarch64") { "-arm64" } else { "-x86_64" };
-    for hub in hubs {
-        for name in [version.to_owned(), format!("{version}{suffix}")] {
+    for hub in roots {
+        for name in [format!("{version}{suffix}"), version.to_owned()] {
             let exe = hub.join(name).join("Unity.app/Contents/MacOS/Unity");
-            if exe.is_file() { return Some(exe); }
+            if usable(&exe) { return Some(exe); }
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+fn mac_hubs() -> Vec<PathBuf> {
+    let mut hubs = vec![PathBuf::from("/Applications/Unity/Hub/Editor")];
+    if let Some(home) = std::env::var_os("HOME") { hubs.push(PathBuf::from(home).join("Applications/Unity/Hub/Editor")); }
+    hubs
+}
+
+#[cfg(target_os = "macos")]
+fn signed_editor(exe: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(app) = exe.ancestors().nth(3) else { return false };
+    if !app.is_absolute() || !exe.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) { return false; }
+    let valid = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"]).arg(app).output().is_ok_and(|o| o.status.success());
+    if !valid { tracing::warn!("Skipping Unity bundle that failed code signature verification: {}", app.display()); }
+    valid
 }
 
 // Independent worktrees have separate project locks but compete for the same
@@ -157,12 +190,25 @@ impl UnityBridge {
         // A Unity-upgrade worktree pins its target Editor (`upgrade::EDITOR_OVERRIDE_FILE`).
         let unity_exe = crate::upgrade::editor_override(&project).or(unity_exe);
         #[cfg(target_os = "macos")]
-        let unity_exe = {
-            let mut hubs = vec![PathBuf::from("/Applications/Unity/Hub/Editor")];
-            if let Some(home) = std::env::var_os("HOME") { hubs.push(PathBuf::from(home).join("Applications/Unity/Hub/Editor")); }
-            mac_editor(&project, unity_exe, &hubs)
-        };
+        let unity_exe = mac_editor(&project, unity_exe, &mac_hubs(), |_| true);
         Self { project, unity_exe, eval_cli: None }
+    }
+
+    // Defer codesign until launch. Heartbeat polling and mailbox-only calls
+    // must never spawn an external validation process every frame.
+    pub(crate) fn launch_executable(&self) -> Result<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let configured = crate::upgrade::editor_override(&self.project).or_else(|| self.unity_exe.clone());
+            let exe = mac_editor(&self.project, configured, &mac_hubs(), signed_editor)
+                .context("No valid Unity Editor bundle for this project. Check Contents/Info.plist and the app signature. Select the intact matching Editor in Settings or repair it with Unity Hub.")?;
+            if self.unity_exe.as_ref() != Some(&exe) {
+                tracing::warn!("Using a verified Unity Editor instead of an invalid installation: {}", exe.display());
+            }
+            Ok(exe)
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity Editor not configured. Set the Unity path in Settings.")
     }
 
     pub fn mailbox(&self) -> PathBuf {
@@ -175,14 +221,14 @@ impl UnityBridge {
     }
 
     pub fn is_online(&self) -> bool {
-        self.heartbeat().map(|h| now_ms() - h.utc_ms < HEARTBEAT_FRESH_MS).unwrap_or(false)
+        self.heartbeat().is_some_and(|h| (-1_000..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms)))
     }
 
     /// Heartbeat older than "fresh" but younger than 2 minutes, or an exclusive job running.
     pub fn is_busy(&self) -> bool {
         self.heartbeat()
             .map(|h| {
-                let age = now_ms() - h.utc_ms;
+                let age = now_ms().saturating_sub(h.utc_ms);
                 age >= HEARTBEAT_FRESH_MS && (age < 120_000 || h.busy_job_id.is_some() && age < 3_600_000)
             })
             .unwrap_or(false)
@@ -218,9 +264,15 @@ impl UnityBridge {
                 if self.is_online() {
                     return self.call_live(command, args, opts).await;
                 }
+                // A stopped Editor will never refresh its heartbeat. Re-evaluate
+                // instead of unconditionally returning "busy" at the deadline.
+                if !self.is_busy() { break; }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            bail!("Unity Editor is busy (heartbeat stale but recent); retry when compilation/import finishes");
+            if self.is_online() { return self.call_live(command, args, opts).await; }
+            if self.is_busy() || self.project.join("Temp/UnityLockfile").exists() {
+                bail!("Unity Editor is busy or the worktree is locked. Wait for this Editor to finish importing.");
+            }
         }
         if opts.allow_batch {
             return self.call_batch(command, args, opts).await;
@@ -247,7 +299,11 @@ impl UnityBridge {
             if out.is_file() {
                 let s = std::fs::read_to_string(&out)?;
                 let _ = std::fs::remove_file(&out);
-                return serde_json::from_str(&s).with_context(|| format!("bad bridge response: {s}"));
+                let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
+                if response.id != id || response.protocol != PROTOCOL {
+                    bail!("Unity live response does not match this request or bridge protocol");
+                }
+                return Ok(response);
             }
             if start.elapsed() > opts.timeout {
                 let _ = std::fs::remove_file(inbox.join(format!("{id}.json")));
@@ -256,6 +312,54 @@ impl UnityBridge {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(Duration::from_millis(40));
         }
+    }
+
+    // A recovery Editor must belong to this exact worktree, speak our
+    // protocol and have completed its initial import. Do not consume a copied,
+    // future-dated or pre-launch heartbeat from a different Editor.
+    #[cfg(any(target_os = "macos", test))]
+    fn rescue_ready(&self, launched: i64, version: &str) -> bool {
+        self.heartbeat().is_some_and(|h| {
+            h.utc_ms >= launched
+                && (0..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms))
+                && h.protocol == PROTOCOL && h.pid != 0 && h.unity_version == version
+                && !h.is_compiling && !h.is_updating && !h.is_playing && h.busy_job_id.is_none()
+                && !h.project_path.is_empty()
+                && self.project.canonicalize().is_ok_and(|expected|
+                    Path::new(&h.project_path).canonicalize().is_ok_and(|actual| actual == expected))
+        })
+    }
+
+    // Only a killed read check may switch to the ordinary desktop Editor.
+    // The global launch slot stays held. A successful open consumes the retry,
+    // even when import fails. Never close a user's Editor on timeout.
+    #[cfg(target_os = "macos")]
+    async fn recover_editor(&self, exe: &Path, log: &Path) -> Result<bool> {
+        if !self.package_installed() || self.is_online() || self.is_busy()
+            || !exe.ends_with("Unity.app/Contents/MacOS/Unity") { return Ok(false); }
+        let Some(app) = exe.ancestors().nth(3) else { return Ok(false) };
+        let Some(hub) = app.parent().and_then(Path::parent) else { return Ok(false) };
+        if mac_editor(&self.project, None, &[hub.to_owned()], signed_editor).as_deref() != Some(exe) {
+            return Ok(false);
+        }
+        let settings = std::fs::read_to_string(self.project.join("ProjectSettings/ProjectVersion.txt"))?;
+        let Some(version) = settings.lines().find_map(|s| s.strip_prefix("m_EditorVersion:").map(str::trim))
+            else { return Ok(false) };
+        let project = self.project.canonicalize()?;
+        let launched = now_ms();
+        let result = tokio::time::timeout(Duration::from_secs(15),
+            studio_proc::tokio_command("/usr/bin/open").args(["-n", "-g", "-a"]).arg(app)
+                .args(["--args", "-projectPath"]).arg(&project)
+                .args(["-job-worker-count", "1", "-desiredWorkerCount", "1", "-logFile"])
+                .arg(log).status()).await
+                .context("macOS did not confirm Editor launch. Check the worktree before retrying")??;
+        if !result.success() { return Ok(false); }
+        let deadline = Instant::now() + Duration::from_secs(570);
+        while Instant::now() < deadline {
+            if self.rescue_ready(launched, version) { return Ok(true); }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        bail!("Unity received SIGKILL. The recovery Editor did not report a ready bridge for {}. Check {} and the Editor for a license, import or package error.", project.display(), log.display())
     }
 
     pub async fn call_batch(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
@@ -275,11 +379,7 @@ impl UnityBridge {
     }
 
     async fn call_batch_impl(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str], nographics: bool) -> Result<BridgeResponse> {
-        let exe = self
-            .unity_exe
-            .clone()
-            .or_else(|| studio_proc::Tool::Unity.resolve(None))
-            .ok_or_else(|| anyhow!("Unity Editor not configured; open the project in the Unity Editor or set the Unity path in Settings"))?;
+        let exe = self.launch_executable()?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
         let lock_dir = crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
@@ -328,14 +428,18 @@ impl UnityBridge {
             // Never turn a killed process, a stale file, or a wrong request ID
             // into a passed validation. A written response suppresses replay.
             if killed(status) && !resp_path.exists() && read_check && first_kill.is_none() {
-                tracing::warn!(pid, elapsed, %command, log = %log_path.display(), "Unity SIGKILL. Retrying once with fewer workers");
+                tracing::warn!(pid, elapsed, %command, log = %log_path.display(), "Unity SIGKILL. Retrying one verification with fewer workers");
+                #[cfg(target_os = "macos")]
+                if self.recover_editor(&exe, &dir.join(format!("{id}.editor.log"))).await? {
+                    return self.call_live(command, args, opts).await;
+                }
                 first_kill = Some(log_path);
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
             let earlier = first_kill.as_ref().map(|p| format!(" First SIGKILL log: {}.", p.display())).unwrap_or_default();
             if killed(status) {
-                bail!("Unity {command} received SIGKILL (signal 9, pid {pid}, {elapsed}s). Verification incomplete. Check memory pressure, OS termination reports and {}.{earlier}", log_path.display());
+                bail!("Unity {command} received SIGKILL (signal 9, pid {pid}, {elapsed}s). Verification incomplete. Check the Editor installation, OS termination report for this PID and {}.{earlier}", log_path.display());
             }
             let raw = std::fs::read_to_string(&resp_path).with_context(|| format!(
                 "Unity {command} exited with {status} without a readable response (pid {pid}, {elapsed}s). See {}.{earlier}", log_path.display()))?;
@@ -405,7 +509,7 @@ impl UnityBridge {
         let Some(flag) = desktop_flag.filter(|_| !self.is_online() && !development) else {
             return self.call("build_player", args, &opts).await?.into_result();
         };
-        let exe = self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity Editor not configured")?;
+        let exe = self.launch_executable()?;
         let log = self.project.join(".gamedev-studio").join("build.log");
         std::fs::create_dir_all(log.parent().unwrap())?;
         let status = tokio::time::timeout(
@@ -449,10 +553,38 @@ pub(crate) mod tests {
         std::fs::create_dir(d.path().join("ProjectSettings")).unwrap();
         let ver = d.path().join("ProjectSettings/ProjectVersion.txt");
         std::fs::write(&ver, "m_EditorVersion: 6000.5.10f1").unwrap();
-        assert_eq!(mac_editor(d.path(), None, &[hub.clone()]), Some(exe.clone()));
-        assert_eq!(mac_editor(d.path(), Some(app), &[]), Some(exe));
+        assert!(mac_editor(d.path(), Some(app.clone()), &[hub.clone()], |_| true).is_none());
+        std::fs::write(app.join("Contents/Info.plist"), "fixture").unwrap();
+        assert_eq!(mac_editor(d.path(), None, &[hub.clone()], |_| true), Some(exe.clone()));
+        assert_eq!(mac_editor(d.path(), Some(app), &[], |_| true), Some(exe));
         std::fs::write(&ver, "m_EditorVersion: ../anything").unwrap();
-        assert!(mac_editor(d.path(), None, &[hub]).is_none());
+        assert!(mac_editor(d.path(), None, &[hub], |_| true).is_none());
+    }
+
+    #[test]
+    fn incomplete_or_rejected_mac_bundle_never_wins_over_signed_native_sibling() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = d.path().join("Hub/Editor");
+        std::fs::create_dir(d.path().join("ProjectSettings")).unwrap();
+        let ver = d.path().join("ProjectSettings/ProjectVersion.txt");
+        std::fs::write(&ver, "m_EditorVersion: 6000.5.10f1").unwrap();
+        let suffix = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
+        let bad = hub.join("6000.5.10f1/Unity.app/Contents/MacOS/Unity");
+        let good = hub.join(format!("6000.5.10f1-{suffix}/Unity.app/Contents/MacOS/Unity"));
+        for exe in [&bad, &good] {
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(exe, "fixture").unwrap();
+        }
+        std::fs::write(good.ancestors().nth(2).unwrap().join("Info.plist"), "fixture").unwrap();
+        let resolve = |configured, accept: &dyn Fn(&Path) -> bool| mac_editor(d.path(), configured, &[hub.clone()], accept);
+        assert_eq!(resolve(Some(bad.clone()), &|p| { assert_ne!(p, bad); true }), Some(good.clone()));
+        std::fs::write(bad.ancestors().nth(2).unwrap().join("Info.plist"), "fixture").unwrap();
+        assert_eq!(resolve(None, &|_| true), Some(good.clone()));
+        assert_eq!(resolve(Some(bad.clone()), &|p| p == good), Some(good.clone()));
+        assert_eq!(resolve(Some(bad.clone()), &|_| true), Some(bad.clone()));
+        assert_eq!(resolve(Some(bad.clone()), &|_| false), None);
+        crate::upgrade::write_editor_override(d.path(), &bad, "6000.5.10f1").unwrap();
+        assert_eq!(resolve(Some(bad), &|p| p == good), None);
     }
 
     /// A fake Editor: writes heartbeats and answers `ping`/`eval`.
@@ -514,6 +646,48 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod batch_recovery_tests {
     use super::*;
+
+    #[test]
+    fn recovery_requires_a_fresh_idle_matching_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(tmp.path(), None);
+        std::fs::create_dir_all(b.mailbox()).unwrap();
+        let now = now_ms();
+        let msg = json!({"pid":1,"projectPath":tmp.path(),"protocol":1,"utcMs":now,"unityVersion":"6000.3.30f1"});
+        let ready = |v: Value| {
+            atomic_write(&b.mailbox().join("heartbeat.json"), v.to_string().as_bytes()).unwrap();
+            b.rescue_ready(now, "6000.3.30f1")
+        };
+        assert!(ready(msg.clone()));
+        for (key, val) in [
+            ("pid", json!(0)), ("protocol", json!(2)), ("unityVersion", json!("2022.3.62f3")),
+            ("utcMs", json!(now-1)), ("utcMs", json!(i64::MAX)), ("projectPath", json!(b.mailbox())),
+            ("isCompiling", json!(true)), ("isPlaying", json!(true)), ("isUpdating", json!(true)),
+            ("busyJobId", json!("busy")),
+        ] {
+            let mut bad = msg.clone();
+            bad[key] = val;
+            assert!(!ready(bad), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_busy_heartbeat_does_not_strand_the_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(tmp.path(), None);
+        std::fs::create_dir_all(b.mailbox()).unwrap();
+        let hb = b.mailbox().join("heartbeat.json");
+        atomic_write(&hb, json!({"utcMs":now_ms()-10_000}).to_string().as_bytes()).unwrap();
+        assert!(b.is_busy());
+        let opts = CallOptions { allow_batch: false, ..Default::default() };
+        let finished = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            atomic_write(&hb, json!({"utcMs":now_ms()-125_000}).to_string().as_bytes()).unwrap();
+        };
+        let check = b.call("compile", json!({}), &opts);
+        let result = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(check, finished) }).await.unwrap();
+        assert!(result.0.unwrap_err().to_string().contains("batch mode is disabled"));
+    }
 
     #[tokio::test]
     async fn other_worktrees_wait_and_release_on_drop() {

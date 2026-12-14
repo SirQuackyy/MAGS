@@ -60,7 +60,7 @@ impl Studio {
         if bridge.is_online() {
             bail!("close the Unity Editor for this project first — Unity cannot open the same project twice (the run takes a few minutes and reopens nothing)");
         }
-        let exe = bridge.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity Editor not found; set its path in Settings")?;
+        let exe = bridge.launch_executable()?;
         let files = crate::code_health::lints::collect_cs(&root);
         let disc = crate::coverage::discover::discover(&root, &files, crate::coverage::CoverageConfig::load(&root).include_editor);
         let assemblies = opencover::production_assemblies(&disc.types);

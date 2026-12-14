@@ -15,7 +15,7 @@ import tempfile
 
 UNITY = "3faa47e845e79cc2c95cc883273341557e207fae"
 ENGINE = "0373ec0dd762e4bc2f6acdb08371ee84fa23c6db"  # that revision's gitlink
-ARCHIVE = "com.seep.jolt-0.6.0-mags1.tgz"
+ARCHIVE = "com.seep.jolt-0.6.0-mags2.tgz"
 
 
 def checkout(repo, revision, directory):
@@ -77,6 +77,17 @@ def verify(path):
     print("Native arm64 Jolt passed two init / sphere / shutdown cycles.")
 
 
+def write_notices(pkg, native):
+    # Unity cannot generate a missing sidecar inside an immutable UPM archive.
+    notices = pkg / "Third Party Notices.md"
+    notices.write_text("\n\n".join((native / "lib" / name / "LICENSE").read_text() for name in ["jolt", "joltc"]))
+    sidecar = pkg / "Third Party Notices.md.meta"
+    if not sidecar.exists():
+        sidecar.write_text("fileFormatVersion: 2\nguid: e9e6cd2eed3c586998591087910858d6\n"
+                           "TextScriptImporter:\n  externalObjects: {}\n  userData: \n"
+                           "  assetBundleName: \n  assetBundleVariant: \n")
+
+
 def package(source, native, arm, intel, tmp, destination):
     pkg = tmp / "package"
     shutil.copytree(source, pkg, ignore=shutil.ignore_patterns(".git*", "Jolt.Native~", "Jolt.SourceGenerator~", ".github", ".DS_Store"))
@@ -107,11 +118,14 @@ def package(source, native, arm, intel, tmp, destination):
     # Absolute Packages/... paths are not filesystem paths for a tarball. Resolve
     # the single compatible plug-in via Unity's standard [DllImport("joltc")].
     loader.write_text(text.replace(marker, "// MAGS: Unity resolves the universal Mac plugin on first P/Invoke.\n            if (IsMacOS()) return;\n            " + marker))
-    notices = pkg / "Third Party Notices.md"
-    notices.write_text("\n\n".join((native / "lib" / name / "LICENSE").read_text() for name in ["jolt", "joltc"]))
+    write_notices(pkg, native)
     destination.mkdir(exist_ok=True, parents=True)
     with tarfile.open(destination / ARCHIVE, "w:gz", compresslevel=6) as tar:
         tar.add(pkg, arcname="package")
+    with tarfile.open(destination / ARCHIVE, "r:gz") as tar:
+        for suffix in ("", ".meta"):
+            if not tar.getmember("package/Third Party Notices.md" + suffix).size:
+                raise RuntimeError("Jolt notices or metadata missing")
     print(destination / ARCHIVE)
 
 

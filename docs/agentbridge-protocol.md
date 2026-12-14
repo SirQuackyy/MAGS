@@ -742,3 +742,17 @@ the bridge only executes it. `camera_rig_build` replaces any earlier `CameraRig_
   cinematic rigs play `Cutscene_<name>`'s `PlayableDirector` and return to `returnTo` when it stops.
 * `shake = "feel"`: the feel kit's `CameraShake` on the main camera (it runs after the brain).
 
+
+### Worktree recovery
+
+On macOS a partially installed Editor can still have an executable. MAGS checks the app metadata before selecting a Hub installation and verifies the app signature before launch. If the configured bundle is incomplete or fails verification, the bridge looks for the project’s pinned version, preferring the native architecture. It does not fall through to a different Unity version or a command from PATH. An invalid upgrade override stops that upgrade.
+
+If the operating system kills Unity before a log appears, compare the reported PID and time with macOS termination records. Signature rejection calls for a valid installation. Use **Settings → Unity editor path → Save settings** to select the matching executable in Hub. Keep code signing enabled. A license or terms prompt needs the account holder’s decision.
+
+An offline compile or console check can retry once if its batch Editor was killed by signal 9 before writing a reply. On macOS, if the matching Hub Editor and embedded bridge are available, MAGS opens that worktree with one import worker and waits for a fresh, idle heartbeat with the same canonical project path, protocol and Editor version. The Editor stays open for subsequent EditMode and PlayMode calls. A timeout points to the worktree's batch log. If a suitable Editor cannot be opened, the single retry uses reduced batch parallelism.
+
+A stopped Editor can leave a stale heartbeat. MAGS checks for continued activity and a worktree lock before switching back to batch. A response must match the current request and protocol. No killed test or write is replayed. For an unresolved failure, inspect the latest worktree batch log and the operating system's termination report for that process. Never treat an offline compilation as evidence of a passing Editor test.
+
+### Desktop test timeouts
+
+Bridge 0.10.1 records each test run as `waiting-for-start` after dispatch, `running` after Unity's start callback and `waiting-for-editor` after results arrive. Runner setup errors return the failure to the caller even when Unity never delivers a finish callback. Check the phase in the job file or timeout response before investigating packages. A stalled run never starts a second suite automatically. Refresh the embedded bridge in an isolated checkout before testing a new package version.

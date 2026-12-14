@@ -66,7 +66,7 @@ instead of Ctrl.
 
 ### Linux (x86_64, Wayland or X11)
 
-The v0.3.0 package targets glibc 2.39 or newer. Run `ldd --version` to check.
+The v0.4.0 package targets glibc 2.39 or newer. Run `ldd --version` to check.
 The published v0.2.0 Linux binaries require glibc 2.43. On an older distribution
 use the source build below. Do not replace your system C library to install MAGS.
 
@@ -311,3 +311,11 @@ A tool confirmation grants no new sandbox permissions. Login flows, questions th
 A completed offline C# build cannot establish that Unity ran its own tests. Studio queues batch launches for the current OS user and limits import workers during verification. A quiet Editor can finish its import without an early idle interruption. Cancellation still works.
 
 On Unix, a compile or console process killed with signal 9 before responding gets one retry with a single job worker. Studio keeps both logs under `.gamedev-studio/batch` in the affected worktree. A signal alone cannot identify the caller. Check available memory and the OS termination report, then open that worktree with the project's matching licensed Editor and let the AgentBridge connect. A live Editor in another directory cannot verify these changes. Check the test report before repeating interrupted tests. A killed verification never counts as a successful gate.
+
+## Project sync and hosted fallback
+
+MAGS runs locally unless a compatible adapter has been paired on this device. Pair a trusted project using the adapter’s setup command. Use the same pairing name and branch on a second device. Restart MAGS after registration. Open **Settings → Project sync** to start a session, run one exchange, or disconnect. Read the activity log for pairing, authentication and conflict status.
+
+Sync can transfer project source, packages and assets. Back up edits and review both devices first. A conflicting edit requires reconciliation. Do not commit authentication files, service settings or personal logs to a game repository. Close an active session and disable its wrapper before upgrading an adapter with pinned binary hashes.
+
+The desktop sends only a session action and the active project folder to the locally installed adapter. The adapter controls the enabled operations. A paired staging session can return a seeded BSP level or a block mesh when the necessary local tool is unavailable. It does not automatically retry a paid order, a denied action or a Unity test. Keep Unity on a licensed device. Auto-accept applies only to a trusted project and does not handle provider authorization or license agreements.

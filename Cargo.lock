@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "gamedev-studio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6257,7 +6257,7 @@ dependencies = [
 
 [[package]]
 name = "studio-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6297,7 +6297,7 @@ dependencies = [
 
 [[package]]
 name = "studio-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6322,7 +6322,7 @@ dependencies = [
 
 [[package]]
 name = "studio-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6349,7 +6349,7 @@ dependencies = [
 
 [[package]]
 name = "studio-mesh"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6369,7 +6369,7 @@ dependencies = [
 
 [[package]]
 name = "studio-proc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tokio",
  "which",
@@ -6377,7 +6377,7 @@ dependencies = [
 
 [[package]]
 name = "studio-templates"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -7123,7 +7123,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "toolchain-manager"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "flate2",

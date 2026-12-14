@@ -371,7 +371,7 @@ namespace Game.Starter.Photo
             {
                 _hiddenDocs.Clear();
                 _hiddenCanvases.Clear();
-#if UNITY_6000_7_OR_NEWER
+#if UNITY_6000_5_OR_NEWER
                 UIDocument[] docs = UnityEngine.Object.FindObjectsByType<UIDocument>();
                 Canvas[] canvases = UnityEngine.Object.FindObjectsByType<Canvas>();
 #else

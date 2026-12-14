@@ -70,6 +70,44 @@ impl StudioApp {
             }))
     }
 
+    fn project_session(&self, root: &std::path::Path, action: &'static str) {
+        if !self.backend.studio().is_some_and(|s| s.paths.root == root) { return; }
+        let cfg = self.backend.config();
+        let Some(adapter) = cfg.harness.studio_mcp_exe.as_ref().filter(|path| {
+            studio_core::config::studio_config_dir().is_some_and(|dir| trusted_adapter(path, &dir))
+        }).cloned() else {
+            self.backend.log(Level::Warn, "sync", "Pair this project with a compatible service adapter first. Local tools remain available.");
+            return;
+        };
+        let root = root.to_owned();
+        let b = self.backend.clone();
+        b.log(Level::Info, "sync", if action == "stop" { "Requesting disconnect." } else { "Checking project pairing. Complete sign-in in your browser if requested." });
+        self.backend.spawn("sync", async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            use std::process::Stdio;
+            let mut child = studio_proc::tokio_command(&adapter)
+                .args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string())
+                .current_dir(adapter.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .spawn()?;
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            while let Some(line) = lines.next_line().await? {
+                // Never relay raw adapter output, credentials, URLs or filenames to the event log.
+                match line.as_str() {
+                    "MAGS_CONNECTED" => b.log(Level::Info, "sync", "Project connected. Local tools have priority."),
+                    "MAGS_SYNCED" => b.log(Level::Info, "sync", "Project checkpoint verified."),
+                    "MAGS_CONFLICT" => b.log(Level::Warn, "sync", "Conflicting edits. Check both devices before resuming."),
+                    "MAGS_RETRY" => b.log(Level::Warn, "sync", "Checkpoint incomplete. Keeping local edits and retrying."),
+                    "MAGS_UNPAIRED" => b.log(Level::Warn, "sync", "This project has no saved pairing. Enable it through your service adapter."),
+                    "MAGS_ACTIVE" => b.log(Level::Info, "sync", "A session is already active for this project."),
+                    _ => {}
+                }
+            }
+            anyhow::ensure!(child.wait().await?.success(), "Session request failed. Check pairing, sign-in, branch and adapter version.");
+            b.log(Level::Info, "sync", "Session request finished.");
+            Ok(())
+        });
+    }
+
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let models: Vec<String> = self.backend.codex.lock().unwrap().models.iter().map(|m| m.model.clone()).collect();
@@ -196,6 +234,18 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(WARN)).child("Applies immediately to pending and future MCP calls, including edits, code execution and tools that use provider credits. Only enable this for a trusted project."))
                 .child(div().flex().child(self.tool_mode_button("settings-tool-mode", studio, cx)))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Saved on this device. Sign-ins, sandbox permissions and budget stops stay separate. Configure plan, asset and merge rules under Automation."))))
+            .when_some(self.backend.studio(), |d, studio| {
+                let root = studio.paths.root.clone();
+                let once = root.clone();
+                let stop = root.clone();
+                d.child(sections.panel("Project sync")
+                    .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Requires a paired adapter. Sync exchanges source files and assets. A connected session can use paid hosted tools when local execution fails. Check Activity for results."))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(button("sync-start", "Connect", ACCENT).on_click(cx.listener(move |this, _, _, _| this.project_session(&root, "watch"))))
+                        .child(button("sync-once", "Sync once", MUTED).on_click(cx.listener(move |this, _, _, _| this.project_session(&once, "sync"))))
+                        .child(button("sync-stop", "Disconnect", MUTED).on_click(cx.listener(move |this, _, _, _| this.project_session(&stop, "stop"))))))
+            })
             .child(sections.panel("Default model")
                 .child(div().flex().flex_wrap().gap_1().children(default_models))
                 .when(models.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Sign in (Setup tab) to load the models your subscription offers."))))
@@ -232,5 +282,30 @@ impl StudioApp {
                 .child(runners))
             .child(sections.panel("Updates")
                 .child(updates))
+    }
+}
+
+fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let Some(id) = name.strip_prefix("mags-route-").and_then(|n| n.strip_suffix(std::env::consts::EXE_SUFFIX)) else { return false };
+    path.is_absolute() && path.parent() == Some(dir) && id.len() == 12
+        && id.bytes().all(|c| c.is_ascii_hexdigit())
+        && path.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
+#[cfg(test)]
+mod project_session_tests {
+    use super::*;
+    #[test]
+    fn only_the_registered_user_adapter_is_a_session_target() {
+        let dir = std::env::temp_dir().join(format!("mags-route-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("mags-route-012345abcdef{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&path, b"fixture").unwrap();
+        assert!(trusted_adapter(&path, &dir));
+        assert!(!trusted_adapter(&path, dir.parent().unwrap()));
+        assert!(!trusted_adapter(&dir.join("unrelated"), &dir));
+        std::fs::remove_file(path).unwrap();
+        let _ = std::fs::remove_dir(dir);
     }
 }

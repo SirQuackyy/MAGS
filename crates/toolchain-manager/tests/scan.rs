@@ -265,9 +265,12 @@ fn scan_detects_macos_layouts() {
     let apps = root.join("Applications");
     touch(&apps.join("Unity Hub.app/Contents/MacOS/Unity Hub"), "");
     touch(&apps.join("Unity/Hub/Editor/6000.3.30f1/Unity.app/Contents/MacOS/Unity"), "");
+    touch(&apps.join("Unity/Hub/Editor/6000.3.30f1-arm64/Unity.app/Contents/MacOS/Unity"), "");
+    touch(&apps.join("Unity/Hub/Editor/6000.3.30f1-arm64/Unity.app/Contents/Info.plist"), "fixture");
     fs::create_dir_all(apps.join("Unity/Hub/Editor/broken")).unwrap();
     let secondary = root.join("Volumes/Fast/UnityEditors");
     touch(&secondary.join("6000.0.40f1/Unity.app/Contents/MacOS/Unity"), "");
+    touch(&secondary.join("6000.0.40f1/Unity.app/Contents/Info.plist"), "fixture");
     touch(&support.join("UnityHub/secondaryInstallPath.json"), &serde_json::to_string(&secondary.display().to_string()).unwrap());
     touch(&apps.join("Blender.app/Contents/MacOS/Blender"), "");
     touch(
@@ -303,7 +306,7 @@ fn scan_detects_macos_layouts() {
     assert_eq!(
         editors,
         vec![
-            ("6000.3.30f1", apps.join("Unity/Hub/Editor/6000.3.30f1/Unity.app/Contents/MacOS/Unity")),
+            ("6000.3.30f1", apps.join("Unity/Hub/Editor/6000.3.30f1-arm64/Unity.app/Contents/MacOS/Unity")),
             ("6000.0.40f1", secondary.join("6000.0.40f1/Unity.app/Contents/MacOS/Unity")),
         ]
     );

@@ -2227,9 +2227,7 @@ impl Studio {
     pub async fn open_in_unity(self: Arc<Self>, idea: Option<String>, role: Option<Role>) -> Result<PathBuf> {
         let cfg = self.config();
         let project = self.unity_project_for(idea.as_deref(), role)?;
-        let exe = UnityBridge::new(&project, cfg.unity.editor_path.clone()).unity_exe.or_else(|| studio_proc::Tool::Unity.resolve(None)).context(
-            "Unity Editor path is not set — install an Editor from the Setup tab (Unity Hub) or set it in Settings",
-        )?;
+        let exe = UnityBridge::new(&project, cfg.unity.editor_path.clone()).launch_executable()?;
         if project != self.paths.root {
             let (main, wt, max) = (self.paths.root.clone(), project.clone(), cfg.harness.seed_library_max_gb);
             if let Ok(Some(b)) = tokio::task::spawn_blocking(move || crate::unity_meta::seed_library(&main, &wt, max)).await? {
