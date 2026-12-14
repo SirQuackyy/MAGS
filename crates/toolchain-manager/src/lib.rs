@@ -30,6 +30,7 @@ mod install;
 mod linux;
 mod platform;
 mod publish_tools;
+mod sculta;
 mod secrets;
 mod setup;
 pub mod update;

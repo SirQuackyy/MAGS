@@ -28,6 +28,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Verify pinned Sculta installation and stdio MCP
+        timeout-minutes: 5
+        run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
       - name: Build release (Wayland + X11)
         shell: bash
         run: |
@@ -47,6 +50,13 @@ jobs:
           grep -q '^Exec="' "$RUNNER_TEMP/smoke/data/applications/gamedev-studio.desktop"
       - name: Test both installed binaries and the glibc baseline
         run: bash tools/linux/check-runtime.sh "$RUNNER_TEMP/smoke/data/gamedev-studio/app"
+      - name: Check the live Blender MCP proxy in a disposable display
+        timeout-minutes: 6
+        run: |
+          sudo apt-get install -y --no-install-recommends blender xvfb xauth python3-requests python3-venv
+          python3 -m venv "$RUNNER_TEMP/blender-venv"
+          "$RUNNER_TEMP/blender-venv/bin/python3" -m pip install --only-binary=:all: mcp-for-blender==2.5.2
+          python3 tools/linux/check_blender.py "$RUNNER_TEMP/smoke/data/gamedev-studio/app/gamedev-studio-mcp" "$RUNNER_TEMP/blender-venv"
       - uses: actions/upload-artifact@v4
         with:
           name: gamedev-studio-linux-x64

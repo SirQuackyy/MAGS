@@ -111,14 +111,6 @@ fn link(label: &str, url: &str) -> Link {
     Link { label: label.into(), url: url.into() }
 }
 
-/// A link for something whose official URL could not be verified.
-fn search_link(what: &str) -> Link {
-    Link {
-        label: format!("search: {what}"),
-        url: format!("https://www.bing.com/search?q={}", what.replace(' ', "+")),
-    }
-}
-
 fn loc(label: &str, path: impl Into<PathBuf>) -> Location {
     let path = path.into();
     let exists = path.exists();
@@ -552,21 +544,20 @@ pub(crate) fn setup_plan_with(
     }
 
     // 18. Sculta
-    let mut s = step("sculta", "Sculta (unverified)", false, "Headless parametric / modular / collision mesh generator for the 3D agent.");
+    let mut s = step("sculta", "Sculta (CLI and MCP)", false, "Headless parametric, modular and collision meshes for the 3D agent.");
     s.status = item_status(status, "sculta");
-    s.you_provide.push(format!("The path to your {} (set `paths.sculta` in toolchain.toml), or a verified download URL + SHA-256.", exe("sculta")));
-    if env.platform.is_macos() {
-        s.get_it.push(link("Sculta source and documentation", "https://github.com/wrong-nebula/sculta"));
-    } else {
-        s.get_it.push(search_link("Sculta headless parametric modeling CLI"));
-    }
+    s.you_provide.push(format!("Node.js 18+ for the verified runtime, or your {} (set paths.sculta in toolchain.toml).", exe("sculta")));
+    s.get_it.push(link("Sculta source and documentation", crate::sculta::SOURCE));
     s.locations.extend(found_location(status, "sculta", &exe("sculta")));
     if let Some(cfg_dir) = &env.config_dir {
         s.locations.push(loc("toolchain.toml (paths.sculta)", cfg_dir.join("toolchain.toml")));
     }
     s.action = install_if_missing(status, cfg, "sculta", env);
-    if env.platform.is_macos() {
-        s.manual_steps.push("Install Node.js 18+ with npm, then rescan to enable the local Sculta installer.".into());
+    if s.action.is_none() && missing(status, "sculta") && cfg.path_override("sculta").is_none() && cfg.sculta_source.is_none()
+        && cfg.sculta_mcp_args == ["mcp"] && env.which(&["node"]).is_none() {
+        s.action = recipe_for_env("node", cfg, env).map(SetupAction::Install);
+        s.manual_steps.push("Install Node.js 18+ and rescan, or specify an existing Sculta installation.".into());
+        s.get_it.push(link("Node.js", "https://nodejs.org/"));
     }
     plan.push(s);
 
@@ -1416,8 +1407,8 @@ mod tests {
         assert!(matches!(by("unity-project").action, Some(SetupAction::CreateUnityProject)));
         assert!(matches!(by("secret-TRIPO_API_KEY").action, Some(SetupAction::SaveSecret { .. })));
         assert!(by("secret-TRIPO_API_KEY").manual_steps[0].contains("TRIPO_API_KEY.gamedev-studio"));
-        assert!(by("sculta").get_it[0].label.starts_with("search: "));
-        assert!(by("sculta").action.is_none());
+        assert_eq!(by("sculta").get_it[0].url, crate::sculta::SOURCE);
+        assert!(matches!(&by("sculta").action, Some(SetupAction::Install(r)) if r.tool_id == "node"));
 
         let mut plan2 = plan.clone();
         apply_secret_status(

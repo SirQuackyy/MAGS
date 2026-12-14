@@ -24,6 +24,7 @@ impl Manager {
         Some(match (tool, self) {
             ("git", _) => &["git"],
             ("git-lfs", _) => &["git-lfs"],
+            ("node", _) => &["nodejs"],
             ("blender", _) => &["blender"],
             ("ffmpeg", Self::Dnf) => &["ffmpeg-free"],
             ("ffmpeg", _) => &["ffmpeg"],

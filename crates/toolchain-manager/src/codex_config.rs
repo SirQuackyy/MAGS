@@ -103,7 +103,18 @@ impl ConfigContext {
         cfg: &ToolchainConfig,
     ) -> Self {
         let mut ctx = Self::new(project_root, studio_mcp_exe);
-        ctx.sculta = status.path_of("sculta").map(|p| sculta_server(p, cfg));
+        ctx.sculta = status.path_of("sculta").and_then(|p| {
+            if cfg.path_override("sculta").is_none() && cfg.sculta_source.is_none() && cfg.sculta_mcp_args == ["mcp"] {
+                if let Some(server) = crate::sculta::managed_server(p) {
+                    return Some(McpServerEntry {
+                        command: status.path_of("node")?.to_owned(),
+                        args: vec![crate::display_path(&server)],
+                        env_vars: vec![],
+                    });
+                }
+            }
+            Some(sculta_server(p, cfg))
+        });
         ctx.unity = status.path_of("unity-cli").map(|p| McpServerEntry {
             command: p.to_path_buf(),
             args: cfg.unity_cli.mcp_args.clone(),

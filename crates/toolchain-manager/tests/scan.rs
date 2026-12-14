@@ -110,7 +110,7 @@ fn scan_detects_tools_without_running_installers() {
         assert_eq!(status(id), ToolStatus::Missing, "{id}");
     }
     assert!(st.get("oxipng").unwrap().install.is_some());
-    assert!(st.get("sculta").unwrap().install.is_none(), "no sculta source configured");
+    assert!(st.get("sculta").unwrap().install.is_none(), "no Node or custom source configured");
     let unity_cli = st.get("unity-cli").unwrap().install.as_ref().unwrap();
     assert!(!unity_cli.unverified, "Unity.CLI is the official winget package");
     assert_eq!(status("gh-auth"), ToolStatus::Ready);

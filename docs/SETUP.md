@@ -131,7 +131,7 @@ Items marked *you do* need you to click or sign in somewhere else.
 | 10 | ffmpeg / oxipng / uv | `winget install Gyan.FFmpeg`, `Shssoichiro.Oxipng`, `astral-sh.uv` | — | https://ffmpeg.org/ · https://github.com/shssoichiro/oxipng · https://docs.astral.sh/uv/ |
 | 11 | GitHub / GitLab CLI (optional, for PRs) | `winget install GitHub.cli` / `GLab.GLab`; **Log in** opens `gh auth login --web` | *you do:* approve the device code in the browser | https://cli.github.com/ · https://gitlab.com/gitlab-org/cli |
 | 12 | API keys (optional) | stores them in **Windows Credential Manager** and injects them only into `codex app-server` | `TRIPO_API_KEY` (Tripo 3D) · `ELEVENLABS_API_KEY` (ElevenLabs) | https://platform.tripo3d.ai (API Keys page) · https://elevenlabs.io/app/settings/api-keys |
-| 13 | Sculta (optional) | registers it as an MCP server for the 3D roles | macOS can install the pinned CLI and MCP server locally with Node.js 18+ and npm. Rescan and regenerate the project MCP configuration after setup. Custom paths and arguments are preserved. | https://github.com/wrong-nebula/sculta |
+| 13 | Sculta (optional) | registers it as an MCP server for the 3D roles | Windows, macOS and Linux use Node.js 18+ to run the CLI and MCP server from a SHA-256 verified revision of wrong-nebula/sculta. Setup checks the WASM engine. No global npm install is needed. Rescan and regenerate the project MCP configuration after setup. Custom paths and arguments are preserved. | https://github.com/wrong-nebula/sculta |
 | — | Bezi (optional) | — | *you do:* install Bezi's Unity package and sign in inside Unity | https://www.bezi.com/ |
 
 Secrets appear in **Control Panel → Credential Manager → Windows

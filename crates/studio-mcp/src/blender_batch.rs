@@ -127,6 +127,7 @@ pub async fn run(blender: &Path, name: &str, args: &Value, timeout: Duration) ->
     std::fs::write(&args_path, serde_json::to_vec(args)?)?;
     let _machine = crate::blender::MachineLock::acquire(Duration::from_secs(900)).await?;
     let mut cmd = studio_proc::tokio_command(blender);
+    crate::blender::remove_provider_keys(&mut cmd);
     cmd.args(build_args(&script_path, &args_path)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let out = tokio::time::timeout(timeout, cmd.output()).await;
     let _ = std::fs::remove_dir_all(&dir);

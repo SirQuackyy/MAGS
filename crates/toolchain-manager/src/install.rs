@@ -217,8 +217,7 @@ fn winget(tool_id: &str, title: &str, id: &str) -> InstallRecipe {
 }
 
 /// The installer offered for a tool id on this machine, built from `cfg`.
-/// `None` when no safe automated installer exists (e.g. Sculta without a
-/// configured source, Bezi).
+/// `None` when no safe automated installer exists (e.g. Bezi).
 pub fn recipe_for(tool_id: &str, cfg: &ToolchainConfig) -> Option<InstallRecipe> {
     recipe_for_env(tool_id, cfg, &ScanEnv::from_process())
 }
@@ -336,27 +335,8 @@ fn pip_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Option
                 "Store your Tripo API key in the studio's secrets vault as TRIPO_API_KEY.".into(),
             ],
         },
-        // Keep the optional 3D server in its own prefix. The upstream archive
-        // contains its WASM engine, CLI and MCP entry points, with no build step.
-        "sculta" if env.platform.is_macos() && cfg.sculta_source.is_none() && cfg.path_override("sculta").is_none() => {
-            let npm = env.which(&["npm"])?;
-            let prefix = env.studio_home.as_ref()?.join("tools/sculta");
-            InstallRecipe {
-                tool_id: "sculta".into(),
-                title: "Sculta 0.4.6 (CLI and MCP)".into(),
-                steps: vec![InstallStep::Run {
-                    description: "Install Sculta from wrong-nebula/sculta in the MAGS tools folder".into(),
-                    command: Command::new(crate::display_path(&npm), [
-                        "install".to_owned(), "--prefix".into(), crate::display_path(&prefix),
-                        "--ignore-scripts".into(), "--no-audit".into(), "--no-fund".into(), "--no-save".into(),
-                        "https://codeload.github.com/wrong-nebula/sculta/tar.gz/e6abfe4393e367d77213e9663e30d0542ac92b38".into(),
-                    ]),
-                }],
-                requires_confirmation: true,
-                unverified: true,
-                post_install_manual_steps: vec!["Rescan tools and regenerate the project MCP configuration to enable Sculta for modeling and animation.".into()],
-            }
-        }
+        "sculta" if cfg.sculta_source.is_none() && cfg.path_override("sculta").is_none()
+            && cfg.sculta_mcp_args == ["mcp"] => crate::sculta::recipe(env)?,
         "sculta" => sculta_recipe(cfg)?,
         "unity-cli" => {
             let (program, args) = cfg.unity_cli.install_command.split_first()?;
@@ -384,6 +364,7 @@ fn winget_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Opt
             r.post_install_manual_steps.push("Then run `codex login` and sign in with ChatGPT.".into());
             r
         }
+        "node" => winget("node", "Node.js LTS", "OpenJS.NodeJS.LTS"),
         "py" => winget("py", "Python 3 + py launcher", &w.python),
         "uv" => winget("uv", "uv / uvx", &w.uv),
         "ffmpeg" => winget("ffmpeg", "FFmpeg", &w.ffmpeg),
@@ -447,6 +428,7 @@ fn brew_recipe_for(tool_id: &str, cfg: &ToolchainConfig, env: &ScanEnv) -> Optio
             r.post_install_manual_steps.push("Then run `codex login` and sign in with ChatGPT.".into());
             r
         }
+        "node" => mk("node", "Node.js", "node"),
         "py" => mk("py", "Python 3 (python3)", &b.python),
         "uv" => mk("uv", "uv / uvx", &b.uv),
         "ffmpeg" => mk("ffmpeg", "FFmpeg", &b.ffmpeg),
@@ -1091,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn sculta_requires_a_source_or_mac_npm() {
+    fn sculta_requires_a_source_or_node() {
         let cfg = ToolchainConfig::default();
         let tmp = tempfile::tempdir().unwrap();
         let env = crate::detect::mac_test_env(tmp.path());

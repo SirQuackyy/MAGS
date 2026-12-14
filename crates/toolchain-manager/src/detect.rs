@@ -213,6 +213,7 @@ impl ScanEnv {
                 // Fresh Git for Windows installs are not on the studio's stale PATH.
                 for pf in &program_files {
                     extra_dirs.push(pf.join("Git").join("cmd"));
+                    extra_dirs.push(pf.join("nodejs"));
                 }
             }
             Platform::MacOS => {
@@ -370,20 +371,32 @@ pub fn scan_with(project_root: Option<&Path>, cfg: &ToolchainConfig, env: &ScanE
     };
     items.push(gh_auth);
 
-    let mut sculta = path_tool(cfg, env, "sculta", "Sculta (headless parametric modeling)", &["sculta"]);
-    if !sculta.is_ready() && cfg.sculta_source.is_none() && cfg.path_override("sculta").is_none() {
-        if env.platform.is_macos() {
+    let mut node = ToolItem::new("node", "Node.js");
+    node.path = env.which(&["node"]);
+    node.status = if node.path.is_some() { ToolStatus::Ready } else { ToolStatus::Missing };
+    let mut sculta = path_tool(cfg, env, "sculta", "Sculta (headless parametric modeling)", &["sculta"])
+        .docs(crate::sculta::SOURCE);
+    if cfg.sculta_source.is_none() && cfg.path_override("sculta").is_none() && cfg.sculta_mcp_args == ["mcp"] {
+        if node.is_ready() {
+            if let Some(cli) = crate::sculta::managed_cli(env) {
+                sculta.path = Some(cli);
+                sculta.status = ToolStatus::Ready;
+            }
+        }
+        // A prior macOS installation can remain active until upgraded.
+        if !sculta.is_ready() && env.platform.is_macos() && node.is_ready() {
             if let Some(bin) = env.studio_home.as_ref().map(|h| h.join("tools/sculta/node_modules/.bin")) {
                 if bin.join("sculta").is_file() && bin.join("sculta-mcp").is_file() {
                     sculta.path = Some(bin.join("sculta"));
                     sculta.status = ToolStatus::Ready;
                 }
             }
-            if !sculta.is_ready() { sculta.manual_steps.push("Use Setup with Node.js 18+ and npm, or install sculta and sculta-mcp together.".into()); }
-        } else {
-            sculta.manual_steps.push("Set paths.sculta or configure sculta_source in toolchain.toml. See https://github.com/wrong-nebula/sculta".into());
+        }
+        if !sculta.is_ready() {
+            sculta.manual_steps.push("Use Setup with Node.js 18+ to install the verified Sculta CLI and MCP pair.".into());
         }
     }
+    items.push(node);
     items.push(with_recipe(sculta, cfg, env));
 
     let unity_cli_name = cfg.unity_cli.program.as_str();
