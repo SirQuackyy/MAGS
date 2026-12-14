@@ -19,6 +19,7 @@ struct SignIn {
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        try await cloudTools(p)
         try await foreground(p,dir)
         try await offlineReview(p,dir)
         try await offlineNotes(p,dir)
@@ -290,5 +291,76 @@ extension Reconnect {
         }
         do { try cleared.keep(local,replacing:nil);fatalError() } catch Issue.notesFull {}
         print("PASS • offline drafts, account and workspace isolation, restart after lost receipt, conflict merge, deletion and capacity")
+    }
+}
+
+extension Reconnect {
+    static func cloudTools(_ p:Profile) async throws {
+        var config=try JSONSerialization.jsonObject(with:JSONEncoder().encode(p)) as! [String:Any]
+        config["workspace"]="shared"
+        config["mobileClientId"]="phone12345"
+        let (mobile,name)=try Profile.pairing(JSONSerialization.data(withJSONObject:config))
+        precondition(mobile.clientId=="phone12345" && name=="shared")
+        config["mobileClientId"]=p.clientId
+        do { _=try Profile.pairing(JSONSerialization.data(withJSONObject:config));fatalError() } catch Issue.desktopProfile {}
+        var head=Pointer(revision:0,digest:"")
+        var objects=[String:Data]()
+        var writes=0
+        let api=Transport(profile:mobile,token:"fixture") { req in
+            let url=req.url!
+            let data:Data
+            if url.path.hasSuffix("/events") { data=Data("[]".utf8) }
+            else if url.path.hasSuffix("/generate") {
+                precondition(req.httpMethod=="POST")
+                data=Data("using UnityEngine;\npublic class MagsSpin : MonoBehaviour {}".utf8)
+            } else if url.path.contains("/files/") {
+                if req.httpMethod=="PUT" {
+                    let body=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+                    precondition(body["expected"] as? Int == head.revision && body["parent"] as? String == head.digest)
+                    writes+=1
+                    head=Pointer(revision:head.revision+1,digest:body["digest"] as! String)
+                }
+                data=try JSONEncoder().encode(head)
+            } else if req.httpMethod=="PUT" {
+                let body=req.httpBody!
+                objects[body.digest]=body
+                data=try JSONEncoder().encode(["digest":body.digest])
+            } else { data=objects[url.lastPathComponent]! }
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        do { _=try await api.checkConnection("shared");fatalError() } catch Issue.noCheckpoint {}
+        do { try await api.phoneCheck(code:"shared");fatalError() } catch Issue.invalid {}
+        precondition(writes==0)
+        let request=try await api.checkConnection("shared",create:true)
+        let codex=ProjectTool(role:"studio",tool:"codex")
+        let task=try codex.draft(input:"Review the project",space:request,commit:p.commit)
+        precondition(task.command.plan==["project.run"] && mobile.permits(task))
+        let body=try JSONSerialization.jsonObject(with:task.payload!) as! [String:Any]
+        precondition(body["digest"] as? String == request.head.digest && body["scope"] as? String == request.scope)
+        do { _=try await api.checkConnection("shared",create:true);fatalError() } catch Issue.conflict {}
+        let checked=try await api.checkConnection("shared")
+        precondition(checked.head==request.head && writes==1)
+        let code=try await api.generate(.spin,value:90)
+        let next=try await api.addAsset(.spin,data:code,in:checked)
+        precondition(next.visible.contains { $0.path.hasSuffix(".cs.txt") })
+        // Keep the original manifest digest while the object store returns
+        // different bytes. A retry must neither claim success nor republish.
+        objects[code.digest]=Data("damaged".utf8)
+        do {
+            _=try await api.addAsset(.spin,data:code,in:next)
+            fatalError("Damaged draft accepted on replay")
+        } catch Issue.invalid {}
+        objects[code.digest]=code
+        let verified=try await api.addAsset(.spin,data:code,in:next)
+        precondition(verified.head==next.head && writes==2)
+        print("PASS • duplicate save checks stored bytes without publishing again")
+        do { _=try await api.addAsset(.sprite,data:code,in:next);fatalError() } catch Issue.invalid {}
+        do { _=try codex.draft(input:"password = hidden",space:next,commit:p.commit);fatalError() } catch Issue.invalid {}
+        let fbx=Data("Kaydara FBX Binary  ".utf8)+Data([0,26,0])+Data(repeating:0,count:60)
+        let job=Job(id:"block",state:"done",commit:p.commit,input:code.digest,revision:4,index:2,plan:["mesh.block","review"],outputs:[fbx.digest])
+        do { _=try await api.addBlock(fbx+Data([1]),job:job,in:next);fatalError() } catch Issue.invalid {}
+        let saved=try await api.addBlock(fbx,job:job,in:next)
+        precondition(saved.visible.count==3 && writes==3)
+        print("PASS • read-only verification, mobile identity, cloud workspace and pinned job, code draft and FBX integrity")
     }
 }

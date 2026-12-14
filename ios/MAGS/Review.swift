@@ -102,7 +102,24 @@ struct Detail:View {
     }
     @ViewBuilder
     private func layoutAction(_ j:Job,_ bytes:Data,_ verified:String)->some View {
-        if j.state=="done",j.plan.first=="level.preview",verified==j.outputs.first,
+        if j.state=="done",j.plan.first=="mesh.block",verified==j.outputs.last,let space=s.space {
+            Button("Save verified FBX to Art") { publishing=true }
+                .disabled(posting)
+                .confirmationDialog("Add this mesh to the shared Art folder?",isPresented:$publishing) {
+                    Button("Publish checkpoint") {
+                        guard !posting,job==j,self.verified==verified else { return }
+                        posting=true
+                        Task {
+                            defer { posting=false }
+                            do {
+                                let updated=try await s.write(in:space) { try await $0.addBlock(bytes,job:j,in:space) }
+                                posted="Available in checkpoint \(updated.head.revision)."
+                            } catch { posted=error.localizedDescription }
+                        }
+                    }
+                }
+            if let posted { Text(posted).font(.footnote) }
+        } else if j.state=="done",j.plan.first=="level.preview",verified==j.outputs.first,
            let space=s.space,let map=try? JSONDecoder().decode(Floorplan.self,from:bytes),
            map.validation.ok,map.validation.goalReachable {
             Button("Add layout to project") { publishing=true }

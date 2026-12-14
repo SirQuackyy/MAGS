@@ -154,6 +154,7 @@ pub fn rank(items: &[Item], query: &str, per_kind: usize, total: usize) -> Vec<H
 /// `docs/*.md`.
 pub const DOCS: &[(&str, &str)] = &[
     ("SETUP.md", "Setting up MAGS"),
+    ("cloud-sync.md", "Cloud sync and iPhone pairing"),
     ("FEATURES.md", "Features — the full catalog"),
     ("project-layout.md", "Project layout & role ownership"),
     ("agentbridge-protocol.md", "Unity bridge protocol"),

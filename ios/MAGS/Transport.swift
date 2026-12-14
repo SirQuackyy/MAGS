@@ -105,10 +105,78 @@ struct Transport {
               let kind=object["kind"] as? String,["bsp","cave","wfc","graybox"].contains(kind),
               let checks=object["validation"] as? [String:Any],checks["ok"] as? Bool==true else { throw Issue.invalid }
         let path="Assets/_Project/Levels/"+kind+"-"+bytes.digest.prefix(16)+".level.json"
+        return try await insert(path,bytes,in:space)
+    }
+    // Only the disposable challenge workspace may be changed by this check.
+    func phoneCheck(code:String) async throws {
+        guard code.matches("[a-f0-9]{16}") else { throw Issue.invalid }
+        let name="check-"+code
+        let deadline=ContinuousClock.now.advanced(by:.seconds(75))
+        var previous:Workspace?
+        while ContinuousClock.now<deadline {
+            try Task.checkCancellation()
+            let next=try await workspace(named:name,previous:previous)
+            guard next.manifest.files.count==1,let file=next.visible.first,file.path=="Docs/Pairing.md",
+                  let blob=file.blob,blob.size<=32,(1...4).contains(next.head.revision) else { throw Issue.invalid }
+            let step=next.head.revision
+            let expected=["Desktop","Phone","Received","Done"][step-1]
+            let data=try await contents(file,in:next)
+            guard let text=String(data:data,encoding:.utf8),text.matches(expected+" [a-f0-9]{16}") else { throw Issue.invalid }
+            if step==4 { return }
+            previous=next
+            if step==2 {
+                try await Task.sleep(for:.seconds(2))
+            } else {
+                let reply=(step==1 ? "Phone " : "Done ")+text.suffix(16)
+                previous=try await saveNote(reply,entry:file,in:next)
+                if step==3 { return }
+            }
+        }
+        throw URLError(.timedOut)
+    }
+    func catalog() async throws -> [ProjectTool] {
+        let items=try JSONDecoder().decode([ProjectTool].self,from:try await request("catalog"))
+        guard items.count<=1000,Set(items).count==items.count,items.allSatisfy({$0.role.isLabel && $0.tool.isLabel}) else { throw Issue.invalid }
+        return items
+    }
+    func checkConnection(_ name:String,previous:Workspace?=nil,create:Bool=false) async throws -> Workspace {
+        _ = try Workspace.scope(for:name)
+        let page=try await events(after:0)
+        _ = try Snapshot().applying(page)
+        let latest=try await workspace(named:name,previous:previous)
+        if create {
+            guard latest.head.revision==0 else { throw Issue.conflict }
+            return try await insert("Docs/Project.md",Data(("# "+name+"\n").utf8),in:latest)
+        }
+        guard latest.head.revision>0 else { throw Issue.noCheckpoint }
+        return latest
+    }
+    func generate(_ kind:CloudAsset,value:Int) async throws -> Data {
+        guard (1...360).contains(value) else { throw Issue.invalid }
+        let body=try JSONSerialization.data(withJSONObject:["kind":kind.rawValue,"value":value])
+        let data=try await request("generate",body:body,method:"POST")
+        _ = try kind.path(data)
+        return data
+    }
+    func addAsset(_ kind:CloudAsset,data:Data,in space:Workspace) async throws -> Workspace {
+        try await insert(kind.path(data),data,in:space)
+    }
+    func addBlock(_ bytes:Data,job:Job,in space:Workspace) async throws -> Workspace {
+        guard job.valid,job.state=="done",job.plan.first=="mesh.block",job.outputs.last==bytes.digest,
+              (65...4194304).contains(bytes.count),bytes.starts(with:Data("Kaydara FBX Binary  ".utf8)+Data([0,26,0])) else { throw Issue.invalid }
+        return try await insert("Art/Block-"+bytes.digest.prefix(16)+".fbx",bytes,in:space)
+    }
+    private func insert(_ path:String,_ bytes:Data,in space:Workspace) async throws -> Workspace {
+        guard space.head.revision<Int.max,!bytes.isEmpty,bytes.count<=4194304 else { throw Issue.invalid }
         if let existing=space.manifest.files.first(where:{$0.path.lowercased()==path.lowercased()}) {
             guard existing.path==path && existing.blob?.h==bytes.digest else { throw Issue.conflict }
+            // After a lost receipt the manifest can outlive a missing or
+            // damaged object. Confirm the bytes before reporting success.
+            guard existing.blob?.size==bytes.count,
+                  try await contents(existing,in:space)==bytes else { throw Issue.invalid }
             return space
         }
+        guard space.manifest.files.count<24000 else { throw Issue.invalid }
         try await upload(bytes,to:space.scope)
         var doc=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
         doc.files.append(Entry(path:path,blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])))

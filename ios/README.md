@@ -1,6 +1,6 @@
 # MAGS for iPhone and iPad
 
-The Level builder works offline without a service profile. It uses Studio’s Rust generators for rooms, caves, dungeons and 3D grayboxes. Export a validated layout as JSON or add it to a connected workspace. Studio can build the exported layout with its Unity level tools.
+This branch opens with cloud pairing. Start with the [desktop and iPhone walkthrough](../docs/cloud-sync.md). The phone submits work through the cloud, plays verified layouts and keeps drafts and saved results on the device. The Rust engine remains available to the simulator checks.
 
 Install the repository Rust toolchain and run `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios` in this directory. Open `MAGSCompanion.xcodeproj` in Xcode and select the MAGSCompanion scheme. The minimum OS is iOS 17. The project is checked in. To regenerate the project after moving files, use `xcodegen generate` from this directory. A physical device requires Apple signing and provisioning for the bundle ID.
 
@@ -14,7 +14,7 @@ Graybox generation in build 5 tries up to 32 deterministic arrangements. It keep
 
 ## Playtest a level
 
-Choose **Build a level offline**, generate a layout and tap **Playtest route**. Swipe or hold the arrows to move. Zoom out for the full map. Hint draws a shortest route from your position. Walk follows it until you pause or reach the goal. A green disc marks your position. The yellow square is the goal. Cyan pickups and pink or orange risk markers count once per tile. Ramps have two traversable ends. The preview verifies its route against the layout before enabling movement. It tests traversal and marker placement. Unity game logic runs on the desktop.
+Open a verified layout in Files or a completed preview and tap **Playtest route**. Swipe or hold the arrows to move. Zoom out for the full map. Hint draws a shortest route from your position. Walk follows it until you pause or reach the goal. A green disc marks your position. The yellow square is the goal. Cyan pickups and pink or orange risk markers count once per tile. Ramps have two traversable ends. The preview verifies its route against the layout before enabling movement. It tests traversal and marker placement. Unity game logic runs on the desktop.
 
 You can also play verified layouts from Files or a preview's Level layout artifact. The route check runs locally. No hosted job is needed to play a layout.
 
@@ -22,11 +22,16 @@ You can also play verified layouts from Files or a preview's Level layout artifa
 
 1. Register the exact callback `mags-companion://auth/callback` for a dedicated mobile Cognito public client. Enable its client ID on the service alongside the desktop client. Keep the desktop callback. Enable authorization code flow with PKCE and the scopes `openid` and `mags/sync`. Confirm the service grants your account access to the project.
 2. Import the operator-provided JSON profile in Files. It contains an HTTPS Worker origin in `api`, Cognito hosted login origin in `origin`, a mobile `clientId` (or `mobileClientId` in a shared desktop profile), a 40-character lowercase Git SHA in `commit`, optional service `project` and optional `mesh` and `extraLayouts` flags. The default service project is staging. Never include a password, private key or token.
-3. Check the displayed addresses and enter the exact pairing name used on your desktop. Sign in through the system browser. The first desktop checkpoint must be published before its files appear.
+3. Check the displayed addresses and pairing name. A profile exported from desktop supplies the name. Select an existing checkpoint or choose **Create a new cloud workspace** to start without a computer. The app verifies cloud access before it saves the pairing.
+4. In Sync, choose **Test connection** for a read-only check. To test writes in a separate workspace, choose **Test iPhone** on desktop and enter the temporary code under **Test both directions** on the phone. Check desktop for the final receipt.
+
+## Cloud tasks
+
+Choose **Tools → Refresh available tools** to see the operations enabled for your service account. Select Codex for a prompt or a native action for JSON arguments. The job is bound to your current checkpoint. Wait for a server acknowledgement in Studio before closing the app. A project job runs on the cloud worker and publishes verified changes without connecting to a desktop. Sign-in, Unity licensing, graphics and provider accounts are provisioned separately on that worker.
 
 ## What sync covers
 
-The Studio tab reads jobs for the service project. Hosted previews default to BSP rooms. A service profile with `extraLayouts` enabled also offers caves, WFC dungeons and 3D grayboxes. These choices always work offline in Levels. Sync pauses previously queued unsupported previews and continues delivering eligible requests. You can discard a paused item or sign out and import an updated profile. Each side can be 24–128 cells, or 24–64 for WFC. Switching to WFC clamps larger dimensions to 64. Furniture is optional. Block mesh previews require a provisioned service. Review the destination project and settings before choosing **Queue preview**. Review verified artifacts and approve a final review or request cancellation. Each hosted job can incur project charges. After approval, select Level layout and choose Add layout to project to publish a checkpoint. The Files tab reads the selected workspace and verifies its file chunks. View and share files up to 16 MiB. Edit existing Markdown and text notes under Docs and Design up to 256 KiB.
+The Studio tab reads jobs for the service project. Hosted previews default to BSP rooms. A service profile with `extraLayouts` enabled also offers caves, WFC dungeons and 3D grayboxes. Sync pauses previously queued unsupported previews and continues delivering eligible requests. You can discard a paused item or sign out and import an updated profile. Each side can be 24–128 cells, or 24–64 for WFC. Switching to WFC clamps larger dimensions to 64. Furniture is optional. Block mesh previews require a provisioned service. Review the destination project and settings before choosing **Queue preview**. Review verified artifacts and approve a final review or request cancellation. Each hosted job can incur project charges. After approval, select Level layout and choose Add layout to project to publish a checkpoint. The Files tab reads the selected workspace and verifies its file chunks. View and share files up to 16 MiB. Edit existing Markdown and text notes under Docs and Design up to 256 KiB.
 
 ## Work on a note offline in build 6
 

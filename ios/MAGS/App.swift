@@ -15,7 +15,7 @@ extension Color {
                 if studio.paired {
                     TabView {
                         Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }
-                        NavigationStack { LevelLab() }.tabItem { Label("Levels",systemImage:"map.fill") }
+                        CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }
                         Files().tabItem { Label("Files",systemImage:"folder.fill") }
                         Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }
                     }
@@ -60,6 +60,7 @@ struct Blueprint:View {
 struct Welcome:View {
     @EnvironmentObject var s:Studio
     @State private var importing=false
+    @State private var creatingWorkspace=false
     #if DEBUG && targetEnvironment(simulator)
     @State private var local=ProcessInfo.processInfo.arguments.contains("--verify-offline")
     #else
@@ -71,26 +72,29 @@ struct Welcome:View {
                 Label("M A G S",systemImage:"square.3.layers.3d").font(.headline.bold()).foregroundStyle(Color.signal)
                 Blueprint().frame(height:184)
                 Text("Your studio,\non the move.").font(.system(.largeTitle,design:.rounded,weight:.bold))
-                Text("Run level previews, review results and check the latest files from a paired project.").foregroundStyle(.secondary)
-                Button { local=true } label:{
-                    Label("Build a level offline",systemImage:"map.fill").frame(maxWidth:.infinity)
-                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large)
+                Label("Connect to MAGS Cloud",systemImage:"icloud").font(.title2.bold())
+                Text("Import your cloud profile. Open an existing project or start a new workspace here. Cloud jobs can run while your computer is off.").foregroundStyle(.secondary)
                 if let p=s.profile {
                     VStack(alignment:.leading,spacing:10){
                         Label("Service profile",systemImage:"checkmark.seal").foregroundStyle(Color.signal)
                         Text(p.api).font(.caption.monospaced()).textSelection(.enabled)
                         Text(p.origin).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        TextField("Desktop pairing name",text:$s.workspaceName).textInputAutocapitalization(.never)
+                        TextField("Workspace name",text:$s.workspaceName).textInputAutocapitalization(.never)
                             .autocorrectionDisabled().textFieldStyle(.roundedBorder).disabled(s.busy)
                     }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:18))
                     Button { Task { await s.connect() } } label:{
-                        Text(s.busy ? "Signing in…" : "Sign in").frame(maxWidth:.infinity)
+                        Text(s.busy ? "Checking access…" : "Sign in and verify workspace").frame(maxWidth:.infinity)
                     }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(s.busy || s.workspaceName.isEmpty)
+                    Button("Create a new cloud workspace") { creatingWorkspace=true }
+                        .disabled(s.busy || s.workspaceName.isEmpty)
+                        .confirmationDialog("Start a new shared workspace named \(s.workspaceName)?",isPresented:$creatingWorkspace,titleVisibility:.visible){
+                            Button("Sign in and create") { Task { await s.connect(create:true) } }
+                        }
                 }
                 Button { importing=true } label:{
                     Label(s.profile==nil ? "Import service profile" : "Choose a different profile",systemImage:"square.and.arrow.down")
                         .frame(maxWidth:.infinity)
-                }.buttonStyle(.bordered).controlSize(.large).disabled(s.busy)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large).disabled(s.busy)
                 Text("Choose the profile JSON from your trusted MAGS deployment. Check the service address before signing in.").font(.footnote).foregroundStyle(.secondary)
                 if let note=s.note { Text(note).foregroundStyle(.orange).font(.callout) }
             }.padding(26)
@@ -99,7 +103,7 @@ struct Welcome:View {
             NavigationStack { LevelLab().toolbar { Button("Close"){local=false} } }
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){ result in
-            do { try s.importProfile(result.get()) } catch { s.note="Couldn’t read this service profile." }
+            do { try s.importProfile(result.get()) } catch let error as Issue { s.note=error.localizedDescription } catch { s.note="Couldn’t read this service profile." }
         }
     }
 }
@@ -213,7 +217,7 @@ struct Composer:View {
                             height=min(height,choice.limit)
                         }
                         if s.profile?.extraLayouts != true {
-                            Text("More generators are available offline in Levels.").font(.footnote).foregroundStyle(.secondary)
+                            Text("Your cloud profile currently enables BSP layouts.").font(.footnote).foregroundStyle(.secondary)
                         }
                         Stepper("Width \(width)",value:$width,in:24...kind.limit)
                         Stepper("Height \(height)",value:$height,in:24...kind.limit)
@@ -250,6 +254,7 @@ struct Composer:View {
     }
 }
 struct Account:View {
+    @State private var testCode=""
     @State private var removing=false
     @State private var discard:Draft?
     @EnvironmentObject var s:Studio
@@ -258,12 +263,24 @@ struct Account:View {
             List {
                 Section("Connection"){
                     LabeledContent("Workspace",value:s.workspaceName)
+                    LabeledContent("Execution",value:"Always cloud")
+                    Text(s.profile?.api ?? "").font(.caption.monospaced()).textSelection(.enabled)
                     LabeledContent("Service project",value:s.profile?.projectID ?? "")
                     LabeledContent("Last event",value:String(s.snapshot.cursor))
                     if let last=s.last { LabeledContent("Last sync"){ Text(last,style:.time) } }
-                    Text("Sync runs while the app is open and catches up when you return. Desktop edits appear after a checkpoint.").font(.footnote).foregroundStyle(.secondary)
+                    if let space=s.space { LabeledContent("Checkpoint",value:String(space.head.revision)) }
+                    Button("Test connection"){ Task { await s.verify() } }.disabled(s.syncing || s.busy)
+                    if let status=s.connectionCheck { Text(status).font(.footnote) }
+                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Sign out to change the profile or pairing name.").font(.footnote).foregroundStyle(.secondary)
                     Button("Sync now"){ Task { await s.sync() } }.disabled(s.syncing)
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
+                }
+                Section("Test both directions") {
+                    Text("Choose Test iPhone on desktop and enter its 16 characters. This exchanges two replies in a separate test workspace.").font(.footnote)
+                    TextField("Desktop test code",text:$testCode).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Verify with desktop"){ Task { await s.phoneCheck(testCode.lowercased()) } }
+                        .disabled(!testCode.lowercased().matches("[a-f0-9]{16}") || s.busy || s.syncing)
+                    if let message=s.phoneResult { Text(message).font(.footnote) }
                 }
                 Section("Waiting on this device"){
                     if !s.notes.isEmpty {
@@ -295,5 +312,104 @@ struct Account:View {
                 Button("Sign out",role:.destructive){s.signOut()}.disabled(s.syncing || s.busy)
             }.navigationTitle("Sync")
         }
+    }
+}
+
+struct CloudTools:View {
+    @EnvironmentObject var s:Studio
+    @State private var tool=CloudAsset.sprite
+    @State private var value=120
+    @State private var result:Data?
+    @State private var tools:[ProjectTool]=[]
+    @State private var selection=""
+    @State private var pending:Draft?
+    @State private var confirming=false
+    @State private var catalogStatus="Checking enabled tools…"
+    private var chosen:ProjectTool? { tools.first { $0.id==selection } }
+    @State private var prompt=""
+    @State private var status:String?
+    @State private var running=false
+    @State private var preview=false
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("Cloud generators") {
+                    Button("Level, dressing or enabled block mesh") { preview=true }
+                    Picker("Asset",selection:$tool) {
+                        ForEach(CloudAsset.allCases,id:\.rawValue){ Text($0.label).tag($0) }
+                    }.onChange(of:tool) { _,_ in result=nil;status=nil }
+                    Stepper("\(tool == .sprite ? "Hue" : "Degrees per second") · \(value)",value:$value,in:1...360)
+                        .onChange(of:value){ _,_ in result=nil;status=nil }
+                    Button("Generate in cloud") { Task { await generate() } }
+                    if let result {
+                        Payload(data:result)
+                        Text((try? tool.path(result)) ?? "").font(.caption.monospaced())
+                        Button("Save to shared project") { Task { await save(result) } }
+                    }
+                }
+                Section("Cloud project tasks") {
+                    Text(catalogStatus).font(.footnote)
+                    Button("Refresh available tools"){ Task { await loadTools() } }
+                    if let chosen {
+                        Picker("Tool",selection:$selection) {
+                            ForEach(tools){ item in Text(item.codex ? "Codex" : item.id).tag(item.id) }
+                        }.onChange(of:selection){ _,_ in prompt="";status=nil }
+                        TextField(chosen.codex ? "Describe the change and tests" : "Tool arguments as JSON, e.g. {}",text:$prompt,axis:.vertical).lineLimit(3...10)
+                        Button("Run in cloud"){
+                            guard let space=s.space,let p=s.profile else { return }
+                            do {
+                                pending=try chosen.draft(input:prompt,space:space,commit:p.commit)
+                                confirming=true
+                            } catch { status=error.localizedDescription }
+                        }.disabled(prompt.isEmpty)
+                        .confirmationDialog("Run \(chosen.id) on this version of \(s.workspaceName)? This may use credits and change project files.",isPresented:$confirming,titleVisibility:.visible){
+                            Button("Queue cloud task"){ if let pending { Task { await submit(pending) } } }
+                        }
+                    }
+                }
+                if running { ProgressView() }
+                if let status { Text(status).font(.callout).textSelection(.enabled) }
+            }.disabled(running || s.busy || s.space==nil)
+            .navigationTitle("Tools").task { await loadTools() }.sheet(isPresented:$preview){ Composer() }
+        }
+    }
+    private func generate() async {
+        guard !running else { return }
+        running=true;result=nil;status=nil
+        defer { running=false }
+        do {
+            let api=try await s.client()
+            result=try await api.generate(tool,value:value)
+        } catch Issue.server(404) { status="This service needs the cloud generator update." }
+          catch { status=error.localizedDescription }
+    }
+    private func loadTools() async {
+        do {
+            let api=try await s.client()
+            tools=try await api.catalog()
+            if chosen==nil { selection=tools.first(where:{$0.codex})?.id ?? tools.first?.id ?? "";prompt="" }
+            catalogStatus=tools.isEmpty ? "No cloud project tools enabled for this account." : "Runs on an independent cloud worker. Review progress in Studio."
+        } catch {
+            tools=[];selection="";catalogStatus="Cloud tool catalog unavailable. Check your service deployment and account."
+        }
+    }
+    private func submit(_ item:Draft) async {
+        guard !running else { return }
+        running=true
+        defer { running=false }
+        do {
+            try await s.submitTask(item)
+            prompt=""
+            status=s.snapshot.outbox.contains(where:{$0.id==item.id}) ? "Waiting for delivery. Check Sync." : "Submitted. Follow this task in Studio."
+        } catch { status=error.localizedDescription }
+    }
+    private func save(_ data:Data) async {
+        guard !running,let base=s.space else { return }
+        running=true;status=nil
+        defer { running=false }
+        do {
+            let updated=try await s.write(in:base) { api in try await api.addAsset(tool,data:data,in:base) }
+            status="Saved to checkpoint \(updated.head.revision)."
+        } catch { status=error.localizedDescription }
     }
 }

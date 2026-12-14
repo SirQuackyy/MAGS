@@ -121,11 +121,9 @@ import SwiftUI
         defer { if scoped {url.stopAccessingSecurityScopedResource()} }
         guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<65536 else { throw Issue.invalid }
         let bytes=try Data(contentsOf:url)
-        guard var fields=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw Issue.invalid }
-        if let mobile=fields["mobileClientId"] { fields["clientId"]=mobile }
-        let config=try JSONDecoder().decode(Profile.self,from:JSONSerialization.data(withJSONObject:fields)).checked()
+        let (config,name)=try Profile.pairing(bytes)
         profile=config
-        workspaceName=UserDefaults.standard.string(forKey:config.namespace) ?? ""
+        workspaceName=name ?? UserDefaults.standard.string(forKey:config.namespace) ?? ""
         note=nil
     }
     private func activate(_ p:Profile,_ grant:Credential) throws {
@@ -143,15 +141,44 @@ import SwiftUI
         credentials=grant
         paired=true
     }
-    func connect() async {
+    @Published private(set) var connectionCheck:String?
+    @Published private(set) var phoneResult:String?
+    func phoneCheck(_ code:String) async {
+        guard paired,!busy,!syncing else { return }
+        busy=true
+        phoneResult="Exchanging two test messages…"
+        defer { busy=false }
+        do {
+            let api=try await client()
+            try await api.phoneCheck(code:code)
+            phoneResult="Both replies saved. Look for confirmation on your computer."
+        } catch { phoneResult="Phone test incomplete. Check the code and start a fresh test on desktop." }
+    }
+    func verify() async {
+        guard paired,!busy,!syncing else { return }
+        busy=true
+        defer { busy=false }
+        do {
+            let api=try await client()
+            let verified=try await api.checkConnection(workspaceName,previous:space)
+            try accept(verified)
+            connectionCheck="Account, events and workspace verified at checkpoint \(verified.head.revision)."
+        } catch { connectionCheck=error.localizedDescription }
+    }
+    func connect(create:Bool=false) async {
         guard let p=profile,!busy else { return }
         busy=true
         defer { busy=false }
         do {
             _ = try Workspace.scope(for:workspaceName)
             let grant=try await login.login(p)
+            let api=Transport(profile:p,token:grant.access)
+            let verified=try await api.checkConnection(workspaceName,create:create)
             try KeyStore.save(grant,key:p.namespace)
             try activate(p,grant)
+            space=verified
+            connectionCheck="Cloud access verified at checkpoint \(verified.head.revision)."
+            note=nil
             UserDefaults.standard.set(try JSONEncoder().encode(p),forKey:profileKey)
             UserDefaults.standard.set(workspaceName,forKey:p.namespace)
             monitor(true)
@@ -163,6 +190,7 @@ import SwiftUI
         monitor(false)
         refresh?.cancel();refresh=nil
         generation=UUID()
+        connectionCheck=nil;phoneResult=nil
         paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflictID=nil
         snapshot=Snapshot()
         notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
@@ -201,11 +229,11 @@ import SwiftUI
             // becomes active again. Let it release syncing before the first
             // foreground poll, or sync() will skip that poll entirely.
             await previous?.value
-            var delay=10
+            var delay=4
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.sync()
-                delay=self.note==nil || self.conflict ? 15 : min(120,delay*2)
+                delay=self.note==nil || self.conflict ? 4 : min(120,delay*2)
                 try? await Task.sleep(for:.seconds(delay))
             }
         }
@@ -221,6 +249,11 @@ import SwiftUI
             try save(snapshot.enqueue(draft))
             await sync()
         } catch { note=error.localizedDescription }
+    }
+    func submitTask(_ item:Draft) async throws {
+        guard paired,profile?.permits(item)==true,item.command.plan==["project.run"] else { throw Issue.invalid }
+        try save(snapshot.enqueue(item))
+        await sync()
     }
     func discardRequest(_ item:Draft) async {
         guard !syncing,let profile,conflictID==item.id || !profile.permits(item) else { return }
@@ -275,7 +308,10 @@ import SwiftUI
                 break
             } catch {
                 try Task.checkCancellation()
-                if case Issue.account=error { throw error }
+                if case Issue.account=error {
+                    if first.command.plan==["project.run"] { conflictID=first.id;break }
+                    throw error
+                }
                 deliveryError=error
                 break
             }
@@ -295,7 +331,7 @@ import SwiftUI
         if conflict { throw Issue.conflict }
     }
     func sync() async {
-        guard paired,!syncing else { return }
+        guard paired,!syncing,!busy else { return }
         syncing=true
         defer { syncing=false }
         do {

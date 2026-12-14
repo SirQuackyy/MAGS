@@ -15,9 +15,11 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
+    case desktopProfile, noCheckpoint, invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
     var errorDescription: String? {
         switch self {
+        case .desktopProfile: return "This is a desktop profile. Import a phone profile or a shared profile with a mobile client ID."
+        case .noCheckpoint: return "No checkpoint yet. Check the name or create a new cloud workspace."
         case .invalid: return "The service configuration or reply failed validation."
         case .conflict: return "Another device changed this version. Your draft is still here. Refresh before trying again."
         case .lost: return "The connection dropped. Saved commands will retry with the same receipt."
@@ -45,11 +47,22 @@ struct Profile: Codable, Equatable {
         let command=draft.command
         if command.type != "submit" { return command.type=="approve" || command.type=="cancel" }
         guard let data=draft.payload,let first=command.plan?.first else { return false }
+        if first=="project.run" { return command.plan==["project.run"] && data.count<=65536 }
         if first=="mesh.block" { return mesh==true }
         guard first=="level.preview",
               let input=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
               let name=input["kind"] as? String,let kind=PreviewKind(rawValue:name) else { return false }
         return hostedKinds.contains(kind)
+    }
+    static func pairing(_ bytes:Data) throws -> (Profile,String?) {
+        guard bytes.count<65536,var fields=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw Issue.invalid }
+        if let mobile=fields["mobileClientId"] as? String {
+            guard mobile != fields["clientId"] as? String else { throw Issue.desktopProfile }
+            fields["clientId"]=mobile
+        } else if fields["mobileClientId"] != nil || fields["binaries"] != nil { throw Issue.desktopProfile }
+        let name=fields["workspace"] as? String
+        if let name { _ = try Workspace.scope(for:name) }
+        return (try JSONDecoder().decode(Profile.self,from:JSONSerialization.data(withJSONObject:fields)).checked(),name)
     }
     func checked() throws -> Self {
         guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
@@ -67,6 +80,7 @@ struct Job: Codable, Identifiable, Equatable {
     var title: String {
         switch plan.first {
         case "level.preview": return plan.contains("dressing.preview") ? "Level & dressing" : "Level layout"
+        case "project.run": return "Cloud project task"
         case "mesh.block": return "Block mesh"
         default: return plan.first?.replacingOccurrences(of: ".", with: " ").capitalized ?? "Project job"
         }
@@ -329,5 +343,47 @@ struct NoteStore {
         #else
         try JSONEncoder().encode(notes).write(to:file,options:.atomic)
         #endif
+    }
+}
+
+enum CloudAsset:String,CaseIterable {
+    case sprite, spin
+    var label:String { self == .sprite ? "Pixel gem · PNG" : "Unity spin component · C# draft" }
+    func path(_ data:Data) throws -> String {
+        guard data.count<=65536 else { throw Issue.oversized }
+        switch self {
+        case .sprite:
+            guard data.count>32,data.starts(with:[137,80,78,71,13,10,26,10]),
+                  Array(data[16..<24])==[0,0,0,32,0,0,0,32] else { throw Issue.invalid }
+            return "Art/Gem-"+data.digest.prefix(16)+".png"
+        case .spin:
+            guard let text=String(data:data,encoding:.utf8),text.hasPrefix("using UnityEngine;"),
+                  text.contains("class MagsSpin") else { throw Issue.invalid }
+            try WorkspaceNote.validate(text)
+            return "Docs/MagsSpin-"+data.digest.prefix(16)+".cs.txt"
+        }
+    }
+}
+struct ProjectTool:Codable,Hashable,Identifiable {
+    let role,tool:String
+    var id:String { role+"/"+tool }
+    var codex:Bool { id=="studio/codex" }
+    func draft(input:String,space:Workspace,commit:String) throws -> Draft {
+        guard space.head.revision>0,space.head.digest.isDigest,space.scope.isRef,role.isLabel,tool.isLabel,commit.isRef else { throw Issue.invalid }
+        let text=input.trimmingCharacters(in:.whitespacesAndNewlines)
+        try WorkspaceNote.validate(text)
+        let args:[String:Any]
+        if codex {
+            guard !text.isEmpty,text.utf8.count<=8192 else { throw Issue.invalid }
+            args=["prompt":text]
+        } else {
+            guard let object=try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any] else { throw Issue.invalid }
+            args=object
+        }
+        let bytes=try JSONSerialization.data(withJSONObject:["role":role,"tool":tool,"args":args,"scope":space.scope,
+            "digest":space.head.digest,"revision":space.head.revision],options:[.sortedKeys,.withoutEscapingSlashes])
+        guard bytes.count<=65536 else { throw Issue.oversized }
+        return Draft(command:Command(type:"submit",job:"cloud-"+UUID().uuidString.lowercased(),input:bytes.digest,
+            commit:commit,plan:["project.run"]),payload:bytes)
     }
 }
