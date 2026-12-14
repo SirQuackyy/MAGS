@@ -173,6 +173,9 @@ struct Composer:View {
     @EnvironmentObject var s:Studio
     @Environment(\.dismiss) var dismiss
     @State private var mesh=false
+    @State private var kind=PreviewKind.bsp
+    @State private var pending:Draft?
+    @State private var confirming=false
     @State private var dress=true
     @State private var seed="42"
     @State private var width=48
@@ -182,6 +185,12 @@ struct Composer:View {
     @State private var z=0.5
     @State private var sending=false
     @State private var errorText:String?
+    private var summary:String {
+        let target=s.profile?.projectID ?? ""
+        let dimensions=mesh ? "Block mesh · \(x) × \(y) × \(z)" :
+            "\(kind.title) · \(width) × \(height) · Seed \(seed)" + (dress ? " · Furniture" : "")
+        return "Project \(target)\n\(dimensions)\nThis may use project compute. The request stays queued until delivered."
+    }
     var body:some View {
         NavigationStack {
             Form {
@@ -194,8 +203,17 @@ struct Composer:View {
                     Stepper("Height \(z, specifier:"%.1f")",value:$z,in:0.1...100,step:0.1)
                 } else {
                     Section("Layout"){
-                        Stepper("Width \(width)",value:$width,in:24...128)
-                        Stepper("Height \(height)",value:$height,in:24...128)
+                        Picker("Generator",selection:$kind) {
+                            ForEach(PreviewKind.allCases,id:\.rawValue){ choice in
+                                Text(choice.title).tag(choice)
+                            }
+                        }
+                        .onChange(of:kind){ _,choice in
+                            width=min(width,choice.limit)
+                            height=min(height,choice.limit)
+                        }
+                        Stepper("Width \(width)",value:$width,in:24...kind.limit)
+                        Stepper("Height \(height)",value:$height,in:24...kind.limit)
                         HStack { Text("Seed"); TextField("Seed",text:$seed).multilineTextAlignment(.trailing).keyboardType(.numberPad)
                             Button { seed=String(Int.random(in:0...2147483647)) } label:{ Image(systemName:"dice") }.buttonStyle(.borderless) }
                         Toggle("Add furniture",isOn:$dress)
@@ -203,15 +221,25 @@ struct Composer:View {
                 }
                 Section("Cloud execution"){
                     Text("This queues one hosted job for review. It can use your project’s compute budget. Queued jobs retry automatically when connected.")
-                    Button("Queue preview") {
+                    Button("Review preview request") {
                         guard !sending,let p=s.profile else { return }
                         do {
-                            let draft=try mesh ? Draft.block(commit:p.commit,width:x,depth:y,height:z) :
-                                Draft.preview(commit:p.commit,width:width,height:height,seed:Int(seed) ?? -1,dress:dress)
-                            sending=true
-                            Task { await s.queue(draft);dismiss() }
+                            pending=try mesh ? Draft.block(commit:p.commit,width:x,depth:y,height:z) :
+                                Draft.preview(commit:p.commit,width:width,height:height,seed:Int(seed) ?? -1,dress:dress,kind:kind)
+                            errorText=nil
+                            confirming=true
                         } catch { errorText="Enter a whole number from 0 to 2147483647." }
                     }.disabled(sending)
+                    .confirmationDialog("Queue one hosted preview?",isPresented:$confirming,titleVisibility:.visible,presenting:pending) { draft in
+                        Button("Queue preview") {
+                            guard !sending else { return }
+                            sending=true
+                            Task { await s.queue(draft);dismiss() }
+                        }
+                        Button("Cancel",role:.cancel) {}
+                    } message: { _ in
+                        Text(summary)
+                    }
                     if let errorText { Text(errorText).foregroundStyle(.orange) }
                 }
             }.navigationTitle("New preview").toolbar { Button("Close"){dismiss()} }

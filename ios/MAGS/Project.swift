@@ -81,13 +81,26 @@ struct Command: Codable, Identifiable {
     var artifact, input, commit: String?
     var plan: [String]?
 }
+enum PreviewKind:String,CaseIterable {
+    case bsp,cave,wfc,graybox
+    var limit:Int { self == .wfc ? 64 : 128 }
+    var title:String {
+        switch self {
+        case .bsp: return "BSP rooms"
+        case .cave: return "Cave"
+        case .wfc: return "WFC dungeon"
+        case .graybox: return "3D graybox"
+        }
+    }
+}
+
 struct Draft: Codable, Identifiable {
     var id: String { command.id }
     let command: Command
     var payload: Data?
-    static func preview(commit: String, width: Int, height: Int, seed: Int, dress: Bool) throws -> Self {
-        guard (24...128).contains(width), (24...128).contains(height), (0...2147483647).contains(seed) else { throw Issue.invalid }
-        let payload = try JSONSerialization.data(withJSONObject: ["width":width,"height":height,"kind":"bsp","seed":seed],options:.sortedKeys)
+    static func preview(commit: String, width: Int, height: Int, seed: Int, dress: Bool, kind: PreviewKind = .bsp) throws -> Self {
+        guard (24...kind.limit).contains(width), (24...kind.limit).contains(height), (0...2147483647).contains(seed) else { throw Issue.invalid }
+        let payload = try JSONSerialization.data(withJSONObject: ["width":width,"height":height,"kind":kind.rawValue,"seed":seed],options:.sortedKeys)
         let plan = dress ? ["level.preview","dressing.preview","review"] : ["level.preview","review"]
         return try submit(commit:commit, data:payload, plan:plan)
     }
