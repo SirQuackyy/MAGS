@@ -31,6 +31,8 @@
 **MAGS stands for _Multi Agent Game Studio_.** It's a native desktop app for Windows, macOS
 and Linux that turns your Codex subscription into a small game-dev crew for **Unity**.
 
+The [iPhone and iPad companion](ios/README.md) can generate and playtest levels offline. With a configured service, it can also review jobs, edit project notes and exchange verified checkpoints. GitHub provides Xcode source and a Simulator app. Installing on a physical device requires Apple signing.
+
 You describe what you want — *"add a double jump with dust puffs and a sound"* — and a team of
 specialist AI agents plans it, writes the C#, makes the art and audio, tests it in your open
 Unity Editor and hands it back for review. **Nothing lands in your project until you say so.**

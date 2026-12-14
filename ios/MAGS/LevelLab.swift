@@ -26,6 +26,9 @@ struct LevelLab:View {
     @State private var sending=false
     @State private var markers=true
     @State private var madeWith=""
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var verifyRoute=false
+    #endif
     var sideLimit:Int { Generated.sideLimit(mode:mode) }
     func limitSize() {
         width=min(width,sideLimit)
@@ -83,6 +86,7 @@ struct LevelLab:View {
                     }.buttonStyle(.borderedProminent).controlSize(.large).foregroundStyle(Color.ink).disabled(working)
                 }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:20))
                 if let result,settings==madeWith {
+                    PlaytestLink(map:result.level)
                     HStack{
                         Button { exporting=true } label:{Label("Export JSON",systemImage:"square.and.arrow.up")}
                         if s.paired {
@@ -99,6 +103,11 @@ struct LevelLab:View {
         .scrollDismissesKeyboard(.immediately).background(Color.ink)
         .navigationTitle("Level builder").navigationBarTitleDisplayMode(.inline)
         .onAppear { limitSize();if result==nil && !working {build()} }
+        #if DEBUG && targetEnvironment(simulator)
+        .navigationDestination(isPresented:$verifyRoute) {
+            if let map=result?.level { Playtest(map:map) }
+        }
+        #endif
         .fileExporter(isPresented:$exporting,document:result.map{LayoutFile($0.bytes)},contentType:.json,
                       defaultFilename:result?.name ?? "Layout.level.json") { response in
             if case .failure(let e)=response {message=e.localizedDescription}
@@ -124,6 +133,7 @@ struct LevelLab:View {
                 if ProcessInfo.processInfo.arguments.contains("--verify-offline"),let result {
                     let url=URL.documentsDirectory.appending(path:"verified-layout.json")
                     try result.bytes.write(to:url,options:.atomic)
+                    verifyRoute=ProcessInfo.processInfo.arguments.contains("--verify-route")
                 }
                 #endif
             } catch {message="No valid route for this combination. Try a different seed or size."}
@@ -135,8 +145,7 @@ struct LevelLab:View {
         Task {
             defer {working=false}
             do {
-                let updated=try await s.client().addLayout(result.bytes,in:space)
-                if s.space?.scope==space.scope && (s.space?.head.revision ?? 0)<=updated.head.revision {s.space=updated}
+                let updated=try await s.write(in:space) { try await $0.addLayout(result.bytes,in:space) }
                 message="Layout is in checkpoint \(updated.head.revision)."
             } catch { message=error.localizedDescription }
         }

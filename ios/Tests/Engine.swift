@@ -15,6 +15,22 @@ import Foundation
                         let tiles=sample.level.grid.joined()
                         precondition(tiles.filter{$0=="S"}.count==1 && tiles.filter{$0=="G"}.count==1)
                         precondition((sample.level.validation.pathLength ?? 0)>0)
+                        let course=try Course(sample.level)
+                        var run=Playthrough(course)
+                        for index in course.tiles.indices where course.distance[index]>=0 {
+                            for d in Heading.allCases {
+                                if let j=course.target(index,d) {
+                                    precondition(course.target(j,d.reverse)==index)
+                                    precondition(abs(course.distance[index]-course.distance[j])<=1)
+                                }
+                            }
+                        }
+                        for _ in 0..<course.distance[course.start] {
+                            guard let step=course.hint(run.position) else {fatalError("Route ended before the goal")}
+                            precondition(run.move(step))
+                        }
+                        precondition(run.finished && run.steps==sample.level.validation.pathLength)
+                        precondition(!run.move(.north))
                         checked+=1
                     }
                 }

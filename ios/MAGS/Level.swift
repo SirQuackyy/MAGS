@@ -7,6 +7,9 @@ struct Floorplan:Decodable {
         var floorCells:Int
     }
     struct Room:Decodable { let id:Int }
+    struct Ramp:Decodable { let x,y,from:Int; let dir:String }
+    let heights:[String]?
+    let ramps:[Ramp]?
     let grid:[String]
     let width,height,seed:Int
     let kind:String

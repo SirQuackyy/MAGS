@@ -10,10 +10,12 @@
 		112C9DD9AEA8DF0F280F8696 /* Level.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5417498ACE7E7D80027DBAB4 /* Level.swift */; };
 		33F4A48F1FCDE88F5C9336B0 /* Project.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40310AD0AFF98F62ADF05192 /* Project.swift */; };
 		3CA90E194AABE5B662446766 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = F95B7BC4E56055BEB3BA36CD /* App.swift */; };
+		4A4F961903B82279E00C08B0 /* Playtest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B407F5842AE663F33B7EC00 /* Playtest.swift */; };
 		949997FEFC2863E95BD30ED9 /* Review.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72F84C66C53DA157364F54E /* Review.swift */; };
 		ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7080A54D93F8B757192AC6B0 /* Transport.swift */; };
 		B06709C09B063094FCC6A40D /* LevelLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4441B88015CC39D7DD238B8E /* LevelLab.swift */; };
 		E006E23D03F40E9E571C0E42 /* SignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ECE2E00BFBDF8218889E106 /* SignIn.swift */; };
+		E8305663A219B54F3D1E5870 /* Course.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E8343174567066B3288498 /* Course.swift */; };
 		F27ED63A6845AF8A51BBBCF5 /* Studio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DCDAB1595326E111697C491 /* Studio.swift */; };
 		F73A4225F04744BAE1F33131 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F38B328F24984718FB7BCFC9 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -25,8 +27,10 @@
 		4441B88015CC39D7DD238B8E /* LevelLab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelLab.swift; sourceTree = "<group>"; };
 		4ECE2E00BFBDF8218889E106 /* SignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignIn.swift; sourceTree = "<group>"; };
 		5417498ACE7E7D80027DBAB4 /* Level.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Level.swift; sourceTree = "<group>"; };
+		57E8343174567066B3288498 /* Course.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Course.swift; sourceTree = "<group>"; };
 		5DCDAB1595326E111697C491 /* Studio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Studio.swift; sourceTree = "<group>"; };
 		7080A54D93F8B757192AC6B0 /* Transport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transport.swift; sourceTree = "<group>"; };
+		9B407F5842AE663F33B7EC00 /* Playtest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playtest.swift; sourceTree = "<group>"; };
 		E72F84C66C53DA157364F54E /* Review.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Review.swift; sourceTree = "<group>"; };
 		F38B328F24984718FB7BCFC9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F95B7BC4E56055BEB3BA36CD /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
@@ -38,9 +42,11 @@
 			children = (
 				F95B7BC4E56055BEB3BA36CD /* App.swift */,
 				F38B328F24984718FB7BCFC9 /* Assets.xcassets */,
+				57E8343174567066B3288498 /* Course.swift */,
 				2265C2F75C9B27D699A3B8B3 /* Info.plist */,
 				5417498ACE7E7D80027DBAB4 /* Level.swift */,
 				4441B88015CC39D7DD238B8E /* LevelLab.swift */,
+				9B407F5842AE663F33B7EC00 /* Playtest.swift */,
 				40310AD0AFF98F62ADF05192 /* Project.swift */,
 				E72F84C66C53DA157364F54E /* Review.swift */,
 				4ECE2E00BFBDF8218889E106 /* SignIn.swift */,
@@ -161,8 +167,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				3CA90E194AABE5B662446766 /* App.swift in Sources */,
+				E8305663A219B54F3D1E5870 /* Course.swift in Sources */,
 				112C9DD9AEA8DF0F280F8696 /* Level.swift in Sources */,
 				B06709C09B063094FCC6A40D /* LevelLab.swift in Sources */,
+				4A4F961903B82279E00C08B0 /* Playtest.swift in Sources */,
 				33F4A48F1FCDE88F5C9336B0 /* Project.swift in Sources */,
 				949997FEFC2863E95BD30ED9 /* Review.swift in Sources */,
 				E006E23D03F40E9E571C0E42 /* SignIn.swift in Sources */,
@@ -180,7 +188,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -321,7 +329,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
