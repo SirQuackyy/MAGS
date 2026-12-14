@@ -40,7 +40,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "model_from_image",
-        description: "Image → 3D model with the Tripo 3D API (needs TRIPO_API_KEY; each call costs Tripo credits — reported in the result, capped per month by [generation] tripo_monthly_usd_cap in .gamedev-agent/project.toml). Uploads the concept image (worktree path or a studio reference image under .gamedev-studio/refs/), generates a PBR model, downloads it to _Staging/<idea>/models/raw/, then cleans it up in headless Blender (scale to targetHeight metres, bottom-centre pivot, decimate to the triangle budget, UV + texture checks, SM_<Name>/M_<Name>_NN names, optional LODs) into _Staging/<idea>/models/SM_<Name>.fbx with a provenance sidecar, runs the mesh budget audit + style check and renders a turntable (returned as an image). submit=true also sends it to Tier-2 review (assetId required when the blueprint lists assets). Progress shows in Asset Forge → Image → 3D.",
+        description: "Image → 3D model with the Tripo 3D API (needs TRIPO_API_KEY; each new generation costs Tripo credits — reported in the result, capped per month by [generation] tripo_monthly_usd_cap in .gamedev-agent/project.toml). Uploads the concept image (worktree path or a studio reference image under .gamedev-studio/refs/), generates a PBR model, downloads it to _Staging/<idea>/models/raw/, then cleans it up in headless Blender (scale to targetHeight metres, bottom-centre pivot, decimate to the triangle budget, UV + texture checks, SM_<Name>/M_<Name>_NN names, optional LODs) into _Staging/<idea>/models/SM_<Name>.fbx with a provenance sidecar, runs the mesh budget audit + style check and renders a turntable (returned as an image). submit=true also sends it to Tier-2 review (assetId required when the blueprint lists assets). Progress shows in Asset Forge → Image → 3D.",
         schema: || obj(json!({
             "image": {"type":"string","description":"PNG/JPEG/WebP concept or photo (worktree-relative, or an absolute path under the project's .gamedev-studio/refs/)"},
             "name": {"type":"string","description":"asset name, e.g. RustyLantern → SM_RustyLantern"},
@@ -56,6 +56,7 @@ pub const TOOLS: &[Tool] = &[
             "autofix": {"type":"boolean","description":"let Tripo enhance a low-quality image first"},
             "submit": {"type":"boolean","description":"send the cleaned model to Tier-2 review when done (default false: look at the turntable first)"},
             "assetId": {"type":"string","description":"blueprint asset id this model fulfils (for submit)"},
+            "resumeJob": {"type":"string","description":"Local job ID for an already generated model whose download failed. Reuse the original image, name and options. Never uploads or creates a new task."},
             "timeoutSec": {"type":"integer","description":"max wait for Tripo (default 900)"}
         }), &["image"]),
     },
@@ -273,6 +274,24 @@ fn progress(ctx: &Ctx, job: &Job) {
 
 // ------------------------------------------------------------- model_from_image
 
+fn resume_download(mut job: Job, idea: &str, image: &str, name: &str, options: &Value, digest: &str) -> Result<Job> {
+    if job.idea != idea || job.image != image || job.name != name || job.task_id.as_deref().unwrap_or("").is_empty()
+        || !matches!(job.failed(), Some((Stage::Download, _))) || job.review_id.is_some()
+        || job.state(Stage::Generate) != &img3d::StageState::Done {
+        bail!("No matching failed Tripo download. No new generation requested.");
+    }
+    let mut original = job.options.clone();
+    if let Some(hash) = original.as_object_mut().and_then(|o| o.remove("_sourceSha256")) {
+        if hash.as_str() != Some(digest) { bail!("The original Tripo input changed"); }
+    }
+    if &original != options { bail!("Pass the original generation options unchanged"); }
+    let r = job.stages.iter_mut().find(|r| r.stage == Stage::Download).context("No download record")?;
+    r.state = img3d::StageState::Pending;
+    r.ended_ms = None;
+    r.detail = None;
+    Ok(job)
+}
+
 pub async fn model_from_image(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let (img_abs, img_rel) = resolve_image(&ctx, s(&a, "image").context("image is required")?)?;
     let raw_name = s(&a, "name").map(str::to_owned).unwrap_or_else(|| img_abs.file_stem().and_then(|s| s.to_str()).unwrap_or("Generated").to_owned());
@@ -294,11 +313,30 @@ pub async fn model_from_image(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let (prev_abs, prev_rel) = ctx.write_path(&format!("{dir}/raw/{name}_tripo_preview.png"))?;
     let (out_abs, _) = ctx.write_path(&format!("{dir}/{name}.fbx"))?;
     let settings: img3d::GenerationSettings = studio_core::capabilities::ProjectCapabilities::feature(&ctx.project, "generation");
-    img3d::check_cap(settings.tripo_monthly_usd_cap, img3d::month_spend(&ctx.db, "tripo", now_ms()))?;
     let key = studio_media::genapi::api_key(tripo::KEY_ENV)?;
-    let job_id = format!("{}-{}", name, now_ms() % 1_000_000);
     let idea = ctx.idea.clone().unwrap_or_default();
-    let job = Arc::new(Mutex::new(Job::new(&job_id, &idea, &name, &img_rel, a.clone(), submit, now_ms())));
+    let digest = studio_core::review::sha256_file(&img_abs)?;
+    let mut original = a.clone();
+    let resume = original.as_object_mut().context("Expected model arguments")?.remove("resumeJob");
+    let stored = if let Some(local) = resume {
+        let local = local.as_str().filter(|s| !s.is_empty()).context("Invalid resumeJob")?;
+        let previous = img3d::load_all(&ctx.db)?.into_iter().find(|j| j.id == local && j.idea == idea)
+            .context("No matching local Tripo job. No generation started.")?;
+        if raw_abs.exists() || out_abs.exists() { bail!("Review existing model files before resuming"); }
+        resume_download(previous, &idea, &img_rel, &name, &original, &digest)?
+    } else {
+        img3d::check_cap(settings.tripo_monthly_usd_cap, img3d::month_spend(&ctx.db, "tripo", now_ms()))?;
+        if let Some(previous) = img3d::load_all(&ctx.db)?.iter().find(|j| j.idea == idea && j.name == name && j.image == img_rel
+            && j.task_id.is_some() && matches!(j.failed(), Some((Stage::Download, _)))) {
+            bail!("An existing Tripo result needs download. Retry with resumeJob={} and the original arguments. No new task created.", previous.id);
+        }
+        let job_id = format!("{}-{}", name, now_ms());
+        original["_sourceSha256"] = json!(digest);
+        Job::new(&job_id, &idea, &name, &img_rel, original, submit, now_ms())
+    };
+    let existing = stored.task_id.clone();
+    let job_id = stored.id.clone();
+    let job = Arc::new(Mutex::new(stored));
     let snapshot = |j: &Arc<Mutex<Job>>| j.lock().map(|g| g.clone()).unwrap_or_else(|e| e.into_inner().clone());
     macro_rules! stage {
         ($s:expr, $body:expr) => {{
@@ -322,54 +360,70 @@ pub async fn model_from_image(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                     g.fail($s, &msg, now_ms());
                     save_job(&ctx, &g);
                     progress(&ctx, &g);
+                    if $s == Stage::Download {
+                        return Err(e).context(format!("Download failed. Reuse resumeJob={job_id} with the original arguments to avoid a new generation"));
+                    }
                     return Err(e);
                 }
             }
         }};
     }
     let client = Arc::new(TripoClient::new(key));
-    // 1. upload
-    let token = {
-        let (c, p) = (client.clone(), img_abs.clone());
-        stage!(Stage::Upload, blocking(move || c.upload_image(&p)).await)
-    };
-    // 2. generate + poll
-    let timeout = Duration::from_secs(a.get("timeoutSec").and_then(Value::as_u64).unwrap_or(900).clamp(60, 3600));
-    let task = {
-        let (c, o, j, db, role, idea2) = (client.clone(), opts.clone(), job.clone(), ctx.db.clone(), ctx.role, ctx.idea.clone());
-        stage!(Stage::Generate, blocking(move || {
-            let id = c.create_image_to_model(&token, &o)?;
-            {
-                let mut g = j.lock().unwrap();
-                g.task_id = Some(id.clone());
-                let _ = img3d::save(&db, &g);
-            }
-            let t = c.wait(&id, timeout, Duration::from_secs(4), |t| {
-                if let Ok(mut g) = j.lock() {
-                    g.provider_progress = t.progress;
+    // A retry fetches a fresh signed URL for the existing task. The provider
+    // receives a GET only. Never turn an expired result into a new charge.
+    let task = if let Some(id) = existing {
+        let c = client.clone();
+        let t = blocking(move || c.task(&id)).await?;
+        if t.status != TaskStatus::Success || Some(&t.task_id) != snapshot(&job).task_id.as_ref() {
+            bail!("Stored task has no completed result. No new generation started.");
+        }
+        t
+    } else {
+        // 1. upload
+        let token = {
+            let (c, p) = (client.clone(), img_abs.clone());
+            stage!(Stage::Upload, blocking(move || c.upload_image(&p)).await)
+        };
+        // 2. generate + poll
+        let timeout = Duration::from_secs(a.get("timeoutSec").and_then(Value::as_u64).unwrap_or(900).clamp(60, 3600));
+        let task = {
+            let (c, o, j, db, role, idea2) = (client.clone(), opts.clone(), job.clone(), ctx.db.clone(), ctx.role, ctx.idea.clone());
+            stage!(Stage::Generate, blocking(move || {
+                let id = c.create_image_to_model(&token, &o)?;
+                {
+                    let mut g = j.lock().unwrap();
+                    g.task_id = Some(id.clone());
                     let _ = img3d::save(&db, &g);
-                    let _ = db.report_progress(role, idea2.as_deref(), &g.summary(), Some((g.progress() * 100.0).round() as i64));
                 }
-            })?;
-            if t.status != TaskStatus::Success {
-                bail!("Tripo task {} ended {:?}{}{}", t.task_id, t.status, t.error_code.map(|c| format!(" (error {c})")).unwrap_or_default(), t.error_message.as_deref().map(|m| format!(": {m}")).unwrap_or_default());
-            }
-            Ok(t)
-        })
-        .await)
+                let t = c.wait(&id, timeout, Duration::from_secs(4), |t| {
+                    if let Ok(mut g) = j.lock() {
+                        g.provider_progress = t.progress;
+                        let _ = img3d::save(&db, &g);
+                        let _ = db.report_progress(role, idea2.as_deref(), &g.summary(), Some((g.progress() * 100.0).round() as i64));
+                    }
+                })?;
+                if t.status != TaskStatus::Success {
+                    bail!("Tripo task {} ended {:?}{}{}", t.task_id, t.status, t.error_code.map(|c| format!(" (error {c})")).unwrap_or_default(), t.error_message.as_deref().map(|m| format!(": {m}")).unwrap_or_default());
+                }
+                Ok(t)
+            })
+            .await)
+        };
+        let cost = task.cost_usd();
+        if let Some(c) = cost {
+            let _ = img3d::add_spend(&ctx.db, "tripo", c, now_ms());
+            job.lock().unwrap().cost_usd = Some(c);
+        }
+        task
     };
     let cost = task.cost_usd();
-    if let Some(c) = cost {
-        let _ = img3d::add_spend(&ctx.db, "tripo", c, now_ms());
-        job.lock().unwrap().cost_usd = Some(c);
-    }
     // 3. download (+ the provider's preview render)
     {
-        let (c, url, dest) = (client.clone(), task.model_url.clone().context("Tripo returned no model_url")?, raw_abs.clone());
+        let (c, url, dest) = (client.clone(), task.model_url.clone(), raw_abs.clone());
         let prev = task.rendered_image_url.clone();
         let pdest = prev_abs.clone();
         stage!(Stage::Download, blocking(move || {
-            c.download(&url, &dest)?;
+            c.download(&url.context("Tripo returned no model_url")?, &dest)?;
             if let Some(p) = prev {
                 let _ = c.download(&p, &pdest);
             }
@@ -383,7 +437,7 @@ pub async fn model_from_image(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         "model": opts.model,
         "taskId": task.task_id,
         "image": img_rel,
-        "imageSha256": studio_core::review::sha256_file(&img_abs).ok(),
+        "imageSha256": snapshot(&job).options.get("_sourceSha256").and_then(Value::as_str),
         "options": opts,
         "costUsd": cost,
         "date": utc_now(),
@@ -795,6 +849,33 @@ pub async fn material_library(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paid_download_recovery_is_bound_to_the_failed_job() {
+        let options = json!({"image":"block.png","name":"Block"});
+        let mut job = Job::new("one", "idea", "Block", "block.png", options.clone(), false, 1);
+        job.options["_sourceSha256"] = json!("original");
+        job.task_id = Some("existing-task".into());
+        job.cost_usd = Some(0.30);
+        let resume = |j: Job, hash: &str, opts: &Value| resume_download(j, "idea", "block.png", "Block", opts, hash);
+        assert!(resume(job.clone(), "original", &options).is_err());
+        for stage in [Stage::Upload, Stage::Generate] {
+            job.start(stage, 2).unwrap();
+            job.finish(stage, None, 3).unwrap();
+        }
+        job.start(Stage::Download, 4).unwrap();
+        job.fail(Stage::Download, "network", 5);
+        assert!(resume(job.clone(), "changed", &options).is_err());
+        assert!(resume(job.clone(), "original", &json!({})).is_err());
+        assert!(resume_download(job.clone(), "other", "block.png", "Block", &options, "original").is_err());
+        let mut restored = resume(job.clone(), "original", &options).unwrap();
+        assert_eq!(restored.task_id, job.task_id);
+        assert_eq!(restored.cost_usd, job.cost_usd);
+        assert!(restored.start(Stage::Generate, 6).is_err());
+        restored.start(Stage::Download, 7).unwrap();
+        job.task_id = None;
+        assert!(resume(job, "original", &options).is_err());
+    }
 
     #[test]
     fn roles_match_allowlists_and_schemas() {
