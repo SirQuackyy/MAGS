@@ -58,6 +58,18 @@ jobs:
             cat "$RUNNER_TEMP/platform.txt"
             shasum -a 256 "$binary" "$RUNNER_TEMP/MAGS-iOS-Source-b6.zip"
           } | tee "$RUNNER_TEMP/device-build.txt"
+      - name: Package verified device app for local signing
+        run: |
+          ditto -c -k --keepParent build/Build/Products/Release-iphoneos/MAGSCompanion.app "$RUNNER_TEMP/MAGS-iPhone-Device-Unsigned.zip"
+      - name: Retain device app and build record
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAGS-iPhone-Device-Unsigned
+          path: |
+            ${{ runner.temp }}/MAGS-iPhone-Device-Unsigned.zip
+            ${{ runner.temp }}/device-build.txt
+          if-no-files-found: error
+          retention-days: 7
       - name: Boot and launch on an iPhone Simulator
         run: |
           set -eo pipefail
