@@ -23,12 +23,22 @@ func rejects(_ block:() throws -> Void) {
                 check(input["kind"] as? String==kind.rawValue && input["width"] as? Int==kind.limit)
                 check(input["height"] as? Int==24 && input["seed"] as? Int==2147483647)
                 check(sample.command.input==bytes.digest && sample.command.commit==commit)
+                let stored=try JSONEncoder().encode(Snapshot().enqueue(sample))
+                let reopened=try JSONDecoder().decode(Snapshot.self,from:stored)
+                check(reopened.outbox.count==1)
+                let restored=reopened.outbox[0]
+                check(restored.payload==bytes && restored.id==sample.id)
+                check(restored.command.job==sample.command.job && restored.command.plan==sample.command.plan)
+                rejects { _=try reopened.enqueue(restored) }
+                for seed in [-1,2147483648] {
+                    rejects { _=try Draft.preview(commit:commit,width:24,height:24,seed:seed,dress:dress,kind:kind) }
+                }
                 check(sample.command.plan==(dress ? ["level.preview","dressing.preview","review"] : ["level.preview","review"]))
                 rejects { _=try Draft.preview(commit:commit,width:kind.limit+1,height:24,seed:0,dress:dress,kind:kind) }
                 rejects { _=try Draft.preview(commit:commit,width:24,height:kind.limit+1,seed:0,dress:dress,kind:kind) }
             }
         }
-        print("PASS • four preview generators, eight plans, both dimension limits and input digests")
+        print("PASS • four preview generators, eight plans, seed and dimension limits, queued request identity and input digests")
         let item=try Draft.preview(commit:commit,width:48,height:32,seed:42,dress:true)
         let cmd=item.command
         let j=Job(id:cmd.job,state:"queued",commit:commit,input:cmd.input!,revision:1,index:0,plan:cmd.plan!,outputs:[])
