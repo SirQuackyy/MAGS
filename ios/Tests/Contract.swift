@@ -14,6 +14,21 @@ func rejects(_ block:() throws -> Void) {
         rejects { _=try Workspace.scope(for:"../../tmp") }
         rejects { _=try Draft.preview(commit:commit,width:129,height:50,seed:0,dress:false) }
         rejects { _=try Draft.block(commit:commit,width:1,depth:-1,height:2) }
+        for kind in PreviewKind.allCases {
+            for dress in [false,true] {
+                let sample=try Draft.preview(commit:commit,width:kind.limit,height:24,seed:2147483647,dress:dress,kind:kind)
+                let bytes=sample.payload!
+                let input=try JSONSerialization.jsonObject(with:bytes) as! [String:Any]
+                check(input.keys.sorted()==["height","kind","seed","width"])
+                check(input["kind"] as? String==kind.rawValue && input["width"] as? Int==kind.limit)
+                check(input["height"] as? Int==24 && input["seed"] as? Int==2147483647)
+                check(sample.command.input==bytes.digest && sample.command.commit==commit)
+                check(sample.command.plan==(dress ? ["level.preview","dressing.preview","review"] : ["level.preview","review"]))
+                rejects { _=try Draft.preview(commit:commit,width:kind.limit+1,height:24,seed:0,dress:dress,kind:kind) }
+                rejects { _=try Draft.preview(commit:commit,width:24,height:kind.limit+1,seed:0,dress:dress,kind:kind) }
+            }
+        }
+        print("PASS • four preview generators, eight plans, both dimension limits and input digests")
         let item=try Draft.preview(commit:commit,width:48,height:32,seed:42,dress:true)
         let cmd=item.command
         let j=Job(id:cmd.job,state:"queued",commit:commit,input:cmd.input!,revision:1,index:0,plan:cmd.plan!,outputs:[])
