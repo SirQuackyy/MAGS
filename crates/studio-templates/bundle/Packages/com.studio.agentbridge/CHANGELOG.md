@@ -3,6 +3,11 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.1]
+
+- Report failed test setup and separate the wait for a start callback from test execution and Editor shutdown.
+- Use the supported object lookup API on Unity 6.5 and later.
+
 ## [0.10.0] - 2026-12-12
 
 ### Added

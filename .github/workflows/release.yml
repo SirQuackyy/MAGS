@@ -313,7 +313,12 @@ jobs:
               echo "Adds scoped workflow retries, serialized Unity batch launches and recovery after interrupted compilation. Includes pinned Sculta, Blender MCP checks and Linux setup improvements. Hosted execution is still under development."
             else
               echo "Update from **Settings → Updates → Check now** or download the archive for your system."
-              if [[ "$TAG" == v0.3.0 ]]; then
+              if [[ "$TAG" == v0.4.0 ]]; then
+                echo
+                echo "Unity on macOS now checks Editor metadata and code signatures. AgentBridge 0.10.1 reports test startup failures. This version also repairs Jolt notices and recovers interrupted Tripo downloads."
+                echo
+                echo "Use **Settings → Project sync** with a compatible paired adapter. Hosted tools remain limited to enabled operations. Disconnect older adapters before upgrading."
+              elif [[ "$TAG" == v0.3.0 ]]; then
                 echo
                 echo "Enable **Settings → Tool approvals → Auto-accept all project tools** only in projects you trust. Tools can run code, change files and spend provider credits. Use **Backlog → Autopilot** for plan and asset decisions."
                 echo

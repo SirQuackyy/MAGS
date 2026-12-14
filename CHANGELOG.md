@@ -6,6 +6,15 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 ## [Unreleased]
 
+## [0.4.0]
+
+- Fixed macOS Unity launch selection. Incomplete apps and invalid signatures no longer win over a matching native Hub installation. The bridge checks project identity before recovering a killed compile or Console read. Tests and writes are never replayed on failure.
+- AgentBridge 0.10.1 reports test startup errors and distinguishes dispatch, execution and waiting for the Editor. Updated Unity 6.5 API calls and managed compiler coverage.
+- Fixed the missing Unity metadata in the Apple Silicon Jolt notices. Migration preserves custom packages and the previous archive.
+- Recover an interrupted Tripo result download using `resumeJob` and the original arguments. Validate the provider result host without forwarding API credentials.
+- Added **Settings → Project sync** for a paired service adapter. Start or stop a project session or sync once. This is opt-in. Unpaired installations continue to run locally. Hosted operations depend on the configured service and remain limited in staging.
+- The stable updater accepts v0.4.0 from earlier releases on Windows x64, Apple Silicon and Linux x64.
+
 ## [0.3.0] - 2026-12-13
 
 Desktop release for Windows x64, Apple Silicon and Linux x64. Users of v0.2.0 and the v0.3.0 beta can update through **Settings → Updates**.
