@@ -340,6 +340,7 @@ The full guide — with every file location, and the few internal names that sti
 
 | | |
 |---|---|
+| [Cloud and iPhone](docs/cloud-sync.md) | setup, routing diagrams, tool coverage and two-way verification |
 | [Setup](docs/SETUP.md) | install, first run, where everything lives |
 | [Features](docs/FEATURES.md) | the full feature catalog |
 | [Project layout](docs/project-layout.md) | folders, roles, write allowlists, tools |

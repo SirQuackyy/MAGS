@@ -107,6 +107,33 @@ struct Transport {
         let path="Assets/_Project/Levels/"+kind+"-"+bytes.digest.prefix(16)+".level.json"
         return try await insert(path,bytes,in:space)
     }
+    // Only the disposable challenge workspace may be changed by this check.
+    func phoneCheck(code:String) async throws {
+        guard code.matches("[a-f0-9]{16}") else { throw Issue.invalid }
+        let name="check-"+code
+        let deadline=ContinuousClock.now.advanced(by:.seconds(75))
+        var previous:Workspace?
+        while ContinuousClock.now<deadline {
+            try Task.checkCancellation()
+            let next=try await workspace(named:name,previous:previous)
+            guard next.manifest.files.count==1,let file=next.visible.first,file.path=="Docs/Pairing.md",
+                  let blob=file.blob,blob.size<=32,(1...4).contains(next.head.revision) else { throw Issue.invalid }
+            let step=next.head.revision
+            let expected=["Desktop","Phone","Received","Done"][step-1]
+            let data=try await contents(file,in:next)
+            guard let text=String(data:data,encoding:.utf8),text.matches(expected+" [a-f0-9]{16}") else { throw Issue.invalid }
+            if step==4 { return }
+            previous=next
+            if step==2 {
+                try await Task.sleep(for:.seconds(2))
+            } else {
+                let reply=(step==1 ? "Phone " : "Done ")+text.suffix(16)
+                previous=try await saveNote(reply,entry:file,in:next)
+                if step==3 { return }
+            }
+        }
+        throw URLError(.timedOut)
+    }
     func checkConnection(_ name:String,previous:Workspace?=nil) async throws -> Workspace {
         _ = try Workspace.scope(for:name)
         let page=try await events(after:0)

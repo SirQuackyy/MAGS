@@ -329,6 +329,7 @@ extension Reconnect {
             return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         do { _=try await api.checkConnection("shared");fatalError() } catch Issue.noCheckpoint {}
+        do { try await api.phoneCheck(code:"shared");fatalError() } catch Issue.invalid {}
         precondition(writes==0)
         let start=try await api.workspace(named:"shared")
         let request=try await api.addRequest(.unity,prompt:"Run EditMode",in:start)

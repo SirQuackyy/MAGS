@@ -9,6 +9,7 @@ use studio_core::events::Level;
 #[derive(Default, Clone)]
 struct Connection {
     message: String,
+    phone: String,
     head: String,
     route: String,
     jobs: String,
@@ -25,6 +26,9 @@ fn session_message(line: &str) -> Option<(Level, String)> {
     let info = |s: &str| Some((Level::Info, s.to_owned()));
     let warn = |s: &str| Some((Level::Warn, s.to_owned()));
     match line {
+        "MAGS_EXPORTED" => info("Phone profile saved. Send the new JSON to your iPhone and import it on the welcome screen."),
+        "MAGS_NO_PHONE" => warn("This service profile needs a dedicated mobile client before it can export an iPhone profile."),
+        "MAGS_PHONE_OK" => info("Both phone replies verified at test checkpoint 4."),
         "MAGS_IMPORTED" => info("Service profile saved. Test the connection before pairing."),
         "MAGS_CONNECTED" => info("Connected. Watching for changes."),
         "MAGS_VERIFIED" => info("Account, event feed and workspace verified."),
@@ -39,6 +43,8 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         _ => {
             let tokens: Vec<_> = line.split(' ').collect();
             match tokens.as_slice() {
+                ["MAGS_PHONE", code] if code.len()==16 && code.bytes().all(|c| c.is_ascii_hexdigit()) =>
+                    info(&format!("On iPhone, enter {code} in Sync → Test both directions.")),
                 ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", rev.parse::<u64>().ok()?)),
                 ["MAGS_JOBS", active, review] => info(&format!("{} active · {} to review",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
                 ["MAGS_ROUTE", mode @ ("cloud" | "local"), name] if valid_workspace(name) =>
@@ -167,7 +173,14 @@ impl StudioApp {
                     if let Some((level, text)) = session_message(&line) {
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
-                        if line.starts_with("MAGS_HEAD ") {
+                        if line.starts_with("MAGS_PHONE") {
+                            view.phone = text.clone();
+                            if line != "MAGS_PHONE_OK" {
+                                drop(map);
+                                b.log(Level::Info, "sync", "Phone check ready. See Project sync for the code.");
+                                continue;
+                            }
+                        } else if line.starts_with("MAGS_HEAD ") {
                             view.head = text.clone();
                             view.requests = briefs(&root);
                             view.message = "Project checked".into();
@@ -188,12 +201,27 @@ impl StudioApp {
                 Ok(())
             }.await;
             if result.is_err() {
-                state.lock().unwrap().entry(root).or_default().message =
-                    "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into();
+                let mut map = state.lock().unwrap();
+                let entry = map.entry(root).or_default();
+                match action {
+                    "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
+                    "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
+                    _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
+                }
             }
             b.log(Level::Info, "sync", "Session request finished.");
             result
         });
+    }
+
+    pub(super) fn sync_label(&self) -> String {
+        let Some(studio) = self.backend.studio() else { return "Sync".into() };
+        let map = self.settings.connections.lock().unwrap();
+        let Some(view) = map.get(&studio.paths.root) else { return "Set up sync".into() };
+        if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") { return "Check sync".into(); }
+        if view.message.starts_with("Disconnected") { return "Reconnect".into(); }
+        if view.head.is_empty() { return "Sync".into() }
+        format!("Sync · {} · {} briefs", view.head, view.requests.len())
     }
 
     pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -220,6 +248,7 @@ impl StudioApp {
             }))
         };
         let import_root = root.clone();
+        let export_root = root.clone();
         let mut panel = panel
             .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Install the service adapter once. Import a trusted profile, enter a pairing name, then test access. Pairing starts two-way file sync and may use paid cloud tools."))
@@ -244,6 +273,20 @@ impl StudioApp {
                 .child(action("sync-start","Reconnect","watch",cx))
                 .child(action("sync-once","Sync once","sync",cx))
                 .child(action("sync-stop","Disconnect","stop",cx)))
+            .child(div().flex().gap_2().flex_wrap()
+                .child(button("sync-phone-profile", "Export iPhone profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
+                    let folder = export_root.clone();
+                    let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save iPhone profile here".into()) });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await {
+                            if let Some(path) = paths.into_iter().next() {
+                                let _ = this.update(cx, |app, _| app.project_session(&folder, "export", Some(path.into_os_string())));
+                            }
+                        }
+                    }).detach();
+                })))
+                .child(action("sync-phone","Test iPhone","phone-test",cx)))
+            .when(!view.phone.is_empty(), |d| d.child(div().text_sm().text_color(rgb(ACCENT)).child(view.phone)))
             .child(div().text_sm().text_color(rgb(TEXT)).child(if view.message.is_empty() { "Ready to check access".into() } else {view.message}))
             .child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
         for (id,text) in view.requests {
@@ -447,6 +490,8 @@ mod project_session_tests {
         for line in ["Bearer test", "MAGS_HEAD -1", "MAGS_ROUTE local a/b", "MAGS_ROUTE cloud bad name", "MAGS_JOBS 1 key", "MAGS_HEAD 3 secret"] {
             assert!(session_message(line).is_none());
         }
+        assert!(session_message("MAGS_PHONE abcdef0123456789").is_some());
+        assert!(session_message("MAGS_PHONE secret").is_none());
         assert!(session_message("MAGS_HEAD 3").unwrap().1.contains('3'));
         assert!(session_message("MAGS_ROUTE local hello").is_some());
         assert!(session_message("MAGS_JOBS 0 5").is_some());

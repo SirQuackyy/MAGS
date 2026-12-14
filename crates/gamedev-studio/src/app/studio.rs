@@ -30,6 +30,11 @@ impl StudioApp {
             .bg(rgb(RAIL)).border_b_1().border_color(rgb(BORDER))
             .child(div().flex().items_center().gap_2().px_1().text_base().font_weight(gpui::FontWeight::BOLD).child(Icon::Mark.draw(ACCENT, 26.)).child("MAGS"))
             .child(project)
+            .when(open, |d| d.child(button("top-project-sync", self.sync_label(), ACCENT)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.go_tab(Tab::Setup);
+                    cx.notify();
+                }))))
             .child(button("search-tools", format!("Search   {}+K", palette::MOD_LABEL), MUTED)
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))))
             .child(div().flex_1())

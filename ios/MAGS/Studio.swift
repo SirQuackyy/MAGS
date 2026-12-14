@@ -142,6 +142,18 @@ import SwiftUI
         paired=true
     }
     @Published private(set) var connectionCheck:String?
+    @Published private(set) var phoneResult:String?
+    func phoneCheck(_ code:String) async {
+        guard paired,!busy,!syncing else { return }
+        busy=true
+        phoneResult="Exchanging two test messages…"
+        defer { busy=false }
+        do {
+            let api=try await client()
+            try await api.phoneCheck(code:code)
+            phoneResult="Both replies saved. Look for confirmation on your computer."
+        } catch { phoneResult="Phone test incomplete. Check the code and start a fresh test on desktop." }
+    }
     func verify() async {
         guard paired,!busy,!syncing else { return }
         busy=true
@@ -178,7 +190,7 @@ import SwiftUI
         monitor(false)
         refresh?.cancel();refresh=nil
         generation=UUID()
-        connectionCheck=nil
+        connectionCheck=nil;phoneResult=nil
         paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflictID=nil
         snapshot=Snapshot()
         notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil

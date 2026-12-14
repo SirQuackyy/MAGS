@@ -248,6 +248,7 @@ struct Composer:View {
     }
 }
 struct Account:View {
+    @State private var testCode=""
     @State private var removing=false
     @State private var discard:Draft?
     @EnvironmentObject var s:Studio
@@ -267,6 +268,13 @@ struct Account:View {
                     Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Sign out to change the profile or pairing name.").font(.footnote).foregroundStyle(.secondary)
                     Button("Sync now"){ Task { await s.sync() } }.disabled(s.syncing)
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
+                }
+                Section("Test both directions") {
+                    Text("Choose Test iPhone on desktop and enter its 16 characters. This exchanges two replies in a separate test workspace.").font(.footnote)
+                    TextField("Desktop test code",text:$testCode).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Verify with desktop"){ Task { await s.phoneCheck(testCode.lowercased()) } }
+                        .disabled(!testCode.lowercased().matches("[a-f0-9]{16}") || s.busy || s.syncing)
+                    if let message=s.phoneResult { Text(message).font(.footnote) }
                 }
                 Section("Waiting on this device"){
                     if !s.notes.isEmpty {
