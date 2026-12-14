@@ -742,3 +742,9 @@ the bridge only executes it. `camera_rig_build` replaces any earlier `CameraRig_
   cinematic rigs play `Cutscene_<name>`'s `PlayableDirector` and return to `returnTo` when it stops.
 * `shake = "feel"`: the feel kit's `CameraShake` on the main camera (it runs after the brain).
 
+
+### Worktree recovery
+
+An offline compile or console check can retry once if its batch Editor was killed by signal 9 before writing a reply. On macOS, if the matching Hub Editor and embedded bridge are available, MAGS opens that worktree with one import worker and waits for a fresh, idle heartbeat with the same canonical project path, protocol and Editor version. The Editor stays open for subsequent EditMode and PlayMode calls. A timeout points to the worktree's batch log. If a suitable Editor cannot be opened, the single retry uses reduced batch parallelism.
+
+A stopped Editor can leave a stale heartbeat. MAGS checks for continued activity and a worktree lock before switching back to batch. A response must match the current request and protocol. No killed test or write is replayed. For an unresolved failure, inspect the latest worktree batch log and the operating system's termination report for that process. Never treat an offline compilation as evidence of a passing Editor test.

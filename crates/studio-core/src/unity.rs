@@ -175,14 +175,14 @@ impl UnityBridge {
     }
 
     pub fn is_online(&self) -> bool {
-        self.heartbeat().map(|h| now_ms() - h.utc_ms < HEARTBEAT_FRESH_MS).unwrap_or(false)
+        self.heartbeat().is_some_and(|h| (-1_000..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms)))
     }
 
     /// Heartbeat older than "fresh" but younger than 2 minutes, or an exclusive job running.
     pub fn is_busy(&self) -> bool {
         self.heartbeat()
             .map(|h| {
-                let age = now_ms() - h.utc_ms;
+                let age = now_ms().saturating_sub(h.utc_ms);
                 age >= HEARTBEAT_FRESH_MS && (age < 120_000 || h.busy_job_id.is_some() && age < 3_600_000)
             })
             .unwrap_or(false)
@@ -218,9 +218,15 @@ impl UnityBridge {
                 if self.is_online() {
                     return self.call_live(command, args, opts).await;
                 }
+                // A stopped Editor will never refresh its heartbeat. Re-evaluate
+                // instead of unconditionally returning "busy" at the deadline.
+                if !self.is_busy() { break; }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            bail!("Unity Editor is busy (heartbeat stale but recent); retry when compilation/import finishes");
+            if self.is_online() { return self.call_live(command, args, opts).await; }
+            if self.is_busy() || self.project.join("Temp/UnityLockfile").exists() {
+                bail!("Unity Editor is busy or the worktree is locked. Wait for this Editor to finish importing.");
+            }
         }
         if opts.allow_batch {
             return self.call_batch(command, args, opts).await;
@@ -247,7 +253,11 @@ impl UnityBridge {
             if out.is_file() {
                 let s = std::fs::read_to_string(&out)?;
                 let _ = std::fs::remove_file(&out);
-                return serde_json::from_str(&s).with_context(|| format!("bad bridge response: {s}"));
+                let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
+                if response.id != id || response.protocol != PROTOCOL {
+                    bail!("Unity live response does not match this request or bridge protocol");
+                }
+                return Ok(response);
             }
             if start.elapsed() > opts.timeout {
                 let _ = std::fs::remove_file(inbox.join(format!("{id}.json")));
@@ -256,6 +266,54 @@ impl UnityBridge {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(Duration::from_millis(40));
         }
+    }
+
+    // A recovery Editor must belong to this exact worktree, speak our
+    // protocol and have completed its initial import. Do not consume a copied,
+    // future-dated or pre-launch heartbeat from a different Editor.
+    #[cfg(any(target_os = "macos", test))]
+    fn rescue_ready(&self, launched: i64, version: &str) -> bool {
+        self.heartbeat().is_some_and(|h| {
+            h.utc_ms >= launched
+                && (0..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms))
+                && h.protocol == PROTOCOL && h.pid != 0 && h.unity_version == version
+                && !h.is_compiling && !h.is_updating && !h.is_playing && h.busy_job_id.is_none()
+                && !h.project_path.is_empty()
+                && self.project.canonicalize().is_ok_and(|expected|
+                    Path::new(&h.project_path).canonicalize().is_ok_and(|actual| actual == expected))
+        })
+    }
+
+    // Only a killed read check may switch to the ordinary desktop Editor.
+    // The global launch slot stays held. A successful open consumes the retry,
+    // even when import fails. Never close a user's Editor on timeout.
+    #[cfg(target_os = "macos")]
+    async fn recover_editor(&self, exe: &Path, log: &Path) -> Result<bool> {
+        if !self.package_installed() || self.is_online() || self.is_busy()
+            || !exe.ends_with("Unity.app/Contents/MacOS/Unity") { return Ok(false); }
+        let Some(app) = exe.ancestors().nth(3) else { return Ok(false) };
+        let Some(hub) = app.parent().and_then(Path::parent) else { return Ok(false) };
+        if mac_editor(&self.project, None, &[hub.to_owned()]).as_deref() != Some(exe) {
+            return Ok(false);
+        }
+        let settings = std::fs::read_to_string(self.project.join("ProjectSettings/ProjectVersion.txt"))?;
+        let Some(version) = settings.lines().find_map(|s| s.strip_prefix("m_EditorVersion:").map(str::trim))
+            else { return Ok(false) };
+        let project = self.project.canonicalize()?;
+        let launched = now_ms();
+        let result = tokio::time::timeout(Duration::from_secs(15),
+            studio_proc::tokio_command("/usr/bin/open").args(["-n", "-g", "-a"]).arg(app)
+                .args(["--args", "-projectPath"]).arg(&project)
+                .args(["-job-worker-count", "1", "-desiredWorkerCount", "1", "-logFile"])
+                .arg(log).status()).await
+                .context("macOS did not confirm Editor launch. Check the worktree before retrying")??;
+        if !result.success() { return Ok(false); }
+        let deadline = Instant::now() + Duration::from_secs(570);
+        while Instant::now() < deadline {
+            if self.rescue_ready(launched, version) { return Ok(true); }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        bail!("Unity received SIGKILL. The recovery Editor did not report a ready bridge for {}. Check {} and the Editor for a license, import or package error.", project.display(), log.display())
     }
 
     pub async fn call_batch(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
@@ -328,7 +386,11 @@ impl UnityBridge {
             // Never turn a killed process, a stale file, or a wrong request ID
             // into a passed validation. A written response suppresses replay.
             if killed(status) && !resp_path.exists() && read_check && first_kill.is_none() {
-                tracing::warn!(pid, elapsed, %command, log = %log_path.display(), "Unity SIGKILL. Retrying once with fewer workers");
+                tracing::warn!(pid, elapsed, %command, log = %log_path.display(), "Unity SIGKILL. Retrying one verification with fewer workers");
+                #[cfg(target_os = "macos")]
+                if self.recover_editor(&exe, &dir.join(format!("{id}.editor.log"))).await? {
+                    return self.call_live(command, args, opts).await;
+                }
                 first_kill = Some(log_path);
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
@@ -514,6 +576,48 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod batch_recovery_tests {
     use super::*;
+
+    #[test]
+    fn recovery_requires_a_fresh_idle_matching_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(tmp.path(), None);
+        std::fs::create_dir_all(b.mailbox()).unwrap();
+        let now = now_ms();
+        let msg = json!({"pid":1,"projectPath":tmp.path(),"protocol":1,"utcMs":now,"unityVersion":"6000.3.30f1"});
+        let ready = |v: Value| {
+            atomic_write(&b.mailbox().join("heartbeat.json"), v.to_string().as_bytes()).unwrap();
+            b.rescue_ready(now, "6000.3.30f1")
+        };
+        assert!(ready(msg.clone()));
+        for (key, val) in [
+            ("pid", json!(0)), ("protocol", json!(2)), ("unityVersion", json!("2022.3.62f3")),
+            ("utcMs", json!(now-1)), ("utcMs", json!(i64::MAX)), ("projectPath", json!(b.mailbox())),
+            ("isCompiling", json!(true)), ("isPlaying", json!(true)), ("isUpdating", json!(true)),
+            ("busyJobId", json!("busy")),
+        ] {
+            let mut bad = msg.clone();
+            bad[key] = val;
+            assert!(!ready(bad), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_busy_heartbeat_does_not_strand_the_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(tmp.path(), None);
+        std::fs::create_dir_all(b.mailbox()).unwrap();
+        let hb = b.mailbox().join("heartbeat.json");
+        atomic_write(&hb, json!({"utcMs":now_ms()-10_000}).to_string().as_bytes()).unwrap();
+        assert!(b.is_busy());
+        let opts = CallOptions { allow_batch: false, ..Default::default() };
+        let finished = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            atomic_write(&hb, json!({"utcMs":now_ms()-125_000}).to_string().as_bytes()).unwrap();
+        };
+        let check = b.call("compile", json!({}), &opts);
+        let result = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(check, finished) }).await.unwrap();
+        assert!(result.0.unwrap_err().to_string().contains("batch mode is disabled"));
+    }
 
     #[tokio::test]
     async fn other_worktrees_wait_and_release_on_drop() {
