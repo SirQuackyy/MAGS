@@ -105,10 +105,42 @@ struct Transport {
               let kind=object["kind"] as? String,["bsp","cave","wfc","graybox"].contains(kind),
               let checks=object["validation"] as? [String:Any],checks["ok"] as? Bool==true else { throw Issue.invalid }
         let path="Assets/_Project/Levels/"+kind+"-"+bytes.digest.prefix(16)+".level.json"
+        return try await insert(path,bytes,in:space)
+    }
+    func checkConnection(_ name:String,previous:Workspace?=nil) async throws -> Workspace {
+        _ = try Workspace.scope(for:name)
+        let page=try await events(after:0)
+        _ = try Snapshot().applying(page)
+        let latest=try await workspace(named:name,previous:previous)
+        guard latest.head.revision>0 else { throw Issue.noCheckpoint }
+        return latest
+    }
+    func generate(_ kind:CloudAsset,value:Int) async throws -> Data {
+        guard (1...360).contains(value) else { throw Issue.invalid }
+        let body=try JSONSerialization.data(withJSONObject:["kind":kind.rawValue,"value":value])
+        let data=try await request("generate",body:body,method:"POST")
+        _ = try kind.path(data)
+        return data
+    }
+    func addAsset(_ kind:CloudAsset,data:Data,in space:Workspace) async throws -> Workspace {
+        try await insert(kind.path(data),data,in:space)
+    }
+    func addRequest(_ kind:StudioRequest,prompt:String,in space:Workspace) async throws -> Workspace {
+        let (path,data)=try kind.document(prompt)
+        return try await insert(path,data,in:space)
+    }
+    func addBlock(_ bytes:Data,job:Job,in space:Workspace) async throws -> Workspace {
+        guard job.valid,job.state=="done",job.plan.first=="mesh.block",job.outputs.last==bytes.digest,
+              (65...4194304).contains(bytes.count),bytes.starts(with:Data("Kaydara FBX Binary  ".utf8)+Data([0,26,0])) else { throw Issue.invalid }
+        return try await insert("Art/Block-"+bytes.digest.prefix(16)+".fbx",bytes,in:space)
+    }
+    private func insert(_ path:String,_ bytes:Data,in space:Workspace) async throws -> Workspace {
+        guard space.head.revision<Int.max,!bytes.isEmpty,bytes.count<=4194304 else { throw Issue.invalid }
         if let existing=space.manifest.files.first(where:{$0.path.lowercased()==path.lowercased()}) {
             guard existing.path==path && existing.blob?.h==bytes.digest else { throw Issue.conflict }
             return space
         }
+        guard space.manifest.files.count<24000 else { throw Issue.invalid }
         try await upload(bytes,to:space.scope)
         var doc=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
         doc.files.append(Entry(path:path,blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])))

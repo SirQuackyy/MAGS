@@ -15,9 +15,11 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
+    case desktopProfile, noCheckpoint, invalid, conflict, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
     var errorDescription: String? {
         switch self {
+        case .desktopProfile: return "This is a desktop profile. Import a phone profile or a shared profile with a mobile client ID."
+        case .noCheckpoint: return "No checkpoint yet. Sync once on desktop and check the pairing name."
         case .invalid: return "The service configuration or reply failed validation."
         case .conflict: return "Another device changed this version. Your draft is still here. Refresh before trying again."
         case .lost: return "The connection dropped. Saved commands will retry with the same receipt."
@@ -50,6 +52,16 @@ struct Profile: Codable, Equatable {
               let input=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
               let name=input["kind"] as? String,let kind=PreviewKind(rawValue:name) else { return false }
         return hostedKinds.contains(kind)
+    }
+    static func pairing(_ bytes:Data) throws -> (Profile,String?) {
+        guard bytes.count<65536,var fields=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw Issue.invalid }
+        if let mobile=fields["mobileClientId"] as? String {
+            guard mobile != fields["clientId"] as? String else { throw Issue.desktopProfile }
+            fields["clientId"]=mobile
+        } else if fields["mobileClientId"] != nil || fields["binaries"] != nil { throw Issue.desktopProfile }
+        let name=fields["workspace"] as? String
+        if let name { _ = try Workspace.scope(for:name) }
+        return (try JSONDecoder().decode(Profile.self,from:JSONSerialization.data(withJSONObject:fields)).checked(),name)
     }
     func checked() throws -> Self {
         guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
@@ -329,5 +341,34 @@ struct NoteStore {
         #else
         try JSONEncoder().encode(notes).write(to:file,options:.atomic)
         #endif
+    }
+}
+
+enum CloudAsset:String,CaseIterable {
+    case sprite, spin
+    var label:String { self == .sprite ? "Pixel gem · PNG" : "Unity spin component · C# draft" }
+    func path(_ data:Data) throws -> String {
+        guard data.count<=65536 else { throw Issue.oversized }
+        switch self {
+        case .sprite:
+            guard data.count>32,data.starts(with:[137,80,78,71,13,10,26,10]),
+                  Array(data[16..<24])==[0,0,0,32,0,0,0,32] else { throw Issue.invalid }
+            return "Art/Gem-"+data.digest.prefix(16)+".png"
+        case .spin:
+            guard let text=String(data:data,encoding:.utf8),text.hasPrefix("using UnityEngine;"),
+                  text.contains("class MagsSpin") else { throw Issue.invalid }
+            try WorkspaceNote.validate(text)
+            return "Docs/MagsSpin-"+data.digest.prefix(16)+".cs.txt"
+        }
+    }
+}
+enum StudioRequest:String,CaseIterable {
+    case codex="Codex", code="Code", unity="Unity Editor", art="Art", model="Modeling", other="Other"
+    func document(_ prompt:String) throws -> (String,Data) {
+        let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty,text.utf8.count<=8192 else { throw Issue.invalid }
+        try WorkspaceNote.validate(text)
+        let bytes=Data(("# "+rawValue+" request\n\n"+text+"\n").utf8)
+        return ("Docs/Requests/"+String(bytes.digest.prefix(24))+".md",bytes)
     }
 }

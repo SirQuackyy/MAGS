@@ -15,7 +15,7 @@ extension Color {
                 if studio.paired {
                     TabView {
                         Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }
-                        NavigationStack { LevelLab() }.tabItem { Label("Levels",systemImage:"map.fill") }
+                        CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }
                         Files().tabItem { Label("Files",systemImage:"folder.fill") }
                         Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }
                     }
@@ -71,10 +71,8 @@ struct Welcome:View {
                 Label("M A G S",systemImage:"square.3.layers.3d").font(.headline.bold()).foregroundStyle(Color.signal)
                 Blueprint().frame(height:184)
                 Text("Your studio,\non the move.").font(.system(.largeTitle,design:.rounded,weight:.bold))
-                Text("Run level previews, review results and check the latest files from a paired project.").foregroundStyle(.secondary)
-                Button { local=true } label:{
-                    Label("Build a level offline",systemImage:"map.fill").frame(maxWidth:.infinity)
-                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large)
+                Label("Connect to MAGS Cloud",systemImage:"icloud").font(.title2.bold())
+                Text("Sync once on your computer. Import its shared profile here and use the same pairing name. Your phone sends work through the cloud.").foregroundStyle(.secondary)
                 if let p=s.profile {
                     VStack(alignment:.leading,spacing:10){
                         Label("Service profile",systemImage:"checkmark.seal").foregroundStyle(Color.signal)
@@ -84,13 +82,13 @@ struct Welcome:View {
                             .autocorrectionDisabled().textFieldStyle(.roundedBorder).disabled(s.busy)
                     }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:18))
                     Button { Task { await s.connect() } } label:{
-                        Text(s.busy ? "Signing in…" : "Sign in").frame(maxWidth:.infinity)
+                        Text(s.busy ? "Checking access…" : "Sign in and verify workspace").frame(maxWidth:.infinity)
                     }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(s.busy || s.workspaceName.isEmpty)
                 }
                 Button { importing=true } label:{
                     Label(s.profile==nil ? "Import service profile" : "Choose a different profile",systemImage:"square.and.arrow.down")
                         .frame(maxWidth:.infinity)
-                }.buttonStyle(.bordered).controlSize(.large).disabled(s.busy)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large).disabled(s.busy)
                 Text("Choose the profile JSON from your trusted MAGS deployment. Check the service address before signing in.").font(.footnote).foregroundStyle(.secondary)
                 if let note=s.note { Text(note).foregroundStyle(.orange).font(.callout) }
             }.padding(26)
@@ -99,7 +97,7 @@ struct Welcome:View {
             NavigationStack { LevelLab().toolbar { Button("Close"){local=false} } }
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){ result in
-            do { try s.importProfile(result.get()) } catch { s.note="Couldn’t read this service profile." }
+            do { try s.importProfile(result.get()) } catch let error as Issue { s.note=error.localizedDescription } catch { s.note="Couldn’t read this service profile." }
         }
     }
 }
@@ -213,7 +211,7 @@ struct Composer:View {
                             height=min(height,choice.limit)
                         }
                         if s.profile?.extraLayouts != true {
-                            Text("More generators are available offline in Levels.").font(.footnote).foregroundStyle(.secondary)
+                            Text("Your cloud profile currently enables BSP layouts.").font(.footnote).foregroundStyle(.secondary)
                         }
                         Stepper("Width \(width)",value:$width,in:24...kind.limit)
                         Stepper("Height \(height)",value:$height,in:24...kind.limit)
@@ -258,10 +256,15 @@ struct Account:View {
             List {
                 Section("Connection"){
                     LabeledContent("Workspace",value:s.workspaceName)
+                    LabeledContent("Execution",value:"Always cloud")
+                    Text(s.profile?.api ?? "").font(.caption.monospaced()).textSelection(.enabled)
                     LabeledContent("Service project",value:s.profile?.projectID ?? "")
                     LabeledContent("Last event",value:String(s.snapshot.cursor))
                     if let last=s.last { LabeledContent("Last sync"){ Text(last,style:.time) } }
-                    Text("Sync runs while the app is open and catches up when you return. Desktop edits appear after a checkpoint.").font(.footnote).foregroundStyle(.secondary)
+                    if let space=s.space { LabeledContent("Checkpoint",value:String(space.head.revision)) }
+                    Button("Test connection"){ Task { await s.verify() } }.disabled(s.syncing || s.busy)
+                    if let status=s.connectionCheck { Text(status).font(.footnote) }
+                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Sign out to change the profile or pairing name.").font(.footnote).foregroundStyle(.secondary)
                     Button("Sync now"){ Task { await s.sync() } }.disabled(s.syncing)
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
                 }
@@ -295,5 +298,72 @@ struct Account:View {
                 Button("Sign out",role:.destructive){s.signOut()}.disabled(s.syncing || s.busy)
             }.navigationTitle("Sync")
         }
+    }
+}
+
+struct CloudTools:View {
+    @EnvironmentObject var s:Studio
+    @State private var tool=CloudAsset.sprite
+    @State private var value=120
+    @State private var result:Data?
+    @State private var kind=StudioRequest.codex
+    @State private var prompt=""
+    @State private var status:String?
+    @State private var running=false
+    @State private var preview=false
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("Cloud generators") {
+                    Button("Level, dressing or enabled block mesh") { preview=true }
+                    Picker("Asset",selection:$tool) {
+                        ForEach(CloudAsset.allCases,id:\.rawValue){ Text($0.label).tag($0) }
+                    }.onChange(of:tool) { _,_ in result=nil;status=nil }
+                    Stepper("\(tool == .sprite ? "Hue" : "Degrees per second") · \(value)",value:$value,in:1...360)
+                        .onChange(of:value){ _,_ in result=nil;status=nil }
+                    Button("Generate in cloud") { Task { await generate() } }
+                    if let result {
+                        Payload(data:result)
+                        Text((try? tool.path(result)) ?? "").font(.caption.monospaced())
+                        Button("Save to shared project") { Task { await save(result) } }
+                    }
+                }
+                Section("Request desktop work") {
+                    Text("Send a brief through the shared project. Review it on your computer before using Codex, provider credits or the Unity Editor.").font(.footnote)
+                    Picker("Tool",selection:$kind) {
+                        ForEach(StudioRequest.allCases,id:\.rawValue){ Text($0.rawValue).tag($0) }
+                    }
+                    TextField("Describe the change and how to test it",text:$prompt,axis:.vertical).lineLimit(3...8)
+                    Button("Send to Docs/Requests") { Task { await save(nil) } }
+                        .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || prompt.utf8.count>8192)
+                }
+                if running { ProgressView() }
+                if let status { Text(status).font(.callout).textSelection(.enabled) }
+            }.disabled(running || s.busy || s.space==nil)
+            .navigationTitle("Tools").sheet(isPresented:$preview){ Composer() }
+        }
+    }
+    private func generate() async {
+        guard !running else { return }
+        running=true;result=nil;status=nil
+        defer { running=false }
+        do {
+            let api=try await s.client()
+            result=try await api.generate(tool,value:value)
+        } catch Issue.server(404) { status="This service needs the cloud generator update." }
+          catch { status=error.localizedDescription }
+    }
+    private func save(_ data:Data?) async {
+        guard !running,let base=s.space else { return }
+        running=true;status=nil
+        defer { running=false }
+        do {
+            let updated=try await s.write(in:base) { api in
+                if let data { return try await api.addAsset(tool,data:data,in:base) }
+                return try await api.addRequest(kind,prompt:prompt,in:base)
+            }
+            if data==nil { prompt="" }
+            status="Checkpoint \(updated.head.revision) · "+(data==nil ? "Waiting for desktop review." : "Saved to the project.")
+        } catch { status=error.localizedDescription }
     }
 }
