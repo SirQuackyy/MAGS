@@ -6,6 +6,14 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 ## [Unreleased]
 
+## [0.3.0-beta.1] - 2026-12-13
+
+- Remember tool confirmation choices for trusted projects on this device. Review tool calls in Activity and turn automatic acceptance off from the top bar.
+- Recover blocked dependencies, preserve successful work and show the failure reason before retrying.
+- Queue Unity batch checks, bound their quiet periods and retry a killed compile or console call once with fewer workers. Failed tests and edits require explicit recovery.
+- Install the verified Sculta CLI and MCP from wrong-nebula/sculta. Check Blender MCP with a running Blender instance on Linux CI.
+- Add Linux setup, glibc 2.39 package checks and optional trust bundles for managed Linux networks. Hosted execution remains in development.
+
 ## [0.2.0] - 2026-12-13
 
 - Open any tool on its own or combine modules into an ordered workflow. Add instructions to each step and review handoffs before approving the plan.

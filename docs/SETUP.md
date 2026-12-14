@@ -305,3 +305,9 @@ A tool confirmation grants no new sandbox permissions. Login flows, questions th
 - If a required asset is missing, Studio gives the producer the asset ID and asks it to submit the existing output for review within the retry limit. A real pending review stays open. A plan with no producer needs correction.
 - On Apple Silicon, check that Graphy has uGUI and Jolt uses a compatible native package. Save the repaired package files to a project save point before reusing an old worktree. Verify Unity compiles and the bridge is online.
 - After resolving the reported error, select **Retry failed tasks**. Studio keeps completed tasks, reruns the failed chain and starts fresh agent threads. Check provider history before retrying an interrupted paid operation.
+
+### Unity batch interruptions
+
+A completed offline C# build cannot establish that Unity ran its own tests. Studio queues batch launches for the current OS user and limits import workers during verification. A quiet Editor can finish its import without an early idle interruption. Cancellation still works.
+
+On Unix, a compile or console process killed with signal 9 before responding gets one retry with a single job worker. Studio keeps both logs under `.gamedev-studio/batch` in the affected worktree. A signal alone cannot identify the caller. Check available memory and the OS termination report, then open that worktree with the project's matching licensed Editor and let the AgentBridge connect. A live Editor in another directory cannot verify these changes. Check the test report before repeating interrupted tests. A killed verification never counts as a successful gate.

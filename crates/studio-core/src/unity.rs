@@ -122,6 +122,35 @@ fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf]) -> 
     None
 }
 
+// Independent worktrees have separate project locks but compete for the same
+// physical memory. Share a kernel lock across the Studio and its MCP processes.
+async fn batch_slot(path: &Path, wait: Duration) -> Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
+    let start = Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => bail!("Unity batch queue busy after {wait:?}. Another verification is running. No second Editor was started."),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
+struct PendingRequest(PathBuf);
+impl Drop for PendingRequest {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+fn killed(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    { use std::os::unix::process::ExitStatusExt; status.signal() == Some(9) }
+    #[cfg(not(unix))]
+    { let _ = status; false }
+}
+
 impl UnityBridge {
     pub fn new(project: impl Into<PathBuf>, unity_exe: Option<PathBuf>) -> Self {
         let project = project.into();
@@ -253,41 +282,69 @@ impl UnityBridge {
             .ok_or_else(|| anyhow!("Unity Editor not configured; open the project in the Unity Editor or set the Unity path in Settings"))?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
-        let id = uuid::Uuid::now_v7().to_string();
-        let req_path = dir.join(format!("{id}.request.json"));
-        let resp_path = dir.join(format!("{id}.response.json"));
-        let log_path = dir.join(format!("{id}.log"));
-        std::fs::write(&req_path, Self::request_json(&id, command, &args, opts).to_string())?;
-        let mut cmd = studio_proc::tokio_command(&exe);
-        cmd.arg("-batchmode");
-        if nographics {
-            cmd.arg("-nographics");
-        }
-        cmd.arg("-projectPath")
-            .arg(&self.project)
-            .args(extra_args)
-            .args(["-executeMethod", "Studio.AgentBridge.BatchEntry.Run", "-agentbridgeRequest"])
-            .arg(&req_path)
-            .arg("-agentbridgeResponse")
-            .arg(&resp_path)
-            .arg("-logFile")
-            .arg(&log_path)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        // Batch startup includes asset import; give it generous headroom.
+        let lock_dir = crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&lock_dir)?;
+        let _slot = batch_slot(&lock_dir.join("unity-batch.lock"), Duration::from_secs(300)).await?;
+        let read_check = matches!(command, "compile" | "console") && nographics && env.is_empty() && extra_args.is_empty();
         let budget = opts.timeout + Duration::from_secs(600);
-        let status = tokio::time::timeout(budget, cmd.status())
-            .await
-            .map_err(|_| anyhow!("Unity batch mode timed out after {budget:?}"))??;
-        let _ = std::fs::remove_file(&req_path);
-        match std::fs::read_to_string(&resp_path) {
-            Ok(s) => {
-                let _ = std::fs::remove_file(&resp_path);
-                Ok(serde_json::from_str(&s)?)
+        let mut first_kill = None;
+        loop {
+            // The Editor may have started while waiting. Only redirect safe
+            // checks, and only to this exact worktree's own live mailbox.
+            if read_check && (self.is_online() || self.is_busy()) {
+                if self.is_online() { return self.call_live(command, args, opts).await; }
+                bail!("Unity became busy while waiting for a batch slot. Wait for this worktree's Editor to finish importing.");
             }
-            Err(_) => bail!(
-                "Unity batch mode exited with {status} without a response; see {}",
-                log_path.display()
-            ),
+            let id = uuid::Uuid::now_v7().to_string();
+            let req_path = dir.join(format!("{id}.request.json"));
+            let resp_path = dir.join(format!("{id}.response.json"));
+            let log_path = dir.join(format!("{id}.log"));
+            let _request = PendingRequest(req_path.clone());
+            std::fs::write(&req_path, Self::request_json(&id, command, &args, opts).to_string())?;
+            let mut cmd = studio_proc::tokio_command(&exe);
+            cmd.arg("-batchmode");
+            if nographics { cmd.arg("-nographics"); }
+            if read_check || command == "run_tests" {
+                let count = if first_kill.is_some() { "1" } else { "2" };
+                cmd.args(["-job-worker-count", count, "-desiredWorkerCount", "1"]);
+            }
+            cmd.arg("-projectPath").arg(&self.project).args(extra_args)
+                .args(["-executeMethod", "Studio.AgentBridge.BatchEntry.Run", "-agentbridgeRequest"])
+                .arg(&req_path).arg("-agentbridgeResponse").arg(&resp_path).arg("-logFile").arg(&log_path)
+                .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let started = Instant::now();
+            let mut child = cmd.spawn().with_context(|| format!("cannot start Unity at {}", exe.display()))?;
+            let pid = child.id().unwrap_or(0);
+            let status = match tokio::time::timeout(budget, child.wait()).await {
+                Ok(r) => r?,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    bail!("MAGS stopped Unity {command} (pid {pid}) after its {budget:?} timeout. See {}", log_path.display());
+                }
+            };
+            let elapsed = started.elapsed().as_secs();
+            // Never turn a killed process, a stale file, or a wrong request ID
+            // into a passed validation. A written response suppresses replay.
+            if killed(status) && !resp_path.exists() && read_check && first_kill.is_none() {
+                tracing::warn!(pid, elapsed, %command, log = %log_path.display(), "Unity SIGKILL. Retrying once with fewer workers");
+                first_kill = Some(log_path);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            let earlier = first_kill.as_ref().map(|p| format!(" First SIGKILL log: {}.", p.display())).unwrap_or_default();
+            if killed(status) {
+                bail!("Unity {command} received SIGKILL (signal 9, pid {pid}, {elapsed}s). Verification incomplete. Check memory pressure, OS termination reports and {}.{earlier}", log_path.display());
+            }
+            let raw = std::fs::read_to_string(&resp_path).with_context(|| format!(
+                "Unity {command} exited with {status} without a readable response (pid {pid}, {elapsed}s). See {}.{earlier}", log_path.display()))?;
+            let _ = std::fs::remove_file(&resp_path);
+            let resp: BridgeResponse = serde_json::from_str(&raw).with_context(|| format!("invalid Unity response. See {}", log_path.display()))?;
+            if resp.ok && (!status.success() || resp.id != id || resp.protocol != PROTOCOL) {
+                bail!("Unity {command} verification incomplete ({status} or mismatched response). See {}", log_path.display());
+            }
+            return Ok(resp);
         }
     }
 
@@ -451,5 +508,56 @@ pub(crate) mod tests {
         let bridge = UnityBridge::new(dir.path(), None);
         let opts = CallOptions { allow_batch: false, ..Default::default() };
         assert!(bridge.call("ping", json!({}), &opts).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod batch_recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn other_worktrees_wait_and_release_on_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let lock = temp.path().join("shared.lock");
+        let owner = batch_slot(&lock, Duration::ZERO).await.unwrap();
+        assert!(batch_slot(&lock, Duration::ZERO).await.is_err());
+        drop(owner);
+        assert!(batch_slot(&lock, Duration::ZERO).await.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killed_check_recovers_once_and_never_replays_tests_or_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("Unity");
+        std::fs::write(&script, r#"#!/bin/sh
+set -eu
+workers=unset
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -job-worker-count) workers="$2" ;;
+    -agentbridgeResponse) response="$2" ;;
+    -projectPath) dir="$2" ;;
+  esac
+  shift
+done
+echo "$workers" >> "$dir/tries"
+if [ "$workers" != 1 ] || [ -f "$dir/fail" ]; then kill -9 "$$"; fi
+id=$(basename "$response" .response.json)
+printf '{"id":"%s","protocol":1,"ok":true,"result":{}}' "$id" > "$response"
+"#).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bridge = UnityBridge::new(tmp.path(), Some(script));
+        let opts = CallOptions::default();
+        assert!(bridge.call_batch("compile", json!({}), &opts).await.unwrap().ok);
+        std::fs::write(tmp.path().join("fail"), "").unwrap();
+        for cmd in ["console", "run_tests", "create_asset"] {
+            let err = bridge.call_batch(cmd, json!({}), &opts).await.unwrap_err().to_string();
+            assert!(err.contains("SIGKILL") && err.contains(".log"), "{err}");
+            assert_eq!(err.contains("First SIGKILL"), cmd == "console");
+        }
+        assert_eq!(std::fs::read_to_string(tmp.path().join("tries")).unwrap(), "2\n1\n2\n1\n2\nunset\n");
+        assert_eq!(std::fs::read_dir(tmp.path().join(".gamedev-studio/batch")).unwrap().count(), 0);
     }
 }
