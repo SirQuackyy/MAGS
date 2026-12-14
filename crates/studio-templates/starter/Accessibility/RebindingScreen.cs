@@ -57,7 +57,7 @@ namespace Game.Starter.Accessibility
             {
                 if (panelSettings == null)
                 {
-#if UNITY_6000_7_OR_NEWER
+#if UNITY_6000_5_OR_NEWER
                     UIDocument[] others = FindObjectsByType<UIDocument>();
 #else
                     UIDocument[] others = FindObjectsByType<UIDocument>(FindObjectsSortMode.None);

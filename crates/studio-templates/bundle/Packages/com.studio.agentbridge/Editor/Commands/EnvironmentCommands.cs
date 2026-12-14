@@ -374,7 +374,7 @@ namespace Studio.AgentBridge
 
         static Component FirstLoaded(Type t)
         {
-#if UNITY_6000_7_OR_NEWER
+#if UNITY_6000_5_OR_NEWER
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Exclude);
 #else
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Exclude, FindObjectsSortMode.None);
@@ -384,7 +384,7 @@ namespace Studio.AgentBridge
 
         static Light[] AllLights()
         {
-#if UNITY_6000_7_OR_NEWER
+#if UNITY_6000_5_OR_NEWER
             return UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Exclude);
 #else
             return UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);

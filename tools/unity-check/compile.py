@@ -595,6 +595,14 @@ def main() -> int:
                     print(f"  note: {a.name}: precompiled reference {n} not found")
         else:
             refs += auto_dlls
+        # The IL postprocessor API belongs to code-generation assemblies.
+        # Exposing it as a global reference to runtime assemblies makes
+        # Unity.CompilationPipeline shadow UnityEditor.Compilation.CompilationPipeline.
+        if not a.name.endswith((".CodeGen", ".ILPostProcessor")):
+            refs = [r for r in refs if not (
+                r.name.startswith("Unity.CompilationPipeline.") and
+                r.name not in (a.data.get("precompiledReferences") or [])
+            )]
         if missing:
             failures.append(a.name)
             print(f"FAIL {a.name}: dependencies failed to build: {', '.join(missing)}")

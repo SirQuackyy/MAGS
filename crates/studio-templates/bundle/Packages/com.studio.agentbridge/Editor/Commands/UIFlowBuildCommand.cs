@@ -116,7 +116,7 @@ namespace Studio.AgentBridge
 
         static Component FindRouter(Type routerType)
         {
-#if UNITY_6000_7_OR_NEWER
+#if UNITY_6000_5_OR_NEWER
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(routerType, FindObjectsInactive.Include);
 #else
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(routerType, FindObjectsInactive.Include, FindObjectsSortMode.None);

@@ -195,7 +195,7 @@ namespace Studio.AgentBridge
         internal static UnityEngine.Object[] FindAll(Type t)
         {
             if (t == null) return new UnityEngine.Object[0];
-#if UNITY_6000_7_OR_NEWER
+#if UNITY_6000_5_OR_NEWER
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Exclude);
 #else
             UnityEngine.Object[] found = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Exclude, FindObjectsSortMode.None);
