@@ -11,6 +11,7 @@ use crate::guard::{resolve_in_root, Verdict, WriteGuard};
 use crate::resilience::{self, CompactionPolicy, ContextAction, RateLimitGate};
 use crate::roles::Role;
 use crate::watchdog::{StallReason, Watchdog};
+use super::approvals::{fingerprint, Scope};
 use anyhow::{bail, Result};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -187,12 +188,16 @@ impl AgentSpec {
     }
 }
 
-/// A one-shot decision for a single Codex approval. Never persist arguments or grants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answer { Manual(bool), Automatic }
+
+/// A one-shot decision for a single Codex approval. Never persist arguments.
 #[derive(Clone)]
 pub struct ToolApproval {
     pub title: String,
     pub details: String,
-    reply: watch::Sender<Option<bool>>,
+    pub(super) scope: Scope,
+    reply: watch::Sender<Option<Answer>>,
 }
 
 impl std::fmt::Debug for ToolApproval {
@@ -205,14 +210,22 @@ impl ToolApproval {
     pub fn pending(&self) -> bool { !self.reply.is_closed() && self.reply.borrow().is_none() }
 
     pub fn answer(&self, allow: bool) {
+        self.decide(Answer::Manual(allow));
+    }
+
+    pub(super) fn accept_automatically(&self) {
+        self.decide(Answer::Automatic);
+    }
+
+    fn decide(&self, answer: Answer) {
         self.reply.send_if_modified(|value| {
             if value.is_some() { return false; }
-            *value = Some(allow);
+            *value = Some(answer);
             true
         });
     }
 
-    fn parse(params: &Value, thread: &str, turn: &str) -> Option<(Self, watch::Receiver<Option<bool>>)> {
+    fn parse(params: &Value, thread: &str, turn: &str, spec: &AgentSpec) -> Option<(Self, watch::Receiver<Option<Answer>>)> {
         let meta = &params["_meta"];
         if params["threadId"] != thread || (!params["turnId"].is_null() && params["turnId"] != turn)
             || params["mode"] != "form" || meta["codex_approval_kind"] != "mcp_tool_call"
@@ -225,6 +238,32 @@ impl ToolApproval {
         }
         let server = params["serverName"].as_str()?;
         let tool = meta["tool_name"].as_str()?;
+        if server.trim().is_empty() || tool.trim().is_empty() { return None; }
+        // A URL, input request, stale turn or ambiguous form never gets an automatic answer.
+        let schema = &params["requestedSchema"];
+        let scope = if schema["type"] != "object"
+            || !schema["properties"].as_object().is_some_and(|fields| fields.is_empty())
+            || !(schema["required"].is_null() || schema["required"].as_array().is_some_and(|a| a.is_empty()))
+            || !params["url"].is_null()
+            || !(meta["codex_requires_user_input"].is_null() || meta["codex_requires_user_input"] == false)
+        {
+            Scope::Manual
+        } else if server == STUDIO_MCP_SERVER {
+            // Studio also enforces consent and persona visibility at dispatch.
+            if spec.mcp.as_ref().is_some_and(|m| {
+                if spec.role.may_call(tool) && m.persona.is_none() { return true; }
+                let Some(cfg) = crate::config::StudioConfig::default_path()
+                    .and_then(|p| crate::config::StudioConfig::load(&p).ok()) else { return false; };
+                let plugins = crate::plugins::active(&m.project_root, &cfg.plugin_consent).plugins;
+                let persona = m.persona.as_deref();
+                (spec.role.may_call(tool) && crate::plugins::builtin_visible(&plugins, persona, tool))
+                    || crate::plugins::visible_tools(&plugins, spec.role, persona).iter().any(|(_, t)| t.name == tool)
+            }) { Scope::Studio } else { Scope::Manual }
+        } else if let Some((name, table)) = spec.extra_mcp.iter().find(|(name, _)| name == server) {
+            Scope::Extra(fingerprint(name, table))
+        } else {
+            Scope::Manual
+        };
         let title = format!("{server} / {tool}");
         let message = params["message"].as_str()?;
         let details = match meta.get("tool_params").or_else(|| meta.get("tool_params_display")) {
@@ -232,7 +271,7 @@ impl ToolApproval {
             None => message.to_owned(),
         };
         let (reply, rx) = watch::channel(None);
-        Some((Self { title, details, reply }, rx))
+        Some((Self { title, details, scope, reply }, rx))
     }
 }
 
@@ -450,17 +489,23 @@ impl AgentSession {
                         ServerEvent::Request { id, method, params } => {
                             wd.progress();
                             let approval = if method == method::MCP_ELICITATION {
-                                ToolApproval::parse(&params, &self.thread_id, &turn_id)
+                                ToolApproval::parse(&params, &self.thread_id, &turn_id, &self.spec)
                             } else { None };
                             let (accepted, detail, reply) = if let Some((prompt, mut response)) = approval {
                                 let detail = prompt.title.clone();
                                 (ctl.sink)(AgentEvent::ToolApproval(prompt));
                                 let mut interrupted = cancel.clone();
-                                let accepted = tokio::select! {
+                                let answer = tokio::select! {
                                     biased;
-                                    _ = interrupted.changed() => false,
-                                    changed = response.changed() => changed.is_ok() && *response.borrow() == Some(true),
-                                    _ = tokio::time::sleep(Duration::from_secs(300)) => false,
+                                    _ = interrupted.changed() => None,
+                                    changed = response.changed() => changed.ok().and_then(|_| *response.borrow()),
+                                    _ = tokio::time::sleep(Duration::from_secs(300)) => None,
+                                };
+                                let accepted = matches!(answer, Some(Answer::Automatic | Answer::Manual(true)));
+                                let detail = match answer {
+                                    Some(Answer::Automatic) => format!("auto-accepted {detail}"),
+                                    Some(Answer::Manual(_)) => detail,
+                                    None => format!("{detail} — timed out or interrupted"),
                                 };
                                 wd.progress();
                                 let reply = if accepted { json!({"action":"accept","content":{}}) } else { decline_response(&method) };
@@ -898,23 +943,121 @@ mod tests {
     fn every_role_can_review_each_of_its_tools_once() {
         for role in crate::roles::ALL_ROLES {
             for name in role.tools().iter().chain(crate::roles::COMMON_TOOLS) {
-                let (request, result) = ToolApproval::parse(&tool_prompt(name), "th", "u").unwrap();
+                let (request, result) = ToolApproval::parse(&tool_prompt(name), "th", "u", &spec(Path::new("/project"))).unwrap();
                 assert!(request.pending() && request.details.contains("example"));
                 request.answer(false);
                 request.answer(true);
                 assert!(!request.pending());
-                assert_eq!(*result.borrow(), Some(false));
+                assert_eq!(*result.borrow(), Some(Answer::Manual(false)));
             }
         }
         let mut params = tool_prompt("other");
-        assert!(ToolApproval::parse(&params, "th", "old").is_none());
+        assert!(ToolApproval::parse(&params, "th", "old", &spec(Path::new("/project"))).is_none());
         params["mode"] = json!("url");
-        assert!(ToolApproval::parse(&params, "th", "u").is_none());
+        assert!(ToolApproval::parse(&params, "th", "u", &spec(Path::new("/project"))).is_none());
         params["mode"] = json!("form");
         params["requestedSchema"]["properties"] = json!({"secret":{"type":"string"}});
-        assert!(ToolApproval::parse(&params, "th", "u").is_none());
+        assert!(ToolApproval::parse(&params, "th", "u", &spec(Path::new("/project"))).is_none());
         params["_meta"] = Value::Null;
-        assert!(ToolApproval::parse(&params, "th", "u").is_none());
+        assert!(ToolApproval::parse(&params, "th", "u", &spec(Path::new("/project"))).is_none());
+    }
+
+    #[test]
+    fn auto_accept_is_local_revocable_and_scoped_to_the_original_servers() {
+        use crate::codex::approvals::Approvals;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("game");
+        let other = dir.path().join("other");
+        let config = dir.path().join("prefs");
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(project.join(".codex/config.toml"), "[mcp_servers.unity]\ncommand='unity'\nargs=['mcp']\n").unwrap();
+        let mut spec = spec(&project);
+        let load = |root: &Path| Approvals::load(root, Some(config.clone()));
+        let mut q = load(&project);
+        let prompt = tool_prompt("unity_package_add");
+        let (ask, answer) = ToolApproval::parse(&prompt, "th", "u", &spec).unwrap();
+        assert!(!q.submit(ask));
+        assert!(q.pending().is_some());
+        q.set(&project, true).unwrap();
+        assert_eq!(*answer.borrow(), Some(Answer::Automatic));
+        assert!(q.pending().is_none());
+        assert!(!load(&other).enabled());
+        let mut q = load(&project);
+        assert!(q.enabled());
+
+        for role in crate::roles::ALL_ROLES {
+            spec.role = role;
+            for &tool in role.tools().iter().chain(crate::roles::COMMON_TOOLS) {
+                let (ask, rx) = ToolApproval::parse(&tool_prompt(tool), "th", "u", &spec).unwrap();
+                assert!(q.submit(ask), "{role} / {tool}");
+                assert_eq!(*rx.borrow(), Some(Answer::Automatic));
+            }
+        }
+        spec.role = Role::UnitySystems;
+        let mut extra = tool_prompt("get_scene");
+        extra["serverName"] = json!("unity");
+        extra["turnId"] = Value::Null; // Optional in the app-server protocol.
+        let (ask, rx) = ToolApproval::parse(&extra, "th", "u", &spec).unwrap();
+        assert!(q.submit(ask));
+        assert_eq!(*rx.borrow(), Some(Answer::Automatic));
+        spec.extra_mcp[0].1["command"] = json!("changed");
+        for item in [extra, tool_prompt("model_from_image"), tool_prompt("unrecognized")] {
+            let (ask, rx) = ToolApproval::parse(&item, "th", "u", &spec).unwrap();
+            assert!(!q.submit(ask));
+            q.pending().unwrap().answer(false);
+            assert_eq!(*rx.borrow(), Some(Answer::Manual(false)));
+        }
+        q.set(&project, false).unwrap();
+        assert!(!load(&project).enabled());
+        let (ask, rx) = ToolApproval::parse(&prompt, "th", "u", &spec).unwrap();
+        assert!(!q.submit(ask));
+        q.pending().unwrap().answer(false);
+        q.set(&project, true).unwrap();
+        assert_eq!(*rx.borrow(), Some(Answer::Manual(false)));
+        let (ask, dropped) = ToolApproval::parse(&prompt, "th", "u", &spec).unwrap();
+        drop(dropped);
+        assert!(!ask.pending());
+        let mut bad = Approvals::load(&project, Some(project.join(".codex/config.toml")));
+        assert!(bad.set(&project, true).is_err());
+        assert!(!bad.enabled());
+    }
+
+    #[tokio::test]
+    async fn unattended_turn_accepts_repeated_calls_but_never_answers_user_forms_or_elevates() {
+        use crate::codex::approvals::Approvals;
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Approvals::load(dir.path(), Some(dir.path().join("config")));
+        queue.set(dir.path(), true).unwrap();
+        let q = Mutex::new(queue);
+        let (client, mut fake) = pair();
+        let (mut ctl, _cancel) = ctl(Default::default());
+        ctl.sink = Arc::new(move |event| {
+            if let AgentEvent::ToolApproval(prompt) = event {
+                assert!(q.lock().submit(prompt));
+            }
+        });
+        let mut session = AgentSession::attach(client, "th".into(), spec(dir.path()));
+        let agent = tokio::spawn(async move { session.run_turn("test", None, &ctl).await.unwrap() });
+        let start = fake.recv().await;
+        fake.reply(&start, json!({"turn":{"id":"u","status":"inProgress"}})).await;
+        for id in 1..=6 {
+            let mut p = tool_prompt("unity_package_add");
+            match id {
+                3 => p["mode"] = json!("url"),
+                4 => p["requestedSchema"]["properties"] = json!({"answer":{"type":"string"}}),
+                5 => p["turnId"] = json!("stale"),
+                6 => p["_meta"]["codex_requires_user_input"] = json!(true),
+                _ => {}
+            }
+            fake.send(json!({"id":id,"method":method::MCP_ELICITATION,"params":p})).await;
+            let reply = tokio::time::timeout(Duration::from_secs(2), fake.recv()).await.unwrap();
+            assert_eq!(reply["result"]["action"], if id < 3 { "accept" } else { "decline" });
+        }
+        fake.send(json!({"id":7,"method":method::COMMAND_APPROVAL,"params":{"threadId":"th","turnId":"u","command":"outside sandbox"}})).await;
+        assert_eq!(fake.recv().await["result"]["decision"], "decline");
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u","status":"completed"}}})).await;
+        assert_eq!(agent.await.unwrap().status, TurnStatus::Completed);
     }
 
     #[tokio::test]

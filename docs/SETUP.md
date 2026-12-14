@@ -255,7 +255,7 @@ The Setup tab shows all of these with ✓/· and opens any of them in Explorer o
   *Apply to my project* or *Discard*.
 * **Backlog / Autopilot** — queue requests (or *Plan backlog from GDD*) and let
   the autopilot work through them; its auto-approve/accept/merge rules are in
-  Settings → Autopilot (all off by default). A report lands in `Docs/Reports/`.
+  Settings → Automation (all off by default). A report lands in `Docs/Reports/`.
 * **Merge into my project** — finished features merge into your current branch
   locally (no push); **Undo merge** creates a revert commit. **Save point**
   (Ctrl+Shift+S) commits your own work so agents see it.
@@ -272,3 +272,21 @@ The Setup tab shows all of these with ✓/· and opens any of them in Explorer o
 * **Ship** tab: build for Windows/macOS/Linux/Android/iOS/WebGL (with Unity module status and
   "Install module"), preview WebGL builds on 127.0.0.1, publish to itch.io / Steam with a dry run
   first, and sync GitHub issues — see [SHIPPING.md](SHIPPING.md).
+
+
+## 5. Let a project run unattended
+
+1. Open a trusted project. In **Settings → Tool approvals**, select **Auto-accept all project tools**. The same control is available on the first approval banner. It applies immediately to pending calls and stays on for this project on this device. The top bar lets you turn it off.
+2. For a queue of features, use **Backlog → Autopilot**. Enable automatic plan approval and automatic asset acceptance if you want the queue to advance through eligible reviews. Set the size limits in **Settings → Automation** and the token caps in **Budget**. The local merge option is independent. A request sent straight from Home still follows its plan and review gates.
+3. Keep Studio running and the machine awake. An Editor task also needs the correct licensed Unity version and an active Studio bridge. Watch **Activity** for automatic decisions. Open **Workflows → Details** to see the failed task ID and the reason the agent reported.
+
+The switch covers MCP tool confirmations for the current role, consented plugins and the project's configured MCP servers. **Those calls can edit files, execute code and use provider credits.** Only connect trusted servers. The token budget does not cap third-party invoices. New or changed MCP configurations need a fresh opt-in. To refresh the selection, turn the switch off and on after reviewing the project configuration.
+
+A tool confirmation grants no new sandbox permissions. Login flows, questions that need actual input, provider authorization, team checks, licensing and budget stops retain their own rules. Disabling auto-accept affects subsequent requests. Calls already sent may finish.
+
+### Recover a blocked workflow
+
+- A missed manual confirmation expires after five minutes. Enable auto-accept before retrying if you want the project to run unattended.
+- If a required asset is missing, Studio gives the producer the asset ID and asks it to submit the existing output for review within the retry limit. A real pending review stays open. A plan with no producer needs correction.
+- On Apple Silicon, check that Graphy has uGUI and Jolt uses a compatible native package. Save the repaired package files to a project save point before reusing an old worktree. Verify Unity compiles and the bridge is online.
+- After resolving the reported error, select **Retry failed tasks**. Studio keeps completed tasks, reruns the failed chain and starts fresh agent threads. Check provider history before retrying an interrupted paid operation.

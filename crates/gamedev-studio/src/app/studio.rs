@@ -41,6 +41,9 @@ impl StudioApp {
                 let reason = if until == i64::MAX { "Paused".to_owned() } else { format!("Resumes in {}m {:02}s", remaining / 60, remaining % 60) };
                 d.child(chip(reason, WARN))
             })
+            .when_some(self.backend.studio().filter(|s| s.auto_accept_tools()), |d, studio| {
+                d.child(self.tool_mode_button("top-tool-mode", studio, cx))
+            })
             .when(open, |d| d.child(button("pause", if paused { "Resume" } else { "Pause all" }, if paused { WARN } else { MUTED })
                 .on_click(cx.listener(move |this, _, _, cx| this.run_cmd(if paused { Cmd::ResumeAll } else { Cmd::PauseAll }, cx)))))
             .when(open && self.tab != Tab::Home && self.nav.modules.steps().is_empty(), |d| d.child(primary("new-request", "+ Request", ACCENT)
@@ -236,6 +239,16 @@ impl StudioApp {
         };
         let Some(v) = self.model.ideas.get(id) else { return self.workflows(false, cx) };
         let mut out = div().flex().flex_col().gap_2().child(self.run_row(id, v, workflow::status(v), cx));
+        if v.nodes.iter().any(|n| n.status == TaskStatus::Failed) {
+            if let Some(tasks) = self.backend.studio().and_then(|s| s.db.tasks(id).ok()) {
+                for (task, _, summary) in tasks.into_iter().filter(|(n, _, _)| n.status == TaskStatus::Failed) {
+                    let reason = summary.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        .unwrap_or("Open Activity for the last agent or setup error.");
+                    out = out.child(card().child(title(format!("{} · {}", task.id, task.title)))
+                        .child(div().text_xs().text_color(rgb(WARN)).child(reason.to_owned())));
+                }
+            }
+        }
         if !v.nodes.is_empty() {
             out = out.child(div().flex().flex_wrap().gap_2()
                 .child(button("graph-toggle", if self.nav.show_graph { "Hide dependencies" } else { "Show dependencies" }, ACCENT)

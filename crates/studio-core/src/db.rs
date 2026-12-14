@@ -451,7 +451,7 @@ impl Db {
     /// Increment and return the retry counter for a task loop.
     pub fn bump_retry(&self, idea: &str, task: &str) -> Result<i64> {
         self.with(|c| {
-            c.execute("UPDATE tasks SET retries=retries+1 WHERE idea_id=?1 AND task_id=?2", params![idea, task])?;
+            c.execute("UPDATE tasks SET retries=retries+1, attempts=attempts+1 WHERE idea_id=?1 AND task_id=?2", params![idea, task])?;
             c.query_row("SELECT retries FROM tasks WHERE idea_id=?1 AND task_id=?2", params![idea, task], |r| r.get(0))
         })
     }

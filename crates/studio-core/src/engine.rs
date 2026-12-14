@@ -10,6 +10,7 @@ use crate::autopilot::{self, BacklogProposal, Outcome};
 use crate::blueprint::{self, CritiqueFinding, CritiqueOutput, FeatureBlueprint, GateDecision, GateState};
 use crate::checkpoint;
 use crate::codex::agent::{AgentEvent, AgentSession, AgentSpec, McpBinding, Sink, ToolApproval, TurnControl};
+use crate::codex::approvals::Approvals;
 use crate::codex::protocol::{AskForApproval, ItemView, SandboxMode, TurnStatus};
 use crate::codex::{CodexAppServer, ServerEvent, SpawnOptions};
 use crate::config::{ProjectPaths, StudioConfig};
@@ -38,6 +39,7 @@ use tokio::sync::{watch, Notify, Semaphore};
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
 mod budget_enforce;
+mod recovery;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
 pub mod chat;
 mod health_gate;
@@ -89,7 +91,7 @@ pub struct Studio {
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
     executing: Mutex<HashSet<String>>,
-    tool_requests: Arc<Mutex<Vec<ToolApproval>>>,
+    tool_requests: Arc<Mutex<Approvals>>,
     secret_env: Mutex<Vec<(String, String)>>,
     /// Resolved capability tool executables (from the app's detection) whose folders go on PATH,
     /// plus tool env vars such as `GODOT`.
@@ -180,7 +182,7 @@ impl Studio {
             wake: Arc::new(Notify::new()),
             running: Default::default(),
             executing: Default::default(),
-            tool_requests: Default::default(),
+            tool_requests: Arc::new(Mutex::new(Approvals::load(root, crate::config::studio_config_dir()))),
             secret_env: Default::default(),
             tool_paths: Default::default(),
             skill_store: parking_lot::RwLock::new(crate::capabilities::skill_store()),
@@ -575,9 +577,17 @@ impl Studio {
     }
 
     pub fn pending_tool(&self) -> Option<ToolApproval> {
-        let mut queue = self.tool_requests.lock();
-        queue.retain(ToolApproval::pending);
-        queue.first().cloned()
+        self.tool_requests.lock().pending()
+    }
+
+    pub fn auto_accept_tools(&self) -> bool {
+        self.tool_requests.lock().enabled()
+    }
+
+    pub fn set_auto_accept_tools(&self, on: bool) -> Result<()> {
+        self.tool_requests.lock().set(&self.paths.root, on)?;
+        self.log(Level::Info, "tools", if on { "Project tool auto-accept enabled" } else { "Project tool auto-accept disabled" });
+        Ok(())
     }
 
     fn sink(&self, role: Role, idea: Option<String>, task: Option<String>) -> Sink {
@@ -625,10 +635,11 @@ impl Studio {
                 AgentEvent::Violation { path, reason } => Some(StudioEvent::Violation { role, idea: idea.clone(), path, reason }),
                 AgentEvent::ToolApproval(mut request) => {
                     request.title = format!("{} · {} · {}", role.display_name(), task.as_deref().or(idea.as_deref()).unwrap_or("chat"), request.title);
-                    let mut queue = tool_requests.lock();
-                    queue.retain(ToolApproval::pending);
-                    queue.push(request);
-                    Some(lane(LaneState::Paused, "waiting for tool approval".into(), None, None))
+                    if tool_requests.lock().submit(request) {
+                        None
+                    } else {
+                        Some(lane(LaneState::Paused, "waiting for tool approval".into(), None, None))
+                    }
                 }
                 AgentEvent::Approval { method, accepted, detail } => Some(StudioEvent::log(
                     if accepted { Level::Info } else { Level::Warn },
@@ -1577,11 +1588,19 @@ impl Studio {
             let (satisfied, _) = self.satisfied_assets(&idea).unwrap_or_default();
             let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
             let budget_blocked = self.budget.blocks_idea(&idea);
-            let ready: Vec<String> = if budget_blocked { vec![] } else { dag.ready(&satisfied).into_iter().filter(|t| !running.contains(t)).collect() };
-            let awaiting = dag.nodes().any(|n| n.status == TaskStatus::AwaitingReview);
-            if ready.is_empty() && running.is_empty() && !awaiting && !budget_blocked && !warned_deadlock {
-                warned_deadlock = true;
-                self.log(Level::Warn, "scheduler", format!("{idea}: no runnable tasks — waiting on assets that were never submitted or a failed dependency"));
+            // A role shares one worktree and one agent thread within this workflow.
+            // Serialize the entire task, including dependency merges, snapshots and commits.
+            let ready = if budget_blocked { vec![] } else { dag.ready_workers(&satisfied, &running) };
+            if ready.is_empty() && running.is_empty() && !budget_blocked {
+                match self.recover_wait(&idea) {
+                    Ok(true) => { warned_deadlock = false; continue; }
+                    Ok(false) => {}
+                    Err(e) if !warned_deadlock => {
+                        self.log(Level::Error, "scheduler", format!("{idea}: cannot resolve task dependencies — {e:#}"));
+                        warned_deadlock = true;
+                    }
+                    Err(_) => {}
+                }
             }
             for t in ready {
                 warned_deadlock = false;
@@ -1629,23 +1648,16 @@ impl Studio {
             self.emit(StudioEvent::Task { idea: idea.into(), task: task.into(), status: TaskStatus::Pending });
             self.log(Level::Warn, "task", format!("{idea}/{task}: retry {n}/{max} — {}", tail(why, 200)));
         } else {
-            let _ = self.db.set_task_status(idea, task, TaskStatus::Failed);
-            self.emit(StudioEvent::Task { idea: idea.into(), task: task.into(), status: TaskStatus::Failed });
-            if let Ok(mut dag) = self.load_dag(idea) {
-                dag.set_status(task, TaskStatus::Failed);
-                for d in dag.cancel_dependents(task) {
-                    let _ = self.db.set_task_status(idea, &d, TaskStatus::Cancelled);
-                }
-            }
-            self.toast("Task failed — intervention needed", &format!("{idea}/{task}: {}", tail(why, 120)));
+            self.fail_task(idea, task, why);
         }
     }
 
     async fn session_for(&self, idea: &str, role: Role, cwd: &Path, persona: Option<&crate::plugins::Persona>) -> Result<SharedSession> {
         // a plugin persona gets its own thread (instructions, tools) on top of the base role
         let key = (persona.map(|p| format!("{idea}\u{1f}{}", p.id)).unwrap_or_else(|| idea.to_owned()), role);
-        if let Some(s) = self.sessions.lock().await.get(&key) {
-            return Ok(s.clone());
+        let cached = self.sessions.lock().await.get(&key).cloned();
+        if let Some(s) = cached {
+            if s.lock().await.server().is_alive() { return Ok(s); }
         }
         let sandbox = if persona.is_some_and(|p| !p.writes) { SandboxMode::ReadOnly } else { SandboxMode::WorkspaceWrite };
         let mut spec = self.spec(role, Some(idea), None, cwd, sandbox, persona.map(|p| p.instructions.as_str()));
@@ -1818,8 +1830,8 @@ impl Studio {
         }
         self.db.set_task_summary(idea, task_id, &tail(&outcome.final_message, 2000))?;
 
-        let blocked = outcome.final_message.contains("STATUS: BLOCKED");
-        if outcome.status == TurnStatus::Completed && !blocked {
+        let blocked = recovery::blocked_reason(&outcome.final_message);
+        if outcome.status == TurnStatus::Completed && blocked.is_none() {
             let pending = self.pending_reviews(idea, role)?;
             let status = if role.produces_assets() && pending > 0 { TaskStatus::AwaitingReview } else { TaskStatus::Done };
             if role.produces_assets() && pending == 0 && !outcome.tool_calls.iter().any(|t| t == "submit_for_review") {
@@ -1840,13 +1852,15 @@ impl Studio {
             // interrupted by a token budget pause: park it (no retry consumed), resumed later
             self.budget_pause_task(idea, task_id);
         } else {
-            let why = if blocked {
-                "agent reported STATUS: BLOCKED".to_owned()
+            let why = if let Some(reason) = blocked {
+                format!("Agent blocked — {reason}")
             } else if let Some(st) = &outcome.stall {
                 format!("stalled: {}", st.summary())
             } else {
                 format!("turn {:?}: {}", outcome.status, outcome.error.map(|e| e.message).unwrap_or_default())
             };
+            let summary = format!("{}\n{}", tail(&outcome.final_message, 1400), tail(&why, 600));
+            self.db.set_task_summary(idea, task_id, &summary)?;
             self.fail_or_retry(idea, task_id, &why);
         }
         Ok(())
@@ -2413,6 +2427,10 @@ mod tests {
         let (client, mut fake) = pair();
         studio.inject_server(client).await;
 
+        let prefs = tempfile::tempdir().unwrap();
+        *studio.tool_requests.lock() = Approvals::load(&root, Some(prefs.path().into()));
+        studio.set_auto_accept_tools(true).unwrap();
+
         let id = studio.enqueue("quick: increase Dash speed to 7", &[], &[], 1).unwrap();
         let ts = tokio::time::timeout(Duration::from_secs(10), fake.recv()).await.expect("autopilot should start the item");
         assert_eq!(ts["method"], "thread/start");
@@ -2422,6 +2440,16 @@ mod tests {
         assert_eq!(turn["method"], "turn/start");
         assert!(turn["params"]["input"][0]["text"].as_str().unwrap().contains("unity_compile"));
         fake.reply(&turn, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+
+        // Route an actual protocol request through the engine's UI sink, without a click.
+        fake.send(json!({"id":70,"method":crate::codex::protocol::method::MCP_ELICITATION,"params":{
+            "threadId":"th1","turnId":"u1","serverName":"gamedev-studio","mode":"form",
+            "message":"Allow this call?","requestedSchema":{"type":"object","properties":{}},
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"unity_create_asset"}
+        }})).await;
+        let answer = tokio::time::timeout(Duration::from_secs(3), fake.recv()).await.unwrap();
+        assert_eq!(answer["result"]["action"], "accept");
+        assert!(studio.pending_tool().is_none());
 
         let wt = PathBuf::from(ts["params"]["cwd"].as_str().unwrap());
         std::fs::write(wt.join("Assets/_Project/Scripts/A.cs"), "class A { float speed = 7f; }\n").unwrap();
