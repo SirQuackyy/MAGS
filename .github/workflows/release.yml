@@ -7,7 +7,7 @@ name: release
 on:
   push:
     tags: ['v*']
-    branches: [main]
+    branches: [main, 'release/v0.3.0-beta.1']
   workflow_dispatch:
     inputs:
       tag:
@@ -42,6 +42,12 @@ jobs:
         shell: bash
         run: |
           v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/release/v0.3.0-beta.1 ]]; then
+            TAG="v0.3.0-beta.1"
+            [[ "$(git log -1 --format=%s)" == "Prerelease MAGS $TAG" ]] || exit 1
+            existing="$(git ls-remote --tags origin "refs/tags/$TAG")"
+            [[ -z "$existing" ]] || { echo "::error::Prerelease already tagged"; exit 1; }
+          fi
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             TAG="v$v"
             if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$(git log -1 --format=%s)" != "Release MAGS $TAG" ]]; then
@@ -79,6 +85,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Check Sculta installation and stdio MCP
+        timeout-minutes: 5
+        run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
       - name: Build release
         shell: bash
         run: |
@@ -154,6 +163,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Check Sculta installation and stdio MCP
+        timeout-minutes: 5
+        run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
       - name: Build release
         shell: bash
         run: |
@@ -235,6 +247,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+      - name: Check Sculta installation and stdio MCP
+        timeout-minutes: 5
+        run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
       - name: Build release (Wayland + X11)
         shell: bash
         run: |
@@ -247,6 +262,15 @@ jobs:
           tar -xzf dist/gamedev-studio-linux-x64.tar.gz -C "$RUNNER_TEMP/linux-check"
           bash tools/linux/check-runtime.sh "$RUNNER_TEMP/linux-check/gamedev-studio-linux-x64"
           echo "### Linux: unsigned tarball (verify with SHA256SUMS)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Test isolated installation and Blender MCP
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/installation/data"
+          export XDG_BIN_HOME="$RUNNER_TEMP/installation/bin"
+          bash "$RUNNER_TEMP/linux-check/gamedev-studio-linux-x64/install.sh" --no-launch
+          sudo apt-get install -y --no-install-recommends blender xvfb xauth python3-requests python3-venv
+          python3 -m venv "$RUNNER_TEMP/blender-venv"
+          "$RUNNER_TEMP/blender-venv/bin/python3" -m pip install --only-binary=:all: mcp-for-blender==2.5.2
+          python3 tools/linux/check_blender.py "$XDG_DATA_HOME/gamedev-studio/app/gamedev-studio-mcp" "$RUNNER_TEMP/blender-venv"
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -287,7 +311,15 @@ jobs:
             echo "- macOS: $mac"
             echo "- Linux: unsigned tarball (\`bash install.sh\` inside it)"
             echo
-            echo "Already installed? Settings → Updates → Check now."
+            if [[ "$TAG" == *-* ]]; then
+              echo "Desktop prerelease. Download the package for your OS manually. Stable installs stay on their current channel."
+              echo
+              echo "For a trusted project, enable **Settings → Tool approvals → Auto-accept all project tools**. Approved calls can write files, run code and spend provider credits. Use **Backlog → Autopilot** for plan and asset review."
+              echo
+              echo "Adds scoped workflow retries, serialized Unity batch launches and recovery after interrupted compilation. Includes pinned Sculta, Blender MCP checks and Linux setup improvements. Hosted execution is still under development."
+            else
+              echo "Already installed? Settings → Updates → Check now."
+            fi
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - uses: softprops/action-gh-release@v2
@@ -297,6 +329,7 @@ jobs:
           name: MAGS ${{ env.TAG }}
           body_path: notes.md
           generate_release_notes: true
+          make_latest: ${{ contains(env.TAG, '-') && 'false' || 'true' }}
           prerelease: ${{ contains(env.TAG, '-') }}
           fail_on_unmatched_files: true
           files: |

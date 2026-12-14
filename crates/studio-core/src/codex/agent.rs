@@ -21,6 +21,19 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
+// Batch verification includes a bounded slot wait and a cold import. Only
+// suspend the idle alarm for known managed calls, never the cancellation path.
+fn verification_window(server: &str, tool: &str, args: &Value) -> Option<Duration> {
+    if server != STUDIO_MCP_SERVER { return None; }
+    let seconds = match tool {
+        "unity_compile" => 360 + 2 * (630 + args["timeoutSec"].as_u64().unwrap_or(180).clamp(30, 1800)),
+        "unity_console" => 360 + 2 * 630,
+        "unity_run_tests" => 360 + 2400,
+        _ => return None,
+    };
+    Some(Duration::from_secs(seconds))
+}
+
 pub const STUDIO_MCP_SERVER: &str = "gamedev-studio";
 
 #[derive(Debug, Clone)]
@@ -127,7 +140,7 @@ impl AgentSpec {
                 config.insert(key("env_vars"), json!(vars));
             }
             config.insert(key("startup_timeout_sec"), json!(30));
-            config.insert(key("tool_timeout_sec"), json!(900));
+            config.insert(key("tool_timeout_sec"), json!(5400));
             // Codex prompts even for unannotated reads. Scope the exception to named
             // built-ins of the managed server, intersected with the server's role policy.
             // No wildcards, third-party MCPs, plugin personas, package installs, arbitrary
@@ -471,6 +484,7 @@ impl AgentSession {
             stall: None,
         };
         let mut wd = Watchdog::new(ctl.lease);
+        let mut verifying = HashMap::<String, tokio::time::Instant>::new();
         let mut delta_buf = String::new();
         let mut pending_paths: HashMap<String, Vec<String>> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -537,8 +551,14 @@ impl AgentSession {
                                 method::ITEM_STARTED => {
                                     wd.progress();
                                     if let Some(item) = params.get("item") {
-                                        if let ItemView::FileChange { id, paths } = ItemView::from_value(item) {
-                                            pending_paths.insert(id, paths);
+                                        match ItemView::from_value(item) {
+                                            ItemView::FileChange { id, paths } => { pending_paths.insert(id, paths); }
+                                            ItemView::McpToolCall { id, server, tool, .. } if !id.is_empty() => {
+                                                if let Some(window) = verification_window(&server, &tool, &item["arguments"]) {
+                                                    verifying.entry(id).or_insert_with(|| tokio::time::Instant::now() + window);
+                                                }
+                                            }
+                                            _ => {}
                                         }
                                     }
                                 }
@@ -556,6 +576,7 @@ impl AgentSession {
                                             }
                                         }
                                         ItemView::McpToolCall { tool, .. } => {
+                                            if let Some(id) = item["id"].as_str() { verifying.remove(id); }
                                             out.tool_calls.push(tool.clone());
                                             if let Some(text) = item.get("result").map(|r| r.to_string()) {
                                                 if let Some(stall) = wd.observe_output(&text) {
@@ -613,6 +634,9 @@ impl AgentSession {
                     }
                 }
                 _ = tick.tick() => {
+                    let now = tokio::time::Instant::now();
+                    verifying.retain(|_, deadline| *deadline > now);
+                    if !verifying.is_empty() { continue; }
                     if wd.expired_after_nudge() {
                         let _ = self.server.turn_interrupt(&self.thread_id, &turn_id).await;
                         out.stall = Some(StallReason::NoProgress { idle_secs: wd.idle().as_secs() });
@@ -1219,4 +1243,16 @@ mod tests {
         let out = agent.await.unwrap();
         assert_eq!(out.status, TurnStatus::Interrupted);
     }
+}
+
+
+#[test]
+fn only_managed_verification_gets_bounded_quiet_time() {
+    let window = |tool: &str, args: Value| verification_window(STUDIO_MCP_SERVER, tool, &args);
+    assert_eq!(window("unity_compile", json!({})), Some(Duration::from_secs(1980)));
+    assert_eq!(window("unity_compile", json!({"timeoutSec":99999})), Some(Duration::from_secs(5220)));
+    assert!(window("unity_run_tests", json!({})).unwrap().as_secs() > 2400);
+    assert!(window("unity_console", json!({})).is_some());
+    assert!(window("unity_live_eval", json!({})).is_none());
+    assert!(verification_window("third-party", "unity_compile", &json!({})).is_none());
 }

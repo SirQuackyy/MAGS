@@ -86,7 +86,7 @@ impl ConfigContext {
             studio_mcp_exe: studio_mcp_exe.into(),
             agent_role: "orchestrator".into(),
             startup_timeout_sec: 20,
-            tool_timeout_sec: 900,
+            tool_timeout_sec: 5400,
             sculta: None,
             unity: None,
             tripo: None,
