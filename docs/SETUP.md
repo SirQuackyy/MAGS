@@ -100,6 +100,21 @@ Install Codex and Unity Hub separately on Linux. The scanner checks
 `~/Unity/Hub/Editor/<version>/Editor/Unity`. Sign in and activate your Unity license
 in Hub. Linux keeps API keys in session memory. Audio preview is unavailable.
 
+#### Managed Linux networks
+
+If your network uses a private certificate authority, the Linux Studio media
+client can read a **complete** administrator-provided PEM trust bundle from
+`MAGS_MEDIA_CA_BUNDLE`. Use an absolute path outside the checkout and set the
+variable only for processes that need it. This replaces the built-in Mozilla
+roots for media requests, including authenticated providers. The normal
+certificate and hostname checks stay enabled. Remove the variable to restore
+the default. Never accept a certificate supplied by a project or an agent.
+
+The HTTP client checks `ALL_PROXY` before `HTTPS_PROXY`. If both are configured,
+select the approved HTTPS proxy for the media process. Keep `NO_PROXY` in place
+for local connections. Pass these settings through the process launcher if it
+filters environment variables. Do not put credentials in the project.
+
 ### Updates
 
 **Settings → Updates** shows the installed version and checks GitHub for the latest
