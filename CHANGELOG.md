@@ -6,6 +6,15 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+Desktop release for Windows x64, Apple Silicon and Linux x64. Users of v0.2.0 and the v0.3.0 beta can update through **Settings → Updates**.
+
+- For trusted projects, **Settings → Tool approvals → Auto-accept all project tools** remembers consent on this device. Approved tools can run code, change files and consume provider credits. **Backlog → Autopilot** controls plan and asset decisions separately.
+- **Workflows → Details → Retry failed tasks** retains completed work and retries the affected steps. Review any outstanding provider order before retrying it.
+- Unity batch checks run serially with reduced parallelism. A killed compile or console check with no response gets one retry. Interrupted tests and edits stay visible for review.
+- Includes the pinned Sculta integration, Blender MCP checks and Linux packaging for glibc 2.39 or newer. Hosted execution remains a separate staging service.
+
 ## [0.3.0-beta.1] - 2026-12-13
 
 - Remember tool confirmation choices for trusted projects on this device. Review tool calls in Activity and turn automatic acceptance off from the top bar.

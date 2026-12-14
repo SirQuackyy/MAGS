@@ -66,7 +66,7 @@ instead of Ctrl.
 
 ### Linux (x86_64, Wayland or X11)
 
-The staging package targets glibc 2.39 or newer. Run `ldd --version` to check.
+The v0.3.0 package targets glibc 2.39 or newer. Run `ldd --version` to check.
 The published v0.2.0 Linux binaries require glibc 2.43. On an older distribution
 use the source build below. Do not replace your system C library to install MAGS.
 

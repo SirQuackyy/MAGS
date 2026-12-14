@@ -1047,6 +1047,26 @@ mod tests {
     }
 
     #[test]
+    fn stable_030_upgrades_previous_and_beta_once_on_every_platform() {
+        let repo = "SirQuackyy/MAGS";
+        let mut stable = release("v0.3.0", ALL);
+        for asset in &mut stable.assets {
+            asset.browser_download_url = asset.browser_download_url.replace("/v0.2.0/", "/v0.3.0/");
+        }
+        for t in [UpdateTarget::WindowsX64, UpdateTarget::MacosArm64, UpdateTarget::LinuxX64] {
+            for from in ["0.2.0", "0.3.0-beta.1"] {
+                let CheckOutcome::Available(update) = evaluate(repo, &stable, &v(from), t) else {
+                    panic!("missing update from {from} on {t:?}");
+                };
+                assert_eq!(update.tag, "v0.3.0");
+                assert_eq!(update.asset.name, t.asset_name());
+                assert!(update.checksums.browser_download_url.ends_with("/v0.3.0/SHA256SUMS"));
+            }
+            assert!(matches!(evaluate(repo, &stable, &v("0.3.0"), t), CheckOutcome::UpToDate { .. }));
+        }
+    }
+
+    #[test]
     fn evaluate_edge_cases() {
         let repo = "SirQuackyy/MAGS";
         let cur = v("0.2.0");

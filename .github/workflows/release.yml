@@ -7,7 +7,7 @@ name: release
 on:
   push:
     tags: ['v*']
-    branches: [main, 'release/v0.3.0-beta.1']
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -42,12 +42,6 @@ jobs:
         shell: bash
         run: |
           v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/release/v0.3.0-beta.1 ]]; then
-            TAG="v0.3.0-beta.1"
-            [[ "$(git log -1 --format=%s)" == "Prerelease MAGS $TAG" ]] || exit 1
-            existing="$(git ls-remote --tags origin "refs/tags/$TAG")"
-            [[ -z "$existing" ]] || { echo "::error::Prerelease already tagged"; exit 1; }
-          fi
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             TAG="v$v"
             if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$(git log -1 --format=%s)" != "Release MAGS $TAG" ]]; then
@@ -318,7 +312,13 @@ jobs:
               echo
               echo "Adds scoped workflow retries, serialized Unity batch launches and recovery after interrupted compilation. Includes pinned Sculta, Blender MCP checks and Linux setup improvements. Hosted execution is still under development."
             else
-              echo "Already installed? Settings → Updates → Check now."
+              echo "Update from **Settings → Updates → Check now** or download the archive for your system."
+              if [[ "$TAG" == v0.3.0 ]]; then
+                echo
+                echo "Enable **Settings → Tool approvals → Auto-accept all project tools** only in projects you trust. Tools can run code, change files and spend provider credits. Use **Backlog → Autopilot** for plan and asset decisions."
+                echo
+                echo "This release adds scoped workflow retries, serialized Unity batch checks and recovery after interrupted compilation. It includes pinned Sculta, Blender MCP checks and Linux support for glibc 2.39 or newer. Hosted execution remains in staging."
+              fi
             fi
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
