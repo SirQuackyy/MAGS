@@ -78,13 +78,18 @@ impl Gh {
     }
 
     pub fn run(&self, args: &[String]) -> Result<String> {
-        let out = studio_proc::std_command(&self.program)
-            .args(args)
+        // A freshly installed CLI can be busy before exec. Retry only a failed
+        // spawn, never a command that may already have posted an issue or comment.
+        let mut cmd = studio_proc::std_command(&self.program);
+        cmd.args(args)
             .current_dir(&self.cwd)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .stdin(std::process::Stdio::null())
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let out = studio_proc::spawn_std(&mut cmd)
+            .and_then(|child| child.wait_with_output())
             .with_context(|| format!("running {}", self.program.display()))?;
         if !out.status.success() {
             bail!("gh {} failed: {}", args.first().map(String::as_str).unwrap_or(""), String::from_utf8_lossy(&out.stderr).trim());
@@ -331,8 +336,27 @@ esac"#,
     #[test]
     fn gh_failures_surface_stderr() {
         let t = tempfile::tempdir().unwrap();
-        let (prog, _) = fake_gh(t.path(), "echo 'HTTP 401: Bad credentials' >&2; exit 1");
+        let (prog, rec) = fake_gh(t.path(), "echo 'HTTP 401: Bad credentials' >&2; exit 1");
         let e = Gh::new(prog, "o/r", t.path()).comment(1, "x").unwrap_err();
-        assert!(format!("{e:#}").contains("Bad credentials"));
+        assert!(format!("{e:#}").contains("Bad credentials"), "{e:#}");
+        assert_eq!(calls(&rec).len(), 1, "a CLI failure must never repeat a write");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn busy_gh_script_runs_once_after_writer_closes() {
+        let t = tempfile::tempdir().unwrap();
+        let (prog, rec) = fake_gh(t.path(), "echo ready");
+        let writer = std::fs::OpenOptions::new().write(true).open(&prog).unwrap();
+        let err = std::process::Command::new(&prog).output().unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(26));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(writer);
+        });
+        let result = Gh::new(prog, "o/r", t.path()).run(&["probe".to_string()]);
+        release.join().unwrap();
+        assert_eq!(result.unwrap().trim(), "ready");
+        assert_eq!(calls(&rec), vec![vec!["probe".to_string()]]);
     }
 }
