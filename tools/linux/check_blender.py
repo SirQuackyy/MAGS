@@ -17,6 +17,11 @@ def in_blender():
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    # The add-on installs the scene properties used by every command.
+    # Own just one ephemeral loopback listener for this process.
+    os.environ[mod.ADDON_UPDATE_CHECK_ENV] = "1"
+    mod.register()
+    bpy.context.scene.blendermcp_auto_start_server = False
     bpy.context.active_object.name = "MAGS_Probe"
     listener = mod.BlenderMCPServer(host="127.0.0.1", port=0)
     listener.start()
