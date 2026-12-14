@@ -2,10 +2,9 @@
 //! listens), HTTPS-only, an explicit host allowlist that is re-checked on every
 //! redirect hop (redirects are followed manually), and hard size caps.
 //!
-//! TLS backend: Windows uses native-tls → SChannel (no C toolchain needed, honours
-//! the Windows certificate store and corporate root CAs); other hosts use rustls
-//! with the ring provider and Mozilla's webpki roots. `HTTPS_PROXY` / `NO_PROXY`
-//! are honoured (ureq reads them from the environment).
+//! TLS uses the platform verifier on Windows and macOS. On Linux, rustls uses
+//! Mozilla roots by default. A managed runner can supply a complete CA bundle
+//! using MAGS_MEDIA_CA_BUNDLE. A project-relative bundle is never allowed.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
@@ -24,6 +23,26 @@ pub struct Http {
     pub max_bytes: u64,
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+fn media_roots(bundle: Option<&Path>) -> ureq::tls::RootCerts {
+    use ureq::tls::{parse_pem, PemItem, RootCerts};
+    let Some(path) = bundle else { return RootCerts::WebPki };
+    // Never use the checkout as the base of a trust decision. Missing,
+    // malformed or oversized files must not silently widen the trust store.
+    let read = || -> Option<Vec<_>> {
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        if !path.is_absolute() || !path.is_file() { return None; }
+        let mut pem = Vec::new();
+        std::fs::File::open(path).ok()?.take(LIMIT + 1).read_to_end(&mut pem).ok()?;
+        if pem.len() as u64 > LIMIT { return None; }
+        parse_pem(&pem).map(|item| match item {
+            Ok(PemItem::Certificate(cert)) => Some(cert),
+            _ => None,
+        }).collect()
+    };
+    RootCerts::from(read().unwrap_or_default())
+}
+
 pub(crate) fn tls() -> ureq::tls::TlsConfig {
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -37,7 +56,9 @@ pub(crate) fn tls() -> ureq::tls::TlsConfig {
         // ring keeps the build free of cmake/NASM (aws-lc-rs); PQ key exchange is not needed for asset downloads.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).root_certs(ureq::tls::RootCerts::WebPki).build()
+        let bundle = std::env::var_os("MAGS_MEDIA_CA_BUNDLE");
+        let roots = media_roots(bundle.as_deref().map(Path::new));
+        ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).root_certs(roots).build()
     }
 }
 
@@ -200,6 +221,24 @@ pub fn write_cache(path: &Path, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn managed_bundle_fails_closed() {
+        use ureq::tls::RootCerts;
+        assert!(matches!(media_roots(None), RootCerts::WebPki));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bundle.pem");
+        for missing in [Path::new("project.pem"), path.as_path()] {
+            assert!(matches!(media_roots(Some(missing)), RootCerts::Specific(v) if v.is_empty()));
+        }
+        std::fs::write(&path, b"not a PEM").unwrap();
+        assert!(matches!(media_roots(Some(&path)), RootCerts::Specific(v) if v.is_empty()));
+        std::fs::write(&path, b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n").unwrap();
+        assert!(matches!(media_roots(Some(&path)), RootCerts::Specific(v) if v.len() == 1));
+        std::fs::File::create(&path).unwrap().set_len(4 * 1024 * 1024 + 1).unwrap();
+        assert!(matches!(media_roots(Some(&path)), RootCerts::Specific(v) if v.is_empty()));
+    }
 
     #[test]
     fn url_policy() {
