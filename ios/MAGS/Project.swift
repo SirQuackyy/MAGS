@@ -15,7 +15,7 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case invalid, conflict, lost, account, server(Int), oversized, stale, busy
+    case invalid, conflict, lost, account, server(Int), oversized, stale, busy, full
     var errorDescription: String? {
         switch self {
         case .invalid: return "The service configuration or reply failed validation."
@@ -25,6 +25,7 @@ enum Issue: LocalizedError {
         case .server(let code): return "Service returned HTTP \(code)."
         case .oversized: return "This file is too large to open on this device."
         case .stale: return "This review changed. Open the latest result."
+        case .full: return "Eight results are saved. Remove an offline copy to make room."
         case .busy: return "Wait for the current transfer to finish."
         }
     }
@@ -57,6 +58,10 @@ struct Job: Codable, Identifiable, Equatable {
         }
     }
     var artifact: String { outputs.last ?? input }
+    var artifacts:[String] {
+        var seen=Set<String>()
+        return (Array(outputs.reversed())+[input]).filter { seen.insert($0).inserted }
+    }
     var canCancel: Bool { ["queued","running","review"].contains(state) }
     var canApprove: Bool { state == "review" && index + 1 == plan.count && plan.last == "review" }
     var valid: Bool {
@@ -197,5 +202,46 @@ struct Workspace {
     static func scope(for name:String) throws -> String {
         guard name.matches("[a-zA-Z0-9_-]{3,80}") else { throw Issue.invalid }
         return String(Data(("mags-workspace-v1/"+name).utf8).digest.prefix(40))
+    }
+}
+
+// One protected file per result, beside the account and service project journal.
+// Keep payload bytes out of the frequently rewritten event cursor and outbox.
+struct SavedResults {
+    let journal:Journal
+    private var directory:URL { journal.file.appendingPathExtension("results") }
+    private func location(_ hash:String) throws -> URL {
+        guard hash.isDigest else { throw Issue.invalid }
+        return directory.appendingPathComponent(hash)
+    }
+    func read(_ hash:String) throws -> Data? {
+        let url=try location(hash)
+        guard FileManager.default.fileExists(atPath:url.path) else { return nil }
+        guard let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=4194304 else { throw Issue.oversized }
+        let bytes=try Data(contentsOf:url)
+        guard bytes.digest==hash else { throw Issue.invalid }
+        return bytes
+    }
+    func pin(_ data:Data,as hash:String) throws {
+        let url=try location(hash)
+        guard data.count<=4194304,data.digest==hash else { throw Issue.invalid }
+        let fm=FileManager.default
+        try fm.createDirectory(at:directory,withIntermediateDirectories:true)
+        let files=try fm.contentsOfDirectory(atPath:directory.path).filter { $0.isDigest }
+        guard files.count<8 || files.contains(hash) else { throw Issue.full }
+        #if os(iOS)
+        try data.write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try data.write(to:url,options:.atomic)
+        #endif
+    }
+    func remove(_ hash:String) throws {
+        let url=try location(hash)
+        if FileManager.default.fileExists(atPath:url.path) { try FileManager.default.removeItem(at:url) }
+    }
+    func clear() throws {
+        let fm=FileManager.default
+        guard fm.fileExists(atPath:directory.path) else { return }
+        for hash in try fm.contentsOfDirectory(atPath:directory.path) where hash.isDigest { try remove(hash) }
     }
 }

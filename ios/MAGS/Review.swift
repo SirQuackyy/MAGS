@@ -12,6 +12,9 @@ struct Detail:View {
     @State private var posting=false
     @State private var posted:String?
     @State private var selected=0
+    @State private var pinned=false
+    @State private var retry=0
+    @State private var storageError:String?
     private var job:Job? { s.snapshot.jobs[id] }
     var body:some View {
         List {
@@ -28,8 +31,7 @@ struct Detail:View {
                     }
                 }
                 Section("Review"){
-                    let hashes=Array(Set(j.outputs+[j.input])).sorted()
-                    let ordered=[j.artifact]+hashes.filter{$0 != j.artifact}
+                    let ordered=j.artifacts
                     if ordered.count>1 {
                         Picker("Artifact",selection:$selected){
                             ForEach(ordered.indices,id:\.self){ n in
@@ -37,9 +39,20 @@ struct Detail:View {
                             }
                         }
                     }
-                    if let bytes,let verified {
+                    if let bytes,let verified,ordered.indices.contains(selected),ordered[selected]==verified {
                         Payload(data:bytes)
                         Label(String(verified.prefix(20))+"…",systemImage:"checkmark.shield").font(.caption.monospaced()).foregroundStyle(Color.signal)
+                        if j.outputs.contains(verified),let store=s.savedResults {
+                            Button(pinned ? "Remove offline copy" : "Save for offline review") {
+                                do {
+                                    if pinned { try store.remove(verified) }
+                                    else { try store.pin(bytes,as:verified) }
+                                    pinned.toggle()
+                                    storageError=nil
+                                } catch { storageError=error.localizedDescription }
+                            }
+                            if let storageError { Text(storageError).foregroundStyle(.orange) }
+                        }
                         layoutAction(j,bytes,verified)
                         if j.canApprove && verified==j.artifact {
                             Button("Approve this result"){ approving=true }
@@ -48,14 +61,30 @@ struct Detail:View {
                                     Button("Approve revision \(shown.revision)") { decide(shown,true) }
                                 }
                         }
-                    } else if let errorText { Text(errorText).foregroundStyle(.orange) }
+                    } else if let errorText {
+                        Text(errorText).foregroundStyle(.orange)
+                        Button("Retry download"){ retry &+= 1 }
+                    }
                     else { ProgressView("Checking the result…") }
-                }.task(id:"\(j.revision)-\(selected)") {
+                }.task(id:"\(j.revision)-\(selected)-\(retry)-\(s.savedVersion)") {
                     verified=nil;bytes=nil;errorText=nil;posted=nil
-                    let ordered=[j.artifact]+Array(Set(j.outputs+[j.input])).sorted().filter{$0 != j.artifact}
+                    pinned=false;storageError=nil
+                    let ordered=j.artifacts
                     guard ordered.indices.contains(selected) else { selected=0;return }
                     let hash=ordered[selected]
                     do {
+                        if j.outputs.contains(hash),let store=s.savedResults {
+                            do {
+                                if let local=try store.read(hash) {
+                                    try Task.checkCancellation()
+                                    bytes=local;verified=hash;pinned=true
+                                    return
+                                }
+                            } catch {
+                                try Task.checkCancellation()
+                                storageError="Couldn’t verify the offline copy. Save again to replace it."
+                            }
+                        }
                         let result=try await s.client().object(j.commit,hash)
                         try Task.checkCancellation()
                         bytes=result;verified=hash

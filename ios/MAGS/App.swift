@@ -107,7 +107,7 @@ struct Board:View {
     @EnvironmentObject var s:Studio
     @State private var creating=false
     @State private var filter=0
-    var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : s.jobs }
+    var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : filter==3 ? s.jobs.filter { $0.state=="done" } : s.jobs }
     var body:some View {
         NavigationStack {
             List {
@@ -132,7 +132,7 @@ struct Board:View {
                 if let note=s.note { Label(note,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
                 Section("Project jobs") {
                     Picker("Filter",selection:$filter) {
-                        Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2)
+                        Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3)
                     }.pickerStyle(.segmented)
                     ForEach(jobs){ job in
                         NavigationLink { Detail(id:job.id) } label:{
@@ -219,6 +219,7 @@ struct Composer:View {
     }
 }
 struct Account:View {
+    @State private var removing=false
     @EnvironmentObject var s:Studio
     var body:some View {
         NavigationStack {
@@ -236,6 +237,13 @@ struct Account:View {
                     if s.snapshot.outbox.isEmpty { Text("No pending commands").foregroundStyle(.secondary) }
                     ForEach(s.snapshot.outbox){ d in LabeledContent(d.command.type.capitalized,value:String(d.command.job.suffix(8))) }
                     if s.conflict { Button("Discard first conflicting request",role:.destructive){ Task { await s.discardStale() } } }
+                }
+                Section("Offline results") {
+                    Text("Save up to eight verified outputs from a job. Copies stay on this device for this account and service project after sign-out.").font(.footnote)
+                    Button("Remove offline copies",role:.destructive){ removing=true }
+                        .confirmationDialog("Remove all saved outputs for this project from this device?",isPresented:$removing) {
+                            Button("Remove copies",role:.destructive){ s.clearSaved() }
+                        }
                 }
                 Button("Sign out",role:.destructive){s.signOut()}.disabled(s.syncing || s.busy)
             }.navigationTitle("Sync")

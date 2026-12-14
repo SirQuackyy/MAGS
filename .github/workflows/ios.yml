@@ -19,8 +19,8 @@ jobs:
           persist-credentials: false
       - name: Export portable Xcode source with the matching shared engine
         run: |
-          git -C .. archive --format=zip --prefix=MAGS-iOS/ -o "$RUNNER_TEMP/MAGS-iOS-Source-b2.zip" HEAD ios crates/studio-core/src/levelgen rust-toolchain.toml LICENSE NOTICE
-          unzip -qq "$RUNNER_TEMP/MAGS-iOS-Source-b2.zip" -d "$RUNNER_TEMP"
+          git -C .. archive --format=zip --prefix=MAGS-iOS/ -o "$RUNNER_TEMP/MAGS-iOS-Source-b3.zip" HEAD ios crates/studio-core/src/levelgen rust-toolchain.toml LICENSE NOTICE
+          unzip -qq "$RUNNER_TEMP/MAGS-iOS-Source-b3.zip" -d "$RUNNER_TEMP"
           test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGSCompanion.xcodeproj/project.pbxproj"
           test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGS/Assets.xcassets/AppIcon.appiconset/Contents.json"
           test -s "$RUNNER_TEMP/MAGS-iOS/ios/Engine/Cargo.lock"
@@ -82,13 +82,13 @@ jobs:
           print("Verified 73 live moves from spawn to goal")
           PY
           xcrun simctl io "$id" screenshot "$RUNNER_TEMP/goal.png"
-          ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator-b2.zip"
+          ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator-b3.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: MAGS-iPhone-Simulator
           path: |
-            ${{ runner.temp }}/MAGS-iOS-Source-b2.zip
-            ${{ runner.temp }}/MAGS-iPhone-Simulator-b2.zip
+            ${{ runner.temp }}/MAGS-iOS-Source-b3.zip
+            ${{ runner.temp }}/MAGS-iPhone-Simulator-b3.zip
             ${{ runner.temp }}/launch.png
             ${{ runner.temp }}/layout.png
             ${{ runner.temp }}/goal.png
@@ -96,7 +96,7 @@ jobs:
 
   publish:
     needs: companion
-    if: github.repository == 'SirQuackyy/MAGS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Ship MAGS iOS build 2 for v0.4.0')
+    if: github.repository == 'SirQuackyy/MAGS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Ship MAGS iOS build 3 for v0.4.0')
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -113,26 +113,30 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO/commits/v0.4.0" --jq .sha)" = "5e14e25e363fa3e2b0c90ffff331652d2240ad2d"
           test "$(gh release view v0.4.0 --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
-          unzip -tq MAGS-iOS-Source-b2.zip
-          unzip -tq MAGS-iPhone-Simulator-b2.zip
-          sha256sum MAGS-iOS-Source-b2.zip MAGS-iPhone-Simulator-b2.zip > MAGS-iOS-SHA256SUMS-b2
-          cat MAGS-iOS-SHA256SUMS-b2
-          gh release upload v0.4.0 MAGS-iPhone-Simulator-b2.zip MAGS-iOS-Source-b2.zip MAGS-iOS-SHA256SUMS-b2
+          unzip -tq MAGS-iOS-Source-b3.zip
+          unzip -tq MAGS-iPhone-Simulator-b3.zip
+          sha256sum MAGS-iOS-Source-b3.zip MAGS-iPhone-Simulator-b3.zip > MAGS-iOS-SHA256SUMS-b3
+          cat MAGS-iOS-SHA256SUMS-b3
+          gh release upload v0.4.0 MAGS-iPhone-Simulator-b3.zip MAGS-iOS-Source-b3.zip MAGS-iOS-SHA256SUMS-b3
           gh release view v0.4.0 --json url,assets --jq '.url, (.assets[]|.name)'
           gh api "repos/$GH_REPO/releases/tags/v0.4.0" --jq '{databaseId:.id,body:.body}' > existing.json
           python3 - <<'PY'
           import json,pathlib
           existing=json.load(open("existing.json"))
-          header="""### iPhone and iPad companion · build 2
+          header="""### iPhone and iPad companion · build 3
 
-          Download [Simulator](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iPhone-Simulator-b2.zip), [Xcode source](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-Source-b2.zip) and [checksums](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-SHA256SUMS-b2). Build 2 adds offline route playtesting and sync recovery. The unnumbered mobile attachments are build 1. The desktop tag and packages are unchanged.
+          Download [Simulator](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iPhone-Simulator-b3.zip), [Xcode source](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-Source-b3.zip) and [checksums](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-SHA256SUMS-b3). Build 3 adds offline result review and a completed jobs filter. Earlier mobile downloads remain available. The desktop tag and packages are unchanged.
 
           Simulator runs on a Mac. Physical devices require Apple signing. Shared project features require a provisioned service and account. See the [mobile guide](https://github.com/SirQuackyy/MAGS/tree/main/ios).
 
           """
-          assert (existing["databaseId"]>0 and "MAGS-iPhone-Simulator-b2.zip" not in existing["body"])
-          pathlib.Path("updated.json").write_text(json.dumps({"body":header+existing["body"]}))
+          assert (existing["databaseId"]>0 and "MAGS-iPhone-Simulator-b3.zip" not in existing["body"])
+          pathlib.Path("updated.json").write_text(json.dumps({"name":"Release MAGS v0.4.0","body":header+existing["body"]}))
           PY
           gh api "repos/$GH_REPO/releases/tags/v0.4.0" --jq '{databaseId:.id,body:.body}' > check.json
           cmp existing.json check.json
           gh api --method PATCH "repos/$GH_REPO/releases/$(jq -r .databaseId existing.json)" --input updated.json --jq '.html_url'
+          test "$(gh release view v0.4.0 --json name --jq .name)" = "Release MAGS v0.4.0"
+          mkdir verify
+          gh release download v0.4.0 -p '*-b3*' -D verify
+          (cd verify && sha256sum -c ../MAGS-iOS-SHA256SUMS-b3)
