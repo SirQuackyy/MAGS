@@ -14,6 +14,14 @@ import SwiftUI
     @Published var conflict=false
     private let login=SignIn()
     private var journal:Journal?
+    var savedResults:SavedResults? { journal.map { SavedResults(journal:$0) } }
+    @Published var savedVersion=0
+    func clearSaved() {
+        do {
+            try savedResults?.clear()
+            savedVersion &+= 1
+        } catch { note=error.localizedDescription }
+    }
     private var credentials:Credential?
     private var timer:Task<Void,Never>?
     private var generation=UUID()
