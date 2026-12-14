@@ -22,6 +22,7 @@ jobs:
         include:
           - { version: 2022.3.62f3, changeset: 96770f904ca7 }
           - { version: 6000.3.30f1, changeset: 2fdaaa454674 }
+          - { version: 6000.5.10f1, changeset: 3bd4f66ad299 }
           - { version: 6000.7.0f1, changeset: ea2b73bb28cf }
     steps:
       - uses: actions/checkout@v4
