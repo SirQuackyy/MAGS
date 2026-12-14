@@ -700,14 +700,20 @@ pub(crate) fn mac_editor_exe(version_dir: &Path) -> PathBuf {
 
 fn find_unity_editors(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<UnityEditor> {
     let mut out = Vec::new();
+    // A partial Hub installation can leave a Mach-O binary without
+    // Info.plist. Do not advertise it as Ready or persist it back to Studio.
+    let usable = |p: &Path| p.is_file() && (env.platform != Platform::MacOS
+        || !p.ends_with("Contents/MacOS/Unity")
+        || p.ancestors().nth(2).is_some_and(|c| c.join("Info.plist").is_file()));
     if let Some(over) = cfg.path_override("unity-editor") {
-        if over.is_file() {
+        if usable(over) {
             let version = crate::setup::editor_version_from_path(over)
                 .or_else(|| over.parent().and_then(Path::parent).and_then(Path::file_name).map(|s| s.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| "custom".into());
             out.push(UnityEditor { version, path: over.to_path_buf() });
+            return out;
         }
-        return out;
+        if env.platform != Platform::MacOS { return out; }
     }
     let mut roots: Vec<PathBuf> = match env.platform {
         Platform::Windows => env.program_files.iter().map(|pf| pf.join("Unity").join("Hub").join("Editor")).collect(),
@@ -734,8 +740,11 @@ fn find_unity_editors(cfg: &ToolchainConfig, env: &ScanEnv) -> Vec<UnityEditor> 
                 Platform::Linux => entry.path().join("Editor").join("Unity"),
                 Platform::Windows => entry.path().join("Editor").join("Unity.exe"),
             };
-            if exe.is_file() {
-                let version = entry.file_name().to_string_lossy().into_owned();
+            if usable(&exe) {
+                let mut version = entry.file_name().to_string_lossy().into_owned();
+                if env.platform == Platform::MacOS {
+                    version = version.trim_end_matches("-arm64").trim_end_matches("-x86_64").to_owned();
+                }
                 if !out.iter().any(|e: &UnityEditor| e.path == exe) {
                     out.push(UnityEditor { version, path: exe });
                 }

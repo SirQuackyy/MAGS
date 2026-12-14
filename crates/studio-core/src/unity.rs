@@ -103,9 +103,24 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 /// On a case-insensitive Mac, a PATH lookup for Unity may select the
 /// unrelated Homebrew unity CLI. Resolve the Editor bundle for this project.
 #[cfg(any(target_os = "macos", test))]
-fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf]) -> Option<PathBuf> {
+fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf], validate: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut checked = Vec::new();
+    let mut usable = |exe: &Path| {
+        if checked.iter().any(|seen: &PathBuf| seen == exe) { return false; }
+        checked.push(exe.to_owned());
+        exe.is_file() && exe.ancestors().nth(2).is_some_and(|c| c.join("Info.plist").is_file()) && validate(exe)
+    };
+    // An explicit non-bundle command may be a custom launcher. Do not
+    // reinterpret it as a Hub install or silently replace a pinned upgrade.
+    let mut roots = hubs.to_vec();
     if let Some(p) = configured {
-        return Some(if p.extension().is_some_and(|x| x == "app") { p.join("Contents/MacOS/Unity") } else { p });
+        let exe = if p.extension().is_some_and(|x| x == "app") { p.join("Contents/MacOS/Unity") } else { p };
+        if !exe.ends_with("Contents/MacOS/Unity") { return Some(exe); }
+        if usable(&exe) { return Some(exe); }
+        if crate::upgrade::editor_override(project).is_some() { return None; }
+        if let Some(root) = exe.ancestors().nth(5).filter(|r| r.ends_with("Hub/Editor")) {
+            roots.insert(0, root.to_owned());
+        }
     }
     let text = std::fs::read_to_string(project.join("ProjectSettings/ProjectVersion.txt")).ok()?;
     let version = text.lines().find_map(|l| l.strip_prefix("m_EditorVersion:").map(str::trim))?;
@@ -113,13 +128,31 @@ fn mac_editor(project: &Path, configured: Option<PathBuf>, hubs: &[PathBuf]) -> 
         return None;
     }
     let suffix = if cfg!(target_arch = "aarch64") { "-arm64" } else { "-x86_64" };
-    for hub in hubs {
-        for name in [version.to_owned(), format!("{version}{suffix}")] {
+    for hub in roots {
+        for name in [format!("{version}{suffix}"), version.to_owned()] {
             let exe = hub.join(name).join("Unity.app/Contents/MacOS/Unity");
-            if exe.is_file() { return Some(exe); }
+            if usable(&exe) { return Some(exe); }
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+fn mac_hubs() -> Vec<PathBuf> {
+    let mut hubs = vec![PathBuf::from("/Applications/Unity/Hub/Editor")];
+    if let Some(home) = std::env::var_os("HOME") { hubs.push(PathBuf::from(home).join("Applications/Unity/Hub/Editor")); }
+    hubs
+}
+
+#[cfg(target_os = "macos")]
+fn signed_editor(exe: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(app) = exe.ancestors().nth(3) else { return false };
+    if !app.is_absolute() || !exe.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) { return false; }
+    let valid = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"]).arg(app).output().is_ok_and(|o| o.status.success());
+    if !valid { tracing::warn!("Skipping Unity bundle that failed code signature verification: {}", app.display()); }
+    valid
 }
 
 // Independent worktrees have separate project locks but compete for the same
@@ -157,12 +190,25 @@ impl UnityBridge {
         // A Unity-upgrade worktree pins its target Editor (`upgrade::EDITOR_OVERRIDE_FILE`).
         let unity_exe = crate::upgrade::editor_override(&project).or(unity_exe);
         #[cfg(target_os = "macos")]
-        let unity_exe = {
-            let mut hubs = vec![PathBuf::from("/Applications/Unity/Hub/Editor")];
-            if let Some(home) = std::env::var_os("HOME") { hubs.push(PathBuf::from(home).join("Applications/Unity/Hub/Editor")); }
-            mac_editor(&project, unity_exe, &hubs)
-        };
+        let unity_exe = mac_editor(&project, unity_exe, &mac_hubs(), |_| true);
         Self { project, unity_exe, eval_cli: None }
+    }
+
+    // Defer codesign until launch. Heartbeat polling and mailbox-only calls
+    // must never spawn an external validation process every frame.
+    pub(crate) fn launch_executable(&self) -> Result<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let configured = crate::upgrade::editor_override(&self.project).or_else(|| self.unity_exe.clone());
+            let exe = mac_editor(&self.project, configured, &mac_hubs(), signed_editor)
+                .context("No valid Unity Editor bundle for this project. Check Contents/Info.plist and the app signature. Select the intact matching Editor in Settings or repair it with Unity Hub.")?;
+            if self.unity_exe.as_ref() != Some(&exe) {
+                tracing::warn!("Using a verified Unity Editor instead of an invalid installation: {}", exe.display());
+            }
+            Ok(exe)
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity Editor not configured. Set the Unity path in Settings.")
     }
 
     pub fn mailbox(&self) -> PathBuf {
@@ -293,7 +339,7 @@ impl UnityBridge {
             || !exe.ends_with("Unity.app/Contents/MacOS/Unity") { return Ok(false); }
         let Some(app) = exe.ancestors().nth(3) else { return Ok(false) };
         let Some(hub) = app.parent().and_then(Path::parent) else { return Ok(false) };
-        if mac_editor(&self.project, None, &[hub.to_owned()]).as_deref() != Some(exe) {
+        if mac_editor(&self.project, None, &[hub.to_owned()], signed_editor).as_deref() != Some(exe) {
             return Ok(false);
         }
         let settings = std::fs::read_to_string(self.project.join("ProjectSettings/ProjectVersion.txt"))?;
@@ -333,11 +379,7 @@ impl UnityBridge {
     }
 
     async fn call_batch_impl(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str], nographics: bool) -> Result<BridgeResponse> {
-        let exe = self
-            .unity_exe
-            .clone()
-            .or_else(|| studio_proc::Tool::Unity.resolve(None))
-            .ok_or_else(|| anyhow!("Unity Editor not configured; open the project in the Unity Editor or set the Unity path in Settings"))?;
+        let exe = self.launch_executable()?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
         let lock_dir = crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
@@ -397,7 +439,7 @@ impl UnityBridge {
             }
             let earlier = first_kill.as_ref().map(|p| format!(" First SIGKILL log: {}.", p.display())).unwrap_or_default();
             if killed(status) {
-                bail!("Unity {command} received SIGKILL (signal 9, pid {pid}, {elapsed}s). Verification incomplete. Check memory pressure, OS termination reports and {}.{earlier}", log_path.display());
+                bail!("Unity {command} received SIGKILL (signal 9, pid {pid}, {elapsed}s). Verification incomplete. Check the Editor installation, OS termination report for this PID and {}.{earlier}", log_path.display());
             }
             let raw = std::fs::read_to_string(&resp_path).with_context(|| format!(
                 "Unity {command} exited with {status} without a readable response (pid {pid}, {elapsed}s). See {}.{earlier}", log_path.display()))?;
@@ -467,7 +509,7 @@ impl UnityBridge {
         let Some(flag) = desktop_flag.filter(|_| !self.is_online() && !development) else {
             return self.call("build_player", args, &opts).await?.into_result();
         };
-        let exe = self.unity_exe.clone().or_else(|| studio_proc::Tool::Unity.resolve(None)).context("Unity Editor not configured")?;
+        let exe = self.launch_executable()?;
         let log = self.project.join(".gamedev-studio").join("build.log");
         std::fs::create_dir_all(log.parent().unwrap())?;
         let status = tokio::time::timeout(
@@ -511,10 +553,38 @@ pub(crate) mod tests {
         std::fs::create_dir(d.path().join("ProjectSettings")).unwrap();
         let ver = d.path().join("ProjectSettings/ProjectVersion.txt");
         std::fs::write(&ver, "m_EditorVersion: 6000.5.10f1").unwrap();
-        assert_eq!(mac_editor(d.path(), None, &[hub.clone()]), Some(exe.clone()));
-        assert_eq!(mac_editor(d.path(), Some(app), &[]), Some(exe));
+        assert!(mac_editor(d.path(), Some(app.clone()), &[hub.clone()], |_| true).is_none());
+        std::fs::write(app.join("Contents/Info.plist"), "fixture").unwrap();
+        assert_eq!(mac_editor(d.path(), None, &[hub.clone()], |_| true), Some(exe.clone()));
+        assert_eq!(mac_editor(d.path(), Some(app), &[], |_| true), Some(exe));
         std::fs::write(&ver, "m_EditorVersion: ../anything").unwrap();
-        assert!(mac_editor(d.path(), None, &[hub]).is_none());
+        assert!(mac_editor(d.path(), None, &[hub], |_| true).is_none());
+    }
+
+    #[test]
+    fn incomplete_or_rejected_mac_bundle_never_wins_over_signed_native_sibling() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = d.path().join("Hub/Editor");
+        std::fs::create_dir(d.path().join("ProjectSettings")).unwrap();
+        let ver = d.path().join("ProjectSettings/ProjectVersion.txt");
+        std::fs::write(&ver, "m_EditorVersion: 6000.5.10f1").unwrap();
+        let suffix = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
+        let bad = hub.join("6000.5.10f1/Unity.app/Contents/MacOS/Unity");
+        let good = hub.join(format!("6000.5.10f1-{suffix}/Unity.app/Contents/MacOS/Unity"));
+        for exe in [&bad, &good] {
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(exe, "fixture").unwrap();
+        }
+        std::fs::write(good.ancestors().nth(2).unwrap().join("Info.plist"), "fixture").unwrap();
+        let resolve = |configured, accept: &dyn Fn(&Path) -> bool| mac_editor(d.path(), configured, &[hub.clone()], accept);
+        assert_eq!(resolve(Some(bad.clone()), &|p| { assert_ne!(p, bad); true }), Some(good.clone()));
+        std::fs::write(bad.ancestors().nth(2).unwrap().join("Info.plist"), "fixture").unwrap();
+        assert_eq!(resolve(None, &|_| true), Some(good.clone()));
+        assert_eq!(resolve(Some(bad.clone()), &|p| p == good), Some(good.clone()));
+        assert_eq!(resolve(Some(bad.clone()), &|_| true), Some(bad.clone()));
+        assert_eq!(resolve(Some(bad.clone()), &|_| false), None);
+        crate::upgrade::write_editor_override(d.path(), &bad, "6000.5.10f1").unwrap();
+        assert_eq!(resolve(Some(bad), &|p| p == good), None);
     }
 
     /// A fake Editor: writes heartbeats and answers `ping`/`eval`.
