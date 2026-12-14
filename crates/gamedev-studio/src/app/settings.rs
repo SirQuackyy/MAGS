@@ -57,6 +57,19 @@ impl SettingsForm {
 }
 
 impl StudioApp {
+    // Bind the control to the project it was rendered for, even during a project switch.
+    pub(super) fn tool_mode_button(&self, id: &'static str, studio: std::sync::Arc<studio_core::engine::Studio>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let on = studio.auto_accept_tools();
+        button(id, if on { "Auto-accept on · Turn off" } else { "Auto-accept all project tools" }, WARN)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.backend.studio().is_some_and(|active| std::sync::Arc::ptr_eq(&active, &studio)) { return; }
+                if let Err(error) = studio.set_auto_accept_tools(!on) {
+                    this.backend.log(Level::Error, "tools", format!("Tool approval setting failed. {error:#}"));
+                }
+                cx.notify();
+            }))
+    }
+
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let models: Vec<String> = self.backend.codex.lock().unwrap().models.iter().map(|m| m.model.clone()).collect();
@@ -178,6 +191,11 @@ impl StudioApp {
                 }
                 cx.notify();
             }))))
+            .when_some(self.backend.studio(), |d, studio| d.child(sections.panel("Tool approvals")
+                .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Current project · {}", studio.paths.root.display())))
+                .child(div().text_xs().text_color(rgb(WARN)).child("Applies immediately to pending and future MCP calls, including edits, code execution and tools that use provider credits. Only enable this for a trusted project."))
+                .child(div().flex().child(self.tool_mode_button("settings-tool-mode", studio, cx)))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Saved on this device. Sign-ins, sandbox permissions and budget stops stay separate. Configure plan, asset and merge rules under Automation."))))
             .child(sections.panel("Default model")
                 .child(div().flex().flex_wrap().gap_1().children(default_models))
                 .when(models.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Sign in (Setup tab) to load the models your subscription offers."))))

@@ -149,6 +149,15 @@ impl Dag {
             .collect()
     }
 
+    /// Select at most one worker per role. The running set also covers the
+    /// interval after a worker records its result but before it releases the worktree.
+    pub(crate) fn ready_workers(&self, accepted: &BTreeSet<String>, running: &std::collections::HashSet<String>) -> Vec<String> {
+        let mut busy: BTreeSet<Role> = self.nodes()
+            .filter(|n| n.status == TaskStatus::Running || running.contains(&n.id))
+            .map(|n| n.role).collect();
+        self.ready(accepted).into_iter().filter(|id| busy.insert(self.nodes[id].role)).collect()
+    }
+
     /// Mark every transitive dependent of a failed task as cancelled.
     pub fn cancel_dependents(&mut self, failed: &str) -> Vec<String> {
         let mut cancelled = vec![];

@@ -56,17 +56,17 @@ impl Drop for MachineLock {
     }
 }
 
-/// Older Mac settings stored the Windows default even when Setup installed
+/// Older settings stored the Windows default even when Setup installed
 /// mcp-for-blender into the studio virtual environment. Preserve custom commands.
 fn proxy_command(command: Vec<String>, venv: Option<std::path::PathBuf>, mac: bool) -> Vec<String> {
     let default = command.is_empty() || (command.len() == 3
         && matches!(command[0].as_str(), "py" | "python3")
         && command[1] == "-m" && command[2] == "blender_mcp");
     if !default { return command; }
+    if let Some(py) = venv.filter(|p| p.is_file()) {
+        return vec![py.to_string_lossy().into_owned(), "-m".into(), "blender_mcp".into()];
+    }
     if mac {
-        if let Some(py) = venv.filter(|p| p.is_file()) {
-            return vec![py.to_string_lossy().into_owned(), "-m".into(), "blender_mcp".into()];
-        }
         if let Ok(cli) = which::which("mcp-for-blender") {
             return vec![cli.to_string_lossy().into_owned()];
         }
@@ -79,9 +79,17 @@ fn proxy_command(command: Vec<String>, venv: Option<std::path::PathBuf>, mac: bo
     vec![studio_proc::Tool::Python.default_program().into(), "-m".into(), "blender_mcp".into()]
 }
 
+/// Provider tokens belong to the MAGS client. Keep them out of Blender,
+/// its Python environment, and any child processes started by the add-on.
+pub(crate) fn remove_provider_keys(cmd: &mut tokio::process::Command) {
+    for name in ["TRIPO_API_KEY", "OPENAI_API_KEY", "ELEVENLABS_API_KEY", "SKETCHFAB_API_TOKEN", "POLYPIZZA_API_KEY"] {
+        cmd.env_remove(name);
+    }
+}
+
 impl BlenderProxy {
     pub fn new(command: Vec<String>) -> Self {
-        let venv = studio_core::config::studio_data_dir().map(|dir| dir.join("venv/bin/python3"));
+        let venv = studio_core::config::studio_data_dir().filter(|_| !cfg!(windows)).map(|dir| dir.join("venv/bin/python3"));
         let command = proxy_command(command, venv, cfg!(target_os = "macos"));
         Self { command, sem: Semaphore::new(1), conn: Mutex::new(None), next_id: AtomicI64::new(1) }
     }
@@ -112,6 +120,7 @@ impl BlenderProxy {
         if g.is_none() {
             let (prog, rest) = self.command.split_first().context("empty blender mcp command")?;
             let mut cmd = studio_proc::tokio_command(prog);
+            remove_provider_keys(&mut cmd);
             cmd.args(rest)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -163,13 +172,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mac_reuses_setup_python_but_preserves_explicit_commands() {
+    fn linux_and_mac_reuse_setup_python_but_preserves_explicit_commands() {
         let py = tempfile::NamedTempFile::new().unwrap();
         let path = Some(py.path().to_owned());
         let default = vec!["py".into(), "-m".into(), "blender_mcp".into()];
         let cmd = proxy_command(default.clone(), path.clone(), true);
         assert_eq!(cmd[0], py.path().to_string_lossy());
-        assert_eq!(proxy_command(default.clone(), path.clone(), false), default);
+        assert_eq!(proxy_command(default.clone(), path.clone(), false), cmd);
+        assert_eq!(proxy_command(default.clone(), None, false), default);
         let custom = vec!["/opt/my python".into(), "-m".into(), "blender_mcp".into()];
         assert_eq!(proxy_command(custom.clone(), path, true), custom);
     }

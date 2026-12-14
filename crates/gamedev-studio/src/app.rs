@@ -1782,12 +1782,17 @@ impl Render for StudioApp {
         let content = self.workspace_content(cx);
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
-        let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool()).map(|request| {
+        let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool().map(|request| (studio, request))).map(|(studio, request)| {
             let decline = request.clone();
             div().flex().flex_col().gap_1().p_2().bg(rgb(PANEL2))
                 .child(div().text_sm().text_color(rgb(WARN)).child(format!("Tool approval · {}", request.title)))
                 .child(div().id("tool-arguments").max_h(px(140.)).overflow_scroll().text_xs().child(request.details.clone()))
-                .child(div().flex().gap_2()
+                .when(!studio.auto_accept_tools(), |d| d.child(div().text_xs().text_color(rgb(WARN))
+                    .child("Auto-accept covers pending and future calls for this project, including code execution and tools that spend credits.")))
+                .when(studio.auto_accept_tools(), |d| d.child(div().text_xs().text_color(rgb(WARN))
+                    .child("This request falls outside the saved permissions. Review its source and parameters.")))
+                .child(div().flex().flex_wrap().gap_2()
+                    .when(!studio.auto_accept_tools(), |d| d.child(self.tool_mode_button("banner-tool-mode", studio, cx)))
                     .child(button("decline-tool", "Decline", MUTED).on_click(cx.listener(move |_, _, _, cx| {
                         decline.answer(false);
                         cx.notify();

@@ -66,6 +66,10 @@ instead of Ctrl.
 
 ### Linux (x86_64, Wayland or X11)
 
+The staging package targets glibc 2.39 or newer. Run `ldd --version` to check.
+The published v0.2.0 Linux binaries require glibc 2.43. On an older distribution
+use the source build below. Do not replace your system C library to install MAGS.
+
 **Option A — prebuilt:** download `gamedev-studio-linux-x64.tar.gz` from Releases
 (or the `linux` workflow's artifacts), then
 
@@ -80,11 +84,21 @@ then runs `cargo build --release --features gamedev-studio/linux-desktop`).
 Both install to `~/.local/share/gamedev-studio/app/`, add an app-menu entry
 (`~/.local/share/applications/gamedev-studio.desktop`) and a `~/.local/bin/gamedev-studio`
 link; `--uninstall` removes them (settings and data stay). The GPU renderer needs a Vulkan
-driver (`libvulkan1` + `mesa-vulkan-drivers` on Ubuntu). Linux differences: Unity Hub is
-found as `~/Applications/Unity Hub.AppImage` or `/opt/unityhub/unityhub` and Editors under
-`~/Unity/Hub/Editor/<version>/Editor/Unity`; installers in the Setup tab are Windows/macOS
-only (install tools with your package manager); API keys are kept in memory only (set them as
-environment variables to persist); no audio preview.
+driver (`libvulkan1` + `mesa-vulkan-drivers` on Ubuntu).
+
+**Linux dependencies**. Setup uses one detected system package manager (APT, DNF or
+Pacman) and requires `/usr/bin/pkexec` with a desktop authorization agent. Review
+the proposed steps and approve the system prompt to install missing Git, Git LFS,
+Python 3, Blender or FFmpeg. Availability depends on your distribution and enabled
+repositories. The Fedora build uses `ffmpeg-free`, which may lack some codecs.
+If the manager is ambiguous or polkit is unavailable, install the listed dependencies
+with your usual package manager and rescan. Python integrations use the MAGS virtual
+environment. Debian and Ubuntu users with an existing Python may need `python3-venv`.
+
+Install Codex and Unity Hub separately on Linux. The scanner checks
+`~/Applications/Unity Hub.AppImage` and `/opt/unityhub/unityhub`, with Editors under
+`~/Unity/Hub/Editor/<version>/Editor/Unity`. Sign in and activate your Unity license
+in Hub. Linux keeps API keys in session memory. Audio preview is unavailable.
 
 ### Updates
 
@@ -99,7 +113,7 @@ replaced — update those with `git pull` + `cargo build`.
 
 ## 1. In-app Setup checklist (opens automatically on first run)
 
-Click **Install everything missing** to install all winget (Windows) / Homebrew (macOS) and pip items with one
+Click **Install everything missing** to install supported system and Python packages with one
 confirmation (every command is shown before it runs), then work down the list.
 Items marked *you do* need you to click or sign in somewhere else.
 
@@ -117,7 +131,7 @@ Items marked *you do* need you to click or sign in somewhere else.
 | 10 | ffmpeg / oxipng / uv | `winget install Gyan.FFmpeg`, `Shssoichiro.Oxipng`, `astral-sh.uv` | — | https://ffmpeg.org/ · https://github.com/shssoichiro/oxipng · https://docs.astral.sh/uv/ |
 | 11 | GitHub / GitLab CLI (optional, for PRs) | `winget install GitHub.cli` / `GLab.GLab`; **Log in** opens `gh auth login --web` | *you do:* approve the device code in the browser | https://cli.github.com/ · https://gitlab.com/gitlab-org/cli |
 | 12 | API keys (optional) | stores them in **Windows Credential Manager** and injects them only into `codex app-server` | `TRIPO_API_KEY` (Tripo 3D) · `ELEVENLABS_API_KEY` (ElevenLabs) | https://platform.tripo3d.ai (API Keys page) · https://elevenlabs.io/app/settings/api-keys |
-| 13 | Sculta (optional) | registers it as an MCP server for the 3D roles | macOS can install the pinned CLI and MCP server locally with Node.js 18+ and npm. Rescan and regenerate the project MCP configuration after setup. Custom paths and arguments are preserved. | https://github.com/wrong-nebula/sculta |
+| 13 | Sculta (optional) | registers it as an MCP server for the 3D roles | Windows, macOS and Linux use Node.js 18+ to run the CLI and MCP server from a SHA-256 verified revision of wrong-nebula/sculta. Setup checks the WASM engine. No global npm install is needed. Rescan and regenerate the project MCP configuration after setup. Custom paths and arguments are preserved. | https://github.com/wrong-nebula/sculta |
 | — | Bezi (optional) | — | *you do:* install Bezi's Unity package and sign in inside Unity | https://www.bezi.com/ |
 
 Secrets appear in **Control Panel → Credential Manager → Windows
@@ -241,7 +255,7 @@ The Setup tab shows all of these with ✓/· and opens any of them in Explorer o
   *Apply to my project* or *Discard*.
 * **Backlog / Autopilot** — queue requests (or *Plan backlog from GDD*) and let
   the autopilot work through them; its auto-approve/accept/merge rules are in
-  Settings → Autopilot (all off by default). A report lands in `Docs/Reports/`.
+  Settings → Automation (all off by default). A report lands in `Docs/Reports/`.
 * **Merge into my project** — finished features merge into your current branch
   locally (no push); **Undo merge** creates a revert commit. **Save point**
   (Ctrl+Shift+S) commits your own work so agents see it.
@@ -258,3 +272,21 @@ The Setup tab shows all of these with ✓/· and opens any of them in Explorer o
 * **Ship** tab: build for Windows/macOS/Linux/Android/iOS/WebGL (with Unity module status and
   "Install module"), preview WebGL builds on 127.0.0.1, publish to itch.io / Steam with a dry run
   first, and sync GitHub issues — see [SHIPPING.md](SHIPPING.md).
+
+
+## 5. Let a project run unattended
+
+1. Open a trusted project. In **Settings → Tool approvals**, select **Auto-accept all project tools**. The same control is available on the first approval banner. It applies immediately to pending calls and stays on for this project on this device. The top bar lets you turn it off.
+2. For a queue of features, use **Backlog → Autopilot**. Enable automatic plan approval and automatic asset acceptance if you want the queue to advance through eligible reviews. Set the size limits in **Settings → Automation** and the token caps in **Budget**. The local merge option is independent. A request sent straight from Home still follows its plan and review gates.
+3. Keep Studio running and the machine awake. An Editor task also needs the correct licensed Unity version and an active Studio bridge. Watch **Activity** for automatic decisions. Open **Workflows → Details** to see the failed task ID and the reason the agent reported.
+
+The switch covers MCP tool confirmations for the current role, consented plugins and the project's configured MCP servers. **Those calls can edit files, execute code and use provider credits.** Only connect trusted servers. The token budget does not cap third-party invoices. New or changed MCP configurations need a fresh opt-in. To refresh the selection, turn the switch off and on after reviewing the project configuration.
+
+A tool confirmation grants no new sandbox permissions. Login flows, questions that need actual input, provider authorization, team checks, licensing and budget stops retain their own rules. Disabling auto-accept affects subsequent requests. Calls already sent may finish.
+
+### Recover a blocked workflow
+
+- A missed manual confirmation expires after five minutes. Enable auto-accept before retrying if you want the project to run unattended.
+- If a required asset is missing, Studio gives the producer the asset ID and asks it to submit the existing output for review within the retry limit. A real pending review stays open. A plan with no producer needs correction.
+- On Apple Silicon, check that Graphy has uGUI and Jolt uses a compatible native package. Save the repaired package files to a project save point before reusing an old worktree. Verify Unity compiles and the bridge is online.
+- After resolving the reported error, select **Retry failed tasks**. Studio keeps completed tasks, reruns the failed chain and starts fresh agent threads. Check provider history before retrying an interrupted paid operation.

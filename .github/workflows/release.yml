@@ -215,7 +215,8 @@ jobs:
 
   linux:
     needs: version
-    runs-on: ubuntu-latest
+    # Keep the desktop and MCP glibc baseline stable.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -242,6 +243,9 @@ jobs:
       - name: Package gamedev-studio-linux-x64.tar.gz
         run: |
           bash tools/linux/package.sh target/release dist
+          mkdir -p "$RUNNER_TEMP/linux-check"
+          tar -xzf dist/gamedev-studio-linux-x64.tar.gz -C "$RUNNER_TEMP/linux-check"
+          bash tools/linux/check-runtime.sh "$RUNNER_TEMP/linux-check/gamedev-studio-linux-x64"
           echo "### Linux: unsigned tarball (verify with SHA256SUMS)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

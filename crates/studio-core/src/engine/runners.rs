@@ -684,8 +684,9 @@ impl Studio {
     /// when the runner has `gamedev-studio-mcp`; project-local MCP servers are not.
     pub(crate) async fn remote_session_for(&self, runner: &str, idea: &str, role: Role, remote_wt: &str) -> Result<SharedSession> {
         let key = (idea.to_owned(), role, runner.to_owned());
-        if let Some(s) = self.runners.sessions.lock().await.get(&key) {
-            return Ok(s.clone());
+        let cached = self.runners.sessions.lock().await.get(&key).cloned();
+        if let Some(s) = cached {
+            if s.lock().await.server().is_alive() { return Ok(s); }
         }
         let c = self.runner_client(runner)?;
         let server = self.remote_server(runner).await?;

@@ -165,7 +165,7 @@ tabs! {
     Workspace => ("workspace", "Projects", Team, "🗃", "workspace projects switch shared library kits"),
     Usage => ("usage", "Usage & budgets", Team, "📊", "tokens rate limits budget caps cost"),
     AgentReview => ("agent-review", "Agent review", Team, "🤖", "agent performance failures proposals routing"),
-    Settings => ("settings", "Settings", Team, "⚙", "models voice plugins runners updates local models"),
+    Settings => ("settings", "Settings", Team, "⚙", "models voice plugins runners updates local models tool approvals auto-accept unattended automation"),
     Setup => ("setup", "Setup", Team, "🧰", "doctor install starter kits checklist codex sign in"),
     Toolchain => ("toolchain", "Toolchain & keys", Team, "🔑", "api keys secrets tools install"),
 }

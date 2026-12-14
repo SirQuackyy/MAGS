@@ -17,9 +17,10 @@ CLIENT = {"name": "mags_mac_check", "version": "1"}
 
 
 @contextlib.contextmanager
-def server(argv, home, root):
+def server(argv, home, root, extra_env=None):
     env = dict(HOME=str(home), CODEX_HOME=str(home), PATH=os.environ["PATH"],
                TMPDIR=str(home.parent / "temp"), RUST_LOG="off")
+    env.update(extra_env or {})
     with subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as process:
         ids = itertools.count(1)
