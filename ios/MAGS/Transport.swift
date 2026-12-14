@@ -165,6 +165,10 @@ struct Transport {
         guard space.head.revision<Int.max,!bytes.isEmpty,bytes.count<=4194304 else { throw Issue.invalid }
         if let existing=space.manifest.files.first(where:{$0.path.lowercased()==path.lowercased()}) {
             guard existing.path==path && existing.blob?.h==bytes.digest else { throw Issue.conflict }
+            // After a lost receipt the manifest can outlive a missing or
+            // damaged object. Confirm the bytes before reporting success.
+            guard existing.blob?.size==bytes.count,
+                  try await contents(existing,in:space)==bytes else { throw Issue.invalid }
             return space
         }
         guard space.manifest.files.count<24000 else { throw Issue.invalid }

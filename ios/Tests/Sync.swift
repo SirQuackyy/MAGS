@@ -340,6 +340,17 @@ extension Reconnect {
         let code=try await api.generate(.spin,value:90)
         let next=try await api.addAsset(.spin,data:code,in:checked)
         precondition(next.visible.contains { $0.path.hasSuffix(".cs.txt") })
+        // Keep the original manifest digest while the object store returns
+        // different bytes. A retry must neither claim success nor republish.
+        objects[code.digest]=Data("damaged".utf8)
+        do {
+            _=try await api.addAsset(.spin,data:code,in:next)
+            fatalError("Damaged draft accepted on replay")
+        } catch Issue.invalid {}
+        objects[code.digest]=code
+        let verified=try await api.addAsset(.spin,data:code,in:next)
+        precondition(verified.head==next.head && writes==2)
+        print("PASS • duplicate save checks stored bytes without publishing again")
         do { _=try await api.addAsset(.sprite,data:code,in:next);fatalError() } catch Issue.invalid {}
         do { _=try await api.addRequest(.codex,prompt:"password = hidden",in:next);fatalError() } catch Issue.invalid {}
         let fbx=Data("Kaydara FBX Binary  ".utf8)+Data([0,26,0])+Data(repeating:0,count:60)
