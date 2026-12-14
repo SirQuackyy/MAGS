@@ -958,8 +958,9 @@ pub const JOLT_PIN: &str = "https://github.com/seep/JoltPhysicsUnity.git#v0.6.0"
 pub const JOLT_ARCHIVE: &str = "com.seep.jolt-0.6.0-mags2.tgz";
 pub(crate) const PREVIOUS_JOLT: &str = "file:com.seep.jolt-0.6.0-mags1.tgz";
 
-// A custom rebuild can have the same name. Only migrate the two distributed
-// v0.3.0 archives. Keep the previous tarball intact for rollback.
+// A custom rebuild can have the same name. The third archive was repacked
+// with the same 769 entries as the shipped Apple Silicon package. Keep the
+// original tarball for rollback and leave all other builds untouched.
 pub(crate) fn shipped_jolt_v1(root: &Path) -> bool {
     let packages = root.join("Packages");
     let path = packages.join(PREVIOUS_JOLT.trim_start_matches("file:"));
@@ -968,7 +969,8 @@ pub(crate) fn shipped_jolt_v1(root: &Path) -> bool {
     }
     std::fs::read(path).is_ok_and(|data| matches!(hex(&Sha256::digest(data)).as_str(),
         "f02fd62140bec4e94f99d63eaba65b07ffae7ea85fd986dc22f0b90d315b7a12" |
-        "4d36e8c65a3e9ceecb1104b775a27fd499e98814191ea36f82bdbe0e9b5ef4a6"))
+        "4d36e8c65a3e9ceecb1104b775a27fd499e98814191ea36f82bdbe0e9b5ef4a6" |
+        "bcd758224cb4dfbfbd08622a4516308f74a49a3407659f5c6e9c9c37e5a1c3c3"))
 }
 
 /// Only replace the specific unsupported package MAGS installed. Respect custom forks,
