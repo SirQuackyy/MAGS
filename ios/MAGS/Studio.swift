@@ -95,6 +95,7 @@ import SwiftUI
     private var profileKey:String { "MAGS.connection" }
 
     #if COMPANION_TEST
+    var testTransport:Transport?
     init(journal:Journal,workspaceName:String) throws {
         self.journal=journal
         snapshot=try journal.load()
@@ -167,6 +168,9 @@ import SwiftUI
         notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
     }
     func client() async throws -> Transport {
+        #if COMPANION_TEST
+        if let testTransport { return testTransport }
+        #endif
         guard let p=profile,let grant=credentials else { throw Issue.account }
         if grant.expires.timeIntervalSinceNow>60 { return Transport(profile:p,token:grant.access) }
         let id=generation
@@ -189,9 +193,14 @@ import SwiftUI
         return Transport(profile:p,token:fresh.access)
     }
     func monitor(_ on:Bool){
-        timer?.cancel()
+        let previous=timer
+        previous?.cancel()
         guard on,paired else { return }
         timer=Task { [weak self] in
+            // A cancelled request can still be unwinding when the scene
+            // becomes active again. Let it release syncing before the first
+            // foreground poll, or sync() will skip that poll entirely.
+            await previous?.value
             var delay=10
             while !Task.isCancelled {
                 guard let self else { return }

@@ -41,6 +41,23 @@ jobs:
       - name: Build the device app without signing
         run: |
           xcodebuild -scheme MAGSCompanion -project MAGSCompanion.xcodeproj -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: Verify and record the unsigned device build
+        run: |
+          set -euo pipefail
+          app=build/Build/Products/Release-iphoneos/MAGSCompanion.app
+          binary="$app/MAGSCompanion"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = studio.mags.companion
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = 6
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 0.4.0
+          xcrun lipo "$binary" -verify_arch arm64
+          xcrun vtool -arch arm64 -show-build "$binary" > "$RUNNER_TEMP/platform.txt"
+          grep -Eq 'platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/platform.txt"
+          {
+            echo "studio.mags.companion 0.4.0 (6) unsigned arm64 device build at $GITHUB_SHA"
+            xcodebuild -version
+            cat "$RUNNER_TEMP/platform.txt"
+            shasum -a 256 "$binary" "$RUNNER_TEMP/MAGS-iOS-Source-b6.zip"
+          } | tee "$RUNNER_TEMP/device-build.txt"
       - name: Boot and launch on an iPhone Simulator
         run: |
           set -eo pipefail
@@ -89,6 +106,7 @@ jobs:
           path: |
             ${{ runner.temp }}/MAGS-iOS-Source-b6.zip
             ${{ runner.temp }}/MAGS-iPhone-Simulator-b6.zip
+            ${{ runner.temp }}/device-build.txt
             ${{ runner.temp }}/launch.png
             ${{ runner.temp }}/layout.png
             ${{ runner.temp }}/goal.png

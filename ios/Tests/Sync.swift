@@ -19,6 +19,7 @@ struct SignIn {
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        try await foreground(p,dir)
         try await offlineReview(p,dir)
         try await offlineNotes(p,dir)
         let old=Data("Desktop draft".utf8)
@@ -95,6 +96,38 @@ struct SignIn {
 }
 
 extension Reconnect {
+    @MainActor static func foreground(_ p:Profile,_ dir:URL) async throws {
+        let app=try Studio(journal:Journal(file:dir.appendingPathComponent("resume")),workspaceName:"resume")
+        app.paired=true
+        defer { app.monitor(false);app.testTransport=nil }
+        var hold:CheckedContinuation<Void,Never>?
+        var polls=0
+        @MainActor func reply(_ request:URLRequest) async throws -> (Data,URLResponse) {
+            let url=request.url!
+            let data:Data
+            if url.path.contains("/events") {
+                polls+=1
+                if polls==1 { await withCheckedContinuation { hold=$0 } }
+                data=Data("[]".utf8)
+            } else {
+                precondition(url.path.contains("/files/") && request.httpMethod=="GET")
+                data=try JSONEncoder().encode(Pointer(revision:0,digest:""))
+            }
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        app.testTransport=Transport(profile:p,token:"fixture") { try await reply($0) }
+        app.monitor(true)
+        for _ in 0..<200 where hold==nil { try await Task.sleep(for:.milliseconds(10)) }
+        guard let release=hold else { fatalError("First poll did not start") }
+        for _ in 0..<3 { app.monitor(false);app.monitor(true) }
+        try await Task.sleep(for:.milliseconds(50))
+        precondition(polls==1 && app.syncing)
+        release.resume()
+        for _ in 0..<200 where app.last==nil { try await Task.sleep(for:.milliseconds(10)) }
+        precondition(polls==2 && app.last != nil && !app.syncing && app.space?.head.revision==0)
+        print("PASS • rapid foreground changes coalesce into one immediate refresh after a late response")
+    }
+
     @MainActor static func offlineReview(_ p:Profile,_ dir:URL) async throws {
         let journal=Journal(file:dir.appendingPathComponent("review.json"))
         let store=SavedResults(journal:journal)

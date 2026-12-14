@@ -23,6 +23,9 @@ struct Transport {
             req.setValue(binary ? "application/octet-stream" : "application/json",forHTTPHeaderField:"Content-Type")
             req.setValue(String(body.count),forHTTPHeaderField:"Content-Length")
         }
+        // A late success from a suspended upload must not start the next
+        // request (especially a checkpoint or command) in a cancelled task.
+        try Task.checkCancellation()
         let (data,response)=try await send(req)
         guard let res=response as? HTTPURLResponse, res.url==url else { throw Issue.invalid }
         if res.statusCode==409 { throw Issue.conflict }
