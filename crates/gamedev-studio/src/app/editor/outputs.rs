@@ -102,6 +102,25 @@ impl Item {
         }
     }
 }
+// A pending submission owns one queue row. Its included files stay reachable
+// from the Inspector. Never fold equal filenames belonging to other worktrees.
+fn group_pending(files: &mut Vec<Item>, reviews: &[ReviewItem], root: &Path) {
+    let mut owned = std::collections::HashSet::new();
+    for r in reviews.iter().filter(|r| r.status == ReviewStatus::Pending) {
+        if r.worktree.canonicalize().ok().as_deref() != Some(root) {
+            continue;
+        }
+        let primary = PathBuf::from(&r.path);
+        if let Ok(set) = studio_core::review::included_files(r) {
+            for file in set {
+                owned.insert(primary.with_file_name(file.name));
+            }
+        }
+        owned.insert(primary);
+    }
+    files.retain(|it| it.source != "Staging" || !owned.contains(&it.rel));
+}
+
 fn catalog(root: &Path) -> (Vec<Item>, bool) {
     let mut items = Vec::new();
     let mut visited = 0;
@@ -479,7 +498,7 @@ impl StudioApp {
                 .background_executor()
                 .spawn(async move {
                     let path = root.canonicalize().unwrap_or(root);
-                    let (files, limit) = catalog(&path);
+                    let (mut files, limit) = catalog(&path);
                     let mut review = studio
                         .and_then(|s| s.db.review_items(None).ok())
                         .unwrap_or_default()
@@ -495,6 +514,7 @@ impl StudioApp {
                         }
                     }
                     review.sort_by_key(|r| r.status != ReviewStatus::Pending);
+                    group_pending(&mut files, &review, &path);
                     (files, limit, review)
                 })
                 .await;
@@ -945,7 +965,11 @@ impl StudioApp {
             .iter()
             .filter(|it| b.filtered(it))
             .collect::<Vec<_>>();
-        let selected = entry.and_then(|it| filtered.iter().position(|r| r.same(it)));
+        let parent = entry.and_then(Item::parent_submission);
+        let selected = parent
+            .as_ref()
+            .or(entry)
+            .and_then(|it| filtered.iter().position(|r| r.same(it)));
         let count = filtered.len();
         let list = col()
             .w(px(left))
@@ -1027,7 +1051,19 @@ impl StudioApp {
                                     .child(div().truncate().child(it.name()))
                                     .child(div().text_xs().text_color(rgb(0xb7c1d3)).child(
                                         if let Some(r) = &it.review {
-                                            format!("r{}  ·  {:?}", r.revision, r.status)
+                                            let count = r
+                                                .auto_report
+                                                .get(studio_core::review::IMPORT_FILES)
+                                                .and_then(|v| v.as_array())
+                                                .map_or(1, |v| v.len() + 1);
+                                            if count > 1 && r.status == ReviewStatus::Pending {
+                                                format!(
+                                                    "r{}  ·  {} files  ·  Pending",
+                                                    r.revision, count
+                                                )
+                                            } else {
+                                                format!("r{}  ·  {:?}", r.revision, r.status)
+                                            }
                                         } else {
                                             format!("{}  ·  {kind}", it.source)
                                         },
@@ -1074,6 +1110,43 @@ impl StudioApp {
             .flex_col()
             .gap_3();
         if let Some(item) = entry {
+            if let Some(parent) = item.parent_submission() {
+                info = info
+                    .child(section("INCLUDED FILE"))
+                    .child(label(
+                        "Read-only · Review the complete set on the submission.",
+                    ))
+                    .child(
+                        tool("return-submission", "‹  Back to submission", true).on_click(
+                            cx.listener(move |s, _, _, cx| s.select_output(parent.clone(), cx)),
+                        ),
+                    );
+                if let Some(owner) = item.parent_submission() {
+                    if let Some(files) = owner
+                        .review
+                        .as_deref()
+                        .and_then(|r| studio_core::review::included_files(r).ok())
+                    {
+                        for (idx, file) in files.iter().enumerate() {
+                            let next = owner.attachment(file);
+                            let current = next.same(item);
+                            info = info.child(
+                                row()
+                                    .id(("set-sibling", idx))
+                                    .rounded_md()
+                                    .p_2()
+                                    .cursor_pointer()
+                                    .bg(rgb(if current { BLUE } else { 0x303640 }))
+                                    .hover(|d| d.bg(rgb(0x405887)))
+                                    .child(div().truncate().child(next.name()))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.select_output(next.clone(), cx)
+                                    })),
+                            );
+                        }
+                    }
+                }
+            }
             info = info
                 .child(
                     div()
@@ -1235,17 +1308,8 @@ impl StudioApp {
                     info = info.child(label(c.clone()))
                 }
             }
-            if let Some(parent) = item.parent_submission() {
-                info = info
-                    .child(section("INCLUDED FILE"))
-                    .child(label(
-                        "Read-only · Review the complete set on the submission.",
-                    ))
-                    .child(
-                        tool("return-submission", "‹  Back to submission", true).on_click(
-                            cx.listener(move |s, _, _, cx| s.select_output(parent.clone(), cx)),
-                        ),
-                    );
+            if item.parent_submission().is_some() {
+                info = info.child(label("Decisions apply to the full set."))
             } else if let Some(r) = &item.review {
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
                     info = info.child(section("INCLUDED IN IMPORT"));
@@ -1495,7 +1559,12 @@ impl StudioApp {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(title),
         );
-        if let Some(i) = selected {
+        if let Some(owner) = parent {
+            heading = heading.child(
+                tool("source-output", format!("‹  {}", owner.name()), true)
+                    .on_click(cx.listener(move |s, _, _, cx| s.select_output(owner.clone(), cx))),
+            );
+        } else if let Some(i) = selected {
             for (id, txt, next) in [("prev-out", "‹", false), ("next-out", "›", true)] {
                 let it = filtered[(i + if next { 1 } else { count - 1 }) % count].clone();
                 if next {
@@ -1571,7 +1640,7 @@ impl StudioApp {
             let video = std::env::var_os("MAGS_CHECK_MOVIE").is_some();
             let staged = std::env::var_os("MAGS_REVIEW_FIXTURE").is_some();
             let steps:&[(&str,f32,f32,f32)] = if staged { &[
-                ("open",0.,0.,0.),("attach",977.,322.,0.),("back",1003.,432.,0.),
+                ("open",0.,0.,0.),("attach",977.,322.,0.),("sound",995.,298.,0.),("image",995.,251.,0.),("back",1003.,210.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
             ] } else if video { &[
                 ("open",0.,0.,0.),("movie",65.,470.,0.),("seek",1090.,375.,0.),
@@ -1996,6 +2065,19 @@ fn included_files_have_read_only_inspection_and_exact_return() {
     };
     let data = inspect(&item).unwrap();
     assert_eq!(data.included.len(), 1);
+    let (mut catalog_files, _) = catalog(&item.root);
+    assert_eq!(catalog_files.len(), 2);
+    let mut other = item.review.as_deref().unwrap().clone();
+    let elsewhere = tempfile::tempdir().unwrap();
+    other.worktree = elsewhere.path().to_owned();
+    group_pending(&mut catalog_files, &[other], &item.root);
+    assert_eq!(catalog_files.len(), 2);
+    group_pending(
+        &mut catalog_files,
+        std::slice::from_ref(item.review.as_deref().unwrap()),
+        &item.root,
+    );
+    assert!(catalog_files.is_empty());
     let second = item.attachment(&data.included[0]);
     assert_eq!(inspect(&second).unwrap().text.as_deref(), Some("original"));
     assert!(second.decision_target().is_none());

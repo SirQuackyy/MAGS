@@ -925,7 +925,7 @@ impl StudioApp {
                                 "▤"
                             },
                         ))
-                        .child(f.clone())
+                        .child(div().max_w(px(88.)).truncate().child(f.clone()))
                 }))
                 .into_any_element()
         };

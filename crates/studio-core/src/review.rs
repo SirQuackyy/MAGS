@@ -38,7 +38,7 @@ pub struct IncludedFile {
     pub bytes: u64,
 }
 
-const IMPORT_FILES: &str = "studioImportFilesV1";
+pub const IMPORT_FILES: &str = "studioImportFilesV1";
 
 fn adjacent(src: &Path) -> Result<Vec<IncludedFile>> {
     let stem = src.file_stem().and_then(|s| s.to_str()).context("invalid submission name")?;
