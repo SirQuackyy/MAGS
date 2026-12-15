@@ -48,6 +48,8 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_FIRST_PAIR" => warn("Pairing stopped before file transfer. Open a new empty project folder for this cloud workspace, or pair this folder with a new workspace of its own."),
         "MAGS_LOCKED" => warn("The project’s pairing file belongs to a different workspace or could not be verified. Open the folder linked to the intended workspace."),
         "MAGS_MISMATCH" => warn("This folder already has a different pairing. Use its original name."),
+        "MAGS_STORAGE_UNAVAILABLE" => warn("Signed in. Git storage for this workspace is unavailable. Check the gateway’s GitHub connection, then retry pairing."),
+        "MAGS_SIGNIN_FAILED" => warn("Sign-in did not finish. Retry and complete the browser sign-in for this service account."),
         "MAGS_NO_REMOTE" => warn("Cloud project missing. Check the name or pair local first."),
         _ => {
             let tokens: Vec<_> = line.split(' ').collect();
@@ -179,6 +181,7 @@ impl StudioApp {
         self.backend.spawn("sync", async move {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             use std::process::Stdio;
+            let mut reported_error = false;
             let result: anyhow::Result<()> = async {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
@@ -203,6 +206,7 @@ impl StudioApp {
                         continue;
                     }
                     if let Some((level, text)) = session_message(&line) {
+                        if matches!(line.as_str(), "MAGS_STORAGE_UNAVAILABLE" | "MAGS_SIGNIN_FAILED") { reported_error = true; }
                         let reports = if line.starts_with("MAGS_HEAD ") {
                             let path=root.clone();
                             Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
@@ -249,12 +253,12 @@ impl StudioApp {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root).or_default();
                 if action=="watch" || action=="stop" {entry.connected=false;}
-                match action {
+                if !reported_error { match action {
                     "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
                     "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),
                     "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
                     _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
-                }
+                }}
             }
             b.log(Level::Info, "sync", "Session request finished.");
             result

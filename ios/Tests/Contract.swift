@@ -57,6 +57,14 @@ func rejects(_ block:() throws -> Void) {
         let cmd=item.command
         let j=Job(id:cmd.job,state:"queued",commit:commit,input:cmd.input!,revision:1,index:0,plan:cmd.plan!,outputs:[])
         let event=Event(seq:1,type:"submit",job:j)
+        let failedItem=SharedBacklog.Item(id:UUID().uuidString.lowercased(),prompt:"Review art",priority:4,status:"failed")
+        var backlog=SharedBacklog(items:[failedItem])
+        try backlog.retry(failedItem)
+        check(backlog.items.count==1 && backlog.items[0].id != failedItem.id && backlog.items[0].retryOf==failedItem.id && backlog.items[0].priority==4)
+        rejects { try backlog.retry(failedItem) }
+        try backlog.remove(backlog.items[0])
+        var active=failedItem; active.status="approved-queued"
+        backlog.items=[active]; rejects { try backlog.remove(active) }
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         defer { try? FileManager.default.removeItem(at:dir) }

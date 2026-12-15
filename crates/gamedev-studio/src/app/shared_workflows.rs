@@ -61,11 +61,11 @@ impl StudioApp {
                 )
                 .child(div().text_xs().child(flow.blueprint.summary.clone()));
             for task in &flow.blueprint.tasks {
-                let state = flow
+                let execution_task = flow
                     .execution
                     .as_ref()
-                    .and_then(|e| e.tasks.iter().find(|t| t.id == task.id))
-                    .map(|t| t.state.as_str())
+                    .and_then(|e| e.tasks.iter().find(|t| t.id == task.id));
+                let state = execution_task.map(|t| t.state.as_str())
                     .unwrap_or("planned");
                 let deps = if task.deps.is_empty() {
                     String::new()
@@ -83,6 +83,14 @@ impl StudioApp {
                             .text_color(rgb(MUTED))
                             .child(task.detail.clone()),
                     );
+                if let Some(task) = execution_task {
+                    if let Some(attempts) = task.attempts {
+                        card = card.child(div().text_xs().child(format!("Attempts: {attempts}")));
+                    }
+                    if let Some(summary) = task.summary.as_deref().filter(|s| !s.is_empty()) {
+                        card = card.child(div().text_xs().child(summary.to_owned()));
+                    }
+                }
             }
             if let Some(exec) = &flow.execution {
                 for (n, review) in exec.reviews.iter().enumerate() {
@@ -144,6 +152,10 @@ impl StudioApp {
                     ("revise", "Request revision"),
                     ("reject", "Reject blueprint"),
                 ],
+                (true, "failed") if flow.execution.as_ref().is_some_and(|e|
+                    e.tasks.iter().any(|t| t.state == "failed") &&
+                    e.tasks.iter().all(|t| matches!(t.state.as_str(), "failed" | "done" | "cancelled"))
+                ) => &[("retry", "Retry failed tasks")],
                 (true, "ready-for-review") => {
                     &[("apply", "Apply changes"), ("discard", "Discard changes")]
                 }
@@ -173,7 +185,7 @@ impl StudioApp {
                         this.settings.cloud_confirmation = None;
                         let note = this.settings.workflow_prompt.read(cx).text.trim();
                         let command = match verb {
-                            "apply" | "discard" => format!("{verb} workflow {source} {digest}"),
+                            "apply" | "discard" | "retry" => format!("{verb} workflow {source} {digest}"),
                             "approve" => format!(
                                 "approve feature {source} {blueprint}: Accept and queue workflow"
                             ),

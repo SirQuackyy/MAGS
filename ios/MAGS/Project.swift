@@ -400,12 +400,28 @@ struct SharedBacklog: Codable, Equatable {
         var priority: Int
         var status: String
         var workflow: String?
+        var retryOf: String?
+        var canRetry: Bool { ["failed","skipped","rejected","discarded"].contains(status) }
+        var canRemove: Bool { canRetry || ["queued","done","applied"].contains(status) }
+    }
+
+    mutating func retry(_ item: Item) throws {
+        guard item.canRetry, let index=items.firstIndex(of:item) else { throw Issue.stale }
+        items.remove(at:index)
+        items.append(Item(id:UUID().uuidString.lowercased(),prompt:item.prompt,priority:item.priority,
+                          status:"queued",retryOf:item.id))
+    }
+
+    mutating func remove(_ item: Item) throws {
+        guard item.canRemove, let index=items.firstIndex(of:item) else { throw Issue.stale }
+        items.remove(at:index)
     }
     func checked() throws -> Self {
         guard v == 1, items.count <= 1000, Set(items.map(\.id)).count == items.count else { throw Issue.invalid }
         for item in items {
             guard UUID(uuidString: item.id)?.uuidString.lowercased() == item.id,
                   (1...5).contains(item.priority), !item.prompt.isEmpty, item.prompt.utf8.count <= 6000,
+                  item.retryOf.map({ UUID(uuidString:$0)?.uuidString.lowercased() == $0 && $0 != item.id }) ?? true,
                   item.status.isLabel, item.workflow.map(WorkflowRecord.isJob) ?? true else { throw Issue.invalid }
             try WorkspaceNote.validate(item.prompt)
         }
@@ -450,7 +466,11 @@ struct WorkflowRecord: Decodable {
             let bytes: Int
             var id: String { path }
         }
-        struct TaskState: Decodable { let id, state: String }
+        struct TaskState: Decodable {
+            let id, state: String
+            let summary: String?
+            let attempts: Int?
+        }
     }
     static func isJob(_ value: String) -> Bool {
         guard value.hasPrefix("cloud-") else { return false }
@@ -462,6 +482,10 @@ struct WorkflowRecord: Decodable {
         guard path.hasPrefix(dir), path.hasSuffix(".json") else { return nil }
         let id = String(path.dropFirst(dir.count).dropLast(5))
         return isJob(id) ? id : nil
+    }
+    var canRetry: Bool {
+        guard gate=="failed", let tasks=execution?.tasks else { return false }
+        return tasks.contains { $0.state=="failed" } && tasks.allSatisfy { ["done","failed","cancelled"].contains($0.state) }
     }
     var stateLabel: String {
         switch gate {
@@ -480,6 +504,36 @@ struct WorkflowRecord: Decodable {
         guard gate == "awaiting-approval", Self.isJob(original), blueprintDigest.isDigest,
               ["approve","revise","reject"].contains(action), !reason.isEmpty, reason.utf8.count <= 4000 else { throw Issue.invalid }
         return "\(action) feature \(original) \(blueprintDigest): \(reason)"
+    }
+}
+
+struct DesktopActivity: Decodable, Identifiable {
+    let v: Int
+    let feed: String
+    let items: [Run]
+    var id: String { feed }
+
+    struct Run: Decodable, Identifiable {
+        let id, title, gate: String
+        let updated: Int64
+        let tasks: [Step]
+        var failed: Bool { tasks.contains { $0.status=="failed" } }
+        var stateLabel: String {
+            if failed { return "Failed" }
+            if !tasks.isEmpty && tasks.allSatisfy({ $0.status=="done" }) { return "Completed" }
+            return gate.replacingOccurrences(of:"-",with:" ").capitalized
+        }
+    }
+    struct Step: Decodable, Identifiable {
+        let id, title, role, status: String
+        let attempts, retries: Int
+    }
+    static func feedID(from path:String) -> String? {
+        let parts=path.split(separator:"/",omittingEmptySubsequences:false)
+        guard parts.count==4, parts.prefix(3).elementsEqual(["Docs","Studio","Desktop"]),
+              parts[3].hasSuffix(".json") else { return nil }
+        let id=String(parts[3].dropLast(5))
+        return UUID(uuidString:id)?.uuidString.lowercased()==id ? id : nil
     }
 }
 

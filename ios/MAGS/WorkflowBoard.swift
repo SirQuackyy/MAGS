@@ -3,9 +3,11 @@ import SwiftUI
 struct WorkflowBoard: View {
     @EnvironmentObject var studio: Studio
     @State private var flows: [WorkspaceWorkflow] = []
+    @State private var desktop: [DesktopActivity] = []
     @State private var backlog = SharedBacklog()
     @State private var checkpoint: Pointer?
     @State private var newItem = ""
+    @State private var removing: SharedBacklog.Item?
     @State private var priority = 3
     @State private var working = false
     @State private var message: String?
@@ -28,6 +30,28 @@ struct WorkflowBoard: View {
                     }
                 }
             }
+            ForEach(desktop) { feed in
+                if !feed.items.isEmpty {
+                    Section("Desktop workflows") {
+                        ForEach(feed.items.sorted { $0.failed != $1.failed ? $0.failed : $0.updated > $1.updated }) { run in
+                            NavigationLink {
+                                List {
+                                    Text(run.stateLabel)
+                                    ForEach(run.tasks) { task in
+                                        VStack(alignment:.leading,spacing:4) {
+                                            Text(task.title)
+                                            Text(task.role+" · "+task.status.capitalized).font(.caption)
+                                            Text("Attempts: \(task.attempts) · Retries: \(task.retries)").font(.caption)
+                                        }
+                                    }
+                                }.navigationTitle(run.title)
+                            } label: {
+                                VStack(alignment:.leading) { Text(run.title); Text(run.stateLabel).font(.caption) }
+                            }
+                        }
+                    }
+                }
+            }
             Section("Backlog") {
                 ForEach(backlog.items) { item in
                     VStack(alignment:.leading,spacing:8) {
@@ -35,12 +59,15 @@ struct WorkflowBoard: View {
                         HStack {
                             Text("Priority \(item.priority) · \(item.status)").font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            if item.status == "queued" {
+                            if item.canRemove {
                                 Menu {
-                                    Button("Plan feature") { Task { await plan(item) } }
-                                    Button("Move up") { Task { await move(item, by:-1) } }
-                                    Button("Move down") { Task { await move(item, by:1) } }
-                                    Button("Remove from backlog",role:.destructive) { Task { await remove(item) } }
+                                    if item.status=="queued" {
+                                        Button("Plan feature") { Task { await plan(item) } }
+                                        Button("Move up") { Task { await move(item, by:-1) } }
+                                        Button("Move down") { Task { await move(item, by:1) } }
+                                    }
+                                    if item.canRetry { Button("Retry at end of backlog") { Task { await edit(item,retry:true) } } }
+                                    Button("Remove from backlog",role:.destructive) { removing=item }
                                 } label: { Image(systemName:"ellipsis.circle").accessibilityLabel("Actions for \(item.prompt)") }
                             }
                         }
@@ -52,6 +79,9 @@ struct WorkflowBoard: View {
             }.disabled(!current || working)
         }
         .navigationTitle("Workflows and backlog")
+        .confirmationDialog("Remove this item from the shared backlog?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing) { item in
+            Button("Remove from backlog",role:.destructive) { Task { await edit(item,retry:false) } }
+        } message: { item in Text(item.prompt) }
         .refreshable { await studio.sync(); await load() }
         .task(id:studio.space?.head.digest) { await load() }
     }
@@ -61,10 +91,11 @@ struct WorkflowBoard: View {
             let api = try await studio.client()
             async let list = api.sharedBacklog(in:base)
             async let cards = api.workflows(in:base)
-            let (items,records) = try await (list,cards)
+            async let local = api.desktopActivity(in:base)
+            let (items,records,activity) = try await (list,cards,local)
             try Task.checkCancellation()
             guard studio.space?.scope == base.scope, studio.space?.head == base.head else { return }
-            backlog=items; flows=records; checkpoint=base.head
+            backlog=items; flows=records; desktop=activity; checkpoint=base.head
         } catch is CancellationError { }
         catch { if !Task.isCancelled { message=error.localizedDescription; checkpoint=nil } }
     }
@@ -93,10 +124,12 @@ struct WorkflowBoard: View {
         var next=backlog
         next.items.swapAt(queued[from],queued[from+delta]); await save(next)
     }
-    private func remove(_ item:SharedBacklog.Item) async {
-        var next=backlog
-        next.items.removeAll { $0 == item && $0.status=="queued" }
-        await save(next)
+    private func edit(_ item:SharedBacklog.Item,retry:Bool) async {
+        do {
+            var next=backlog
+            if retry { try next.retry(item) } else { try next.remove(item) }
+            await save(next)
+        } catch { message=error.localizedDescription }
     }
     private func plan(_ item:SharedBacklog.Item) async {
         guard current,!working,let base=studio.space,let p=studio.profile else { return }
@@ -135,9 +168,16 @@ struct WorkflowDetail: View {
                         Text(t.role).font(.caption.monospaced())
                         Text(t.detail)
                         if !t.deps.isEmpty { Text("Depends on "+t.deps.joined(separator:", ")).font(.caption) }
-                        if let state=data.execution?.tasks.first(where:{$0.id==t.id}) { Text(state.state.capitalized).font(.caption) }
+                        if let state=data.execution?.tasks.first(where:{$0.id==t.id}) {
+                            Text(state.state.capitalized).font(.caption)
+                            if let attempts=state.attempts { Text("Attempts: \(attempts)").font(.caption) }
+                            if let summary=state.summary, !summary.isEmpty { Text(summary).textSelection(.enabled) }
+                        }
                     }
                 }
+            }
+            if data.canRetry {
+                Button("Retry failed tasks") { action="retry" }.disabled(working || sent)
             }
             if !data.blueprint.critique.isEmpty {
                 Section("Critique") {
@@ -208,6 +248,7 @@ struct WorkflowDetail: View {
     }
     private func confirmation(_ choice:String) -> String {
         switch choice {
+        case "retry": return "Retry failed tasks and their cancelled dependents"
         case "approve": return "Accept and queue workflow"
         case "revise": return "Send revision request"
         case "apply": return "Apply reviewed changes"
@@ -235,6 +276,9 @@ struct WorkflowDetail: View {
                 let verb=String(choice.dropFirst(6)), note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard ["accept","reject","send-back"].contains(verb), verb=="accept" || (!note.isEmpty && note.utf8.count<=4000) else { throw Issue.invalid }
                 input="review asset \(flow.id) \(hash) \(item.id) \(verb)"+(verb=="accept" ? "" : ": "+note)
+            } else if choice=="retry" {
+                guard latest.value.canRetry, let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
+                input="retry workflow "+flow.id+" "+hash
             } else if ["apply","discard"].contains(choice) {
                 guard data.gate=="ready-for-review", let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
                 input=choice+" workflow "+flow.id+" "+hash

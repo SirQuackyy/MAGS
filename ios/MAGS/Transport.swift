@@ -229,6 +229,18 @@ extension Transport {
         guard let entry = space.visible.first(where: { $0.path == SharedBacklog.path }) else { return SharedBacklog() }
         return try JSONDecoder().decode(SharedBacklog.self, from: await contents(entry, in: space)).checked()
     }
+    func desktopActivity(in space: Workspace) async throws -> [DesktopActivity] {
+        var records=[DesktopActivity]()
+        for entry in space.visible {
+            guard let id=DesktopActivity.feedID(from:entry.path) else { continue }
+            let bytes=try await contents(entry,in:space)
+            let feed=try JSONDecoder().decode(DesktopActivity.self,from:bytes)
+            guard feed.v==1,feed.feed==id,feed.items.count<=1000,
+                  Set(feed.items.map(\.id)).count==feed.items.count else { throw Issue.invalid }
+            records.append(feed)
+        }
+        return records.sorted { $0.id < $1.id }
+    }
     func workflows(in space: Workspace) async throws -> [WorkspaceWorkflow] {
         var found: [String:WorkspaceWorkflow] = [:]
         for entry in space.visible {

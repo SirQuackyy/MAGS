@@ -22,6 +22,8 @@ pub(super) struct Task {
 pub(super) struct TaskState {
     pub id: String,
     pub state: String,
+    pub attempts: Option<u32>,
+    pub summary: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 pub(super) struct Change {
