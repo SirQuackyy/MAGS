@@ -14,6 +14,7 @@ use git2::{BranchType, Repository, WorktreeAddOptions};
 use std::path::{Path, PathBuf};
 
 pub const WORKTREES_DIR: &str = "worktrees";
+pub(crate) const PACKAGE_REPAIR_MESSAGE: &str = "MAGS: sync saved Mac package fixes";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WorktreeInfo {
@@ -300,7 +301,7 @@ pub(crate) fn carry_mac_packages(root: &Path, wt: &Path) -> Result<bool> {
     let mut restore = vec!["restore", "--source", head, "--worktree", "--"];
     restore.extend_from_slice(&paths);
     git(wt, &restore)?;
-    crate::gitops::commit_paths(wt, &paths, "MAGS: sync saved Mac package fixes")?;
+    crate::gitops::commit_paths(wt, &paths, PACKAGE_REPAIR_MESSAGE)?;
     Ok(true)
 }
 

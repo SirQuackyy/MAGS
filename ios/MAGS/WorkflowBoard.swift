@@ -13,7 +13,7 @@ struct WorkflowBoard: View {
     }
     private func visibleRuns(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
         let rows=feed.items.filter {
-            filter == .all || (filter == .review ? $0.gate=="awaiting-approval" : $0.failed || $0.gate=="planning-failed")
+            filter == .all || (filter == .review ? $0.gate=="awaiting-approval" : $0.failed || $0.mergeBlocked || $0.gate=="planning-failed")
         }
         return rows.sorted { a,b in
             if (a.gate=="awaiting-approval") != (b.gate=="awaiting-approval") { return a.gate=="awaiting-approval" }
@@ -131,18 +131,35 @@ struct WorkflowBoard: View {
                         NavigationLink {
                             desktopDetail(run,feed:feed)
                         } label: {
-                            VStack(alignment:.leading) { Text(run.title); Text(run.stateLabel).font(.caption) }
+                            VStack(alignment:.leading) {
+                                Text(run.displayTitle)
+                                Text(run.stateLabel + " · " + progress(run)).font(.caption)
+                            }
                         }
                     }
                 }
             }
         }
     }
-    private func desktopDetail(_ run:DesktopActivity.Run,feed:DesktopActivity) -> some View {
+    private func progress(_ run:DesktopActivity.Run) -> String {
+        "\(run.tasks.filter { $0.status == "done" }.count) of \(run.tasks.count) tasks done"
+    }
+    private func desktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
+        let latest=studio.verifiedReviews?.desktop.first(where: { $0.id == feed.id })?.items.first(where: { $0.id == initial.id })
+        let run=latest ?? initial
         let key=feed.id+"/"+run.id
         let showRetry=Binding<Bool>(get:{desktopRetry==key},set:{if !$0 {desktopRetry=nil}})
         return List {
             Text(run.stateLabel)
+            Text(progress(run)).font(.subheadline)
+            if latest == nil || !studio.devices.contains(where: { $0.id == feed.id }) {
+                Label("Last synced status. Reconnect the Mac for live updates.",systemImage:"clock")
+            }
+            Text("Updated " + Date(timeIntervalSince1970:Double(run.updated)/1000).formatted()).font(.caption)
+            if run.allDone, run.mergeState == "merged", let commit=run.mergeCommit {
+                Text("Merge commit " + String(commit.prefix(10))).font(.system(.caption,design:.monospaced))
+            }
+            if run.mergeBlocked { Text("Review merge checks on the Mac. Completed tasks are preserved.") }
             if run.gate=="awaiting-approval" {
                 if let scope=studio.space?.scope,let plan=run.plan {
                     DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)
@@ -171,7 +188,7 @@ struct WorkflowBoard: View {
                     Text("Attempts: \(task.attempts) · Retries: \(task.retries)").font(.caption)
                 }
             }
-        }.navigationTitle(run.title)
+        }.navigationTitle(run.displayTitle)
     }
     private func load() async {
         guard let base = studio.space else { checkpoint=nil; return }

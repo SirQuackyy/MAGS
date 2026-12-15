@@ -157,11 +157,20 @@ impl StudioApp {
                 cx.notify();
             }));
         let retry_id = id.to_owned();
+        let check_id = id.to_owned();
         let open_id = id.to_owned();
         let row = div().flex().items_center().flex_wrap().gap_3().p_4()
             .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
             .hover(|d| d.border_color(rgb(0x506077)));
         row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
+            .when(status.label == "Merge blocked" && done == total && total > 0, |d| d.child(
+                button(SharedString::from(format!("check-merge-{id}")), "Recheck merge", ACCENT)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(studio) = this.backend.studio() {
+                            studio.rerun_merge_queue(check_id.clone());
+                        }
+                        cx.notify();
+                    }))))
             .when(status.retry, |d| d.child(button(SharedString::from(format!("retry-{id}")), "Retry failed tasks", ACCENT)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(studio) = this.backend.studio() {

@@ -21,6 +21,8 @@ struct Connection {
     flow_error: bool,
     connected: bool,
     resume_checked: bool,
+    last_reconnect: Option<std::time::Instant>,
+    activity_delayed: bool,
     pending_pair: Option<(&'static str, String)>,
 }
 type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
@@ -44,6 +46,8 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_SYNCED" => info("Project checkpoint verified."),
         "MAGS_CONFLICT" => warn("Conflicting edits. Review both copies before resuming."),
         "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
+        "MAGS_ACTIVITY_DELAYED" => warn("Companion activity is delayed. Retrying automatically."),
+        "MAGS_ACTIVITY_CURRENT" => info("Companion activity is up to date."),
         "MAGS_UNPAIRED" => warn("Enter a pairing name to connect this folder."),
         "MAGS_ACTIVE" => info("Session already active. Disconnect to retest or switch mode."),
         "MAGS_FIRST_PAIR" => warn("Pairing stopped before file transfer. Open a new empty project folder for this cloud workspace, or pair this folder with a new workspace of its own."),
@@ -219,6 +223,7 @@ impl StudioApp {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             use std::process::Stdio;
             let mut reported_error = false;
+            let mut watching = false;
             let result: anyhow::Result<()> = async {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
@@ -239,7 +244,6 @@ impl StudioApp {
                 let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
                 let mut next_report=std::time::Instant::now();
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-                let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
                     if line == "MAGS_CONNECTED" {
                         watching = true;
@@ -326,6 +330,8 @@ impl StudioApp {
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
                         if line=="MAGS_CONNECTED" {view.connected=true;}
+                        if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
+                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
                         if line.starts_with("MAGS_QUEUED ") {
                             view.receipt = text.clone();
                             view.message = "Follow the job from either device.".into();
@@ -363,14 +369,28 @@ impl StudioApp {
             }.await;
             if result.is_err() {
                 let mut map = state.lock().unwrap();
-                let entry = map.entry(root).or_default();
-                if action=="watch" || action=="stop" {entry.connected=false;}
+                let entry = map.entry(root.clone()).or_default();
+                if action=="watch" || action=="stop" || watching {entry.connected=false;}
                 if !reported_error { match action {
                     "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
                     "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),
                     "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
                     _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
                 }}
+            }
+            // A watch ending can be a successful process exit. Only retry an
+            // established session, once in five minutes, and respect Disconnect.
+            if watching && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref()==Some("no"))
+                && b.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &studio)) {
+                let mut map = state.lock().unwrap();
+                let entry = map.entry(root.clone()).or_default();
+                entry.head.clear();
+                if !reported_error && !entry.connected && !entry.message.starts_with("Conflicting")
+                    && entry.last_reconnect.is_none_or(|at| at.elapsed().as_secs() >= 300) {
+                    entry.last_reconnect = Some(std::time::Instant::now());
+                    entry.resume_checked = false;
+                    entry.message = "Connection interrupted. Reconnecting…".into();
+                }
             }
             b.log(Level::Info, "sync", "Session request finished.");
             result
@@ -381,7 +401,8 @@ impl StudioApp {
         let Some(studio) = self.backend.studio() else { return "Sync".into() };
         let map = self.settings.connections.lock().unwrap();
         let Some(view) = map.get(&studio.paths.root) else { return "Set up sync".into() };
-        if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") { return "Check sync".into(); }
+        if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") || view.message.starts_with("Sign-in did not finish") { return "Check sync".into(); }
+        if view.connected && view.activity_delayed { return "Activity delayed".into(); }
         if view.message.starts_with("Disconnected") { return "Reconnect".into(); }
         if view.head.is_empty() { return "Sync".into() }
         format!("Sync · {}", view.head)

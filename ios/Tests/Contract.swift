@@ -260,6 +260,27 @@ func rejects(_ block:() throws -> Void) {
         let raw:[String:Any]=["id":"idea-x","title":"Test","updated":123,"gate":"awaiting-approval","tasks":[],"review":review]
         let idea=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:raw))
         check(idea.plan?.card.tasks.first?.id=="qa")
+        do {
+            var finished=raw
+            finished["gate"]="approved"
+            finished["tasks"]=[["id":"qa","title":"Test","role":"qa-telemetry","status":"done","attempts":1,"retries":0] as [String:Any]]
+            func latest() throws -> DesktopActivity.Run {
+                try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:finished))
+            }
+            try check(latest().stateLabel=="Tasks complete")
+            finished["mergeState"]="merge blocked"
+            try check(latest().mergeBlocked)
+            try check(!latest().canRetry)
+            finished["mergeState"]="merged"
+            finished["mergeCommit"]=commit
+            finished["originalTitle"]="Test"
+            finished["title"]="Test · Merged"
+            let merged=try latest()
+            check(merged.stateLabel=="Merged" && merged.mergeCommit==commit && merged.displayTitle=="Test")
+            finished["tasks"]=[["id":"qa","title":"Test","role":"qa-telemetry","status":"running","attempts":1,"retries":0] as [String:Any]]
+            try check(latest().stateLabel=="Running")
+            print("PASS • legacy completion, blocked merge, merged commit and active work")
+        }
         var changed=raw;changed["id"]="other"
         let mismatch=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:changed))
         check(mismatch.plan==nil)
