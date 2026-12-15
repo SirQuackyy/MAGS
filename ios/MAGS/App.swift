@@ -1,20 +1,29 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension Color {
-    static let signal=Color(red:0.56,green:0.97,blue:0.76)
-    static let ink=Color(red:0.045,green:0.061,blue:0.088)
-    static let panel=Color(red:0.095,green:0.121,blue:0.155)
-}
 @main struct Companion:App {
     @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
     @StateObject var studio=Studio()
+    init() {
+        let panel = UIColor(Color.panel)
+        let background = UIColor(Color.ink)
+        let nav = UINavigationBarAppearance()
+        nav.configureWithOpaqueBackground()
+        nav.backgroundColor = background
+        nav.titleTextAttributes = [.foregroundColor:UIColor.white]
+        nav.largeTitleTextAttributes = [.foregroundColor:UIColor.white]
+        UINavigationBar.appearance().standardAppearance = nav
+        UINavigationBar.appearance().scrollEdgeAppearance = nav
+        UICollectionView.appearance().backgroundColor = background
+        UITableView.appearance().backgroundColor = background
+        UITableViewCell.appearance().backgroundColor = panel
+    }
     @Environment(\.scenePhase) var phase
     var body:some Scene {
         WindowGroup {
             Group {
                 if studio.paired {
-                    WorkspaceTabs().id(studio.workspaceName)
+                    WorkspaceTabs().id((studio.profile?.namespace ?? "") + "/" + studio.workspaceName)
                 } else { Welcome() }
             }
             .environmentObject(studio).environmentObject(alerts)
@@ -22,7 +31,8 @@ extension Color {
                 guard phase == .active,studio.paired else{return}
                 await alerts.refresh(studio)
             }
-            .preferredColorScheme(.dark).tint(.signal)
+            .preferredColorScheme(.dark).tint(.linkBlue)
+            .background(Color.ink.ignoresSafeArea())
             .onAppear { studio.monitor(phase == .active) }
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
         }
@@ -33,27 +43,35 @@ private struct WorkspaceTabs:View {
     @EnvironmentObject var alerts:PhoneAlerts
     @EnvironmentObject private var studio:Studio
     @Environment(\.scenePhase) private var phase
-    private enum Tab:Hashable {case studio,tools,review,files,sync}
-    @State private var selected:Tab = .studio
+    @StateObject private var editor = EditorSession()
     @State private var newCount=0
     @State private var alertID=UUID()
     @State private var previous:Int?
     private var summary:ReviewSummary {studio.reviewSummary}
     var body:some View {
-        TabView(selection:$selected) {
-            Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }.tag(Tab.studio)
-            CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }.tag(Tab.tools)
-            NavigationStack { ReviewCenter() }
-                .tabItem { Label("Review",systemImage:"checklist") }.badge(summary.total).tag(Tab.review)
-            Files().tabItem { Label("Files",systemImage:"folder.fill") }.tag(Tab.files)
-            Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }.tag(Tab.sync)
+        VStack(spacing:0) {
+            EditorHeader()
+            TabView(selection:$editor.tab) {
+                NavigationStack { AgentHome() }.id(editor.agentRoot)
+                    .toolbar(.hidden,for:.tabBar).tag(EditorTab.agent)
+                NavigationStack { WorkflowBoard() }
+                    .toolbar(.hidden,for:.tabBar).tag(EditorTab.workflows)
+                NavigationStack { ReviewCenter() }
+                    .toolbar(.hidden,for:.tabBar).tag(EditorTab.review)
+                NavigationStack { ToolShelf() }
+                    .toolbar(.hidden,for:.tabBar).tag(EditorTab.tools)
+                Files().toolbar(.hidden,for:.tabBar).tag(EditorTab.files)
+            }
+            EditorTabs()
         }
+        .background(Color.chrome.ignoresSafeArea())
+        .sheet(item:$editor.sheet) { route in EditorDestination(route:route) }
         .sheet(item:$alerts.destination) { route in AlertLanding(route:route) }
         .safeAreaInset(edge:.top,spacing:0) {
-            if newCount>0 && summary.phone>0 && selected != .review && phase == .active {
+            if newCount>0 && summary.phone>0 && editor.tab != .review && phase == .active {
                 HStack(spacing:14) {
                     Button {
-                        selected = .review;newCount=0
+                        editor.tab = .review;newCount=0
                     } label: {
                         Label(summary.phone==1 ? "1 decision ready to review" : "\(summary.phone) decisions ready to review",systemImage:"checkmark.seal.fill")
                             .font(.callout.weight(.semibold)).frame(maxWidth:.infinity,alignment:.leading)
@@ -67,11 +85,13 @@ private struct WorkspaceTabs:View {
             guard newCount>0 else{return}
             do { try await Task.sleep(for:.seconds(7));newCount=0 } catch {}
         }
-        .onChange(of:selected) { _,tab in if tab == .review { newCount=0 } }
-        .onChange(of:summary.phone,initial:true) { _,count in
+        .onChange(of:editor.tab) { _,tab in if tab == .review { newCount=0 } }
+        .onChange(of:"\(summary.phone)/\(studio.verifiedReviews != nil)/\(studio.deviceCheck != nil)",initial:true) { _,_ in
+            let count=summary.phone
+            guard studio.verifiedReviews != nil,studio.deviceCheck != nil else {previous=nil;return}
             defer {previous=count}
             if count==0 {newCount=0}
-            guard phase == .active,let previous,count>previous,selected != .review,
+            guard phase == .active,let previous,count>previous,editor.tab != .review,
                   !alerts.enabled || alerts.registered==nil else{return}
             newCount=count;alertID=UUID()
         }
@@ -86,6 +106,11 @@ private struct WorkspaceTabs:View {
             guard phase == .active else { return }
             await studio.refreshReviewIndex()
         }
+        .environmentObject(editor)
+        .environment(\.defaultMinListRowHeight,44)
+        .listSectionSpacing(14)
+        .font(.subheadline)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -130,10 +155,10 @@ struct Welcome:View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
-                Label("M A G S",systemImage:"square.3.layers.3d").font(.headline.bold()).foregroundStyle(Color.signal)
+                HStack { StudioMark(size:34); Text("MAGS Companion").font(.headline.bold()) }
                 Blueprint().frame(height:184)
-                Text("Your studio,\non the move.").font(.system(.largeTitle,design:.rounded,weight:.bold))
-                Label("Connect to MAGS Cloud",systemImage:"icloud").font(.title2.bold())
+                Text("Open your workspace").font(.title.bold())
+                Label("Connect to MAGS Cloud",systemImage:"icloud").font(.headline).foregroundStyle(Color.linkBlue)
                 Text("Import your cloud profile. Open an existing project or start a new workspace here. Cloud jobs can run while your computer is off.").foregroundStyle(.secondary)
                 if let p=s.profile {
                     VStack(alignment:.leading,spacing:10){
@@ -179,7 +204,7 @@ struct WorkspaceSwitcherButton:View {
     }
 }
 
-private struct WorkspaceSwitcher:View {
+struct WorkspaceSwitcher:View {
     @EnvironmentObject var studio:Studio
     @Environment(\.dismiss) var dismiss
     @State private var input=""
@@ -192,7 +217,11 @@ private struct WorkspaceSwitcher:View {
     var body:some View {
         NavigationStack {
             Form {
-                LabeledContent("Current workspace",value:studio.workspaceName)
+                Section("Current workspace") {
+                    Label(studio.workspaceName,systemImage:"checkmark.circle.fill").foregroundStyle(Color.signal)
+                    NavigationLink { List { DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices") } label:{ DesktopStatusLine() }
+                    NavigationLink { Account() } label: { Label("Service and sync",systemImage:"icloud") }
+                }
                 Section {
                     TextField("Workspace name",text:$input)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -216,7 +245,7 @@ private struct WorkspaceSwitcher:View {
                 if let message { Text(message).foregroundStyle(.orange) }
             }
             .disabled(opening)
-            .navigationTitle("Switch workspace")
+            .navigationTitle("Workspaces").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Close") { dismiss() }.disabled(opening) }
         }.interactiveDismissDisabled(opening)
     }
@@ -239,10 +268,8 @@ private struct WorkspaceSwitcher:View {
 }
 
 struct Board:View {
-    @EnvironmentObject var alerts:PhoneAlerts
     @EnvironmentObject var s:Studio
     @State private var creating=false
-    @State private var reviewOpen=false
     @State private var filter=0
     @State private var allWorkspaces=false
     @State private var jobSearch=""
@@ -286,40 +313,12 @@ struct Board:View {
         }
     }
     var body:some View {
-        NavigationStack {
-            List {
-                Section {
-                    NavigationLink { WorkerToolLibrary(initial:"codex") } label: { Label("Ask Codex",systemImage:"text.bubble") }
-                    NavigationLink { WorkflowBoard() } label: { DesktopStatusLine() }
-                    NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
-                    NavigationLink { ProjectLibrary() } label: { Label("Project library",systemImage:"square.stack.3d.up") }
-                    NavigationLink { ProjectReports() } label: { Label("Project reports",systemImage:"chart.bar.doc.horizontal") }
-                    if !alerts.enabled {
-                        NavigationLink { NotificationPreferences() } label: { Label("Set up lock screen alerts",systemImage:"bell.badge") }
-                    }
+        List {
+                HStack {
+                    NavigationLink { LiveWorkflows() } label: { Label("Live output",systemImage:"waveform") }
+                    Spacer()
+                    Button { creating=true } label: { Label("Preview",systemImage:"plus") }.buttonStyle(.borderless)
                 }
-
-                Section {
-                    VStack(alignment:.leading,spacing:14) {
-                        HStack {
-                            Label(s.workspaceName,systemImage:"folder.fill").lineLimit(1)
-                            Spacer()
-                            if s.syncing { ProgressView() }
-                            else if let last=s.last { Text(last,style:.relative).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        WorkspaceSwitcherButton()
-                        HStack(spacing:24){
-                            Button { reviewOpen=true } label: {
-                                Metric(number:s.reviewCount,title:"To review",accent:.signal)
-                            }.buttonStyle(.plain).accessibilityLabel("Review \(s.reviewCount) pending decisions")
-                            Metric(number:s.jobs.filter{$0.state=="running"}.count,title:"Running",accent:.orange)
-                            Metric(number:s.snapshot.outbox.count,title:"On device",accent:.white)
-                        }
-                        Button { creating=true } label:{
-                            Label("New preview",systemImage:"plus.circle.fill").frame(maxWidth:.infinity)
-                        }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large)
-                    }.padding(.vertical,8)
-                }.listRowBackground(Color.panel)
                 if let failure=s.reviewError { Label(failure,systemImage:"exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
                 if let note=s.note { Label(note,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
                 NavigationLink {
@@ -327,7 +326,7 @@ struct Board:View {
                 } label: {
                     Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
                 }
-                Section("Service project jobs") {
+                Section("Jobs & artifacts") {
                     jobFilters
                     Picker("Filter",selection:$filter) {
                         Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3); Text("Issues").tag(4)
@@ -363,22 +362,9 @@ struct Board:View {
                 allWorkspaces=false;jobSearch="";filter=0
                 await s.identifyJobs(s.unidentifiedJobs)
             }
-            .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops(); await s.refreshReviewIndex() }
+            .navigationTitle("Jobs & artifacts").navigationBarTitleDisplayMode(.inline).refreshable { await s.sync(); await s.pollDesktops(); await s.refreshReviewIndex() }
             .scrollContentBackground(.hidden).background(Color.ink)
-            .navigationDestination(isPresented:$reviewOpen) { ReviewCenter() }
             .sheet(isPresented:$creating){ Composer() }
-        }
-    }
-}
-struct Metric:View {
-    let number:Int
-    let title:String
-    let accent:Color
-    var body:some View {
-        VStack(alignment:.leading){
-            Text("\(number)").font(.system(.title,design:.rounded,weight:.bold)).foregroundStyle(accent)
-            Text(title).font(.caption).foregroundStyle(.secondary)
-        }
     }
 }
 struct Composer:View {
@@ -468,8 +454,7 @@ struct Account:View {
     @State private var discard:Draft?
     @EnvironmentObject var s:Studio
     var body:some View {
-        NavigationStack {
-            List {
+        List {
                 Section {
                     NavigationLink { NotificationPreferences() } label: {
                         LabeledContent {Text(alerts.enabled ? "On":"Off")} label: {Label("Notifications",systemImage:"bell.badge")}
@@ -478,7 +463,10 @@ struct Account:View {
                 Section("Connection"){
                     LabeledContent("Workspace",value:s.workspaceName)
                     WorkspaceSwitcherButton()
-                    LabeledContent("Execution",value:"Always cloud")
+                    NavigationLink { List { DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices") } label:{ DesktopStatusLine() }
+                    if let base=s.space {
+                        NavigationLink { RepositoryPanel(scope:base.scope) } label:{Label("Repository and branches",systemImage:"arrow.triangle.branch")}
+                    }
                     Text(s.profile?.api ?? "").font(.caption.monospaced()).textSelection(.enabled)
                     LabeledContent("Service project",value:s.profile?.projectID ?? "")
                     LabeledContent("Last event",value:String(s.snapshot.cursor))
@@ -533,8 +521,7 @@ struct Account:View {
                         if s.paired {s.monitor(true)}
                     }
                 }.disabled(s.syncing || s.busy)
-            }.navigationTitle("Sync")
-        }
+            }.navigationTitle("Workspace & sync").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -547,15 +534,7 @@ struct CloudTools:View {
     @State private var running=false
     @State private var preview=false
     var body:some View {
-        NavigationStack {
-            Form {
-                Section("Codex orchestrator") { NavigationLink("Ask Codex") { WorkerToolLibrary(initial:"codex") } }
-                Section("Cloud project tasks") {
-                    NavigationLink { WorkerToolLibrary(initial:"model_from_text") } label: { Label("Text to 3D model",systemImage:"cube") }
-                    NavigationLink { WorkerToolLibrary(initial:"model_from_image") } label: { Label("Image to 3D model",systemImage:"photo") }
-                    NavigationLink { ProjectLibrary() } label: { Label("Project library",systemImage:"square.stack.3d.up") }
-                    NavigationLink { WorkerToolLibrary() } label: { Label("Browse all tools",systemImage:"square.grid.2x2") }
-                }
+        Form {
                 Section("Quick generators") {
                     Button("Level, dressing or enabled block mesh") { preview=true }
                     Picker("Asset",selection:$tool) {
@@ -573,8 +552,7 @@ struct CloudTools:View {
                 if running { ProgressView() }
                 if let status { Text(status).font(.callout).textSelection(.enabled) }
             }.disabled(running || s.busy || s.space==nil)
-            .navigationTitle("Tools").sheet(isPresented:$preview){ Composer() }
-        }
+            .navigationTitle("Quick generators").sheet(isPresented:$preview){ Composer() }
     }
     private func generate() async {
         guard !running else { return }

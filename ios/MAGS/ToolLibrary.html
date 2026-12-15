@@ -74,6 +74,13 @@ p{margin:.5em 0 .75em}
 @media(prefers-color-scheme:dark){#copyInfo .delta{color:#ffc17f}}
 .oldField{padding:7px 0 4px 12px;border-left:2px solid var(--line);margin-top:6px}.oldField strong{font-size:.9rem}
 .confirm-copy{display:flex;align-items:center;gap:10px;min-height:48px;font-size:.92rem}.confirm-copy input{flex:none;width:24px;height:24px;min-height:0;accent-color:var(--action)}
+:root[data-phone]{color-scheme:dark;--bg:#1e212a;--panel:#292d38;--ink:#f2f4fa;--muted:#aeb5c6;--line:#414755;--accent:#8cb5ff;--action:#2963f6;--paper:#fff}
+[data-phone] h1{font-size:1.37rem;margin:.4rem 0}
+[data-phone] :is(#description,#roles,#availability,small){font-size:.86rem}
+[data-phone] :is(input,textarea,select){border-radius:8px;background:#181b23}
+[data-phone] #run{color:white;background:#2963f6;font-weight:600;border-radius:8px}
+[data-phone] input[type=range]{accent-color:#5388ff}
+[data-phone] main{padding-top:5px}
 </style>
 </head>
 <body>
@@ -1293,13 +1300,14 @@ function withJobRouting(rows){
 }
 let copying=null
 const reservedPrompt=v=>/^\s*(?:(?:approve|revise|reject)\s+feature|(?:apply|discard|retry)\s+workflow|review\s+asset|plan\s+backlog)\b/i.test(v)
-function openTool(rows,draft=null){
+function openTool(rows,draft=null,preferredRole=''){
   copying=draft
   id('back').hidden=!!draft&&mobile
   id('copyInfo')?.remove()
   if(!draft)rows=withJobRouting(rows)
   if(!rows.length)return
-  current=rows.find(r=>r.available)??rows[0]
+  // A specific discipline may require setup even if another one is ready.
+  current=rows.find(r=>r.role===preferredRole)??rows.find(r=>r.available)??rows[0]
   scrollPosition=window.scrollY
   const roles=id('roles')
   roles.replaceChildren()
@@ -1421,6 +1429,7 @@ window.magsFiles=files=>{paths=files;window.dispatchEvent(new Event('mags-paths'
 window.magsLoad=(rows,initial='',phone=false,preset={})=>{
   all=rows
   mobile=phone
+  if(phone)document.documentElement?.setAttribute?.("data-phone","true")
   const menu=id('role')
   menu.replaceChildren()
   option(menu,'','All disciplines')
@@ -1429,7 +1438,10 @@ window.magsLoad=(rows,initial='',phone=false,preset={})=>{
   id('list').hidden=false
   draw()
   if(preset.copy){window.magsCopy(preset.copy);return}
-  if(initial)openTool(rows.filter(r=>r.tool===initial))
+  if(initial){
+    const choices=rows.filter(r=>r.tool===initial)
+    openTool(choices,null,preset.preferredRole)
+  }
   if(initial==='codex'&&current?.tool===initial&&current.available&&preset.prompt){
     const box=id('fields').querySelector('textarea')
     if(box){box.value=preset.prompt;box.dispatchEvent(new Event('input'))}

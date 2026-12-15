@@ -5,15 +5,38 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct WorkflowBoard: View {
-    enum Filter:String,CaseIterable { case all="All",review="Review",failed="Failed" }
+    enum Filter:String,CaseIterable { case all="All",review="Review",failed="Failed",active="Active",history="History",backlog="Backlog" }
     @State private var filter:Filter
     init(initial:Filter = .all) { _filter=State(initialValue:initial) }
+    @EnvironmentObject private var editor:EditorSession
+    private let tabs:[Filter]=[.all,.active,.review,.failed,.history]
     private var shownFlows:[WorkspaceWorkflow] {
-        flows.filter { filter == .all || (filter == .review ? $0.value.needsReview : $0.value.gate=="failed") }
+        flows.filter { row in
+            let gate=row.value.gate
+            let archived=["applied","discarded","rejected","cancelled","done","completed"].contains(gate)
+            switch filter {
+            case .all:return true
+            case .active:return !archived && !row.value.needsReview && gate != "failed"
+            case .history:return archived
+            case .review:return row.value.needsReview
+            case .failed:return gate=="failed"
+            case .backlog:return false
+            }
+        }
     }
     private func visibleRuns(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
         let rows=feed.items.filter {
-            filter == .all || (filter == .review ? $0.gate=="awaiting-approval" : $0.failed || $0.mergeBlocked || $0.gate=="planning-failed")
+            run in
+            let failed=run.failed || run.mergeBlocked || run.gate=="planning-failed"
+            let archived=run.allDone || ["cancelled","discarded","rejected"].contains(run.gate)
+            switch filter {
+            case .all:return true
+            case .review:return run.gate=="awaiting-approval"
+            case .failed:return failed
+            case .active:return !failed && !archived && run.gate != "awaiting-approval"
+            case .history:return archived
+            case .backlog:return false
+            }
         }
         return rows.sorted { a,b in
             if (a.gate=="awaiting-approval") != (b.gate=="awaiting-approval") { return a.gate=="awaiting-approval" }
@@ -22,7 +45,11 @@ struct WorkflowBoard: View {
         }
     }
     private var shownJobs:[Job] {
-        filter == .review ? studio.ready : studio.jobs.filter { $0.needsAttention }
+        switch filter {
+        case .review:return studio.ready
+        case .failed:return studio.jobs.filter { $0.needsAttention }
+        default:return []
+        }
     }
     @EnvironmentObject var studio: Studio
     @State private var flows: [WorkspaceWorkflow] = []
@@ -41,10 +68,14 @@ struct WorkflowBoard: View {
         List {
             if let message { Text(message).font(.callout).textSelection(.enabled) }
             if !current { ProgressView("Syncing workflows…") }
-            Picker("Show workflows",selection:$filter) {
-                ForEach(Filter.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
-            if filter == .all || filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) { DesktopControlSection(reviewsOnly:filter == .review) }
+            if filter != .backlog {
+                EditorStrip(labels:tabs.map(\.rawValue),index:Binding(get:{tabs.firstIndex(of:filter) ?? 0},set:{filter=tabs[$0]}))
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.chrome)
+                if filter == .all {
+                    NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"waveform").foregroundStyle(Color.linkBlue) }
+                }
+                if filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) {DesktopControlSection(reviewsOnly:true)}
+            }
             if filter != .all && !shownJobs.isEmpty {
                 Section("Service project jobs") {
                     ForEach(shownJobs) { job in
@@ -60,10 +91,10 @@ struct WorkflowBoard: View {
                     }
                 }
             }
-            if current && filter != .all && shownFlows.isEmpty && shownJobs.isEmpty &&
+            if current && filter != .all && filter != .backlog && shownFlows.isEmpty && shownJobs.isEmpty &&
                 desktop.allSatisfy({visibleRuns($0).isEmpty}) &&
                 (filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})) {
-                ContentUnavailableView(filter == .review ? "No pending decisions" : "No failed runs",
+                ContentUnavailableView(filter == .review ? "No pending decisions" : filter == .active ? "No active workflows" : filter == .history ? "No finished workflows" : "No failed runs",
                     systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
                     description:Text("Pull down to check again."))
             }
@@ -73,15 +104,33 @@ struct WorkflowBoard: View {
                     NavigationLink {
                         WorkflowDetail(flow: flow)
                     } label: {
-                        VStack(alignment:.leading,spacing:5) {
-                            Text(flow.value.blueprint.title)
-                            Text(flow.value.stateLabel).font(.caption).foregroundStyle(.secondary)
-                        }
+                        HStack(spacing:12) {
+                            if let base=studio.space, let entry=flow.cover(in:base) {
+                                ProjectThumbnail(entry:entry,base:base).frame(width:64,height:54).clipShape(RoundedRectangle(cornerRadius:7))
+                            }
+                            VStack(alignment:.leading,spacing:5) {
+                                Text(flow.value.blueprint.title).font(.headline)
+                                StageLabel(title:flow.value.stateLabel,tone:flow.value.gate=="failed" ? .red : flow.value.needsReview ? .orange:.linkBlue)
+                            }
+                        }.padding(.vertical,6)
                     }
                 }
             } }
             desktopList
-            if filter == .all { Section("Backlog") {
+            if filter == .all && !studio.jobs.isEmpty {
+                Section("Latest activity") {
+                    ForEach(studio.jobs.prefix(4)) { job in
+                        NavigationLink {Detail(id:job.id)} label:{JobLine(job:job)}
+                    }
+                }.listRowBackground(Color.panel)
+            }
+            if filter == .all {
+                Section {
+                    NavigationLink {List{ DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices")} label:{DesktopStatusLine()}
+                    NavigationLink { ProjectReports() } label:{Label("Project reports",systemImage:"chart.bar.doc.horizontal")}
+                }
+            }
+            if filter == .backlog { Section("Up next") {
                 ForEach(backlog.items) { item in
                     VStack(alignment:.leading,spacing:8) {
                         Text(item.jobSummary ?? item.prompt).textSelection(.enabled)
@@ -113,7 +162,20 @@ struct WorkflowBoard: View {
                 Button("Add to backlog") { Task { await add() } }.disabled(newItem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }.disabled(!current || working) }
         }
-        .navigationTitle(filter == .review ? "Needs review" : filter == .failed ? "Failed runs" : "Workflows and backlog")
+        .scrollContentBackground(.hidden).background(Color.ink)
+        .navigationTitle(filter == .backlog ? "Backlog" : "Workflows")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if filter != .backlog { ToolbarItem(placement:.topBarTrailing){ NavigationLink("All jobs"){Board()} } }
+        }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if filter != .backlog {
+                HStack {
+                    NavigationLink {WorkflowBoard(initial:.backlog)} label:{Label("Backlog",systemImage:"list.bullet")}.buttonStyle(EditorButton())
+                    Button { editor.compose(plan:true) } label:{Label("New workflow",systemImage:"plus")}.buttonStyle(EditorButton(primary:true)).disabled(editor.sending)
+                }.padding(12).background(Color.chrome)
+            }
+        }
         .confirmationDialog("Remove this item from the shared backlog?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing) { item in
             Button("Remove from backlog",role:.destructive) { Task { await edit(item,retry:false) } }
         } message: { item in Text(item.prompt) }
@@ -133,7 +195,7 @@ struct WorkflowBoard: View {
                         } label: {
                             VStack(alignment:.leading) {
                                 Text(run.displayTitle)
-                                Text(run.stateLabel + " · " + progress(run)).font(.caption)
+                                StageLabel(title:run.stateLabel+" · "+progress(run),tone:run.failed ? .red:run.mergeBlocked || run.gate=="awaiting-approval" ? .orange:run.allDone ? .signal:.linkBlue)
                             }
                         }
                     }
@@ -254,7 +316,7 @@ struct WorkflowBoard: View {
             let input="plan backlog "+item.id
             let draft=try ProjectTool(role:"studio",tool:"codex").draft(input:input,space:base,commit:p.commit)
             try await studio.submitTask(draft)
-            message="Planning request queued. Follow it in Studio."
+            message="Planning request queued. Follow it in Jobs & artifacts."
         } catch { message=error.localizedDescription }
     }
 }
@@ -406,6 +468,15 @@ struct WorkflowDetail: View {
     @State private var working=false
     @State private var sent=false
     @State private var fileChoices=[String:Bool]()
+    @State private var revising=false
+    @State private var dependencies=false
+    @State private var inspecting:String?
+    private var taskNodes:[LiveNode] {
+        data.blueprint.tasks.map { task in
+            let state=data.execution?.tasks.first { $0.id==task.id }
+            return LiveNode(id:task.id,title:task.title,role:task.role,status:state?.state ?? "planned",deps:task.deps,summary:state?.summary ?? task.detail)
+        }
+    }
     private var data: WorkflowRecord { flow.value }
     private func mergeReview(_ base:Workspace)->WorkflowMerge? {
         guard data.standaloneAsset==nil,data.gate=="ready-for-review",base.visible.contains(flow.entry),
@@ -446,31 +517,53 @@ struct WorkflowDetail: View {
     var body: some View {
         List {
             Section {
-                Text(data.blueprint.title).font(.title2.bold())
-                Text(data.stateLabel).foregroundStyle(Color.signal)
-                Text(data.blueprint.summary)
-            }
+                VStack(alignment:.leading,spacing:10) {
+                    Text(data.blueprint.title).font(.title2.bold())
+                    StageLabel(title:data.stateLabel,tone:data.needsReview ? .orange:.signal)
+                    if let base=studio.space,let entry=flow.cover(in:base) {
+                        ProjectThumbnail(entry:entry,base:base).frame(height:128)
+                            .overlay(alignment:.bottomLeading){CoverCaption(entry:entry)}
+                            .clipShape(RoundedRectangle(cornerRadius:9))
+                    }
+                    Text(data.blueprint.summary).textSelection(.enabled)
+                }.padding(.vertical,3)
+            }.listRowBackground(Color.ink)
             if !data.blueprint.tasks.isEmpty {
-                StoredTaskGraph(nodes: data.blueprint.tasks.map { task in
-                    let execution = data.execution?.tasks.first { $0.id == task.id }
-                    return LiveNode(id: task.id, title: task.title, role: task.role, status: execution?.state ?? "planned",
-                                    deps: task.deps, summary: execution?.summary ?? task.detail)
-                })
-            }
-            Section("Tasks") {
-                ForEach(data.blueprint.tasks) { t in
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(t.title).bold()
-                        Text(t.role).font(.caption.monospaced())
-                        Text(t.detail)
-                        if !t.deps.isEmpty { Text("Depends on "+t.deps.joined(separator:", ")).font(.caption) }
-                        if let state=data.execution?.tasks.first(where:{$0.id==t.id}) {
-                            Text(state.state.capitalized).font(.caption)
-                            if let attempts=state.attempts { Text("Attempts: \(attempts)").font(.caption) }
-                            if let summary=state.summary, !summary.isEmpty { Text(summary).textSelection(.enabled) }
+                Section {
+                    HStack {
+                        Text("Blueprint").font(.headline)
+                        Spacer()
+                        Button(dependencies ? "Task list" : "Dependencies") {dependencies.toggle()}
+                            .font(.footnote).buttonStyle(.borderless).frame(minHeight:44)
+                    }
+                    if dependencies {
+                        TaskGraph(nodes:taskNodes,selection:$inspecting)
+                            .listRowInsets(EdgeInsets())
+                        if let node=taskNodes.first(where:{$0.id==inspecting}) {
+                            Text(node.title).font(.headline)
+                            Text(node.role+" · "+node.status).font(.footnote)
+                            if let text=node.summary {Text(text).textSelection(.enabled)}
+                        }
+                    } else {
+                        ForEach(data.blueprint.tasks) { t in
+                            DisclosureGroup {
+                                Text(t.detail).textSelection(.enabled)
+                                if !t.deps.isEmpty { Text("Depends on "+t.deps.joined(separator:", ")).font(.caption) }
+                                if let state=data.execution?.tasks.first(where:{$0.id==t.id}) {
+                                    Text(state.state.capitalized).font(.caption)
+                                    if let attempts=state.attempts { Text("Attempts: \(attempts)").font(.caption) }
+                                    if let summary=state.summary, !summary.isEmpty { Text(summary).textSelection(.enabled) }
+                                }
+                            } label:{
+                                HStack {
+                                    Text(t.title).font(.subheadline.weight(.medium))
+                                    Spacer()
+                                    Text(ToolListing.name(t.role)).font(.caption).foregroundStyle(Color.quiet).multilineTextAlignment(.trailing)
+                                }
+                            }
                         }
                     }
-                }
+                }.listRowBackground(Color.panel)
             }
             if let pending=data.execution?.proposals,!pending.isEmpty {
                 Section {
@@ -560,7 +653,7 @@ struct WorkflowDetail: View {
                                     }
                                 }
                             }
-                            Button("Accept asset") { reviewing=review; action="asset-accept" }.disabled(!currentAsset || hasFeedback)
+                            Button("Accept asset") { reviewing=review; action="asset-accept" }.buttonStyle(EditorButton(primary:true)).disabled(!currentAsset || hasFeedback)
                             Button(data.standaloneAsset == nil ? "Send asset back" : "Send back to backlog") { reviewing=review; action="asset-send-back" }.disabled(!feedbackReady)
                             Button("Reject asset",role:.destructive) { reviewing=review; action="asset-reject" }.disabled(!feedbackReady)
                         }
@@ -591,24 +684,41 @@ struct WorkflowDetail: View {
             }
             if data.gate=="ready-for-review" {
                 Section(data.standaloneAsset == nil ? "Merge decision" : "Import decision") {
-                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.disabled(!mergeReady)
+                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.buttonStyle(EditorButton(primary:true)).disabled(!mergeReady)
                     if !mergeReady && data.standaloneAsset==nil {
                         Text("Resolve each conflict and sync the reviewed files before applying.").font(.footnote).foregroundStyle(.orange)
                     }
                     Button("Discard proposed changes",role:.destructive) { action="discard" }
                 }.disabled(working || sent)
             }
-            if data.gate=="awaiting-approval" {
-                Section("Your decision") {
-                    Button("Accept blueprint") { action="approve" }
-                    TextField("Feedback or reason",text:$feedback,axis:.vertical).lineLimit(2...6)
-                    Button("Request revision") { action="revise" }.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    Button("Reject blueprint",role:.destructive) { action="reject" }.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                }.disabled(working || sent)
-            }
-            if let message { Text(message).font(.callout) }
+            if let message,data.gate != "awaiting-approval" { Text(message).font(.callout) }
         }
         .navigationTitle(data.standaloneAsset == nil ? "Feature blueprint" : "Asset review")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden).background(Color.ink)
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if data.gate=="awaiting-approval" {
+                VStack(alignment:.leading,spacing:9) {
+                    if let message {Text(message).font(.footnote).foregroundStyle(sent ? Color.signal:.orange)}
+                    if !sent {
+                        if revising {
+                            TextField("What should change?",text:$feedback,axis:.vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
+                            HStack {
+                                Button("Cancel") {revising=false;feedback=""}
+                                Spacer()
+                                Button("Reject",role:.destructive){action="reject"}.disabled(!feedbackReady)
+                                Button("Send back"){action="revise"}.disabled(!feedbackReady)
+                            }.frame(minHeight:44)
+                        } else {
+                            HStack {
+                                Button("Request changes") {revising=true}.buttonStyle(EditorButton())
+                                Button("Approve plan") {action="approve"}.buttonStyle(EditorButton(primary:true))
+                            }
+                        }
+                    } else {NavigationLink("Live workflows and agent output"){LiveWorkflows()}}
+                }.disabled(working).padding(12).background(Color.chrome)
+            }
+        }
         .confirmationDialog(decisionPrompt,isPresented:Binding(get:{action != nil},set:{ if !$0 { action=nil } }),titleVisibility:.visible) {
             if let choice=action { Button(confirmation(choice)) { Task { await decide(choice) } } }
         }
@@ -675,11 +785,22 @@ struct WorkflowDetail: View {
 
 struct ReviewCenter:View {
     @EnvironmentObject private var studio:Studio
-    @State private var history=false
+    @State private var inboxPage=0
     private var summary:ReviewSummary { studio.reviewSummary }
     private var index:ReviewIndex? { studio.verifiedReviews }
-    private var cloud:[WorkspaceWorkflow] { (index?.cloud ?? []).filter { $0.value.needsReview } }
-    private var desktops:[DesktopActivity] { (index?.desktop ?? []).filter { $0.items.contains { $0.gate=="awaiting-approval" } } }
+    private var cloud:[WorkspaceWorkflow] {
+        (index?.cloud ?? []).filter { item in
+            let waiting=item.value.gate=="merge-needs-review" && !item.value.canClose
+            return item.value.needsReview && inboxPage == (waiting ? 1:0)
+        }
+    }
+    private func offered(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
+        let ready=studio.devices.first(where:{$0.feed==feed.feed})?.ready == true
+        return feed.items.filter { run in
+            run.gate=="awaiting-approval" && inboxPage == (run.plan==nil ? 2 : ready ? 0:1)
+        }
+    }
+    private var desktops:[DesktopActivity] { (index?.desktop ?? []).filter { !offered($0).isEmpty } }
     private var reviewed:[Job] {
         studio.jobs.filter { job in
             if let recovery=job.recovery {return recovery.scope==studio.space?.scope && !recovery.pending}
@@ -688,26 +809,14 @@ struct ReviewCenter:View {
     }
     var body:some View {
         List {
-            Section {
-                VStack(alignment:.leading,spacing:14) {
-                    Label(studio.workspaceName,systemImage:"folder.fill").font(.headline)
-                    HStack(spacing:8) {
-                        summaryColumn(summary.phone,"On iPhone",.signal)
-                        summaryColumn(summary.waiting,"Waiting",.orange)
-                        summaryColumn(summary.mac,"On Mac",.secondary)
-                    }
-                    if summary.waiting>0 {
-                        Text("Waiting for a Mac to reconnect, a request to finish, or a workflow issue to be resolved.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if summary.mac>0 {
-                        Text("Open MAGS on the Mac to review items with incomplete or private details.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical,6)
-                Picker("Review inbox",selection:$history) {
-                    Text("To review").tag(false)
-                    Text("Recent").tag(true)
-                }.pickerStyle(.segmented)
-            }.listRowBackground(Color.panel)
+            EditorStrip(labels:["iPhone · \(summary.phone)","Waiting · \(summary.waiting)","Mac · \(summary.mac)","Recent"],index:$inboxPage)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.chrome)
+            if inboxPage==1 {
+                Text("These decisions need a Mac to reconnect, a request to finish or a workflow issue to be resolved.").font(.footnote).foregroundStyle(Color.quiet)
+            }
+            if inboxPage==2 {
+                Text("Open MAGS on the Mac for restricted decisions and plans with incomplete details.").font(.footnote).foregroundStyle(Color.quiet)
+            }
             if studio.deviceError || studio.reviewError != nil || studio.note != nil {
                 Section("Sync status") {
                     if studio.deviceError { Label("Desktop status unavailable",systemImage:"desktopcomputer.trianglebadge.exclamationmark") }
@@ -718,9 +827,22 @@ struct ReviewCenter:View {
             } else if studio.deviceCheck==nil || index==nil {
                 ProgressView("Checking the workspace and connected Macs…")
             }
-            if history { recent } else { inbox }
+            if inboxPage==3 { recent } else { inbox }
         }
-        .navigationTitle("Review")
+        .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if inboxPage==0 && summary.phone>0 {
+                Group {
+                    if let first=cloud.first {
+                        NavigationLink {WorkflowDetail(flow:first)} label:{Label("Review next",systemImage:"arrow.right")}
+                    } else if let job=studio.ready.first {
+                        NavigationLink {Detail(id:job.id)} label:{Label("Review next",systemImage:"arrow.right")}
+                    } else if let feed=desktops.first,let run=offered(feed).first,let plan=run.plan,let scope=studio.space?.scope {
+                        NavigationLink {List{DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)}.navigationTitle(run.title).navigationBarTitleDisplayMode(.inline)} label:{Label("Review next",systemImage:"arrow.right")}
+                    }
+                }.buttonStyle(EditorButton(primary:true)).padding(12).background(Color.chrome)
+            }
+        }
         .toolbar { ToolbarItem(placement:.topBarTrailing) {
             Button { Task { await refresh() } } label:{ Image(systemName:"arrow.clockwise") }
                 .accessibilityLabel("Refresh pending decisions")
@@ -728,26 +850,20 @@ struct ReviewCenter:View {
         .refreshable { await refresh() }
         .scrollContentBackground(.hidden).background(Color.ink)
     }
-    private func summaryColumn(_ number:Int,_ label:String,_ color:Color)->some View {
-        VStack(alignment:.leading,spacing:4) {
-            Text(String(number)).font(.title.bold().monospacedDigit()).foregroundStyle(color)
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth:.infinity,alignment:.leading).accessibilityElement(children:.combine)
-    }
     private func refresh() async {
         await studio.sync()
         await studio.pollDesktops()
         await studio.refreshReviewIndex()
     }
     @ViewBuilder private var inbox:some View {
-        if summary.total==0,studio.deviceCheck != nil,index != nil,!studio.deviceError,studio.reviewError==nil,studio.note==nil {
-            ContentUnavailableView("You’re caught up",systemImage:"checkmark.circle",description:Text("New decisions appear here while Companion is open."))
+        if [summary.phone,summary.waiting,summary.mac][min(inboxPage,2)]==0,studio.deviceCheck != nil,index != nil,!studio.deviceError,studio.reviewError==nil,studio.note==nil {
+            ContentUnavailableView(summary.total==0 ? "You’re caught up" : "No decisions in this tab",systemImage:"checkmark.circle",description:Text("New requests appear here as the workspace syncs."))
         }
-        if studio.devices.contains(where:{$0.pendingReviews>0}) {DesktopControlSection(reviewsOnly:true)}
+        if studio.devices.contains(where:{ $0.hasRequests(on:inboxPage) }) {DesktopControlSection(reviewsOnly:true,inboxPage:inboxPage)}
         if let scope=studio.space?.scope {
             ForEach(desktops) { feed in
                 Section(studio.devices.first(where:{$0.feed==feed.feed})?.name ?? "Paired Mac · "+feed.feed.prefix(4).uppercased()) {
-                    ForEach(feed.items.filter{$0.gate=="awaiting-approval"}) { run in
+                    ForEach(offered(feed)) { run in
                         NavigationLink {
                             List {
                                 Text(run.title).font(.title2.bold())
@@ -771,9 +887,9 @@ struct ReviewCenter:View {
             }
         }
         if !cloud.isEmpty {
-            Section("Cloud workflows") { ForEach(cloud) { flowRow($0) } }
+            Section("Cloud workflows") { ForEach(cloud) { flowRow($0) } }.listRowBackground(Color.panel)
         }
-        if !studio.ready.isEmpty {
+        if inboxPage==0 && !studio.ready.isEmpty {
             Section("Project results") {
                 ForEach(studio.ready) { job in
                     NavigationLink { Detail(id:job.id) } label: {
@@ -787,7 +903,7 @@ struct ReviewCenter:View {
             }
         }
         Section {
-            NavigationLink { WorkflowBoard() } label: { DesktopStatusLine() }
+            NavigationLink { List {DesktopControlSection(reviewsOnly:false)}.navigationTitle("Devices").navigationBarTitleDisplayMode(.inline) } label: { DesktopStatusLine() }
             NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
         } footer: {
             Text("Both devices sign in to this workspace through MAGS. A Mac action needs that Mac online. Cloud reviews work independently.")
@@ -795,10 +911,15 @@ struct ReviewCenter:View {
     }
     private func flowRow(_ flow:WorkspaceWorkflow)->some View {
         NavigationLink { WorkflowDetail(flow:flow) } label: {
-            VStack(alignment:.leading,spacing:5) {
-                Text(flow.value.blueprint.title).font(.headline)
-                Text(flow.value.stateLabel).font(.callout).foregroundStyle(Color.signal)
-            }
+            HStack(spacing:12) {
+                if let base=studio.space,let entry=flow.cover(in:base) {
+                    ProjectThumbnail(entry:entry,base:base).frame(width:65,height:54).clipShape(RoundedRectangle(cornerRadius:7))
+                } else { Image(systemName:"square.stack.3d.up").foregroundStyle(Color.linkBlue) }
+                VStack(alignment:.leading,spacing:5) {
+                    Text(flow.value.blueprint.title).font(.headline)
+                    StageLabel(title:flow.value.stateLabel,tone:flow.value.needsReview ? .orange:.signal)
+                }
+            }.padding(.vertical,3)
         }
     }
     @ViewBuilder private var recent:some View {
@@ -857,8 +978,18 @@ struct DesktopStatusLine:View {
     }
 }
 
-private struct DesktopControlSection: View {
+private extension DesktopDevice {
+    func hasRequests(on page:Int?) -> Bool {
+        guard pendingReviews>0 else {return false}
+        guard let page else {return true}
+        let local=(tool?.local==true ? 1:0)+(merges?.local ?? 0)+(assets?.local ?? 0)
+        return page==2 ? local>0 : (pendingReviews>local && page==(ready ? 0:1))
+    }
+}
+
+struct DesktopControlSection: View {
     let reviewsOnly:Bool
+    var inboxPage:Int?=nil
     @EnvironmentObject private var studio:Studio
     var body:some View {
         Section {
@@ -868,7 +999,7 @@ private struct DesktopControlSection: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
-            ForEach(studio.devices.filter { !reviewsOnly || $0.pendingReviews>0 }) { device in
+            ForEach(studio.devices.filter { !reviewsOnly || $0.hasRequests(on:inboxPage) }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
                     HStack(spacing:6) {
@@ -886,7 +1017,7 @@ private struct DesktopControlSection: View {
                 }
                 if let scope=studio.space?.scope {
                     if let merges=device.merges {
-                        ForEach(merges.items){offer in
+                        ForEach(inboxPage==2 ? [] : merges.items){offer in
                             NavigationLink {
                                 MacMergeReview(feed:device.feed,scope:scope,session:device.session ?? "",offer:offer)
                             } label:{
@@ -897,13 +1028,13 @@ private struct DesktopControlSection: View {
                                 }
                             }
                         }
-                        if merges.local>0 {
+                        if merges.local>0 && (inboxPage==nil || inboxPage==2) {
                             Label("Review on Mac · \(merges.local) pending. Check local edits, team approval and branch changes. Older or restricted reviews stay on the Mac.",systemImage:"lock.shield")
                                 .font(.callout).foregroundStyle(.orange)
                         }
                     }
                     if let assets=device.assets {
-                        ForEach(assets.items) { asset in
+                        ForEach(inboxPage==2 ? [] : assets.items) { asset in
                             if let detail=asset.detail {
                                 NavigationLink {
                                     MacAssetReview(feed:device.feed,scope:scope,session:device.session ?? "",asset:asset,detail:detail)
@@ -916,12 +1047,12 @@ private struct DesktopControlSection: View {
                                 }
                             }
                         }
-                        if assets.local>0 {
+                        if assets.local>0 && (inboxPage==nil || inboxPage==2) {
                             Label("\(assets.local) asset reviews need the Mac. The files are missing, sensitive, too large, or require a local decision.",systemImage:"lock.shield")
                                 .font(.callout).foregroundStyle(.orange)
                         }
                     }
-                    if let prompt=device.tool {
+                    if let prompt=device.tool,inboxPage==nil || (prompt.local==true)==(inboxPage==2) {
                         if prompt.local==true {
                             Label("A tool needs review on the Mac. Its complete arguments can’t be shown here.",systemImage:"lock.shield")
                                 .font(.callout).foregroundStyle(.orange)
@@ -1119,7 +1250,7 @@ private struct DesktopToolReview:View {
     }
 }
 
-private struct DesktopReview: View {
+struct DesktopReview: View {
     @EnvironmentObject private var studio:Studio
     let run:DesktopActivity.Run
     let plan:DesktopCard
@@ -1173,7 +1304,7 @@ private struct DesktopReview: View {
                     .foregroundStyle(.orange)
             } else if let device, device.online {
                 if !device.ready { ProgressView("Waiting for the Mac to confirm its previous request…") }
-                Button("Approve and run on Mac") { choice = .approve }
+                Button("Approve and run on Mac") { choice = .approve }.buttonStyle(EditorButton(primary:true))
                     .disabled(sending || !device.ready || !feedback.isEmpty)
                 if device.supportsReview {
                     DisclosureGroup("Request changes or reject") {

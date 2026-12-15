@@ -67,6 +67,14 @@ nav{flex-wrap:wrap;overflow:visible}
 @media(max-width:870px){nav button{padding:8px 7px;font-size:.89rem;flex:auto}}
 @media(max-width:390px){nav button{padding:7px 5px;font-size:.83rem}}
 @media(max-width:350px){nav button{padding:6px 4px;font-size:.78rem}}
+html[data-phone]{color-scheme:dark;--line:#404756;--accent:#8cb5ff}
+[data-phone] body{background:#1e212a;color:#f2f4fa;padding:12px 14px 52px}
+[data-phone] :is(button,select,input,textarea){background:#292d38;min-height:44px}
+[data-phone] .entry{background:transparent;font-size:.92rem;padding:12px 4px}
+[data-phone] nav{gap:4px}
+[data-phone] nav button{font-size:.8rem;flex:1 1 auto}
+[data-phone] nav button[aria-pressed=true]{background:#253766;color:#c9dcff}
+[data-phone] header{font-size:.9rem}
 </style></head><body><header><strong id="name">Repository</strong><select id="branches" aria-label="Branch"></select></header><nav id="nav"></nav><main id="content"></main><p id="status" role="status"></p><script>
 'use strict'
 const call=q=>window.webkit.messageHandlers.magsRepo.postMessage(q);
@@ -79,7 +87,7 @@ function discard(){return !draft||!draft.dirty||confirm('Discard the unsaved edi
 function navigate(f){return async()=>{if(!discard())return;draft=null;await f()}}
 async function refresh(){const result=await call({action:'info'});info=result;ws=result.workspace;$('name').textContent=result.repository||ws||'Repository';const select=$('branches');select.replaceChildren();if(!branch||!result.branches.some(x=>x.name===branch))branch=result.branch;for(const r of result.branches){const o=e('option',r.name===result.branch?'Paired workspace · '+(ws||r.name):r.name);o.value=r.name;select.append(o)}select.value=branch}
 let opened=false;
-async function load(){await refresh();if(!opened&&info.openRecovery){opened=true;view='saved';nav();try{return await openResult(info.openRecovery)}catch{return savedResults()}}commit=null;page=0;path='';view='files';await tree()}
+async function load(){await refresh();if(!opened&&info.openRecovery){opened=true;view='saved';nav();try{return await openResult(info.openRecovery)}catch{return savedResults()}}if(!opened&&info.initialPhoneView){opened=true;document.documentElement.setAttribute('data-phone','true');if(info.initialPhoneView==='compare')return compareSetup();if(info.initialPhoneView==='history'){view='history';return history()}if(info.initialPhoneView==='prs')return pullList()}commit=null;page=0;path='';view='files';await tree()}
 $('branches').onchange=()=>{const selected=$('branches').value;$('branches').value=branch;run(navigate(async()=>{branch=selected;$('branches').value=branch;commit=null;path='';page=0;view='files';await tree()}))}
 function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['Compare','compare',()=>compareSetup()],['Pull requests','prs',()=>pullList()],['Worker results','saved',()=>savedResults()],['New branch','branch',async()=>{view='branch';newBranch()}],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,key==='github'?fn:navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
 function paging(hasNext,loader){const row=e('div');row.className='row';if(page)row.append(btn('Previous',async()=>{page--;await loader()}));if(hasNext)row.append(btn('Next',async()=>{page++;await loader()}));main.append(row)}
