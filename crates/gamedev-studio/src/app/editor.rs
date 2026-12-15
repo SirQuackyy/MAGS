@@ -6,7 +6,7 @@ use gpui::{img, KeyDownEvent, MouseButton, RenderImage};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use studio_core::editor_session::{EditorSession, Frame, PreviewSize, WIDTH};
+use studio_core::editor_session::{EditorSession, Frame, PreviewSize, HEIGHT, WIDTH};
 mod activity;
 mod camera;
 mod floating;
