@@ -40,10 +40,11 @@ impl Studio {
         }
 
         // Review can land between the producer's last queue check and its status update.
-        let waiting: BTreeSet<_> = dag.nodes().filter(|n| n.status == TaskStatus::AwaitingReview).map(|n| n.role).collect();
-        for role in &waiting {
-            if self.pending_reviews(idea, *role)? == 0 {
-                self.settle_asset_task(idea, *role)?;
+        let waiting: Vec<_> = dag.nodes().filter(|n| n.status == TaskStatus::AwaitingReview).collect();
+        for n in &waiting {
+            let (wt,_)=self.task_checkout(idea,n)?;
+            if self.pending_reviews(idea, n.role,&wt)? == 0 {
+                self.settle_asset_task(idea, n.role,&wt)?;
                 return Ok(true);
             }
         }
@@ -76,7 +77,7 @@ impl Studio {
         let producer = candidates.iter().copied().find(|n| n.id == *asset || n.detail.contains(asset))
             .or_else(|| candidates.last().copied());
         if let Some(task) = producer {
-            if self.pending_reviews(idea, task.role)? > 0 {
+            if self.pending_reviews(idea, task.role,&self.task_checkout(idea,task)?.0)? > 0 {
                 self.db.set_task_status(idea, &task.id, TaskStatus::AwaitingReview)?;
             } else {
                 let why = format!("Missing asset {asset} required by {}. Find the existing output and call submit_for_review with assetId={asset}. Do not repeat a paid request.", consumer.id);
@@ -119,13 +120,16 @@ mod tests {
     }
 
     #[test]
-    fn one_worker_per_worktree_keeps_other_roles_parallel() {
+    fn independent_tasks_with_the_same_role_use_separate_workers() {
         let mut bp = crate::blueprint::tests::sample();
         bp.tasks[2].deps.clear();
         bp.tasks[2].consumes_assets.clear();
         let dag = bp.to_dag().unwrap();
-        assert_eq!(dag.ready_workers(&BTreeSet::new(), &HashSet::new()), ["core", "hook"]);
-        assert_eq!(dag.ready_workers(&BTreeSet::new(), &HashSet::from(["core".into()])), ["hook"]);
+        assert_eq!(dag.ready_workers(&BTreeSet::new(), &HashSet::new()), ["core", "hook", "wire"]);
+        assert!(dag.parallel_role(Role::UnitySystems));
+        assert!(!dag.parallel_role(Role::QaTelemetry));
+        assert_eq!(dag.ready_workers(&BTreeSet::new(), &HashSet::from(["core".into()])), ["hook","wire"]);
+        assert!(!crate::blueprint::tests::sample().to_dag().unwrap().parallel_role(Role::UnitySystems));
     }
 
     async fn workflow() -> (tempfile::TempDir, Arc<Studio>, String) {
@@ -196,6 +200,44 @@ mod tests {
         let dag = s.load_dag(&id).unwrap();
         assert_eq!(dag.get("wire").unwrap().status, TaskStatus::Failed);
         assert!(dag.is_finished());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn same_role_workers_share_notes_and_merge_only_permitted_results() {
+        let (_repo,s,id) = workflow().await;
+        let role=Role::UnitySystems;
+        let mut bp=crate::blueprint::tests::sample();
+        bp.tasks[2].deps.clear();
+        bp.tasks[2].consumes_assets.clear();
+        let mut dag=bp.to_dag().unwrap();
+        let tasks=["core","wire"];
+        let mut trees=Vec::new();
+        for task in tasks {
+            dag.set_status(task,TaskStatus::Done);
+            let tree=s.worktrees.ensure_task(role,&id,task).unwrap();
+            s.db.meta_set(&format!("task-tree:{id}:{task}"),&tree.name).unwrap();
+            s.team_instructions(&id,task,&tree.path).unwrap();
+            std::fs::write(tree.path.join("Library/MAGS-Team/outbox.txt"),task).unwrap();
+            std::fs::write(tree.path.join(format!("Assets/_Project/Scripts/{task}.cs")),task).unwrap();
+            worktree::commit_all(&tree.path,task).unwrap();
+            trees.push(tree);
+        }
+        assert_ne!(trees[0].path,trees[1].path);
+        assert_ne!(trees[0].branch,trees[1].branch);
+        s.db.upsert_tasks(&id,&dag.nodes().cloned().collect::<Vec<_>>()).unwrap();
+        s.relay_team_notes(&id,&dag,&HashSet::from(["core".into(),"wire".into()]));
+        for (index,tree) in trees.iter().enumerate() {
+            let bytes=std::fs::read(tree.path.join("Library/MAGS-Team/inbox.json")).unwrap();
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()[0]["message"],tasks[1-index]);
+        }
+        s.collect_task_branches(&id,"main",&Default::default()).unwrap();
+        let role_tree=s.worktrees.ensure(role,&id).unwrap();
+        for task in tasks {assert!(role_tree.path.join(format!("Assets/_Project/Scripts/{task}.cs")).exists());}
+        std::fs::write(trees[1].path.join("unapproved.txt"),"no").unwrap();
+        worktree::commit_all(&trees[1].path,"invalid").unwrap();
+        assert!(s.collect_task_branches(&id,"main",&Default::default()).is_err());
+        assert!(!role_tree.path.join("unapproved.txt").exists());
         s.shutdown().await;
     }
 }

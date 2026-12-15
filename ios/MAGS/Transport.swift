@@ -36,7 +36,7 @@ struct Transport {
         return data
     }
     func notificationSettings(scope:String,device:String,op:String,token:String?=nil,
-                              reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true) async throws -> String {
+                              reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String {
         guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status"].contains(op),
               profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
         var fields:[String:Any]=["op":op,"device":device]
@@ -47,6 +47,7 @@ struct Transport {
             fields["failures"]=failures
             fields["completions"]=completions
             fields["sound"]=sound
+            fields["activity"]=activity
         }
         let reply=try await request("notifications/"+scope,body:try JSONSerialization.data(withJSONObject:fields),method:"POST")
         guard let state=(try JSONSerialization.jsonObject(with:reply) as? [String:String])?["state"] else { throw Issue.invalid }
@@ -355,12 +356,12 @@ extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
         struct ListReply: Decodable { let devices:[DesktopDevice] }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1","mergeReviews":"v1"])
+        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1","mergeReviews":"v1","handoff":"v1","phone":CompanionIdentity.installation])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
-                  !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
+                  (d.pickups ?? []).allSatisfy(\.valid) && !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
                   (d.merges==nil || (d.online && d.supportsReview && d.merges?.valid==true)) &&
                   (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
@@ -369,12 +370,17 @@ extension Transport {
         return rows
     }
 
-    func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,
+    func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
                       feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
+        if let source {
+            guard source.mayTransfer,source.projectScope==space.scope,device.desktopFirst==true,prompt != nil,
+                  approve==nil,tool==nil,asset==nil,merge==nil else {throw Issue.stale}
+            payload["source"]=source.id
+        }
         if let merge {
             guard decision == .merge,device.supportsReview,device.merges?.items.contains(merge)==true,
                   tool==nil,asset==nil,approve==nil,prompt==nil,feedback.isEmpty,let reviewed else{throw Issue.stale}
@@ -458,5 +464,32 @@ extension Transport {
         _=try WorkspaceLibraryItem.parse(bytes,entry:descriptor,in:Workspace(scope:space.scope,head:space.head,manifest:next))
         try await upload(bytes,to:space.scope)
         return try await publish(next,in:space)
+    }
+}
+
+extension Transport {
+    func history(in space:Workspace) async throws -> [ActivityNotice] {
+        struct Reply:Decodable {let items:[ActivityNotice]}
+        let body=try JSONEncoder().encode(["op":"activity"])
+        let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
+        return try JSONDecoder().decode(Reply.self,from:data).items
+    }
+    func pickup(_ offer:Pickup,feed:String,run:DesktopActivity.Run,task:DesktopActivity.Step,in space:Workspace) async throws -> String {
+        guard UUID(uuidString:feed) != nil,space.scope.isRef else{throw Issue.invalid}
+        let text=try offer.prompt(run,task)
+        let draft=try ProjectTool(role:"studio",tool:"codex").draft(input:text,space:space,commit:profile.commit)
+        guard let data=draft.payload,profile.permits(draft) else{throw Issue.invalid}
+        try await upload(data,to:profile.commit)
+        let body=["op":"pickup","id":draft.id,"attempt":offer.attempt,"commitref":profile.commit,"input":data.digest]
+        let reply=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let receipt=try JSONDecoder().decode(Pickup.self,from:reply)
+        guard receipt.attempt==offer.attempt,receipt.valid,let job=receipt.job else{throw Issue.invalid}
+        return job
+    }
+    func returnPickup(_ offer:Pickup,feed:String,job:Job,in space:Workspace) async throws {
+        guard offer.valid,let id=offer.id,job.id==offer.job,job.projectScope==space.scope,
+              ["failed","done","cancelled"].contains(job.state),job.recovery?.pending != true,UUID(uuidString:feed) != nil else {throw Issue.stale}
+        let body=["op":"return-pickup","attempt":offer.attempt,"id":id]
+        _=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
     }
 }

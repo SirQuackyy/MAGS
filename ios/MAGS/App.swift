@@ -102,6 +102,10 @@ private struct WorkspaceTabs:View {
             guard phase == .active else { return }
             await studio.monitorDesktops()
         }
+        .task(id:phase == .active ? studio.space?.scope : nil) {
+            guard phase == .active else {return}
+            await studio.monitorWorkflows()
+        }
         .task(id:phase == .active ? studio.space?.head.digest : nil) {
             guard phase == .active else { return }
             await studio.refreshReviewIndex()
@@ -326,7 +330,8 @@ struct Board:View {
                 } label: {
                     Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
                 }
-                Section("Jobs & artifacts") {
+                if !allWorkspaces && (filter==0 || filter==2) && jobSearch.isEmpty { RunningStrip() }
+                Section("Cloud jobs & artifacts") {
                     jobFilters
                     Picker("Filter",selection:$filter) {
                         Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3); Text("Issues").tag(4)
@@ -355,7 +360,7 @@ struct Board:View {
                             }.padding(.vertical,4)
                         }
                     }
-                    if jobs.isEmpty { ContentUnavailableView("No matching jobs",systemImage:"tray",description:Text("New jobs appear here after the service confirms them.")) }
+                    if jobs.isEmpty { ContentUnavailableView("No matching cloud jobs",systemImage:"tray",description:Text("New jobs appear here after the service confirms them.")) }
                 }
             }
             .task(id:s.space?.scope) {

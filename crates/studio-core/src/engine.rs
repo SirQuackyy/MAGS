@@ -40,6 +40,7 @@ use tokio::sync::{watch, Notify, Semaphore};
 pub mod ship;
 mod budget_enforce;
 mod recovery;
+mod parallel_tasks;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
 pub mod chat;
 mod health_gate;
@@ -92,6 +93,7 @@ pub struct Studio {
     ideation: tokio::sync::Mutex<Option<AgentSession>>,
     cancel_tx: watch::Sender<bool>,
     parallel: Arc<Semaphore>,
+    checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
     executing: Mutex<HashSet<String>>,
@@ -183,6 +185,7 @@ impl Studio {
             ideation: Default::default(),
             cancel_tx,
             parallel: Arc::new(Semaphore::new(parallel)),
+            checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
             executing: Default::default(),
@@ -1694,13 +1697,18 @@ impl Studio {
             };
             self.emit(StudioEvent::Dag { idea: idea.clone(), nodes: dag.nodes().cloned().collect() });
             if dag.is_finished() {
+                if self.running.lock().iter().any(|(i,_)|i==&idea) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
                 break;
             }
             let (satisfied, _) = self.satisfied_assets(&idea).unwrap_or_default();
             let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
             let budget_blocked = self.budget.blocks_idea(&idea);
-            // A role shares one worktree and one agent thread within this workflow.
-            // Serialize the entire task, including dependency merges, snapshots and commits.
+            // Every worker has a distinct session. Reserve actual capacity
+            // before publishing Running, including across parallel workflows.
+            if !running.is_empty() { self.relay_team_notes(&idea, &dag, &running); }
             let ready = if budget_blocked { vec![] } else { dag.ready_workers(&satisfied, &running) };
             if ready.is_empty() && running.is_empty() && !budget_blocked {
                 match self.recover_wait(&idea) {
@@ -1715,10 +1723,27 @@ impl Studio {
             }
             for t in ready {
                 warned_deadlock = false;
-                self.running.lock().insert((idea.clone(), t.clone()));
-                let _ = self.db.set_task_status(&idea, &t, TaskStatus::Running);
+                let Ok(permit) = self.parallel.clone().try_acquire_owned() else { break };
+                if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
+                let claimed = self.db.with(|c| c.execute(
+                    "UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')",
+                    rusqlite::params![&idea,&t,crate::db::now_ms()]));
+                if !matches!(claimed, Ok(1)) {
+                    self.running.lock().remove(&(idea.clone(), t.clone()));
+                    if let Err(err)=claimed {self.log(Level::Error,"scheduler",format!("Could not reserve {t}: {err}"));}
+                    continue;
+                }
                 self.emit(StudioEvent::Task { idea: idea.clone(), task: t.clone(), status: TaskStatus::Running });
-                tokio::spawn(self.clone().run_task(idea.clone(), t));
+                let worker=self.clone();
+                let current=idea.clone();
+                tokio::spawn(async move {
+                    let runner=worker.clone();
+                    let (i,id)=(current.clone(),t.clone());
+                    let joined=tokio::spawn(async move { runner.run_task_inner(&i,&id).await }).await;
+                    let result=joined.unwrap_or_else(|err|Err(anyhow::anyhow!("Worker exited: {err}")));
+                    drop(permit);
+                    worker.finish_worker(current,t,result);
+                });
             }
             tokio::select! {
                 _ = self.wake.notified() => {}
@@ -1740,8 +1765,7 @@ impl Studio {
         self.wake.notify_waiters();
     }
 
-    async fn run_task(self: Arc<Self>, idea: String, task: String) {
-        let r = self.clone().run_task_inner(&idea, &task).await;
+    fn finish_worker(&self, idea: String, task: String, r: Result<()>) {
         if let Err(e) = r {
             self.log(Level::Error, "task", format!("{idea}/{task}: {e:#}"));
             let _ = self.db.set_task_summary(&idea, &task, &format!("harness error: {e:#}"));
@@ -1763,15 +1787,19 @@ impl Studio {
         }
     }
 
-    async fn session_for(&self, idea: &str, role: Role, cwd: &Path, persona: Option<&crate::plugins::Persona>) -> Result<SharedSession> {
+    pub(crate) fn worker_session_key(idea: &str, role: Role, cwd: &Path, persona: Option<&str>, task: Option<&str>) -> (String, Role) {
+        (format!("{idea}\u{1f}{}\u{1f}{}\u{1f}{}", persona.unwrap_or(""), task.unwrap_or(""), cwd.display()), role)
+    }
+
+    async fn session_for(&self, idea: &str, role: Role, cwd: &Path, persona: Option<&crate::plugins::Persona>, task: Option<&str>) -> Result<SharedSession> {
         // a plugin persona gets its own thread (instructions, tools) on top of the base role
-        let key = (persona.map(|p| format!("{idea}\u{1f}{}", p.id)).unwrap_or_else(|| idea.to_owned()), role);
+        let key = Self::worker_session_key(idea, role, cwd, persona.map(|p|p.id.as_str()), task);
         let cached = self.sessions.lock().await.get(&key).cloned();
         if let Some(s) = cached {
             if s.lock().await.server().is_alive() { return Ok(s); }
         }
         let sandbox = if persona.is_some_and(|p| !p.writes) { SandboxMode::ReadOnly } else { SandboxMode::WorkspaceWrite };
-        let mut spec = self.spec(role, Some(idea), None, cwd, sandbox, persona.map(|p| p.instructions.as_str()));
+        let mut spec = self.spec(role, Some(idea), task, cwd, sandbox, persona.map(|p| p.instructions.as_str()));
         if let (Some(p), Some(m)) = (persona, spec.mcp.as_mut()) {
             m.persona = Some(p.id.clone());
         }
@@ -1781,7 +1809,6 @@ impl Studio {
     }
 
     async fn run_task_inner(self: Arc<Self>, idea: &str, task_id: &str) -> Result<()> {
-        let _permit = self.parallel.clone().acquire_owned().await?;
         let row = self.db.idea(idea)?.context("idea not found")?;
         let bp = row.blueprint.clone().context("idea has no blueprint")?;
         let tasks = self.db.tasks(idea)?;
@@ -1790,14 +1817,22 @@ impl Studio {
 
         // Lazy worktree only for the activated role.
         let wt: PathBuf = if role.needs_worktree() {
-            let info = self.worktrees.ensure(role, idea)?;
+            let isolated=self.load_dag(idea)?.parallel_role(role);
+            let info = {
+                let _guard=self.checkout_lock.lock();
+                if isolated {
+                    let info=self.worktrees.ensure_task(role,idea,task_id)?;
+                    self.db.meta_set(&format!("task-tree:{idea}:{task_id}"),&info.name)?;
+                    info
+                } else {self.worktrees.ensure(role,idea)?}
+            };
             if cfg!(target_os = "macos") && worktree::carry_mac_packages(&self.paths.root, &info.path)? {
                 self.log(Level::Info, "worktree", format!("Synced saved Mac dependencies to {}", info.name));
             }
             if info.created {
                 self.log(Level::Info, "worktree", format!("created {} on {}{}", info.path.display(), info.branch,
                     if info.package_cache_linked { " (PackageCache junction)" } else { "" }));
-                if matches!(role, Role::UnitySystems | Role::QaTelemetry) {
+                if !isolated && matches!(role, Role::UnitySystems | Role::QaTelemetry) {
                     let (main, wt, max) = (self.paths.root.clone(), info.path.clone(), self.cfg.read().harness.seed_library_max_gb);
                     match tokio::task::spawn_blocking(move || crate::unity_meta::seed_library(&main, &wt, max)).await? {
                         Ok(Some(bytes)) => self.log(Level::Info, "worktree", format!("seeded Library ({:.1} GB) so Unity opens {} without a full re-import", bytes as f64 / 1e9, info.name)),
@@ -1818,8 +1853,13 @@ impl Studio {
                 if let Some(s) = summary {
                     upstream.push(format!("{} ({}): {}", dn.title, dn.role, tail(s, 600)));
                 }
-                if dn.role != role && dn.role.needs_worktree() && role.needs_worktree() {
-                    if let MergeOutcome::Conflict(files) = worktree::merge_branch(&wt, &worktree::role_branch(idea, dn.role), &format!("Bring in {} output for {task_id}", dn.role))? { bail!("merge conflict pulling {} into {role}: {}", dn.role, files.join(", ")) }
+                if dn.role.needs_worktree() && role.needs_worktree() {
+                    let (source,branch)=self.task_checkout(idea,dn)?;
+                    if source!=wt {
+                        if let MergeOutcome::Conflict(files) = worktree::merge_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"))? {
+                            bail!("merge conflict pulling {dep} into {task_id}: {}. Both branches preserved.",files.join(", "))
+                        }
+                    }
                 }
             }
         }
@@ -1865,9 +1905,9 @@ impl Studio {
         let session = match &remote {
             Some(r) => {
                 let rwt = self.remote_sync_up(r, idea, role, &wt).await?;
-                self.remote_session_for(r, idea, role, &rwt).await?
+                self.remote_session_for(r, idea, role, &rwt, task_id).await?
             }
-            None => self.session_for(idea, role, &wt, persona.as_ref()).await?,
+            None => self.session_for(idea, role, &wt, persona.as_ref(), Some(task_id)).await?,
         };
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
@@ -1904,6 +1944,9 @@ impl Studio {
             base_sink(e)
         });
         let ctl = self.ctl_for(sink, idea);
+        if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
+            upstream.push(self.team_instructions(idea,task_id,&wt)?);
+        }
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
@@ -1939,16 +1982,16 @@ impl Studio {
             let cp2 = checkpoint::create(&self.db, &wt, idea, task_id, &format!("after {}", node.title), None, &json!({"status": format!("{:?}", outcome.status)}))?;
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp2.step, id: cp2.id, label: cp2.label.clone() });
         }
-        self.db.set_task_summary(idea, task_id, &tail(&outcome.final_message, 2000))?;
+        let final_summary = tail(&outcome.final_message, 2000);
 
         let blocked = recovery::blocked_reason(&outcome.final_message);
         if outcome.status == TurnStatus::Completed && blocked.is_none() {
-            let pending = self.pending_reviews(idea, role)?;
+            let pending = self.pending_reviews(idea, role, &wt)?;
             let status = if role.produces_assets() && pending > 0 { TaskStatus::AwaitingReview } else { TaskStatus::Done };
             if role.produces_assets() && pending == 0 && !outcome.tool_calls.iter().any(|t| t == "submit_for_review") {
                 self.log(Level::Warn, role.dir(), format!("{idea}/{task_id} finished without submit_for_review"));
             }
-            self.db.set_task_status(idea, task_id, status)?;
+            self.db.finish_task(idea, task_id, status, &final_summary)?;
             self.emit(StudioEvent::Task { idea: idea.into(), task: task_id.into(), status });
             self.emit(StudioEvent::Lane {
                 role,
@@ -1961,6 +2004,7 @@ impl Studio {
             });
         } else if self.budget.blocks_idea(idea) {
             // interrupted by a token budget pause: park it (no retry consumed), resumed later
+            self.db.set_task_summary(idea, task_id, &final_summary)?;
             self.budget_pause_task(idea, task_id);
         } else {
             let why = if let Some(reason) = blocked {
@@ -1991,12 +2035,13 @@ impl Studio {
         worktree::sweep(wt, |f| f.starts_with("_Staging/") && guard.check_rel(f).is_allowed() || forge::gate_allows(&guard, idea, &dirs, f))
     }
 
-    fn pending_reviews(&self, idea: &str, role: Role) -> Result<usize> {
+    fn pending_reviews(&self, idea: &str, role: Role, wt: &Path) -> Result<usize> {
+        let isolated = self.load_dag(idea)?.parallel_role(role);
         Ok(self
             .db
             .review_items(None)?
             .into_iter()
-            .filter(|i| i.idea_id == idea && i.role == role && matches!(i.status, ReviewStatus::Pending | ReviewStatus::SentBack))
+            .filter(|i| i.idea_id == idea && i.role == role && (!isolated || i.worktree == wt) && matches!(i.status, ReviewStatus::Pending | ReviewStatus::SentBack))
             .count())
     }
 
@@ -2054,11 +2099,11 @@ impl Studio {
                     }
                 }
                 self.log(Level::Info, "review", format!("accepted #{item_id} → {dest}"));
-                self.settle_asset_task(&item.idea_id, item.role)?;
+                self.settle_asset_task(&item.idea_id, item.role, &item.worktree)?;
             }
             ReviewDecision::Reject { reason } => {
                 let item=if let Some(done)=from_phone {done} else {review::reject(&self.db,item_id,&reason)?};
-                self.settle_asset_task(&item.idea_id, item.role)?;
+                self.settle_asset_task(&item.idea_id, item.role, &item.worktree)?;
                 let this = self.clone();
                 tokio::spawn(async move {
                     if let Err(e) = this.inject_turn(&item.idea_id, item.role, &item.worktree, &review::rejection_prompt(&item, &reason)).await {
@@ -2068,7 +2113,7 @@ impl Studio {
             }
             ReviewDecision::SendBack { feedback } => {
                 let item=if let Some(done)=from_phone {done} else {review::send_back(&self.db,item_id,&feedback)?};
-                self.reopen_asset_task(&item.idea_id, item.role)?;
+                self.reopen_asset_task(&item.idea_id, item.role, &item.worktree)?;
                 let this = self.clone();
                 tokio::spawn(async move {
                     let prompt = review::feedback_prompt(&item, &feedback);
@@ -2084,7 +2129,7 @@ impl Studio {
                             this.emit(StudioEvent::ReviewQueueChanged);
                         }
                     }
-                    let _ = this.settle_asset_task(&item.idea_id, item.role);
+                    let _ = this.settle_asset_task(&item.idea_id, item.role, &item.worktree);
                     this.wake.notify_waiters();
                 });
             }
@@ -2101,19 +2146,19 @@ impl Studio {
     }
 
     async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
-        let session = self.session_for(idea, role, wt, None).await?;
+        let session = self.session_for(idea, role, wt, None, None).await?;
         let mut s = session.lock().await;
         let ctl = self.ctl_for(self.sink(role, Some(idea.into()), None), idea);
         s.drive(text, None, &ctl).await?;
         Ok(())
     }
 
-    fn settle_asset_task(&self, idea: &str, role: Role) -> Result<()> {
-        if self.pending_reviews(idea, role)? > 0 {
+    fn settle_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
+        if self.pending_reviews(idea, role, wt)? > 0 {
             return Ok(());
         }
         for (n, _, _) in self.db.tasks(idea)? {
-            if n.role == role && n.status == TaskStatus::AwaitingReview {
+            if n.role == role && n.status == TaskStatus::AwaitingReview && (!self.load_dag(idea)?.parallel_role(role) || self.task_checkout(idea,&n)?.0==wt) {
                 self.db.set_task_status(idea, &n.id, TaskStatus::Done)?;
                 self.emit(StudioEvent::Task { idea: idea.into(), task: n.id, status: TaskStatus::Done });
             }
@@ -2121,10 +2166,10 @@ impl Studio {
         Ok(())
     }
 
-    fn reopen_asset_task(&self, idea: &str, role: Role) -> Result<()> {
+    fn reopen_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
         let _ = self.db.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [format!("merge-done:{idea}")]).map(|_| ()));
         for (n, _, _) in self.db.tasks(idea)? {
-            if n.role == role && matches!(n.status, TaskStatus::AwaitingReview | TaskStatus::Done) {
+            if n.role == role && (!self.load_dag(idea)?.parallel_role(role) || self.task_checkout(idea,&n)?.0==wt) && matches!(n.status, TaskStatus::AwaitingReview | TaskStatus::Done) {
                 self.db.set_task_status(idea, &n.id, TaskStatus::AwaitingReview)?;
             }
         }
@@ -2229,6 +2274,12 @@ impl Studio {
             if !extra.is_empty() {
                 accepted_dirs.entry(r).or_default().extend(extra);
             }
+        }
+        if let Err(err)=self.collect_task_branches(idea,&base,&accepted_dirs) {
+            let message=format!("Task integration paused. {err:#}");
+            self.log(Level::Warn,"merge",message.clone());
+            self.emit(StudioEvent::MergeQueue{idea:idea.into(),message,ok:false});
+            return;
         }
         // plugin gates (commands that must pass in each role worktree) run before anything merges
         if let Err(msg) = self.run_plugin_gates(idea, &order).await {
@@ -2480,13 +2531,19 @@ impl Studio {
             if idea.gate != GateState::Approved {
                 continue;
             }
+            // The UI can already be active while macOS unlocks tool secrets.
+            // Never reset a scheduler started in this process in the meantime.
+            let executing = self.executing.lock();
+            if executing.contains(&idea.id) { continue; }
             let tasks = self.db.tasks(&idea.id)?;
             if tasks.iter().all(|(t, _, _)| t.status.is_terminal()) {
                 continue;
             }
             for (t, _, _) in &tasks {
                 if t.status == TaskStatus::Running {
-                    self.db.set_task_status(&idea.id, &t.id, TaskStatus::Pending)?;
+                    self.db.with(|c| c.execute(
+                        "UPDATE tasks SET status='pending',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
+                        rusqlite::params![&idea.id,&t.id,crate::db::now_ms()]))?;
                 }
             }
             tokio::spawn(self.clone().execute(idea.id.clone()));

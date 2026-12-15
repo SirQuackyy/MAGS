@@ -188,6 +188,10 @@ struct Job: Codable, Identifiable, Equatable {
         let haystack=[id,title,target?.tool ?? "",target?.discipline ?? "",target?.role ?? "",statusLabel,reason ?? ""].joined(separator:" ")
         return text.split(whereSeparator:\.isWhitespace).allSatisfy{haystack.localizedCaseInsensitiveContains(String($0))}
     }
+    var mayTransfer:Bool {
+        mayCopy && ["failed","cancelled"].contains(state) && target != nil && id.hasPrefix("cloud-")
+            && UUID(uuidString:String(id.dropFirst(6))) != nil
+    }
     var mayCopy:Bool {
         plan==["project.run"] && ["done","failed","uncertain","cancelled"].contains(state) && recovery==nil
     }
@@ -796,6 +800,59 @@ struct ReviewIndex {
         } == true
     }
 }
+struct LiveNode: Codable, Identifiable {
+    let id,title,role,status:String
+    let deps:[String]
+    let summary:String?
+}
+struct LiveRun: Decodable, Identifiable {
+    let id,title,state,source:String
+    let stamp:Int64
+    let nodes:[LiveNode]?
+}
+
+// The live stream and file checkpoint may reach the phone in either order.
+// A workflow ID is only unique within one paired desktop.
+struct DesktopProgress: Identifiable {
+    let feed:String
+    let row:LiveRun
+    var id:String { row.id }
+    var running:Bool { row.state=="running" }
+    static func activeCount(_ rows:[DesktopProgress],online:Set<String>)->Int {
+        rows.filter{$0.running && online.contains($0.feed)}.count
+    }
+    static func rows(_ desktop:[DesktopActivity],live:[LiveRun]) -> [DesktopProgress] {
+        var byID=[String:DesktopProgress]()
+        for device in desktop {
+            let source="mac-"+device.feed
+            for run in device.items {
+                let id=source+"/"+run.id
+                let status=run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
+                let nodes=run.tasks.map{ LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }
+                let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:nodes)
+                byID[id]=DesktopProgress(feed:device.feed,row:row)
+            }
+        }
+        for row in live {
+            guard row.source.hasPrefix("mac-"),row.id.hasPrefix(row.source+"/"),
+                  row.id.count>row.source.count+1, row.stamp>0 else {continue}
+            let feed=String(row.source.dropFirst(4))
+            guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
+            if let prior=byID[row.id] {
+                let state=row.state.replacingOccurrences(of:"-",with:" ").lowercased()
+                if prior.row.stamp>=row.stamp || prior.row.state==state {continue}
+                // A recorded merge is final even if an old running sample was replayed.
+                if prior.row.state=="merged" && row.state=="running" {continue}
+            }
+            byID[row.id]=DesktopProgress(feed:feed,row:row)
+        }
+        return byID.values.sorted { a,b in
+            if a.running != b.running { return a.running }
+            return a.row.stamp == b.row.stamp ? a.id<b.id : a.row.stamp>b.row.stamp
+        }
+    }
+}
+
 struct DesktopActivity: Decodable, Identifiable {
     let v: Int
     let feed: String
@@ -846,6 +903,8 @@ struct DesktopActivity: Decodable, Identifiable {
         let deps: [String]?
         let summary: String?
         let attempts, retries: Int
+        var attempt:String? = nil
+        var brief:String? = nil
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)
@@ -1032,7 +1091,53 @@ struct MacAsset: Decodable, Identifiable, Equatable {
     }
 }
 
+enum CompanionIdentity {
+    static let installation:String = {
+        let defaults=UserDefaults.standard
+        if let id=defaults.string(forKey:"push.installation"), UUID(uuidString:id) != nil {return id}
+        let id=UUID().uuidString.lowercased()
+        defaults.set(id,forKey:"push.installation")
+        return id
+    }()
+}
+
+struct ActivityNotice:Decodable {
+    let kind,source:String
+    let job:String?
+    let created:Int64
+}
+
+struct Pickup:Decodable {
+    let attempt:String
+    let id,commitref,input:String?
+    var job:String? { id.map{"cloud-"+$0} }
+    var valid:Bool {
+        guard attempt.isDigest else{return false}
+        if let id {return UUID(uuidString:id)?.uuidString.lowercased()==id && commitref?.isRef==true && input?.isDigest==true}
+        return input==nil && commitref==nil
+    }
+    func prompt(_ run:DesktopActivity.Run,_ task:DesktopActivity.Step) throws -> String {
+        guard valid,run.gate=="approved",task.attempt==attempt,["running","paused"].contains(task.status),
+              run.tasks.contains(where:{$0.id==task.id && $0.attempt==attempt}),let deps=task.deps,
+              deps.allSatisfy({dep in run.tasks.contains{$0.id==dep && $0.status=="done"}}) else {throw Issue.stale}
+        let completed=run.tasks.filter{$0.status=="done"}.map(\.id).joined(separator:", ")
+        let message="""
+        Continue only the interrupted task from the shared project checkpoint. Inspect existing work first. Do not repeat completed tasks, paid requests or approvals. Do not merge, publish or start another workflow. If local changes or required inputs are missing, report what is needed and stop.
+        Workflow \(run.id) • \(run.displayTitle)
+        Task \(task.id) • \(task.role) • \(task.title)
+        \(task.brief ?? "")
+        Completed tasks • \(completed)
+        """
+        guard message.utf8.count<=8192 else{throw Issue.oversized}
+        return message
+    }
+}
+
 struct DesktopDevice: Decodable, Identifiable {
+    struct Transfer:Decodable {let source,id:String}
+    var desktopFirst:Bool? = nil
+    var pickups:[Pickup]? = nil
+    var transfers:[Transfer]? = nil
     struct Assets:Decodable {
         let items:[MacAsset]
         let local:Int

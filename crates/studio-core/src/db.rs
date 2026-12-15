@@ -521,6 +521,15 @@ impl Db {
         })
     }
 
+    /// A restart must never observe a saved successful result as a running attempt.
+    pub(crate) fn finish_task(&self, idea:&str, task:&str, status:TaskStatus, summary:&str) -> Result<()> {
+        let n = self.with(|c| c.execute(
+            "UPDATE tasks SET summary=?3,status=?4,updated_ms=?5 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
+            params![idea,task,summary,enum_str(&status),now_ms()]))?;
+        anyhow::ensure!(n == 1, "Attempt is no longer active");
+        Ok(())
+    }
+
     pub fn set_task_summary(&self, idea: &str, task: &str, summary: &str) -> Result<()> {
         self.with(|c| {
             c.execute("UPDATE tasks SET summary=?3 WHERE idea_id=?1 AND task_id=?2", params![idea, task, summary])

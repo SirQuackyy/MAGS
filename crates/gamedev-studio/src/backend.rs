@@ -333,13 +333,19 @@ impl Backend {
             let ws = cfg.workspace.clone();
             let (open_root, open_cfg) = (root.clone(), cfg.clone());
             let (studio, sw) = this.engines.activate(&root, ws.background, ws.max_background, move |tx| async move { Studio::open(&open_root, open_cfg, tx).await }).await?;
+            // A provider Keychain prompt may stay open indefinitely. Publish the
+            // engine before looking up tool secrets so paired sync can start.
+            *this.studio.lock().unwrap() = Some(studio.clone());
+            let _ = this.tx.try_send(StudioEvent::SetupChanged);
             let resumed = if sw.reused {
                 0
             } else {
-                studio.set_secret_env(this.secret_env());
+                let backend = this.clone();
+                let secrets = tokio::task::spawn_blocking(move || backend.secret_env()).await?;
+                if !this.engines.get(&root).is_some_and(|s| Arc::ptr_eq(&s, &studio)) { return Ok(()); }
+                studio.set_secret_env(secrets);
                 studio.resume_incomplete()?
             };
-            *this.studio.lock().unwrap() = Some(studio);
             this.log_switch(&sw);
             this.log(Level::Info, "project", if sw.reused { format!("switched to {}", root.display()) } else { format!("opened {} ({resumed} feature(s) resumed)", root.display()) });
             if !root.join(".gamedev-agent/GLOBAL_RULES.md").is_file() {
