@@ -40,9 +40,10 @@ impl StudioApp {
         // A Linux headless window has no compositor to request a frame.
         // Explicit drawing still runs GPUI layout and all paint callbacks.
         let headless = cfg!(target_os = "linux") && std::env::var_os("GPUI_HEADLESS").is_some();
+        let force_draw = headless || std::env::var_os("MAGS_CHECK_DRAW").is_some();
         self._tasks.push(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(if headless { 10 } else { 140 })).await;
-            if headless {
+            if force_draw {
                 for window in cx.update(|app| app.windows()) {
                     gpui::AppContext::update_window(cx, window, |_, window, app| {
                         window.refresh();

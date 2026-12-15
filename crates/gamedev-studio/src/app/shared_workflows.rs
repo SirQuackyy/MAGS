@@ -76,6 +76,45 @@ impl StudioApp {
                     );
             }
             if let Some(exec) = &flow.execution {
+                for (n, review) in exec.reviews.iter().enumerate() {
+                    card = card.child(div().text_sm().child(format!("{} · revision {}", review.asset_id, review.revision)));
+                    if !review.notes.is_empty() {
+                        card = card.child(div().text_xs().child(review.notes.clone()));
+                    }
+                    for file in std::iter::once(&review.asset).chain(&review.previews) {
+                        card = card.child(div().text_xs().child(file.path.clone()));
+                    }
+                    if view.connected && flow.gate == "awaiting-asset-review" {
+                        let mut decisions = div().flex().flex_wrap().gap_2();
+                        for (j, (verb, label)) in [("accept", "Accept asset"), ("send-back", "Send asset back"), ("reject", "Reject asset")].into_iter().enumerate() {
+                            let item = review.id;
+                            let source = flow.source.clone();
+                            let digest = flow.digest.clone();
+                            let root = root.clone();
+                            let ticket = (root.clone(), digest.clone(), format!("{verb}-{item}"));
+                            let label = if self.settings.cloud_confirmation.as_ref() == Some(&ticket) {format!("Confirm · {label}")} else {label.to_owned()};
+                            decisions = decisions.child(button(format!("asset-{i}-{n}-{j}"), label, ACCENT)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let feedback = this.settings.workflow_prompt.read(cx).text.trim().to_owned();
+                                    if verb != "accept" && feedback.is_empty() {
+                                        this.backend.log(Level::Warn, "sync", "Enter feedback for this asset first.");
+                                        return;
+                                    }
+                                    if this.settings.cloud_confirmation.as_ref() != Some(&ticket) {
+                                        this.settings.cloud_confirmation = Some(ticket.clone());
+                                    } else {
+                                        this.settings.cloud_confirmation = None;
+                                        let note = if verb == "accept" {String::new()} else {format!(": {feedback}")};
+                                        if let Some(body) = cloud_payload("studio/codex", &format!("review asset {source} {digest} {item} {verb}{note}")) {
+                                            this.project_session(&root, "submit", Some(body.into()));
+                                        }
+                                    }
+                                    cx.notify();
+                                })));
+                        }
+                        card = card.child(decisions);
+                    }
+                }
                 for change in &exec.changes {
                     card = card.child(div().text_xs().child(change.path.clone()));
                 }

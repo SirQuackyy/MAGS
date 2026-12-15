@@ -27,11 +27,27 @@ pub(super) struct TaskState {
 pub(super) struct Change {
     pub path: String,
 }
+#[derive(Clone, Deserialize)]
+pub(super) struct ReviewFile {
+    pub path: String,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReviewItem {
+    pub id: u64,
+    pub asset_id: String,
+    pub revision: u64,
+    pub notes: String,
+    pub asset: ReviewFile,
+    pub previews: Vec<ReviewFile>,
+}
 #[derive(Clone, Default, Deserialize)]
 pub(super) struct Execution {
     pub tasks: Vec<TaskState>,
     #[serde(default)]
     pub changes: Vec<Change>,
+    #[serde(default)]
+    pub reviews: Vec<ReviewItem>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
