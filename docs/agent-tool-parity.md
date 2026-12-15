@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine methods: 243 — added 37, covered 72, human-only 82, n/a 52. Tabs/surfaces: 56.
+Engine methods: 244 — added 37, covered 72, human-only 83, n/a 52. Tabs/surfaces: 56.
 
 ## Tabs and surfaces
 
@@ -105,6 +105,7 @@ Engine methods: 243 — added 37, covered 72, human-only 82, n/a 52. Tabs/surfac
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_retry` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | Build (desktop) | `build_player` (engine.rs) | `studio_job` | added | job build |
 | commit studio bundle / update bridge | `commit_bundle` (engine.rs) | — | human-only | setup commits |
+| Paired Companion feature brief or Tier-1 approval | `companion_request` (engine.rs) | — | human-only | Paired requests use a durable ticket. Approvals require the reviewed revision. |
 | engine plumbing (startup, config, sessions, reports) | `config` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
