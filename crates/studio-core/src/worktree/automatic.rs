@@ -1,0 +1,284 @@
+//! Noninteractive merges from the scheduler must not open an external resolver.
+//! Limit automatic reconciliation to known append-only notes and test artifacts.
+use super::*;
+use std::sync::LazyLock;
+
+fn sidecar(path: &str) -> bool {
+    static NAME: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"^Assets/InitTestScene[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.unity\.meta$"
+    ).unwrap()
+    });
+    NAME.is_match(path)
+}
+
+// Don't stage Unity Test Framework's orphan sidecars. Leave tracked files,
+// real scenes and files with non-default importer settings alone.
+pub(super) fn test_exclusions(root: &Path) -> Result<Vec<String>> {
+    static EMPTY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"\AfileFormatVersion: 2\nguid: [a-fA-F0-9]{32}\nDefaultImporter:\n  externalObjects: \{\}\n  userData: *\n  assetBundleName: *\n  assetBundleVariant: *\n?\z"
+    ).unwrap()
+    });
+    let mut paths = vec![];
+    let untracked = git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "Assets/InitTestScene*.unity.meta",
+        ],
+    )?;
+    for path in untracked.split_terminator('\0').filter(|p| sidecar(p)) {
+        let file = root.join(path);
+        if file.is_symlink()
+            || !file.is_file()
+            || root.join(path.trim_end_matches(".meta")).try_exists()?
+        {
+            continue;
+        }
+        if file.metadata()?.len() < 512
+            && std::fs::read_to_string(file)
+                .is_ok_and(|text| EMPTY.is_match(&text.replace("\r\n", "\n")))
+        {
+            paths.push(format!(":(exclude,literal){path}"));
+        }
+    }
+    Ok(paths)
+}
+
+fn note(path: &str) -> bool {
+    crate::roles::ALL_ROLES
+        .iter()
+        .any(|role| path == format!(".gamedev-agent/{}/MEMORY.md", role.dir()))
+}
+
+// Old commits may already contain sidecars. Git similarity matching pairs
+// unrelated GUIDs. Only turn it off for this merge when all detected renames
+// on both branches are generated names with no corresponding tracked scene.
+pub(super) fn only_test_renames(root: &Path, branch: &str) -> Result<bool> {
+    let base = git(root, &["merge-base", "HEAD", branch])?;
+    let mut found = false;
+    for rev in ["HEAD", branch] {
+        let names = git(
+            root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--diff-filter=R",
+                "--name-status",
+                "-M",
+                "-z",
+                base.trim(),
+                rev,
+                "--",
+            ],
+        )?;
+        let mut parts = names.split_terminator('\0');
+        while let Some(kind) = parts.next() {
+            let (Some(from), Some(to)) = (parts.next(), parts.next()) else {
+                return Ok(false);
+            };
+            if !kind.starts_with('R') || !sidecar(from) || !sidecar(to) {
+                return Ok(false);
+            }
+            for (revision, path) in [(base.trim(), from), (rev, to)] {
+                if !git(
+                    root,
+                    &["ls-tree", revision, "--", path.trim_end_matches(".meta")],
+                )?
+                .is_empty()
+                {
+                    return Ok(false);
+                }
+            }
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+fn append_both(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    if !base.ends_with('\n') || !ours.ends_with('\n') || !theirs.ends_with('\n') {
+        return None;
+    }
+    let left = ours.strip_prefix(base)?;
+    let right = theirs.strip_prefix(base)?;
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    if right.starts_with(left) {
+        return Some(theirs.to_owned());
+    }
+    if left.starts_with(right) {
+        return Some(ours.to_owned());
+    }
+    if right
+        .lines()
+        .any(|s| !s.trim().is_empty() && left.lines().any(|l| l == s))
+    {
+        return None;
+    }
+    Some(format!("{ours}{right}"))
+}
+
+pub(super) fn join_notes(root: &Path, conflicts: &[String], message: &str) -> Result<bool> {
+    if conflicts.is_empty() || !conflicts.iter().all(|p| note(p)) {
+        return Ok(false);
+    }
+    let repo = Repository::open(root)?;
+    let index = repo.index()?;
+    let mut plans = vec![];
+    for path in conflicts {
+        let load = |stage| -> Result<String> {
+            let entry = index
+                .get_path(Path::new(path), stage)
+                .context("missing note stage")?;
+            if entry.mode != 0o100644 {
+                bail!("not a regular note")
+            }
+            let blob = repo.find_blob(entry.id)?;
+            Ok(std::str::from_utf8(blob.content())?.to_owned())
+        };
+        let file = root.join(path);
+        if file.is_symlink() || !file.is_file() {
+            return Ok(false);
+        }
+        let Some(body) = append_both(&load(1)?, &load(2)?, &load(3)?) else {
+            return Ok(false);
+        };
+        plans.push((path, file, body));
+    }
+    for (path, file, body) in plans {
+        std::fs::write(file, body)?;
+        git(root, &["add", "--", path])?;
+    }
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=MAGS",
+            "-c",
+            "user.email=studio@localhost",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+    )?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    const A: &str = "Assets/InitTestScene11111111-2222-3333-4444-555555555555.unity.meta";
+    const B: &str = "Assets/InitTestSceneaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.unity.meta";
+    const C: &str = "Assets/InitTestScene00000000-aaaa-3333-9999-777777777777.unity.meta";
+    fn metadata(guid: char) -> String {
+        format!("fileFormatVersion: 2\nguid: {}\nDefaultImporter:\n  externalObjects: {{}}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n",guid.to_string().repeat(32))
+    }
+    #[test]
+    fn only_untracked_default_orphan_test_sidecars_are_skipped() {
+        let repo = super::super::tests::init_repo();
+        let root = repo.path();
+        fs::write(root.join(A), metadata('a')).unwrap();
+        fs::write(root.join(B), metadata('b')).unwrap();
+        fs::write(root.join(B.trim_end_matches(".meta")), "fixture").unwrap();
+        fs::write(
+            root.join(C),
+            metadata('c').replace("userData: ", "userData: custom"),
+        )
+        .unwrap();
+        commit_all(root, "save work").unwrap();
+        assert!(root.join(A).exists());
+        assert!(git(root, &["ls-files", A]).unwrap().is_empty());
+        for path in [B, C] {
+            assert_eq!(git(root, &["ls-files", path]).unwrap().trim(), path)
+        }
+        fs::remove_file(root.join(B.trim_end_matches(".meta"))).unwrap();
+        fs::write(root.join(B), metadata('d')).unwrap();
+        commit_all(root, "tracked").unwrap();
+        assert_eq!(
+            git(root, &["show", &format!("HEAD:{B}")]).unwrap(),
+            metadata('d')
+        );
+    }
+    #[test]
+    fn legacy_test_renames_and_parallel_notes_merge_without_a_gui() {
+        let repo = super::super::tests::init_repo();
+        let root = repo.path();
+        let log = ".gamedev-agent/unity-systems/MEMORY.md";
+        fs::create_dir_all(root.join(log).parent().unwrap()).unwrap();
+        fs::write(root.join(log), "shared\n").unwrap();
+        fs::write(root.join(".gitattributes"), "*.meta merge=unityyamlmerge\n").unwrap();
+        git(
+            root,
+            &[
+                "config",
+                "merge.unityyamlmerge.driver",
+                "echo invoked > GUI_WAS_OPENED; exit 1",
+            ],
+        )
+        .unwrap();
+        fs::write(root.join(A), metadata('a')).unwrap();
+        git(root, &["add", A]).unwrap();
+        commit_all(root, "old test").unwrap();
+        for (branch, path, guid) in [("one", B, 'b'), ("two", C, 'c')] {
+            git(root, &["checkout", "-qb", branch, "main"]).unwrap();
+            fs::remove_file(root.join(A)).unwrap();
+            fs::write(root.join(path), metadata(guid)).unwrap();
+            git(root, &["add", path]).unwrap();
+            fs::write(root.join(log), format!("shared\n{branch}\n")).unwrap();
+            commit_all(root, branch).unwrap();
+        }
+        assert!(only_test_renames(root, "one").unwrap());
+        assert_eq!(
+            merge_branch(root, "one", "combine").unwrap(),
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(log)).unwrap(),
+            "shared\ntwo\none\n"
+        );
+        assert!(!root.join("GUI_WAS_OPENED").exists());
+        assert!(root.join(B).exists() && root.join(C).exists());
+        assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
+    }
+    #[test]
+    fn changing_a_note_or_regular_meta_keeps_the_conflict() {
+        assert!(append_both("base\n", "changed\n", "base\ntwo\n").is_none());
+        assert!(append_both("base\n", "base\na\nb\n", "base\nb\nc\n").is_none());
+        let repo = super::super::tests::init_repo();
+        let root = repo.path();
+        fs::write(root.join(".gitattributes"), "*.meta merge=unityyamlmerge\n").unwrap();
+        git(
+            root,
+            &[
+                "config",
+                "merge.unityyamlmerge.driver",
+                "echo invoked > GUI_WAS_OPENED; exit 1",
+            ],
+        )
+        .unwrap();
+        let file = root.join("Assets/Real.cs.meta");
+        fs::write(&file, metadata('a')).unwrap();
+        commit_all(root, "base").unwrap();
+        git(root, &["checkout", "-qb", "one"]).unwrap();
+        fs::write(&file, metadata('b')).unwrap();
+        commit_all(root, "first").unwrap();
+        git(root, &["checkout", "-q", "main"]).unwrap();
+        fs::write(&file, metadata('c')).unwrap();
+        commit_all(root, "second").unwrap();
+        assert!(matches!(
+            merge_branch(root, "one", "check").unwrap(),
+            MergeOutcome::Conflict(_)
+        ));
+        assert!(!root.join("GUI_WAS_OPENED").exists());
+        assert_eq!(fs::read_to_string(file).unwrap(), metadata('c'));
+    }
+}

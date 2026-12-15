@@ -5,8 +5,9 @@
 //!
 //! DAG edges are realised as git merges: before a task starts, the branches of
 //! its finished dependencies are merged into its worktree branch, so outputs
-//! flow downstream. Merges use the `git` CLI so `.gitattributes` merge drivers
-//! (UnityYAMLMerge) apply.
+//! flow downstream. MAGS handles Unity conflicts without launching a GUI.
+
+mod automatic;
 
 use crate::roles::Role;
 use anyhow::{bail, Context, Result};
@@ -325,9 +326,13 @@ pub(crate) fn carry_mac_packages(root: &Path, wt: &Path) -> Result<bool> {
 /// conflict the merge is aborted and conflicted paths are returned.
 pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<MergeOutcome> {
     let before = git(worktree, &["rev-parse", "HEAD"])?;
-    let out = studio_proc::std_command(studio_proc::Tool::Git.default_program())
-        .args(["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"])
-        .args(["merge", "--no-ff", "--no-edit", "-m", message, branch])
+    let mut command = studio_proc::std_command(studio_proc::Tool::Git.default_program());
+    command.args(["-c", "user.name=MAGS", "-c", "user.email=studio@localhost",
+        "-c", "merge.unityyamlmerge.driver=false"]);
+    if automatic::only_test_renames(worktree, branch).unwrap_or(false) {
+        command.args(["-c", "merge.renames=false"]);
+    }
+    let out = command.args(["merge", "--no-ff", "--no-edit", "-m", message, branch])
         .current_dir(worktree)
         .output()?;
     if out.status.success() {
@@ -339,6 +344,9 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
         .lines()
         .map(str::to_owned)
         .collect();
+    if automatic::join_notes(worktree, &conflicts, message).unwrap_or(false) {
+        return Ok(MergeOutcome::Merged);
+    }
     // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
     if !conflicts.is_empty() {
         let id = ["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"];
@@ -355,7 +363,10 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
 
 /// Stage everything (respecting .gitignore) and commit if there are changes.
 pub fn commit_all(worktree: &Path, message: &str) -> Result<Option<String>> {
-    git(worktree, &["add", "-A", "--", ".", ":(exclude,glob)**/Library/MAGS-Team/**", ":(exclude,glob)**/.mags-workspace.json"])?;
+    let exclusions = automatic::test_exclusions(worktree)?;
+    let mut args = vec!["add", "-A", "--", ".", ":(exclude,glob)**/Library/MAGS-Team/**", ":(exclude,glob)**/.mags-workspace.json"];
+    args.extend(exclusions.iter().map(String::as_str));
+    git(worktree, &args)?;
     let status = git(worktree, &["diff", "--cached", "--name-only"])?;
     if status.trim().is_empty() {
         return Ok(None);
