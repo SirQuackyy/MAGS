@@ -20,6 +20,7 @@ struct Connection {
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
     connected: bool,
+    resume_checked: bool,
     pending_pair: Option<(&'static str, String)>,
 }
 type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
@@ -154,8 +155,34 @@ impl StudioApp {
             }))
     }
 
+    pub(super) fn resume_paired_folder(&self) {
+        let Some(studio) = self.backend.studio() else { return };
+        let root = &studio.paths.root;
+        {
+            let Ok(mut connections) = self.settings.connections.lock() else { return };
+            let connection = connections.entry(root.clone()).or_default();
+            if connection.resume_checked { return; }
+            connection.resume_checked = true;
+        }
+        let marker = root.join(".mags-workspace.json");
+        if std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file() && m.len() <= 4096)
+            && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref() != Some("yes"))
+        {
+            self.start_project_session(root, "watch", None, true);
+        }
+    }
+
     fn project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>) {
-        if !self.backend.studio().is_some_and(|s| s.paths.root == root) { return; }
+        self.start_project_session(root,action,argument,false);
+    }
+
+    fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool) {
+        let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
+        if action == "stop" {
+            if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
+                self.backend.log(Level::Warn,"sync",format!("Could not save the disconnect preference: {error}"));
+            }
+        }
         let state = self.settings.connections.clone();
         let cfg = self.backend.config();
         let adapter=studio_core::config::studio_config_dir().and_then(|dir|{
@@ -173,6 +200,14 @@ impl StudioApp {
             self.backend.log(Level::Warn, "sync", msg);
             return;
         };
+        #[cfg(target_os = "macos")]
+        if matches!(action,"tool-library"|"repository") {
+            let result = std::env::current_exe().and_then(|exe|
+                std::process::Command::new(exe.with_file_name("mags-workspace"))
+                    .arg(&adapter).arg(root).arg(std::process::id().to_string()).arg(action).spawn());
+            if let Err(e) = result { self.backend.log(Level::Error, "tools", format!("Could not open the tool library. {e}")); }
+            return;
+        }
         let root = root.to_owned();
         let b = self.backend.clone();
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
@@ -186,7 +221,7 @@ impl StudioApp {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let mut child = studio_proc::tokio_command(&adapter)
-                    .env("MAGS_DESKTOP_RETRY_V1","1").args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
+                    .env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
                     .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     .kill_on_drop(true).spawn()?;
                 if let Some(input) = input {
@@ -197,7 +232,12 @@ impl StudioApp {
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
-                    if line == "MAGS_CONNECTED" { watching = true; }
+                    if line == "MAGS_CONNECTED" {
+                        watching = true;
+                        if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
+                            b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
+                        }
+                    }
                     if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RETRY ") {
                         let fields: Vec<_> = raw.split(' ').collect();
                         if let [id, idea, rev] = fields.as_slice() {
@@ -320,7 +360,7 @@ impl StudioApp {
         let export_root = root.clone();
         let panel = panel
             .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Install the service adapter once. Import a trusted profile, enter a pairing name, then test access. Pairing starts two-way file sync and may use paid cloud tools."))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Reconnect uses the workspace saved for this folder. For a new pairing, import your service profile and choose the workspace once."))
             .child(div().flex().gap_2().items_center()
                 .child(button("sync-import", "Import profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
                     let folder = import_root.clone();
@@ -391,7 +431,8 @@ impl StudioApp {
         panel
             .child(div().text_sm().text_color(rgb(TEXT)).child("Independent cloud task"))
             .when(view.connected,|panel|panel.child(action("refresh-cloud-tools","Refresh available tools","catalog",cx)))
-            .child(tools)
+            .when(cfg!(target_os = "macos") && view.connected, |panel| panel.child(action("workspace-tool-library", "Browse cloud tool library", "tool-library", cx)).child(action("workspace-repository", "Open repository", "repository", cx)))
+            .when(!cfg!(target_os = "macos"), |panel| panel.child(tools))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Uses the last synced version. Choose studio/codex with a prompt or enter an enabled role/tool with JSON arguments. The cloud may change files and consume credits. Keep this connection open until you see a receipt."))
             .child(self.settings.cloud_action.clone())
             .child(self.settings.cloud_request.clone())

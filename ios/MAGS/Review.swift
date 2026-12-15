@@ -214,6 +214,7 @@ struct Files:View {
                     }
                 }
                 if let space=s.space {
+                    NavigationLink { RepositoryPanel(scope:space.scope) } label: { Label("Repository, branches and commits",systemImage:"point.3.connected.trianglepath.dotted") }
                     Section("Checkpoint \(space.head.revision)"){
                         ForEach(space.visible.filter { entry in (search.isEmpty || entry.path.localizedCaseInsensitiveContains(search)) && !s.notes.contains(where:{$0.path==entry.path}) }){ entry in
                             NavigationLink { FileDetail(space:space,entry:entry) } label:{

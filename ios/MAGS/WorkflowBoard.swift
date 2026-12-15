@@ -38,6 +38,12 @@ struct WorkflowBoard: View {
                             NavigationLink {
                                 List {
                                     Text(run.stateLabel)
+                                    if run.tasks.contains(where: { $0.deps != nil }) {
+                                        StoredTaskGraph(nodes: run.tasks.map { task in
+                                            LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
+                                                     deps: task.deps ?? [], summary: task.summary)
+                                        })
+                                    }
                                     if run.canRetry {
                                         Button("Retry failed tasks on paired Mac") { desktopRetry=feed.id+"/"+run.id }
                                             .disabled(working || !current)
@@ -180,6 +186,13 @@ struct WorkflowDetail: View {
                 Text(data.blueprint.title).font(.title2.bold())
                 Text(data.stateLabel).foregroundStyle(Color.signal)
                 Text(data.blueprint.summary)
+            }
+            if !data.blueprint.tasks.isEmpty {
+                StoredTaskGraph(nodes: data.blueprint.tasks.map { task in
+                    let execution = data.execution?.tasks.first { $0.id == task.id }
+                    return LiveNode(id: task.id, title: task.title, role: task.role, status: execution?.state ?? "planned",
+                                    deps: task.deps, summary: execution?.summary ?? task.detail)
+                })
             }
             Section("Tasks") {
                 ForEach(data.blueprint.tasks) { t in

@@ -421,6 +421,7 @@ impl StudioApp {
                             scene |= scene_merge::is_merge_event(&e);
                             app.model.apply(e);
                         }
+                        app.resume_paired_folder();
                         if merged {
                             app.playtests_after_merge(cx);
                         }

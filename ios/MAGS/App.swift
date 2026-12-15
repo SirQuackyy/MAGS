@@ -186,6 +186,11 @@ struct Board:View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink { CodexComposer() } label: { Label("Ask Codex",systemImage:"text.bubble") }
+                    NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
+                }
+
+                Section {
                     VStack(alignment:.leading,spacing:14) {
                         HStack {
                             Label(s.workspaceName,systemImage:"folder.fill").lineLimit(1)
@@ -397,19 +402,13 @@ struct CloudTools:View {
     @State private var tool=CloudAsset.sprite
     @State private var value=120
     @State private var result:Data?
-    @State private var tools:[ProjectTool]=[]
-    @State private var selection=""
-    @State private var pending:Draft?
-    @State private var confirming=false
-    @State private var catalogStatus="Checking enabled tools…"
-    private var chosen:ProjectTool? { tools.first { $0.id==selection } }
-    @State private var prompt=""
     @State private var status:String?
     @State private var running=false
     @State private var preview=false
     var body:some View {
         NavigationStack {
             Form {
+                Section("Codex orchestrator") { NavigationLink("Ask Codex") { CodexComposer() } }
                 Section("Cloud generators") {
                     Button("Level, dressing or enabled block mesh") { preview=true }
                     Picker("Asset",selection:$tool) {
@@ -425,29 +424,12 @@ struct CloudTools:View {
                     }
                 }
                 Section("Cloud project tasks") {
-                    Text(catalogStatus).font(.footnote)
-                    Button("Refresh available tools"){ Task { await loadTools() } }
-                    if let chosen {
-                        Picker("Tool",selection:$selection) {
-                            ForEach(tools){ item in Text(item.codex ? "Codex" : item.id).tag(item.id) }
-                        }.onChange(of:selection){ _,_ in prompt="";status=nil }
-                        TextField(chosen.codex ? "Describe the change and tests" : "Tool arguments as JSON, e.g. {}",text:$prompt,axis:.vertical).lineLimit(3...10)
-                        Button("Run in cloud"){
-                            guard let space=s.space,let p=s.profile else { return }
-                            do {
-                                pending=try chosen.draft(input:prompt,space:space,commit:p.commit)
-                                confirming=true
-                            } catch { status=error.localizedDescription }
-                        }.disabled(prompt.isEmpty)
-                        .confirmationDialog("Run \(chosen.id) on this version of \(s.workspaceName)? This may use credits and change project files.",isPresented:$confirming,titleVisibility:.visible){
-                            Button("Queue cloud task"){ if let pending { Task { await submit(pending) } } }
-                        }
-                    }
+                    NavigationLink("Browse tools by discipline") { WorkerToolLibrary() }
                 }
                 if running { ProgressView() }
                 if let status { Text(status).font(.callout).textSelection(.enabled) }
             }.disabled(running || s.busy || s.space==nil)
-            .navigationTitle("Tools").task { await loadTools() }.sheet(isPresented:$preview){ Composer() }
+            .navigationTitle("Tools").sheet(isPresented:$preview){ Composer() }
         }
     }
     private func generate() async {
@@ -459,26 +441,6 @@ struct CloudTools:View {
             result=try await api.generate(tool,value:value)
         } catch Issue.server(404) { status="This service needs the cloud generator update." }
           catch { status=error.localizedDescription }
-    }
-    private func loadTools() async {
-        do {
-            let api=try await s.client()
-            tools=try await api.catalog()
-            if chosen==nil { selection=tools.first(where:{$0.codex})?.id ?? tools.first?.id ?? "";prompt="" }
-            catalogStatus=tools.isEmpty ? "No cloud project tools enabled for this account." : "Runs on an independent cloud worker. Review progress in Studio."
-        } catch {
-            tools=[];selection="";catalogStatus="Cloud tool catalog unavailable. Check your service deployment and account."
-        }
-    }
-    private func submit(_ item:Draft) async {
-        guard !running else { return }
-        running=true
-        defer { running=false }
-        do {
-            try await s.submitTask(item)
-            prompt=""
-            status=s.snapshot.outbox.contains(where:{$0.id==item.id}) ? "Waiting for delivery. Check Sync." : "Submitted. Follow this task in Studio."
-        } catch { status=error.localizedDescription }
     }
     private func save(_ data:Data) async {
         guard !running,let base=s.space else { return }

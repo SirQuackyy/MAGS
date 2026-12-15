@@ -134,6 +134,23 @@ struct Transport {
         }
         throw URLError(.timedOut)
     }
+    func repository(scope:String,query:[String:Any]) async throws -> [String:Any] {
+        guard scope.isRef else { throw Issue.invalid }
+        let route="repository/"+scope
+        let bytes:Data
+        if query["action"] as? String=="info" { bytes=try await request(route) }
+        else { bytes=try await request(route,body:JSONSerialization.data(withJSONObject:query),method:"POST") }
+        guard let result=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw Issue.invalid }
+        return result
+    }
+    func toolDirectory() async throws -> Data {
+        let data = try await request("tool-directory")
+        guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              rows.count <= 1000, rows.allSatisfy({ ($0["role"] as? String)?.isLabel == true &&
+                  ($0["tool"] as? String)?.isLabel == true && $0["schema"] is [String: Any] &&
+                  $0["available"] is Bool }) else { throw Issue.invalid }
+        return data
+    }
     func catalog() async throws -> [ProjectTool] {
         let items=try JSONDecoder().decode([ProjectTool].self,from:try await request("catalog"))
         guard items.count<=1000,Set(items).count==items.count,items.allSatisfy({$0.role.isLabel && $0.tool.isLabel}) else { throw Issue.invalid }

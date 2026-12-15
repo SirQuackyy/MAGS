@@ -530,6 +530,8 @@ struct DesktopActivity: Decodable, Identifiable {
     }
     struct Step: Decodable, Identifiable {
         let id, title, role, status: String
+        let deps: [String]?
+        let summary: String?
         let attempts, retries: Int
     }
     static func feedID(from path:String) -> String? {
