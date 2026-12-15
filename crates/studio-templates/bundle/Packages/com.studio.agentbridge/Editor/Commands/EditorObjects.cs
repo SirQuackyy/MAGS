@@ -1,0 +1,185 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Studio.AgentBridge
+{
+    // All entry points run synchronously in Bridge.OnUpdate. A gesture holds
+    // no modified Unity state until its single, revision-checked commit.
+    internal static class EditorObjects
+    {
+        static readonly Dictionary<GameObject,string> transient = new Dictionary<GameObject,string>();
+        static readonly Dictionary<string,GameObject> objects = new Dictionary<string,GameObject>();
+        static long revision = 1;
+        static string previous, generation;
+        static GameObject target;
+        static string gesture;
+        static double expires;
+
+        static EditorObjects()
+        {
+            Undo.undoRedoPerformed += () => { revision++; target=null; };
+            Undo.postprocessModifications += changes => { revision++; return changes; };
+            EditorApplication.hierarchyChanged += () => revision++;
+        }
+
+        internal static string Id(GameObject go)
+        {
+            if (!go) return "";
+            if (!EditorApplication.isPlaying && !string.IsNullOrEmpty(go.scene.path))
+            {
+                var id=GlobalObjectId.GetGlobalObjectIdSlow(go);
+                if (id.targetObjectId!=0 && id.identifierType!=0) return id.ToString();
+            }
+            if (!transient.TryGetValue(go,out var key))
+                transient[go]=key=Bridge.Epoch+"-"+Guid.NewGuid().ToString("N");
+            return key;
+        }
+
+        static JArray Vector(Vector3 v) => new JArray(v.x,v.y,v.z);
+
+        static JObject SelectionState(GameObject go)
+        {
+            if (!go || !go.scene.isLoaded) return null;
+            var t=go.transform;
+            var light=go.GetComponent<Light>();
+            return new JObject {
+                ["id"]=Id(go), ["name"]=go.name, ["scene"]=go.scene.path,
+                ["parent"]=t.parent ? Id(t.parent.gameObject) : "",
+                ["position"]=Vector(t.localPosition), ["rotation"]=Vector(t.localEulerAngles),
+                ["scale"]=Vector(t.localScale), ["light"]=light ? new JValue(light.intensity) : JValue.CreateNull(),
+                ["prefab"]=PrefabUtility.IsPartOfPrefabInstance(go),
+                ["overrides"]=PrefabUtility.IsPartOfPrefabInstance(go) &&
+                    PrefabUtility.HasPrefabInstanceAnyOverrides(PrefabUtility.GetOutermostPrefabInstanceRoot(go),false),
+                ["dirty"]=go.scene.isDirty
+            };
+        }
+
+        static JObject State()
+        {
+            if (generation!=Bridge.Epoch)
+            {
+                transient.Clear(); objects.Clear(); target=null; previous=null; generation=Bridge.Epoch;
+            }
+            var selected=SelectionState(Selection.activeGameObject);
+            var active=SceneManager.GetActiveScene();
+            string key=active.path+"|"+active.isDirty+"|"+selected?.ToString(Newtonsoft.Json.Formatting.None);
+            if (key!=previous) { previous=key; revision++; }
+            return new JObject {
+                ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
+                ["activeScene"]=active.path, ["dirty"]=active.isDirty,
+                ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
+            };
+        }
+
+        static void Walk(GameObject go,int depth,JArray rows)
+        {
+            if (rows.Count>=2048 || depth>64 || (go.hideFlags & HideFlags.HideInHierarchy)!=0) return;
+            string id=Id(go);
+            if (objects.ContainsKey(id)) throw new CliException("Ambiguous object identity");
+            objects[id]=go;
+            rows.Add(new JObject { ["name"]=go.name, ["id"]=id, ["depth"]=depth, ["scene"]=go.scene.path,
+                ["prefab"]=PrefabUtility.IsPartOfPrefabInstance(go) });
+            foreach (Transform child in go.transform) Walk(child.gameObject,depth+1,rows);
+        }
+
+        [CliCommand("editor_objects",AllowWhilePlaying=true)]
+        public static object Run(JObject args)
+        {
+            if (Application.isBatchMode || (string)args["editorEpoch"]!=Bridge.Epoch ||
+                JobStore.ExclusiveJob!=null || EditorApplication.isPlayingOrWillChangePlaymode!=EditorApplication.isPlaying)
+                throw new CliException("Editor changed or busy");
+            var state=State();
+            var op=CliArgs.RequireStr(args,"action");
+            if (op=="status") return state;
+            if (op=="snapshot")
+            {
+                foreach (var old in transient.Keys.Where(o=>!o).ToList()) transient.Remove(old);
+                objects.Clear();
+                var rows=new JArray();
+                for (int i=0;i<SceneManager.sceneCount;i++)
+                {
+                    var scene=SceneManager.GetSceneAt(i);
+                    if (scene.isLoaded)
+                        foreach (var go in scene.GetRootGameObjects()) Walk(go,0,rows);
+                }
+                state["rows"]=rows;
+                state["limited"]=rows.Count>=2048;
+                return state;
+            }
+            if (op=="cancel" && gesture!=null && (string)args["gesture"]==gesture)
+            {
+                target=null; gesture=null; return state;
+            }
+            if ((long?)args["revision"]!=revision) throw new CliException("Stale revision. Refresh selection.");
+            if (target && EditorApplication.timeSinceStartup>=expires) target=null;
+            if (target && op!="commit") throw new CliException("An edit is in progress");
+            if (op=="select")
+            {
+                var id=CliArgs.RequireStr(args,"id");
+                if (!objects.TryGetValue(id,out var go) || !go || !go.scene.isLoaded || Id(go)!=id)
+                    throw new CliException("Object changed. Refresh hierarchy.");
+                Selection.activeGameObject=go;
+                return State();
+            }
+            if (EditorApplication.isPlaying || PrefabStageUtility.GetCurrentPrefabStage()!=null)
+                throw new CliException("Open the main stage in Edit Mode");
+            var selected=Selection.activeGameObject;
+            if (op=="undo" || op=="redo")
+            {
+                if (op=="undo") Undo.PerformUndo(); else Undo.PerformRedo();
+                revision++;
+                return State();
+            }
+            if (op=="save" || op=="saveAs")
+            {
+                var scene=selected && selected.scene.isLoaded ? selected.scene : SceneManager.GetActiveScene();
+                string path=scene.path;
+                if (op=="saveAs" || string.IsNullOrEmpty(path))
+                    path=EditorUtility.SaveFilePanelInProject("Save Scene",scene.name,"unity","Choose a scene path");
+                if (string.IsNullOrEmpty(path)) throw new CliException("Save cancelled");
+                if (!EditorSceneManager.SaveScene(scene,path)) throw new CliException("Scene save failed");
+                revision++;
+                return State();
+            }
+            if (!selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
+                (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
+                throw new CliException("Selection changed or read-only");
+            if (op=="begin")
+            {
+                target=selected;
+                gesture=Guid.NewGuid().ToString("N");
+                expires=EditorApplication.timeSinceStartup+12;
+                state["gesture"]=gesture;
+                return state;
+            }
+            if (op!="commit" || target!=selected || gesture==null || (string)args["gesture"]!=gesture)
+                throw new CliException("Gesture expired or already consumed");
+            target=null; gesture=null;
+            var axis=CliArgs.Int(args,"axis",-1);
+            var value=CliArgs.Float(args,"value",float.NaN);
+            var field=CliArgs.RequireStr(args,"field");
+            if (axis<0 || axis>2 || float.IsNaN(value) || float.IsInfinity(value) || Math.Abs(value)>100000 ||
+                (field!="rotation" && field!="position" && field!="scale"))
+                throw new CliException("Unsupported transform");
+            var t=selected.transform;
+            var v=field=="rotation"?t.localEulerAngles:field=="position"?t.localPosition:t.localScale;
+            v[axis]=value;
+            Undo.IncrementCurrentGroup();
+            Undo.RecordObject(t,"MAGS "+field);
+            if (field=="rotation") t.localEulerAngles=v;
+            else if (field=="position") t.localPosition=v;
+            else t.localScale=v;
+            if (PrefabUtility.IsPartOfPrefabInstance(t)) PrefabUtility.RecordPrefabInstancePropertyModifications(t);
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
+            revision++;
+            return State();
+        }
+    }
+}

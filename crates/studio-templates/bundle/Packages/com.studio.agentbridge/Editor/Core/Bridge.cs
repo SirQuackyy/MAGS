@@ -23,6 +23,9 @@ namespace Studio.AgentBridge
     public static class Bridge
     {
         public const int Protocol = 1;
+        internal static string Epoch { get; private set; } = Guid.NewGuid().ToString("N");
+        internal static int EditorPid => s_pid;
+
         public const int DefaultTimeoutMs = 30000;
 
         /// <summary>Keep in sync with package.json "version" (used when PackageInfo is unavailable).</summary>
@@ -176,6 +179,7 @@ namespace Studio.AgentBridge
         {
             try
             {
+                Epoch = Guid.NewGuid().ToString("N");
                 JobStore.SaveAll();
             }
             catch (Exception e)
@@ -472,6 +476,8 @@ namespace Studio.AgentBridge
             s_currentRequestId = req.Id;
             try
             {
+                if (req.Args["editorEpoch"] != null && (string)req.Args["editorEpoch"] != Epoch)
+                    throw new CliException("Editor session changed. Refresh before continuing.");
                 ret = entry.Invoke(req.Args);
             }
             catch (Exception e)

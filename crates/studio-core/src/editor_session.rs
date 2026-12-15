@@ -1,0 +1,238 @@
+//! Interactive calls never enter the batch recovery path. A session is a
+//! capability snapshot for one canonical worktree and one running Editor.
+use crate::unity::{CallOptions, Heartbeat, UnityBridge, HEARTBEAT_FRESH_MS, PROTOCOL};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug)]
+pub struct EditorSession {
+    bridge: UnityBridge,
+    pub pid: u32,
+    pub epoch: Option<String>,
+    pub version: String,
+    commands: BTreeSet<String>,
+}
+
+fn check(root: &Path, h: &Heartbeat, now: i64) -> Result<()> {
+    ensure!(
+        h.protocol == PROTOCOL && h.pid != 0,
+        "Incompatible Editor heartbeat"
+    );
+    ensure!(
+        (-1000..HEARTBEAT_FRESH_MS).contains(&now.saturating_sub(h.utc_ms)),
+        "Stale Editor heartbeat"
+    );
+    ensure!(
+        Path::new(&h.project_path).is_absolute()
+            && Path::new(&h.project_path).canonicalize()? == root,
+        "Wrong Unity project"
+    );
+    ensure!(
+        !h.is_compiling && !h.is_updating && h.busy_job_id.is_none(),
+        "Unity busy"
+    );
+    Ok(())
+}
+
+impl EditorSession {
+    pub async fn attach(project: &Path) -> Result<Self> {
+        let root = project.canonicalize()?;
+        let bridge = UnityBridge::new(root.clone(), None);
+        let h = bridge.heartbeat().context("Unity offline")?;
+        check(&root, &h, crate::db::now_ms())?;
+        let opts = CallOptions {
+            timeout: Duration::from_secs(4),
+            allow_batch: false,
+            ..Default::default()
+        };
+        let ping = bridge
+            .call_live("ping", json!({}), &opts)
+            .await?
+            .into_result()?;
+        let path = Path::new(ping["projectPath"].as_str().context("Missing project")?);
+        ensure!(
+            path.is_absolute()
+                && path.canonicalize()? == root
+                && ping["unityVersion"] == h.unity_version,
+            "Editor identity changed"
+        );
+        if let Some(pid) = ping["pid"].as_u64() {
+            ensure!(pid == h.pid as u64, "Editor restarted");
+        }
+        let session = Self {
+            bridge,
+            pid: h.pid,
+            epoch: ping["epoch"].as_str().map(str::to_owned),
+            version: h.unity_version,
+            commands: serde_json::from_value(ping["commands"].clone())?,
+        };
+        session.validate()?;
+        Ok(session)
+    }
+    pub fn supports(&self, name: &str) -> bool {
+        self.commands.contains(name)
+    }
+    pub fn validate(&self) -> Result<Heartbeat> {
+        let h = self.bridge.heartbeat().context("Unity offline")?;
+        check(&self.bridge.project, &h, crate::db::now_ms())?;
+        ensure!(
+            h.pid == self.pid && h.unity_version == self.version,
+            "Editor restarted"
+        );
+        Ok(h)
+    }
+    pub async fn request(&self, name: &str, mut args: Value) -> Result<Value> {
+        self.validate()?;
+        ensure!(self.supports(name), "Unsupported by attached AgentBridge");
+        if let Some(epoch) = &self.epoch {
+            args["editorEpoch"] = json!(epoch);
+        } else if !matches!(
+            name,
+            "scene_graph" | "console" | "screenshot" | "play_mode" | "run_tests" | "ping"
+        ) {
+            bail!("Editor upgrade required")
+        }
+        let opts = CallOptions {
+            timeout: Duration::from_secs(match name {
+                "run_tests" => 120,
+                "play_mode" => 45,
+                _ => 6,
+            }),
+            allow_batch: false,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let reply = self.bridge.call_live(name, args, &opts).await?;
+        tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
+        reply.into_result()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn rejects_invalid_session_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        std::fs::create_dir_all(bridge.mailbox()).unwrap();
+        assert!(EditorSession::attach(dir.path()).await.is_err());
+        let now = crate::db::now_ms();
+        let mut h = json!({"protocol":1,"pid":71,"projectPath":dir.path(),"utcMs":now});
+        for (key, value) in [
+            ("isCompiling", json!(true)),
+            ("isUpdating", json!(true)),
+            ("busyJobId", json!("import")),
+            ("projectPath", json!(other.path())),
+            ("utcMs", json!(now - 6000)),
+            ("utcMs", json!(now + 5000)),
+            ("pid", json!(0)),
+            ("protocol", json!(2)),
+        ] {
+            let old = h[key].take();
+            h[key] = value;
+            std::fs::write(bridge.mailbox().join("heartbeat.json"), h.to_string()).unwrap();
+            assert!(EditorSession::attach(dir.path()).await.is_err());
+            assert!(!bridge.mailbox().join("inbox").exists());
+            h[key] = old;
+        }
+    }
+}
+
+/// Wire format v1 is fixed-size, little-endian RGBA8, bottom row first.
+/// Never allocate from dimensions reported by the peer.
+#[derive(Debug)]
+pub struct Frame {
+    pub sequence: u64,
+    pub captured_ms: u64,
+    pub dropped: u64,
+    pub pixels: Vec<u8>,
+}
+
+pub const WIDTH: usize = 1280;
+pub const HEIGHT: usize = 720;
+const SIZE: usize = WIDTH * HEIGHT * 4;
+
+fn header(bytes: &[u8; 48], previous: u64) -> Result<(u64, u64, u64)> {
+    let field = |i: usize| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+    ensure!(
+        field(3) == WIDTH as u64 && field(4) == HEIGHT as u64 && field(5) == SIZE as u64,
+        "Invalid frame format"
+    );
+    ensure!(field(0) > previous, "Out-of-order frame");
+    Ok((field(0), field(1), field(2)))
+}
+
+#[cfg(unix)]
+impl EditorSession {
+    pub async fn frames(&self, sink: impl Fn(Frame) -> bool) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        use tokio::{io::AsyncReadExt, net::UnixListener, time::timeout};
+        struct Endpoint(std::path::PathBuf);
+        impl Drop for Endpoint {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("frames"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+
+        let owner = uuid::Uuid::new_v4().simple().to_string();
+        let path = std::path::PathBuf::from(format!("/tmp/mags-{owner}"));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let endpoint = Endpoint(path);
+        let listener = UnixListener::bind(endpoint.0.join("frames"))?;
+        self.request("viewport_open", json!({"owner":owner}))
+            .await?;
+        let outcome = async {
+            let wait = Duration::from_secs(4);
+            let (mut stream, _) = timeout(wait, listener.accept()).await??;
+            drop(listener);
+            drop(endpoint);
+            let mut token = [0; 32];
+            timeout(wait, stream.read_exact(&mut token)).await??;
+            ensure!(token == owner.as_bytes(), "Invalid preview owner");
+            let mut last = 0;
+            loop {
+                let mut meta = [0; 48];
+                timeout(wait, stream.read_exact(&mut meta)).await??;
+                let (sequence, captured_ms, dropped) = header(&meta, last)?;
+                let mut pixels = vec![0; SIZE];
+                timeout(wait, stream.read_exact(&mut pixels)).await??;
+                last = sequence;
+                if !sink(Frame {
+                    sequence,
+                    captured_ms,
+                    dropped,
+                    pixels,
+                }) {
+                    break;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let _ = self.request("viewport_close", json!({"owner":owner})).await;
+        outcome
+    }
+}
+
+#[test]
+fn frame_limits() {
+    let mut bytes = [0; 48];
+    for (i, n) in [2, 3, 0, WIDTH as u64, HEIGHT as u64, SIZE as u64]
+        .into_iter()
+        .enumerate()
+    {
+        bytes[i * 8..i * 8 + 8].copy_from_slice(&n.to_le_bytes());
+    }
+    assert!(header(&bytes, 1).is_ok());
+    assert!(header(&bytes, 2).is_err());
+    bytes[47] = 255;
+    assert!(header(&bytes, 1).is_err());
+}

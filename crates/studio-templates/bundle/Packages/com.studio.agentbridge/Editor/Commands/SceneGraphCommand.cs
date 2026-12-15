@@ -17,6 +17,8 @@ namespace Studio.AgentBridge
             return new JObject
             {
                 ["bridgeVersion"] = Bridge.BridgeVersion,
+                ["pid"] = Bridge.EditorPid,
+                ["epoch"] = Bridge.Epoch,
                 ["unityVersion"] = Application.unityVersion,
                 ["projectPath"] = ProjectPaths.RootForward,
                 ["projectName"] = Bridge.ProjectName,

@@ -134,6 +134,7 @@ pub mod tweak;
 pub mod tutorial;
 pub mod ui_flow;
 pub mod unity;
+pub mod editor_session;
 pub mod unity_meta;
 pub mod unity_requests;
 pub mod upgrade;
