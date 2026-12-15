@@ -551,6 +551,7 @@ impl StudioApp {
         let m = meta(t);
         let label = match t {
             Tab::Lane(r) => format!("{} — transcript", r.display_name()),
+            Tab::Workspace if self.editor_visible() => "Workspace".to_owned(),
             _ => m.label.to_owned(),
         };
         let pinned = is_pinned(&self.nav.prefs.pinned_tabs, t);

@@ -15,7 +15,10 @@ impl StudioApp {
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
-            let steps:&[&str]=if legacy {
+            let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
+            let steps:&[&str]=if picking {
+                &["ctrl-1","pick-left","pick-right","rotate","ctrl-z","ctrl-0","wait","ctrl-1","finish"]
+            } else if legacy {
                 &["ctrl-1","select","ctrl-z","ctrl-s","still-click","wait","ctrl-shift-c","finish"]
             } else if panels {
                 &["ctrl-1","select","next-row","prev-row","f","wait","ctrl-d","undo-duplicate","select","snap","undo-snap","ctrl-s","ctrl-4","ctrl-3","shift-space","shift-space","ctrl-5","ctrl-tab","ctrl-shift-tab","ctrl-1","ctrl-shift-p","ctrl-k","escape","cmd-k","escape","ctrl-6","ctrl-7","ctrl-0","ctrl-shift-b","ctrl-1","finish"]
@@ -68,6 +71,17 @@ impl StudioApp {
                     }).unwrap_or(false);
                     if !safe {println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
+                let bounds=this.update(cx,|app,_|app.editor.camera_bounds.get()).unwrap_or(None);
+                if step.starts_with("pick-") && bounds.is_none(){continue}
+                if picking && matches!(step,"rotate"|"ctrl-z") {
+                    let valid=this.update(cx,|app,_|{
+                        let e=&app.editor;
+                        let obj=&e.state["selection"];
+                        obj["id"]==e.rows[3]["id"] && obj["position"][0].as_f64().is_some_and(|x|x>0.) &&
+                            (if step=="rotate" {e.state["dirty"]==false} else {e.state["dirty"]==true && obj["rotation"][1]==25.0})
+                    }).unwrap_or(false);
+                    if !valid{println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
+                }
                 let prompt=this.update(cx, |app,_| app.prompt.clone()).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
@@ -77,6 +91,17 @@ impl StudioApp {
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
                         "wait"=>{},
+                        "pick-left"|"pick-right"=>{
+                            let b=bounds.unwrap();
+                            let width=f32::from(b.size.width);
+                            let height=f32::from(b.size.height);
+                            let scale=(width/640.).min(height/360.);
+                            let x=f32::from(b.origin.x)+width*0.5+scale*(if step=="pick-left"{-96.}else{55.});
+                            let y=f32::from(b.origin.y)+height*0.5-16.*scale;
+                            w.dispatch_event(mov(x,y,None),cx);
+                            w.dispatch_event(down(x,y),cx);
+                            w.dispatch_event(up(x,y),cx);
+                        },
                         "compose"=>{
                             use gpui::EntityInputHandler;
                             prompt.update(cx,|p,cx|{

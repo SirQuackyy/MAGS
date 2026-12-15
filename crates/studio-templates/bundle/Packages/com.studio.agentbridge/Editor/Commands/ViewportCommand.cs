@@ -34,7 +34,7 @@ namespace Studio.AgentBridge
         volatile bool lost;
         bool disposed;
         int reading;
-        long sequence, drops;
+        long sequence, drops, cameraMovedAt;
         double next, nextGame;
         RenderTexture screen;
         readonly EditorKeys keys = new EditorKeys();
@@ -75,7 +75,82 @@ namespace Studio.AgentBridge
             float distance=radius/Mathf.Sin(Mathf.Clamp(cam.fieldOfView,1f,175f)*Mathf.Deg2Rad*.5f);
             if (cam.orthographic) cam.orthographicSize=radius*1.2f;
             cam.transform.position=bounds.center-cam.transform.forward*(distance*1.2f+cam.nearClipPlane);
+            active.cameraMovedAt=active.sequence;
             active.next=0;
+        }
+
+        // Refine bounds hits for readable triangle meshes. Keep the fallback
+        // bounded for inaccessible, dynamic and large imported geometry.
+        static bool Hit(Renderer renderer,Ray ray,ref int budget,out float distance)
+        {
+            if (!renderer.localBounds.IntersectRay(ray,out distance)) return false;
+            if (!(renderer is MeshRenderer) || !renderer.TryGetComponent<MeshFilter>(out var filter)) return true;
+            var mesh=filter.sharedMesh;
+            if (!mesh || !mesh.isReadable || mesh.vertexCount>budget || mesh.subMeshCount>64) return true;
+            long count=mesh.vertexCount;
+            for (int i=0;i<mesh.subMeshCount;i++)
+            {
+                if (mesh.GetTopology(i)!=MeshTopology.Triangles) return true;
+                count+=mesh.GetIndexCount(i);
+                if (count>budget) return true;
+            }
+            budget-=(int)count;
+            var vertices=mesh.vertices;
+            var triangles=mesh.triangles;
+            distance=float.PositiveInfinity;
+            for (int i=0;i+2<triangles.Length;i+=3)
+            {
+                Vector3 a=vertices[triangles[i]];
+                Vector3 edge1=vertices[triangles[i+1]]-a,edge2=vertices[triangles[i+2]]-a;
+                Vector3 p=Vector3.Cross(ray.direction,edge2);
+                float det=Vector3.Dot(edge1,p);
+                if (Mathf.Abs(det)<1e-8f) continue;
+                Vector3 t=ray.origin-a;
+                float u=Vector3.Dot(t,p)/det;
+                if (u<0 || u>1) continue;
+                Vector3 q=Vector3.Cross(t,edge1);
+                float v=Vector3.Dot(ray.direction,q)/det;
+                if (v<0 || u+v>1) continue;
+                float d=Vector3.Dot(edge2,q)/det;
+                if (d>=0 && d<distance) distance=d;
+            }
+            return !float.IsInfinity(distance);
+        }
+
+        // No physics scene or collider required. Reject old images when
+        // the preview camera has moved.
+        internal static GameObject Pick(JObject args, System.Collections.Generic.IEnumerable<GameObject> candidates)
+        {
+            long seq=(long?)args["sequence"] ?? -1;
+            if (active==null || active.owner!=(string)args["owner"] || !active.camera ||
+                seq<=active.cameraMovedAt || seq>active.sequence || active.sequence-seq>60)
+                throw new CliException("Preview changed. Pick again on a fresh camera frame.");
+            float x=CliArgs.Float(args,"x",-1), y=CliArgs.Float(args,"y",-1);
+            if (!(x>=0 && x<=1 && y>=0 && y<=1)) throw new CliException("Outside camera image");
+            var camera=active.camera;
+            Ray ray=camera.ViewportPointToRay(new Vector3(x,1-y,0));
+            float nearest=camera.farClipPlane;
+            GameObject hit=null;
+            int budget=150000;
+            foreach (var go in candidates)
+            {
+                if (!go || !go.activeInHierarchy || !go.scene.isLoaded ||
+                    (camera.cullingMask & (1<<go.layer))==0 || SceneVisibilityManager.instance.IsPickingDisabled(go)) continue;
+                var renderer=go.GetComponent<Renderer>();
+                if (!renderer || !renderer.enabled || renderer.forceRenderingOff) continue;
+                var inv=renderer.worldToLocalMatrix;
+                var direction=inv.MultiplyVector(ray.direction);
+                if (direction.sqrMagnitude<1e-12f) continue;
+                var local=new Ray(inv.MultiplyPoint3x4(ray.origin),direction.normalized);
+                if (!Hit(renderer,local,ref budget,out float distance)) continue;
+                var point=renderer.localToWorldMatrix.MultiplyPoint3x4(local.GetPoint(distance));
+                float depth=Vector3.Dot(point-ray.origin,ray.direction);
+                if (!(depth>=0 && depth<nearest)) continue;
+                nearest=depth;
+                hit=go;
+            }
+            if (!hit) throw new CliException("No pickable renderer bounds at this point");
+            return PrefabUtility.GetOutermostPrefabInstanceRoot(hit) ?? hit;
         }
 
         [CliCommand("viewport_close", AllowWhilePlaying = true)]

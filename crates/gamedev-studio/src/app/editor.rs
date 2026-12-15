@@ -240,6 +240,7 @@ pub(super) struct Editor {
     message: String,
     console: Vec<String>,
     picture: Option<Picture>,
+    camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,
     keys: Arc<AtomicU8>,
     capture: bool,

@@ -99,7 +99,7 @@ impl EditorSession {
         ) {
             bail!("Editor upgrade required")
         }
-        if name == "editor_objects" && args["action"] == "frame" {
+        if name == "editor_objects" && matches!(args["action"].as_str(), Some("frame" | "pick")) {
             args["owner"] = json!(self.stream_owner);
         }
         let opts = CallOptions {

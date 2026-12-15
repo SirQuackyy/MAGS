@@ -136,6 +136,14 @@ namespace Studio.AgentBridge
             if ((long?)args["revision"]!=revision) throw new CliException("Stale revision. Refresh selection.");
             if (target && EditorApplication.timeSinceStartup>=expires) target=null;
             if (target && op!="commit") throw new CliException("An edit is in progress");
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (op=="pick" && !EditorApplication.isPlaying && PrefabStageUtility.GetCurrentPrefabStage()==null)
+            {
+                if ((long?)args["treeRevision"]!=treeRevision) throw new CliException("Refresh hierarchy before picking");
+                Selection.activeGameObject=ViewportCommand.Pick(args,objects.Values);
+                return State();
+            }
+#endif
             if (op=="select")
             {
                 var id=CliArgs.RequireStr(args,"id");

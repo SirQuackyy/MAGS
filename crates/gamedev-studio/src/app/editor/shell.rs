@@ -5,6 +5,45 @@ const SURFACE: u32 = 0x202329;
 const SEAM: u32 = 0x111318;
 const BAR: u32 = 0x292c32;
 
+fn image_rect(bounds: Bounds<Pixels>) -> [f32; 4] {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let scale = (w / WIDTH as f32).min(h / HEIGHT as f32);
+    let (iw, ih) = (WIDTH as f32 * scale, HEIGHT as f32 * scale);
+    [
+        f32::from(bounds.origin.x) + (w - iw) / 2.,
+        f32::from(bounds.origin.y) + (h - ih) / 2.,
+        iw,
+        ih,
+    ]
+}
+
+pub(super) fn pick_point(
+    bounds: Bounds<Pixels>,
+    position: gpui::Point<Pixels>,
+) -> Option<(f32, f32)> {
+    let [x, y, w, h] = image_rect(bounds);
+    let u = (f32::from(position.x) - x) / w;
+    let v = (f32::from(position.y) - y) / h;
+    ((0.0..=1.).contains(&u) && (0.0..=1.).contains(&v)).then_some((u, v))
+}
+
+#[test]
+fn camera_letterbox_does_not_pick() {
+    let wide = gpui::Bounds::new(gpui::point(px(30.), px(10.)), gpui::size(px(200.), px(90.)));
+    assert_eq!(pick_point(wide, gpui::point(px(35.), px(50.))), None);
+    assert_eq!(
+        pick_point(wide, gpui::point(px(130.), px(55.))),
+        Some((0.5, 0.5))
+    );
+    let tall = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(160.), px(160.)));
+    assert_eq!(pick_point(tall, gpui::point(px(75.), px(34.))), None);
+    assert_eq!(
+        pick_point(tall, gpui::point(px(0.), px(35.))),
+        Some((0., 0.))
+    );
+}
+
 fn row() -> Div {
     div().flex().items_center().gap_1().min_w_0()
 }
@@ -135,6 +174,11 @@ impl StudioApp {
             && (self.editor.lab.is_some() || self.backend.studio().is_some())
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let marker = if self.tab == Tab::Home {
+            self.paint_marker().map(|m| m.into_any_element())
+        } else {
+            None
+        };
         let page = (self.tab != Tab::Home).then(|| self.workspace_content(cx).into_any_element());
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
@@ -594,7 +638,40 @@ impl StudioApp {
             let seq = frame.seq;
             let capture = frame.capture;
             let lab = e.lab.is_some();
+            let camera_bounds = e.camera_bounds.clone();
             viewport = viewport
+                .when(live && !playing && e.modern, |d| {
+                    d.cursor_pointer().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, event: &MouseDownEvent, w, cx| {
+                            let e = &mut app.editor;
+                            if e.busy
+                                || e.drag.is_some()
+                                || e.still.is_some()
+                                || !e.connected
+                                || now().saturating_sub(capture) >= 1000
+                                || e.state["playing"] != false
+                            {
+                                return;
+                            }
+                            let Some((x, y)) = e
+                                .camera_bounds
+                                .get()
+                                .and_then(|bounds| pick_point(bounds, event.position))
+                            else {
+                                return;
+                            };
+                            w.focus(&app.focus, cx);
+                            e.release();
+                            e.panel = Panel::Scene;
+                            e.object(
+                                "pick",
+                                json!({"x":x,"y":y,"sequence":seq,"treeRevision":e.tree_revision}),
+                            );
+                            cx.notify();
+                        }),
+                    )
+                })
                 .child(
                     img(frame.image.clone())
                         .size_full()
@@ -604,6 +681,7 @@ impl StudioApp {
                     canvas(
                         |_, _, _| {},
                         move |bounds: Bounds<Pixels>, _, _, _| {
+                            camera_bounds.set(Some(bounds));
                             if lab && bounds.size.width > px(0.) {
                                 println!(
                                     "MAGS_FRAME {seq} {} {}",
@@ -619,7 +697,11 @@ impl StudioApp {
             format!(
                 "{}   #{seq}   {age} ms   {} dropped",
                 if live {
-                    "Camera preview"
+                    if playing {
+                        "Camera preview"
+                    } else {
+                        "Camera preview  ·  Mesh / bounds"
+                    }
                 } else {
                     "Stale camera"
                 },
@@ -852,6 +934,8 @@ impl StudioApp {
             .flex_1()
             .bg(rgb(SEAM))
             .text_xs()
+            .relative()
+            .children(marker)
             .child(top)
             .child(body)
             .child(status)
