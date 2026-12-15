@@ -103,6 +103,27 @@ func rejects(_ block:() throws -> Void) {
             check(!late.mayCopy)
             print("PASS • verified editable drafts exclude approvals and attestations, pin scope and compare changed, new and missing files")
         }
+        do {
+            let id="cloud-"+UUID().uuidString.lowercased()
+            func record(_ gate:String,_ state:String?=nil) throws -> WorkflowRecord {
+                let x:[String:Any]=["gate":gate,"source":id,"idea":"check","blueprintDigest":savedHash,
+                    "blueprint":["title":"Light","summary":"a","tasks":[],"critique":[]] as [String:Any],
+                    "execution":["state":state ?? gate,"tasks":[["id":"task","state":"failed"]]] as [String:Any]]
+                return try JSONDecoder().decode(WorkflowRecord.self,from:try JSONSerialization.data(withJSONObject:x))
+            }
+            for gate in ["failed","merge-needs-review"] {
+                let flow=try record(gate)
+                check(flow.needsReview && flow.canClose && flow.canRetry==(gate=="failed"))
+                try check(flow.closeCommand(original:id,digest:savedHash,followup:true)=="discard workflow "+id+" "+savedHash+" followup-v1")
+                try check(flow.closeCommand(original:id,digest:savedHash,followup:false).hasSuffix(" close-v1"))
+                rejects{_=try flow.closeCommand(original:"cloud-"+UUID().uuidString.lowercased(),digest:savedHash,followup:true)}
+            }
+            for gate in ["applied","discarded","ready-for-review","awaiting-asset-review","approved-queued"] {
+                try check(!record(gate).canClose)
+            }
+            try check(!record("failed","approved-queued").canClose)
+            print("PASS • closing or returning a blocked workflow requires the exact execution and report")
+        }
         var enabled=profile
         enabled.extraLayouts=true
         let mesh=try Draft.block(commit:commit,width:1,depth:2,height:3)

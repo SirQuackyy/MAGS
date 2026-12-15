@@ -221,6 +221,19 @@ impl StudioApp {
                     }
                 }
             }
+            let closeable = matches!(flow.gate.as_str(), "failed" | "merge-needs-review")
+                && flow.standalone_asset.is_none()
+                && flow.execution.as_ref().is_some_and(|e|e.reviews.is_empty() && e.closure.is_none());
+            if closeable {
+                let reason = if flow.gate == "failed" { "The workflow did not finish." } else { "The worker could not verify a complete merge." };
+                card = card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
+                    "{reason} Closing preserves this report without applying changes. Return to backlog adds one priority 3 follow-up. Autopilot may start it automatically."
+                )));
+            } else if let Some(closure)=flow.execution.as_ref().and_then(|e|e.closure.as_ref()) {
+                let outcome=closure.followup.as_ref().map(|id|format!("Closed without merging. Backlog follow-up {id}"))
+                    .unwrap_or_else(||"Closed without merging. Report preserved.".to_owned());
+                card=card.child(div().text_xs().text_color(rgb(ACCENT)).child(outcome));
+            }
             let choices: &[(&str, &str)] = match (view.connected, flow.gate.as_str()) {
                 (true, "awaiting-approval") => &[
                     ("approve", "Accept blueprint"),
@@ -230,7 +243,8 @@ impl StudioApp {
                 (true, "failed") if flow.execution.as_ref().is_some_and(|e|
                     e.tasks.iter().any(|t| t.state == "failed") &&
                     e.tasks.iter().all(|t| matches!(t.state.as_str(), "failed" | "done" | "cancelled"))
-                ) => &[("retry", "Retry failed tasks")],
+                ) && closeable => &[("retry", "Retry failed tasks"), ("followup", "Return to backlog"), ("close", "Close without merging")],
+                (true, _) if closeable => &[("followup", "Return to backlog"), ("close", "Close without merging")],
                 (true, "ready-for-review") => {
                     &[("apply", "Apply changes"), ("discard", "Discard changes")]
                 }
@@ -267,6 +281,8 @@ impl StudioApp {
                         this.settings.cloud_confirmation = None;
                         let note = this.settings.workflow_prompt.read(cx).text.trim();
                         let command = match verb {
+                            "followup" => format!("discard workflow {source} {digest} followup-v1"),
+                            "close" => format!("discard workflow {source} {digest} close-v1"),
                             "apply" | "discard" | "retry" => format!("{verb} workflow {source} {digest}{selection}"),
                             "approve" => format!(
                                 "approve feature {source} {blueprint}: Accept and queue workflow"

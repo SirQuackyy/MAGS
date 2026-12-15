@@ -656,6 +656,11 @@ struct WorkflowRecord: Decodable {
         let tasks: [TaskState]
         let changes: [Change]?
         let resolution:Resolution?
+        let closure:Closure?
+        struct Closure:Decodable {
+            let from:String
+            let followup:String?
+        }
         struct Resolution:Decodable {
             let preserved:[String]
             let published:Int
@@ -702,6 +707,15 @@ struct WorkflowRecord: Decodable {
         let id = String(path.dropFirst(dir.count).dropLast(5))
         return isJob(id) ? id : nil
     }
+    var canClose:Bool {
+        guard let execution,standaloneAsset==nil,execution.state==gate,
+              (execution.reviews ?? []).isEmpty,execution.closure==nil else {return false}
+        return gate=="failed" || gate=="merge-needs-review"
+    }
+    func closeCommand(original:String,digest:String,followup:Bool) throws -> String {
+        guard canClose,Self.isJob(original),source==original,digest.isDigest else {throw Issue.stale}
+        return "discard workflow \(original) \(digest) "+(followup ? "followup-v1":"close-v1")
+    }
     var canRetry: Bool {
         guard gate=="failed", let tasks=execution?.tasks else { return false }
         return tasks.contains { $0.state=="failed" } && tasks.allSatisfy { ["done","failed","cancelled"].contains($0.state) }
@@ -713,6 +727,8 @@ struct WorkflowRecord: Decodable {
         case "ready-for-review": return standaloneAsset == nil ? "Ready to merge" : "Accepted · Ready to import"
         case "awaiting-asset-review": return "Waiting for asset review"
         case "merge-needs-review": return "Merge needs attention"
+        case "discarded" where execution?.closure != nil:
+            return execution?.closure?.followup==nil ? "Closed without merging" : "Returned to backlog"
         case "applied": return "Applied to project"
         case "rejected": return "Rejected"
         default: return gate.replacingOccurrences(of: "-", with: " ").capitalized
@@ -727,7 +743,7 @@ struct WorkflowRecord: Decodable {
 }
 
 extension WorkflowRecord {
-    var needsReview:Bool { ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
+    var needsReview:Bool { canClose || ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
 }
 // A review can be visible while its Mac is asleep, busy, or unable to share
 // complete details. Count those separately from decisions available here.
@@ -747,7 +763,7 @@ struct ReviewSummary:Equatable {
         }
         guard let index else { return }
         for flow in index.cloud where flow.value.needsReview {
-            if flow.value.gate=="merge-needs-review" { waiting+=1 } else { phone+=1 }
+            if flow.value.gate=="merge-needs-review" && !flow.value.canClose { waiting+=1 } else { phone+=1 }
         }
         for feed in index.desktop {
             let device=devices.first { $0.feed==feed.feed }

@@ -71,6 +71,11 @@ pub(super) struct Execution {
     #[serde(default)]
     pub proposals: Vec<Proposal>,
     pub resolution: Option<Resolution>,
+    pub closure: Option<Closure>,
+}
+#[derive(Clone, Deserialize)]
+pub(super) struct Closure {
+    pub followup: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

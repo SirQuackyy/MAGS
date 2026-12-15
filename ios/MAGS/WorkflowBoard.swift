@@ -415,6 +415,8 @@ struct WorkflowDetail: View {
             let kept=review.conflicts.filter {fileChoices[review.choiceKey($0.id)]==false}.count
             return "Apply the reviewed combination to \(studio.workspaceName)? Keep \(kept) of \(review.conflicts.count) conflicting groups from the current project. Run QA again afterwards."
         }
+        if action=="close" {return "Close this workflow without merging? Its task history stays available. You won’t be able to retry this run."}
+        if action=="followup" {return "Close this run and add one follow-up to the shared backlog? A Mac with Autopilot enabled may start it automatically."}
         if data.standaloneAsset==nil {return "Submit this decision for the displayed blueprint?"}
         switch action {
         case "asset-accept":return "Prepare these files for import? You’ll confirm before they’re added to the game."
@@ -467,8 +469,32 @@ struct WorkflowDetail: View {
                     Text(data.gate=="applied" ? "Included in the applied result." : data.gate=="discarded" ? "Discarded with the result." : "Applying this workflow also saves these follow-ups. Discarding it leaves them out.")
                 }
             }
-            if data.canRetry {
-                Button("Retry failed tasks") { action="retry" }.disabled(working || sent)
+            if data.canClose || data.canRetry {
+                Section("Next steps") {
+                    if data.gate=="merge-needs-review" {
+                        Label("The worker could not verify a complete merge. Review the task results and asset decisions above.",systemImage:"arrow.triangle.branch")
+                    }
+                    if data.canRetry {
+                        Button("Retry failed tasks") { action="retry" }
+                        Text("Resumes failed tasks and cancelled dependents. Completed tasks stay complete.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if data.canClose {
+                        Button("Return to backlog") { action="followup" }
+                        Text("Creates a new priority 3 item linked to this report. A Mac with Autopilot enabled may start it automatically.").font(.footnote).foregroundStyle(.secondary)
+                        Button("Close without merging",role:.destructive) { action="close" }
+                        Text("Both options close this run. The report stays in history. No changes from this run will be applied to the game.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }.disabled(working || sent)
+            }
+            if let closure=data.execution?.closure {
+                Section("Outcome") {
+                    Label("Closed without merging",systemImage:"checkmark.circle")
+                    if let id=closure.followup {
+                        Text("Follow-up added to the shared backlog.").font(.callout)
+                        Text(id).font(.caption.monospaced()).textSelection(.enabled)
+                        NavigationLink("Open backlog"){WorkflowBoard()}
+                    }
+                }
             }
             if !data.blueprint.critique.isEmpty {
                 Section("Critique") {
@@ -573,6 +599,8 @@ struct WorkflowDetail: View {
     private func confirmation(_ choice:String) -> String {
         switch choice {
         case "retry": return "Retry failed tasks and their cancelled dependents"
+        case "close": return "Close without merging"
+        case "followup": return "Close and add follow-up"
         case "approve": return "Accept and queue workflow"
         case "revise": return "Send revision request"
         case "apply": return "Apply reviewed changes"
@@ -603,6 +631,9 @@ struct WorkflowDetail: View {
                 let verb=String(choice.dropFirst(6)), note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard ["accept","reject","send-back"].contains(verb), verb=="accept" || (!note.isEmpty && note.utf8.count<=4000) else { throw Issue.invalid }
                 input="review asset \(flow.id) \(hash) \(item.id) \(verb)"+(verb=="accept" ? "" : ": "+note)
+            } else if choice=="close" || choice=="followup" {
+                guard let hash=flow.entry.blob?.h,base.scope==studio.space?.scope,base.head==studio.space?.head else {throw Issue.stale}
+                input=try latest.value.closeCommand(original:flow.id,digest:hash,followup:choice=="followup")
             } else if choice=="retry" {
                 guard latest.value.canRetry, let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
                 input="retry workflow "+flow.id+" "+hash
