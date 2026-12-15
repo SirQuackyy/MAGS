@@ -12,6 +12,7 @@ mod floating;
 mod input_check;
 use floating::Group;
 mod layout;
+mod outputs;
 mod profile;
 mod shell;
 pub mod shortcuts;
@@ -256,6 +257,7 @@ pub(super) struct Editor {
     layouts: layout::Layouts,
     windows: floating::Windows,
     lower: Panel,
+    outputs: outputs::Browser,
     maximized: bool,
     bottom: f32,
     resizing: Option<usize>,
@@ -556,6 +558,11 @@ impl StudioApp {
             next.layouts = e.layouts;
             next.windows = std::mem::take(&mut e.windows);
             next.lower = e.lower;
+            if visible && root == e.outputs.root {
+                next.outputs = std::mem::take(&mut e.outputs)
+            } else {
+                e.outputs.close(cx);
+            }
             next.maximized = e.maximized;
             next.bottom = e.bottom;
             if let Some(p) = e.picture.take() {
@@ -567,6 +574,9 @@ impl StudioApp {
             e.keys.store(0, Ordering::Release);
             *e = next;
             cx.notify();
+        }
+        if self.tab != Tab::Review && e.outputs.root.is_some() {
+            e.outputs.close(cx);
         }
         e.reconcile(visible, cx);
         if !visible {

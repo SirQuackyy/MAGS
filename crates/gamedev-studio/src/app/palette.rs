@@ -225,6 +225,7 @@ impl StudioApp {
             .collect();
         if super::editor::enabled() {
             items.retain(|item| !matches!(item.cmd,Cmd::OpenUnity | Cmd::RunGame));
+            if self.editor_visible() { items.retain(|item| !matches!(item.cmd,Cmd::AcceptAllPassing)); }
             for item in &mut items {
                 if matches!(item.cmd, Cmd::SavePoint|Cmd::Autopilot|Cmd::Build) { item.keys.clear(); }
             }

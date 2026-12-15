@@ -72,6 +72,10 @@ impl AssetPreview {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.stop_audio();
+        if let Content::Mesh(mesh)=&mut self.content {
+            if let Some(image)=mesh.image.take(){cx.drop_image(image,None);}
+            for old in mesh.stale.drain(..){cx.drop_image(old,None);}
+        }
         self.path = None;
         self.content = Content::Empty;
         cx.notify();
@@ -89,7 +93,7 @@ impl AssetPreview {
         if self.path.as_ref() == Some(&path) {
             return;
         }
-        self.stop_audio();
+        self.clear(cx);
         self.path = Some(path.clone());
         self.kind = Some(kind);
         self.previews = previews.clone();
@@ -201,6 +205,7 @@ impl AssetPreview {
             if let Content::Mesh(m) = &mut this.content {
                 m.params.yaw_deg = 0.0;
                 m.params.pitch_deg = 10.0;
+                m.params.zoom=1.0;
                 m.dirty = true;
                 cx.notify();
             }
@@ -437,8 +442,10 @@ impl Render for AssetPreview {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_2()
                     .child(Self::waveform(a, progress))
+                    .child(div().flex().justify_between().text_xs().text_color(rgb(MUTED))
+                        .child(format!("{:.2} s",progress*a.duration)).child(format!("{:.2} s",a.duration)))
                     .child(
                         div()
                             .flex()

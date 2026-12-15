@@ -60,6 +60,11 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Panel(Panel::Project), "Project", "ctrl-5"),
     (Page(Tab::Cutscenes), "Cutscenes", "ctrl-6"),
     (Page(Tab::Performance), "Performance", "ctrl-7"),
+    (
+        Page(Tab::Review),
+        "Preview outputs and review submissions",
+        "ctrl-shift-i",
+    ),
     (Page(Tab::Workspace), "Workspace", "ctrl-0"),
     (Command::Console, "Unity Console", "ctrl-shift-c"),
     (Page(Tab::Ship), "Build Profiles", "ctrl-shift-b"),
@@ -373,6 +378,9 @@ impl StudioApp {
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
             Command::BuildPreview => self.go_tab(Tab::Ship),
             Page(t) => {
+                if t == Tab::Review && self.tab != Tab::Review {
+                    e.outputs.previous = Some(self.tab);
+                }
                 e.maximized = false;
                 self.go_tab(t);
             }
@@ -466,6 +474,13 @@ impl StudioApp {
                 } else {
                     Tab::Home
                 });
+            }
+            Command::Cancel if self.tab == Tab::Review && e.drag.is_none() => {
+                if e.outputs.confirm {
+                    e.outputs.confirm = false;
+                } else {
+                    self.tab = e.outputs.previous.unwrap_or(Tab::Home);
+                }
             }
             Command::Cancel => e.finish(false),
             Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),

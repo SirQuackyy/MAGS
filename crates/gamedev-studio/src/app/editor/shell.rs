@@ -44,10 +44,10 @@ fn camera_letterbox_does_not_pick() {
     );
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().items_center().gap_1().min_w_0()
 }
-fn col() -> Div {
+pub(super) fn col() -> Div {
     div()
         .flex()
         .flex_col()
@@ -56,7 +56,7 @@ fn col() -> Div {
         .overflow_hidden()
         .bg(rgb(SURFACE))
 }
-fn strip() -> Div {
+pub(super) fn strip() -> Div {
     row()
         .flex_none()
         .h(px(31.))
@@ -65,7 +65,7 @@ fn strip() -> Div {
         .border_b_1()
         .border_color(rgb(SEAM))
 }
-fn label(s: impl Into<SharedString>) -> Div {
+pub(super) fn label(s: impl Into<SharedString>) -> Div {
     div().text_color(rgb(MUTED)).child(s.into())
 }
 fn control(
@@ -184,17 +184,19 @@ impl StudioApp {
         floating: Option<Group>,
     ) -> Div {
         let main = floating.is_none();
-        let marker = if main && self.tab == Tab::Home {
+        let reviewing = main && self.tab == Tab::Review;
+        let marker = if main && (self.tab == Tab::Home || reviewing) {
             self.paint_marker().map(|m| m.into_any_element())
         } else {
             None
         };
-        let page =
-            (main && self.tab != Tab::Home).then(|| self.workspace_content(cx).into_any_element());
+        let page = (main && !reviewing && self.tab != Tab::Home)
+            .then(|| self.workspace_content(cx).into_any_element());
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
         if main {
-            if page.is_some()
+            if reviewing
+                || page.is_some()
                 || !w.is_window_active()
                 || !self.focus.is_focused(w)
                 || !e.game_ready()
@@ -259,6 +261,15 @@ impl StudioApp {
             ))
             .child(control(cx, "step", "▷│", Command::Step, false))
             .child(div().flex_1())
+            .when(width > 920., |d| {
+                d.child(control(
+                    cx,
+                    "outputs",
+                    "▧   Preview",
+                    Command::Page(Tab::Review),
+                    reviewing,
+                ))
+            })
             .child(
                 div()
                     .id("find-command")
@@ -284,6 +295,54 @@ impl StudioApp {
                 Command::Page(Tab::Settings),
                 false,
             ));
+        if reviewing {
+            let tabs = strip()
+                .child(control(
+                    cx,
+                    "return-scene",
+                    "◇   Scene",
+                    Command::Panel(Panel::Scene),
+                    false,
+                ))
+                .child(control(
+                    cx,
+                    "return-game",
+                    "Game",
+                    Command::Panel(Panel::Game),
+                    false,
+                ))
+                .child(control(
+                    cx,
+                    "to-forge",
+                    "Asset Forge",
+                    Command::Page(Tab::Forge),
+                    false,
+                ))
+                .child(control(
+                    cx,
+                    "asset-review",
+                    "▧   Asset review",
+                    Command::Page(Tab::Review),
+                    true,
+                ))
+                .child(div().flex_1())
+                .when(width > 940., |d| d.child(label("Preview before import")))
+                .child(control(
+                    cx,
+                    "exit-preview",
+                    "Close   ×",
+                    Command::Cancel,
+                    false,
+                ));
+            return col()
+                .flex_1()
+                .text_xs()
+                .bg(rgb(SEAM))
+                .children(marker)
+                .child(top)
+                .child(tabs)
+                .child(self.output_page(width, height, cx));
+        }
         let tree = div()
             .id("scene-tree")
             .flex_1()
@@ -821,8 +880,15 @@ impl StudioApp {
                 .overflow_x_scroll()
                 .px_2()
                 .gap_2()
-                .children(e.files.iter().map(|f| {
+                .children(e.files.iter().enumerate().map(|(i, f)| {
+                    let path = PathBuf::from("Assets").join(f);
                     col()
+                        .id(("open-output", i))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(COBALT)))
+                        .on_click(
+                            cx.listener(move |s, _, _, cx| s.show_outputs(Some(path.clone()), cx)),
+                        )
                         .flex_none()
                         .rounded_md()
                         .w(px(96.))

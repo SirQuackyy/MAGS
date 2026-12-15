@@ -150,6 +150,8 @@ impl StudioApp {
             .gap_3()
             .child(crate::app::desk::pair(wide,
                 sections.panel("Asset brief")
+                .when(self.editor_visible(), |d| d.child(button("forge-outputs", "Preview outputs and compare variants", ACCENT)
+                    .on_click(cx.listener(|s,_,_,cx| s.editor_command(super::editor::shortcuts::Command::Page(Tab::Review),cx)))))
                 .child(div().flex().flex_wrap().gap_1().children(kinds))
                 .child(crate::app::desk::caption("Asset name"))
                 .child(self.forge.name.clone())

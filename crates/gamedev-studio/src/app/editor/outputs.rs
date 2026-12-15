@@ -1,0 +1,1293 @@
+//! Read-only browser for generated and existing outputs. A file picked here
+//! never becomes a submission. Decisions always go through the existing gate.
+use super::shell::{col, label, row, strip};
+use super::*;
+use gpui::{Div, MouseDownEvent, MouseMoveEvent, ObjectFit, RenderImage, ScrollEvent};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Component, Path};
+use studio_core::blueprint::AssetKind;
+const BLUE: u32 = 0x305ece;
+const LINE: u32 = 0x121519;
+
+#[derive(Clone)]
+struct Item {
+    root: PathBuf,
+    rel: PathBuf,
+    source: &'static str,
+    review: Option<Box<ReviewItem>>,
+}
+impl Item {
+    fn file(&self) -> Result<PathBuf> {
+        ensure!(
+            self.rel
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+            "Invalid relative path"
+        );
+        let root = self.root.canonicalize()?;
+        let mut path = root.clone();
+        for c in self.rel.components() {
+            path.push(c);
+            ensure!(
+                !path.symlink_metadata()?.is_symlink(),
+                "Linked files require a direct selection"
+            )
+        }
+        ensure!(
+            path.is_file() && path.canonicalize()?.starts_with(root),
+            "Unavailable output"
+        );
+        Ok(path)
+    }
+    fn name(&self) -> String {
+        self.rel
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+    fn id(&self) -> Option<i64> {
+        self.review.as_ref().map(|r| r.id)
+    }
+    fn same(&self, b: &Self) -> bool {
+        self.root == b.root && self.rel == b.rel && self.id() == b.id()
+    }
+    fn extension(&self) -> String {
+        self.rel
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+    }
+    fn category(&self) -> &'static str {
+        match self.extension().as_str() {
+            "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" | "tif" | "tiff" => "Image",
+            "glb" | "gltf" | "fbx" => "3D",
+            "wav" | "ogg" | "mp3" | "flac" => "Audio",
+            "json" | "md" | "cs" | "shader" | "hlsl" | "uxml" | "uss" | "txt" | "csv" | "xml"
+            | "log" => "Text",
+            "mov" | "mp4" | "webm" => "Video",
+            _ => "Unity",
+        }
+    }
+}
+fn catalog(root: &Path) -> (Vec<Item>, bool) {
+    let mut items = Vec::new();
+    let mut visited = 0;
+    for (dir, source) in [
+        ("_Staging", "Staging"),
+        (".gamedev-studio/previews", "Tool preview"),
+        ("Design", "Design"),
+        ("Library/AgentBridge/shots", "Camera"),
+        ("Assets", "Project"),
+    ] {
+        let mut queue = std::collections::VecDeque::from([PathBuf::from(dir)]);
+        while let Some(folder) = queue.pop_front() {
+            let path = root.join(&folder);
+            if path.components().count() > root.components().count() + 24
+                || !path.canonicalize().ok().is_some_and(|p| p == path)
+            {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > 16000 || items.len() >= 1200 {
+                    return (items, true);
+                }
+                let Ok(t) = entry.file_type() else { continue };
+                let name = entry.file_name();
+                if t.is_symlink() || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                let rel = folder.join(name);
+                if t.is_dir() {
+                    queue.push_back(rel)
+                } else if t.is_file() && !rel.extension().is_some_and(|e| e == "meta") {
+                    items.push(Item {
+                        root: root.to_owned(),
+                        rel,
+                        source,
+                        review: None,
+                    });
+                }
+            }
+        }
+    }
+    items.sort_by_key(|item| (item.source == "Project", item.rel.clone()));
+    (items, false)
+}
+
+#[derive(Clone)]
+struct Photo {
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    name: String,
+    alpha: bool,
+}
+struct Loaded {
+    path: PathBuf,
+    sha: String,
+    bytes: u64,
+    photo: Option<Photo>,
+    text: Option<String>,
+    caption: Option<String>,
+}
+fn inspect(item: &Item) -> Result<Loaded> {
+    let path = item.file()?;
+    let mut file = std::fs::File::open(&path)?;
+    let bytes = file.metadata()?.len();
+    ensure!(
+        bytes <= 512 * 1024 * 1024,
+        "Over 512 MiB · open in its authoring tool"
+    );
+    let mut hash = Sha256::new();
+    let mut input = Vec::new();
+    let picture = item.category() == "Image";
+    let mut buf = [0u8; 65536];
+    let mut seen = 0;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        seen += n as u64;
+        ensure!(seen <= bytes, "Output changed while reading");
+        hash.update(&buf[..n]);
+        if picture && bytes <= 64 * 1024 * 1024 {
+            input.extend_from_slice(&buf[..n])
+        } else if item.category() == "Text" && input.len() < 65536 {
+            input.extend_from_slice(&buf[..n])
+        }
+    }
+    ensure!(seen == bytes, "Output changed while reading");
+    let sha: String = hash.finalize().iter().map(|v| format!("{v:02x}")).collect();
+    if let Some(r) = &item.review {
+        ensure!(r.sha256 == sha, "Submission changed · request a new review")
+    }
+    let mut result = Loaded {
+        path,
+        sha,
+        bytes,
+        photo: None,
+        text: None,
+        caption: None,
+    };
+    if picture {
+        let decode = || -> Result<Photo> {
+            let fmt = image::ImageFormat::from_path(&result.path)?;
+            let mut reader = image::ImageReader::with_format(std::io::Cursor::new(input), fmt);
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(16384);
+            limits.max_image_height = Some(16384);
+            limits.max_alloc = Some(160 * 1024 * 1024);
+            reader.limits(limits);
+            let decoded = reader.decode()?;
+            let (width, height) = (decoded.width(), decoded.height());
+            let mut rgba = if width > 4096 || height > 4096 {
+                decoded.thumbnail(4096, 4096).into_rgba8()
+            } else {
+                decoded.into_rgba8()
+            };
+            let mut alpha = false;
+            for pixel in rgba.pixels_mut() {
+                pixel.0.swap(0, 2);
+                alpha |= pixel.0[3] < 255
+            }
+            Ok(Photo {
+                image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
+                width,
+                height,
+                name: item.name(),
+                alpha,
+            })
+        };
+        match decode() {
+            Ok(p) => result.photo = Some(p),
+            Err(_) => {
+                result.caption = Some("Image could not be decoded within preview limits.".into())
+            }
+        }
+    } else if item.category() == "Text" {
+        let text = String::from_utf8_lossy(&input);
+        result.text = Some(
+            text.lines()
+                .take(300)
+                .map(|s| s.chars().take(500).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        if bytes > 65536
+            || text.lines().count() > 300
+            || text.lines().any(|s| s.chars().count() > 500)
+        {
+            result.caption =
+                Some("Excerpt · first 300 lines, 500 characters each, up to 64 KiB".into())
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Default)]
+pub(super) struct Browser {
+    pub(super) root: Option<PathBuf>,
+    pub(super) previous: Option<Tab>,
+    files: Vec<Item>,
+    chosen: Option<Item>,
+    loading: bool,
+    limited: bool,
+    loaded: Option<Loaded>,
+    error: Option<String>,
+    pending: bool,
+    scan: bool,
+    reference: Option<Photo>,
+    zoom: f32,
+    offset: (f32, f32),
+    split: f32,
+    drag: Option<(f32, f32, bool)>,
+    origin: f32,
+    background: usize,
+    filter: usize,
+    request: Option<Arc<()>>,
+    task: Option<Arc<()>>,
+    viewer: Option<Entity<AssetPreview>>,
+    pub(super) confirm: bool,
+    feedback: Option<Entity<TextInput>>,
+}
+impl Browser {
+    fn reset(&mut self) {
+        self.zoom = 1.;
+        self.offset = (0., 0.);
+        self.split = 0.5;
+        self.drag = None;
+    }
+    fn release(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(viewer) = self.viewer.take() {
+            viewer.update(cx, |p, cx| p.clear(cx))
+        }
+        if let Some(p) = self.loaded.take().and_then(|l| l.photo) {
+            if !self
+                .reference
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(&r.image, &p.image))
+            {
+                cx.drop_image(p.image, None)
+            }
+        }
+        self.request = None;
+        self.error = None;
+        self.loading = false;
+        self.confirm = false;
+    }
+    pub(super) fn close(&mut self, cx: &mut Context<StudioApp>) {
+        self.release(cx);
+        if let Some(p) = self.reference.take() {
+            cx.drop_image(p.image, None)
+        }
+        *self = Default::default();
+    }
+    fn filtered(&self, item: &Item) -> bool {
+        match self.filter {
+            1 => item
+                .review
+                .as_ref()
+                .is_some_and(|r| r.status == ReviewStatus::Pending),
+            2 => item.category() == "Image",
+            3 => item.category() == "3D",
+            4 => item.category() == "Audio",
+            _ => true,
+        }
+    }
+}
+impl StudioApp {
+    fn output_root(&self) -> Option<PathBuf> {
+        self.editor
+            .lab
+            .clone()
+            .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()))
+    }
+    fn scan_outputs(&mut self, prefer: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        let mut review = if self.editor.lab.is_some() {
+            vec![]
+        } else {
+            self.review.clone()
+        };
+        review.sort_by_key(|r| r.status != ReviewStatus::Pending);
+        let b = &mut self.editor.outputs;
+        b.scan = true;
+        b.root = Some(root.clone());
+        let token = Arc::new(());
+        b.task = Some(token.clone());
+        cx.spawn(async move |this, cx| {
+            let (mut files, limit) = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = root.canonicalize().unwrap_or(root);
+                    catalog(&path)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                let b = &mut s.editor.outputs;
+                if !b.task.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)) {
+                    return;
+                }
+                let mut list: Vec<_> = review
+                    .into_iter()
+                    .map(|r| {
+                        let rel = if r.status == ReviewStatus::Imported {
+                            r.destination.clone().unwrap_or_else(|| r.path.clone())
+                        } else {
+                            r.path.clone()
+                        };
+                        Item {
+                            root: r.worktree.clone(),
+                            rel: rel.into(),
+                            source: "Review",
+                            review: Some(Box::new(r)),
+                        }
+                    })
+                    .collect();
+                list.append(&mut files);
+                b.files = list;
+                b.scan = false;
+                b.limited = limit;
+                let select = prefer
+                    .and_then(|p| b.files.iter().find(|it| it.rel.starts_with(&p)))
+                    .or_else(|| {
+                        b.chosen
+                            .as_ref()
+                            .and_then(|old| b.files.iter().find(|it| it.same(old)))
+                    })
+                    .or_else(|| b.files.iter().find(|it| b.filtered(it)))
+                    .cloned();
+                if let Some(it) = select {
+                    s.select_output(it, cx)
+                } else {
+                    b.release(cx);
+                    b.chosen = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn select_output(&mut self, it: Item, cx: &mut Context<Self>) {
+        let b = &mut self.editor.outputs;
+        b.release(cx);
+        b.reset();
+        b.loading = true;
+        if b.chosen.as_ref().and_then(Item::id) != it.id() {
+            b.feedback = None
+        }
+        if it.id().is_some() && b.feedback.is_none() {
+            b.feedback = Some(cx.new(|cx| TextInput::new(cx, "Describe a revision…", true)))
+        }
+        b.chosen = Some(it.clone());
+        let token = Arc::new(());
+        b.request = Some(token.clone());
+        cx.spawn(async move |this, cx| {
+            let input = it.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { inspect(&input) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                let b = &mut s.editor.outputs;
+                if !b.request.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)) {
+                    return;
+                }
+                b.loading = false;
+                match result {
+                    Ok(data) => {
+                        let kind = it.review.as_ref().map(|r| r.kind).or(match it.category() {
+                            "3D" => Some(AssetKind::Model),
+                            "Audio" => Some(AssetKind::Audio),
+                            _ => None,
+                        });
+                        if let Some(kind) =
+                            kind.filter(|k| data.photo.is_none() && *k != AssetKind::Sprite)
+                        {
+                            let viewer = cx.new(|_| AssetPreview::new());
+                            let previews = it
+                                .review
+                                .as_ref()
+                                .map(|r| r.previews.clone())
+                                .unwrap_or_default();
+                            let report = it
+                                .review
+                                .as_ref()
+                                .map(|r| r.auto_report.clone())
+                                .unwrap_or_default();
+                            viewer.update(cx, |p, cx| {
+                                p.load(data.path.clone(), kind, previews, report, cx)
+                            });
+                            b.viewer = Some(viewer);
+                        }
+                        b.loaded = Some(data);
+                    }
+                    Err(e) => {
+                        b.error = Some(if e.downcast_ref::<std::io::Error>().is_some() {
+                            "File unavailable · refresh the list".into()
+                        } else {
+                            e.to_string()
+                        })
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn show_outputs(&mut self, prefer: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.tab != Tab::Review {
+            self.editor.outputs.previous = Some(self.tab);
+        }
+        self.tab = Tab::Review;
+        self.editor.release();
+        self.editor.maximized = false;
+        self.editor.outputs.filter = 0;
+        self.scan_outputs(prefer, cx);
+        cx.notify();
+    }
+    fn pick_outputs(&mut self, cx: &mut Context<Self>) {
+        let root = self.output_root();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Preview files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |s, cx| {
+                    if s.output_root() != root || s.tab != Tab::Review {
+                        return;
+                    }
+                    let b = &mut s.editor.outputs;
+                    b.task = None;
+                    b.scan = false;
+                    b.filter = 0;
+                    let mut first = None;
+                    for p in paths.into_iter().take(128).rev() {
+                        let (Some(root), Some(name)) = (p.parent(), p.file_name()) else {
+                            continue;
+                        };
+                        let it = Item {
+                            root: root.to_owned(),
+                            rel: name.into(),
+                            review: None,
+                            source: "Local file",
+                        };
+                        if !b.files.iter().any(|other| it.same(other)) {
+                            b.files.insert(0, it.clone())
+                        }
+                        first = Some(it);
+                    }
+                    if let Some(it) = first {
+                        s.select_output(it, cx)
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+fn tool(id: &'static str, title: impl Into<SharedString>, active: bool) -> gpui::Stateful<Div> {
+    row()
+        .id(id)
+        .h(px(25.))
+        .px_2()
+        .rounded_md()
+        .cursor_pointer()
+        .bg(rgb(if active { BLUE } else { 0x343944 }))
+        .hover(|d| d.bg(rgb(0x405887)))
+        .child(title.into())
+}
+fn display(p: &Photo, area: (f32, f32), zoom: f32, offset: (f32, f32)) -> Div {
+    let (w, h) = area;
+    let scale = (w / p.width as f32).min(h / p.height as f32) * zoom;
+    let (iw, ih) = (p.width as f32 * scale, p.height as f32 * scale);
+    div()
+        .absolute()
+        .left(px((w - iw) / 2. + offset.0))
+        .top(px((h - ih) / 2. + offset.1))
+        .w(px(iw))
+        .h(px(ih))
+        .child(
+            img(p.image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        )
+}
+fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioApp>) -> Div {
+    let compare = b
+        .reference
+        .as_ref()
+        .filter(|r| !Arc::ptr_eq(&r.image, &p.image));
+    let split = b.split * w;
+    let tag = |s: String| {
+        div()
+            .absolute()
+            .top(px(12.))
+            .px_2()
+            .py_1()
+            .bg(rgb(0x20242e))
+            .rounded_md()
+            .max_w(px(w * 0.44))
+            .truncate()
+            .child(s)
+    };
+    let mut stage = div()
+        .id("output-canvas")
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .flex_none()
+        .overflow_hidden()
+        .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
+        .cursor_grab();
+    if b.background == 2 {
+        stage = stage.child(
+            canvas(
+                |_, _, _| {},
+                move |bounds: Bounds<Pixels>, _, window, _| {
+                    let mut y = 0;
+                    while (y as f32) * 18. < h {
+                        let mut x = y % 2;
+                        while (x as f32) * 18. < w {
+                            window.paint_quad(gpui::fill(
+                                Bounds::new(
+                                    bounds.origin + point(px(x as f32 * 18.), px(y as f32 * 18.)),
+                                    gpui::size(px(18.), px(18.)),
+                                ),
+                                rgb(0x878b95),
+                            ));
+                            x += 2;
+                        }
+                        y += 1;
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+    }
+    stage = stage.child(display(p, (w, h), b.zoom, b.offset));
+    if let Some(r) = compare {
+        stage = stage
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(split))
+                    .overflow_hidden()
+                    .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
+                    .child(display(r, (w, h), b.zoom, b.offset)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(split - 1.))
+                    .top_0()
+                    .w(px(2.))
+                    .h_full()
+                    .bg(rgb(0xcad8ff)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(split - 15.))
+                    .top(px(h / 2. - 15.))
+                    .w(px(30.))
+                    .h(px(30.))
+                    .bg(rgb(BLUE))
+                    .rounded_full()
+                    .cursor_ew_resize()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("◀ ▶"),
+            )
+            .child(tag(format!("A   {}", r.name)).left(px(12.)))
+            .child(tag(format!("B   {}", p.name)).right(px(12.)));
+    }
+    let comparing = compare.is_some();
+    div().w(px(w)).h(px(h)).flex_none().child(
+        stage
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
+                    let b = &mut s.editor.outputs;
+                    if ev.click_count == 2 {
+                        b.reset()
+                    } else {
+                        let x = f32::from(ev.position.x);
+                        b.drag = Some((
+                            x,
+                            f32::from(ev.position.y),
+                            comparing && (x - b.origin - split).abs() < 22.,
+                        ));
+                    }
+                    cx.notify()
+                }),
+            )
+            .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
+                let b = &mut s.editor.outputs;
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    b.drag = None;
+                    return;
+                }
+                let Some((x, y, wipe)) = b.drag else { return };
+                let (u, v) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if wipe {
+                    b.split = (b.split + (u - x) / w).clamp(0.02, 0.98)
+                } else {
+                    b.offset.0 = (b.offset.0 + u - x).clamp(-w * b.zoom, w * b.zoom);
+                    b.offset.1 = (b.offset.1 + v - y).clamp(-h * b.zoom, h * b.zoom)
+                }
+                b.drag = Some((u, v, wipe));
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.editor.outputs.drag = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.editor.outputs.drag = None),
+            )
+            .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
+                let b = &mut s.editor.outputs;
+                b.zoom = (b.zoom * (1. + f32::from(ev.delta.pixel_delta(px(20.)).y) * 0.004))
+                    .clamp(0.2, 12.);
+                cx.stop_propagation();
+                cx.notify()
+            })),
+    )
+}
+
+impl StudioApp {
+    fn decide_output(&mut self, action: usize, cx: &mut Context<Self>) {
+        let b = &mut self.editor.outputs;
+        let Some(it) = b.chosen.as_ref().and_then(|i| i.review.as_ref()) else {
+            return;
+        };
+        if it.status != ReviewStatus::Pending || b.pending {
+            return;
+        }
+        let Some(studio) = self.backend.studio() else {
+            return;
+        };
+        let id = it.id;
+        let matches = studio.db.review_item(id).ok().flatten().is_some_and(|r| {
+            r.status == ReviewStatus::Pending
+                && r.sha256 == it.sha256
+                && r.path == it.path
+                && r.worktree == it.worktree
+                && r.revision == it.revision
+                && r.idea_id == it.idea_id
+        });
+        if !matches || self.editor.lab.is_some() {
+            b.error = Some("Review changed · refresh before deciding".into());
+            cx.notify();
+            return;
+        }
+        let feedback = b
+            .feedback
+            .as_ref()
+            .map(|p| p.read(cx).text.trim().to_string())
+            .unwrap_or_default();
+        let decision = match action {
+            0 if b.loaded.as_ref().is_some_and(|d| d.sha == it.sha256) && b.error.is_none() => {
+                if !b.confirm {
+                    b.confirm = true;
+                    cx.notify();
+                    return;
+                }
+                ReviewDecision::Accept
+            }
+            1 if !feedback.is_empty() => ReviewDecision::SendBack { feedback },
+            2 if !feedback.is_empty() => ReviewDecision::Reject { reason: feedback },
+            _ => return,
+        };
+        b.pending = true;
+        let root = studio.paths.root.clone();
+        let done = self
+            .backend
+            .rt
+            .spawn(async move { studio.review_decision(id, decision).await });
+        cx.spawn(async move |this, cx| {
+            let ok = matches!(done.await, Ok(Ok(())));
+            let _ = this.update(cx, |s, cx| {
+                if s.output_root().as_ref() != Some(&root) {
+                    return;
+                }
+                let b = &mut s.editor.outputs;
+                b.pending = false;
+                b.confirm = false;
+                if !ok {
+                    b.error = Some("Decision unconfirmed · refresh history before retrying".into());
+                } else if let Some(studio) = s.backend.studio() {
+                    s.review = studio
+                        .db
+                        .review_items(None)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|r| r.status != ReviewStatus::Superseded)
+                        .rev()
+                        .collect();
+                    if s.tab == Tab::Review {
+                        s.scan_outputs(None, cx)
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn output_page(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        if self.editor.outputs.root != self.output_root() {
+            let previous = self.editor.outputs.previous;
+            self.editor.outputs.close(cx);
+            self.editor.outputs.previous = previous;
+            self.scan_outputs(None, cx)
+        }
+        let b = &mut self.editor.outputs;
+        let left = if width < 970. { 166. } else { 216. };
+        let right = if width < 970. { 210. } else { 267. };
+        let w = (width - left - right - 2.).max(225.);
+        let h = (height - 37. - 31. - 44. - 36. - 33.).max(120.);
+        b.origin = left + 1.;
+        let entry = b.chosen.as_ref();
+        let filtered = b
+            .files
+            .iter()
+            .filter(|it| b.filtered(it))
+            .collect::<Vec<_>>();
+        let selected = entry.and_then(|it| filtered.iter().position(|r| r.same(it)));
+        let count = filtered.len();
+        let list = col()
+            .w(px(left))
+            .flex_none()
+            .child(
+                strip()
+                    .px_2()
+                    .child("Outputs")
+                    .child(div().flex_1())
+                    .child(label(if b.scan {
+                        "Scanning…".into()
+                    } else {
+                        format!("{count}{}", if b.limited { "+" } else { "" })
+                    })),
+            )
+            .child(
+                row().p_2().flex_wrap().children(
+                    ["All", "Pending", "Images", "3D", "Audio"]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            row()
+                                .id(("filter-output", i))
+                                .px_2()
+                                .h(px(24.))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(b.filter == i, |d| d.bg(rgb(BLUE)))
+                                .hover(|d| d.bg(rgb(0x384d70)))
+                                .child(*t)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    let b = &mut s.editor.outputs;
+                                    b.filter = i;
+                                    if let Some(it) =
+                                        b.files.iter().find(|it| b.filtered(it)).cloned()
+                                    {
+                                        s.select_output(it, cx)
+                                    } else {
+                                        b.chosen = None;
+                                        b.release(cx)
+                                    }
+                                    cx.notify()
+                                }))
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .id("output-list")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .children(filtered.iter().enumerate().map(|(i, it)| {
+                        let item = (*it).clone();
+                        let kind = it.category();
+                        let icon = match kind {
+                            "Audio" => "♫",
+                            "Image" => "▧",
+                            "3D" => "◇",
+                            "Text" => "≡",
+                            "Video" => "▷",
+                            _ => "▤",
+                        };
+                        row()
+                            .id(("output", i))
+                            .h(px(54.))
+                            .px_2()
+                            .gap_2()
+                            .cursor_pointer()
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .when(selected == Some(i), |d| d.bg(rgb(0x254783)))
+                            .hover(|d| d.bg(rgb(0x374767)))
+                            .child(div().text_lg().text_color(rgb(0x9dbdff)).child(icon))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(it.name()))
+                                    .child(div().text_xs().text_color(rgb(0xb7c1d3)).child(
+                                        if let Some(r) = &it.review {
+                                            format!("r{}  ·  {:?}", r.revision, r.status)
+                                        } else {
+                                            format!("{}  ·  {kind}", it.source)
+                                        },
+                                    )),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                s.select_output(item.clone(), cx);
+                                cx.notify()
+                            }))
+                    })),
+            )
+            .child(
+                row()
+                    .p_2()
+                    .child(
+                        tool("browse-outputs", "Open files…", false)
+                            .on_click(cx.listener(|s, _, _, cx| s.pick_outputs(cx))),
+                    )
+                    .child(
+                        tool("rescan", "Refresh", false)
+                            .on_click(cx.listener(|s, _, _, cx| s.scan_outputs(None, cx))),
+                    ),
+            );
+        let title = entry
+            .map(Item::name)
+            .unwrap_or_else(|| "Asset preview".into());
+        let mut controls = row().h(px(36.)).px_2().flex_none();
+        let photo = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
+        let mut detail = col().w(px(right)).flex_none().child(
+            strip()
+                .px_2()
+                .child("Inspector")
+                .child(div().flex_1())
+                .child(label(entry.map(Item::category).unwrap_or("Output"))),
+        );
+        let mut info = div()
+            .id("output-info")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3();
+        if let Some(item) = entry {
+            info = info
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title.clone()),
+                )
+                .child(label(item.rel.to_string_lossy().to_string()));
+            if let Some(l) = &b.loaded {
+                info = info
+                    .child(
+                        row()
+                            .child(label("File size"))
+                            .child(div().flex_1())
+                            .child(format!("{:.1} KiB", l.bytes as f64 / 1024.)),
+                    )
+                    .child(
+                        row()
+                            .child(label("SHA-256"))
+                            .child(div().flex_1())
+                            .child(l.sha[..12].to_owned()),
+                    );
+                if let Some(p) = photo {
+                    info = info
+                        .child(
+                            row()
+                                .child(label("Dimensions"))
+                                .child(div().flex_1())
+                                .child(format!("{} × {}", p.width, p.height)),
+                        )
+                        .child(
+                            row()
+                                .child(label("Transparency"))
+                                .child(div().flex_1())
+                                .child(if p.alpha { "Visible" } else { "Opaque" }),
+                        );
+                    if p.width.max(p.height) > 4096 {
+                        info = info.child(label("Preview reduced to 4096 px"))
+                    }
+                    if item.extension() == "gif" {
+                        info = info.child(label("First frame only"))
+                    }
+                }
+                if let Some(c) = &l.caption {
+                    info = info.child(label(c.clone()))
+                }
+            }
+            if let Some(r) = &item.review {
+                info = info
+                    .child(section("SUBMISSION"))
+                    .child(format!("{}   ·   r{}", r.role.display_name(), r.revision))
+                    .child(format!("{:?}", r.status))
+                    .child(
+                        div()
+                            .text_color(rgb(if r.auto_pass { OK } else { WARN }))
+                            .child(if r.auto_pass {
+                                "Checks passed"
+                            } else {
+                                "Checks need review"
+                            }),
+                    )
+                    .child(r.notes.clone());
+                if let Ok(dest) = studio_core::review::destination_for(r.kind, &r.idea_id, &r.path)
+                {
+                    info = info.child(label("Import destination")).child(dest)
+                }
+                if r.status == ReviewStatus::Pending {
+                    let feedback = b.feedback.as_ref().unwrap();
+                    let has_note = !feedback.read(cx).text.trim().is_empty();
+                    info = info.child(section("REVIEW NOTE")).child(feedback.clone());
+                    if b.pending {
+                        info = info.child(label("Waiting for decision receipt…"))
+                    } else {
+                        info = info
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .child(tool("reject-output", "Reject", false).on_click(
+                                        cx.listener(|s, _, _, cx| s.decide_output(2, cx)),
+                                    ))
+                                    .child(tool("return-output", "Send back", false).on_click(
+                                        cx.listener(|s, _, _, cx| s.decide_output(1, cx)),
+                                    )),
+                            )
+                            .when(!has_note, |d| {
+                                d.child(label("Add a note to reject or send back."))
+                            });
+                        if b.loaded.is_some() && b.error.is_none() {
+                            info = info
+                                .child(
+                                    div()
+                                        .text_color(rgb(OK))
+                                        .child("✓  Submission hash verified"),
+                                )
+                                .child(
+                                    tool(
+                                        "accept-output",
+                                        if b.confirm {
+                                            "Confirm import"
+                                        } else {
+                                            "Accept & import…"
+                                        },
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|s, _, _, cx| s.decide_output(0, cx))),
+                                )
+                                .when(b.confirm, |d| {
+                                    d.child(label(
+                                        "Moves the staged file and commits it on the role branch.",
+                                    ))
+                                    .child(
+                                        tool("cancel-output", "Cancel", false).on_click(
+                                            cx.listener(|s, _, _, cx| {
+                                                s.editor.outputs.confirm = false;
+                                                cx.notify()
+                                            }),
+                                        ),
+                                    )
+                                });
+                        }
+                    }
+                }
+            } else {
+                info = info
+                    .child(section("SOURCE"))
+                    .child(item.source)
+                    .child(label(
+                        "Read-only preview. Only a submitted asset can be accepted or sent back.",
+                    ));
+            }
+        }
+        if let Some(err) = &b.error {
+            info = info.child(div().text_color(rgb(WARN)).child(err.clone()))
+        }
+        detail = detail.child(info);
+        let body = if let Some(p) = photo {
+            let ratio = (w / p.width as f32).min(h / p.height as f32);
+            controls = controls
+                .child(
+                    tool("fit-output", "Fit", false).on_click(cx.listener(|s, _, _, cx| {
+                        s.editor.outputs.reset();
+                        cx.notify()
+                    })),
+                )
+                .child(tool("pixel-output", "1:1", false).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        let b = &mut s.editor.outputs;
+                        b.offset = (0., 0.);
+                        b.zoom = 1. / ratio;
+                        cx.notify()
+                    },
+                )))
+                .child(label(format!("{:.0}%", ratio * b.zoom * 100.)))
+                .child(div().flex_1())
+                .child(
+                    tool("backdrop", ["Dark", "Light", "Grid"][b.background], false).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            let b = &mut s.editor.outputs;
+                            b.background = (b.background + 1) % 3;
+                            cx.notify()
+                        }),
+                    ),
+                )
+                .child(
+                    tool(
+                        "compare-output",
+                        if b.reference.is_some() {
+                            "Clear A"
+                        } else {
+                            "Pin as A"
+                        },
+                        b.reference.is_some(),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let b = &mut s.editor.outputs;
+                        let current = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
+                        if let Some(old) = b.reference.take() {
+                            if !current.is_some_and(|p| Arc::ptr_eq(&p.image, &old.image)) {
+                                cx.drop_image(old.image, None)
+                            }
+                        } else {
+                            b.reference = current.cloned()
+                        }
+                        cx.notify();
+                    })),
+                );
+            photographic(b, p, w, h, cx).into_any_element()
+        } else if let Some(viewer) = &b.viewer {
+            let model = entry.is_some_and(|it| it.category() == "3D");
+            controls = controls.child(label(if model {
+                "Geometry preview   ·   Drag to orbit   ·   Scroll to zoom"
+            } else if entry.is_some_and(|it| it.category() == "Audio") {
+                "Waveform   ·   Preview at a comfortable volume"
+            } else {
+                "Reference renders   ·   Verify in Unity"
+            }));
+            div()
+                .id("media-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .p_3()
+                .child(
+                    div()
+                        .mx_auto()
+                        .w(px(if model { 512. } else { (w - 26.).max(340.) }))
+                        .child(viewer.clone()),
+                )
+                .into_any_element()
+        } else if let Some(text) = b.loaded.as_ref().and_then(|l| l.text.as_ref()) {
+            div()
+                .id("text-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .p_3()
+                .bg(rgb(LINE))
+                .font_family("Menlo")
+                .child(text.clone())
+                .into_any_element()
+        } else {
+            let msg = if b.loading || b.scan {
+                "Loading output…"
+            } else if b.error.is_some() {
+                "Preview blocked · see Inspector"
+            } else if entry.is_some() {
+                "No native preview for this format. Open it in its authoring tool."
+            } else {
+                "Choose a file or open local outputs to inspect."
+            };
+            col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(label(msg))
+                .into_any_element()
+        };
+        let mut heading = row().px_3().h(px(44.)).flex_none().child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        );
+        if let Some(i) = selected {
+            for (id, txt, next) in [("prev-out", "‹", false), ("next-out", "›", true)] {
+                let it = filtered[(i + if next { 1 } else { count - 1 }) % count].clone();
+                if next {
+                    heading = heading.child(label(format!("{} / {count}", i + 1)))
+                }
+                heading = heading.child(tool(id, txt, false).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.select_output(it.clone(), cx);
+                        cx.notify()
+                    },
+                )));
+            }
+        }
+        let hint = if photo.is_some() {
+            if b.reference.is_some() {
+                "A pinned   ·   Select another image to compare   ·   Drag the divider"
+            } else {
+                "Scroll to zoom   ·   Drag to pan   ·   Double-click to fit"
+            }
+        } else {
+            "Preview only   ·   No project changes"
+        };
+        let center = col()
+            .flex_1()
+            .child(heading)
+            .child(controls)
+            .child(body)
+            .child(row().px_3().h(px(33.)).child(label(hint)));
+        row()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .gap(px(1.))
+            .child(list)
+            .child(center)
+            .child(detail)
+    }
+}
+#[cfg(debug_assertions)]
+impl StudioApp {
+    pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
+        use gpui::{AppContext, Keystroke, MouseUpEvent, PlatformInput};
+        self._tasks.push(cx.spawn(async move|this,cx|{
+            for (step,x,y,dx) in [
+                ("open",0f32,0f32,0f32),("pin",875.,130.,0.),("second",65.,255.,0.),("divider",565.,420.,-104.),
+                ("compare",0.,0.,0.),("actual",279.,130.,0.),("pan",417.,437.,-42.),("fit",237.,130.,0.),
+                ("model",65.,306.,0.),("orbit",440.,312.,112.),("audio",65.,360.,0.),("text",65.,414.,0.),
+                ("return",0.,0.,0.),("finish",0.,0.,0.)
+            ]{
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let handle=this.update(cx,|s,_|{
+                    let b=&s.editor.outputs;
+                    println!("MAGS_OUTPUT before={step} tab={:?} list={} selected={:?} ready={} A={} split={:.2} zoom={:.2} pan={:.1} review={:?}",s.tab,b.files.len(),b.chosen.as_ref().map(Item::name),b.loaded.is_some(),b.reference.is_some(),b.split,b.zoom,b.offset.0,b.chosen.as_ref().and_then(Item::id));
+                    s.editor.windows.main.unwrap()
+                }).unwrap();
+                if step=="finish" {cx.update(|app|app.quit());return}
+                cx.update_window(handle,|_,w,cx|{
+                    if matches!(step,"open"|"return"){
+                        w.dispatch_keystroke(Keystroke::parse(if step=="open"{"ctrl-shift-i"}else{"ctrl-1"}).unwrap(),cx);
+                    }else if step!="compare" {
+                        let at=|d|point(px(x+d),px(y));
+                        let mov=|d,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(d),pressed_button:button,modifiers:Default::default()});
+                        w.dispatch_event(mov(0.,None),cx);
+                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position:at(0.),click_count:1,first_mouse:false,modifiers:Default::default()}),cx);
+                        if dx!=0.{w.dispatch_event(mov(dx,Some(MouseButton::Left)),cx);}
+                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position:at(dx),click_count:1,modifiers:Default::default()}),cx);
+                    }
+                }).unwrap();
+            }
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn linked_and_unsubmitted_files_cannot_become_review_items() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        std::fs::write(root.join("Assets/chime.wav"), b"fixture").unwrap();
+        std::fs::write(root.join("Assets/chime.wav.meta"), b"metadata").unwrap();
+        std::fs::write(root.join("private"), b"hidden").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("private"), root.join("Assets/shortcut")).unwrap();
+        let (mut outputs, truncated) = catalog(&root);
+        assert!(!truncated);
+        assert_eq!(outputs.len(), 1);
+        let mut candidate = outputs.pop().unwrap();
+        assert_eq!(candidate.id(), None);
+        assert_eq!(candidate.category(), "Audio");
+        assert_eq!(inspect(&candidate).unwrap().bytes, 7);
+        for path in [
+            "../private",
+            "Assets/../private",
+            "Assets/shortcut",
+            "/private",
+        ] {
+            candidate.rel = PathBuf::from(path);
+            assert!(inspect(&candidate).is_err());
+        }
+    }
+    #[test]
+    fn changed_submission_cannot_show_an_old_approval_hash() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let rel = "_Staging/north/models/fog.glb";
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"first revision").unwrap();
+        let review = ReviewItem {
+            id: 7,
+            idea_id: "north".into(),
+            asset_id: None,
+            kind: AssetKind::Model,
+            role: Role::Modeling3d,
+            worktree: root.clone(),
+            path: rel.into(),
+            status: ReviewStatus::Pending,
+            auto_report: Value::Null,
+            auto_pass: true,
+            notes: String::new(),
+            feedback: None,
+            previews: vec![],
+            sha256: studio_core::review::sha256_file(&path).unwrap(),
+            destination: None,
+            revision: 1,
+            created_ms: 0,
+        };
+        let item = Item {
+            root,
+            rel: PathBuf::from(rel),
+            source: "Review",
+            review: Some(Box::new(review)),
+        };
+        assert!(inspect(&item).is_ok());
+        std::fs::write(path, b"later revision").unwrap();
+        assert!(inspect(&item).is_err());
+    }
+}
