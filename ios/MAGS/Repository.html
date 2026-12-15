@@ -45,6 +45,28 @@ button:disabled{opacity:.48;cursor:default}
 
 iframe.orbit,iframe.player{display:block;border:0;width:100%;height:clamp(275px,52vh,660px);border-radius:12px;background:#1a2026;margin-top:16px}
 iframe.orbit.tall{height:80vh}iframe.player{background:var(--wash);height:270px}
+
+.findBox{margin:10px 0 16px}.findBox .changeSearch{margin-bottom:6px}
+.findBox select{width:auto;flex:1;max-width:100%;min-width:125px}.findBox label{font-size:.93rem;display:flex;align-items:center;gap:5px;min-height:39px}
+.findBox input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+.found{display:flex;gap:12px;align-items:center;padding:12px 1px}.found .fileType{flex:none;width:56px;text-align:center;background:var(--wash);border-radius:8px;color:var(--accent);font:600 .8rem ui-monospace,monospace;padding:9px 3px}
+.found span{min-width:0}.found small{margin:3px 0;color:var(--sub);opacity:1}.sourceTools{margin:14px 0 8px}
+
+
+.sourceViewer{min-width:0;margin:8px 0 14px}.sourceViewer .goLine{margin:10px 0}.sourceViewer .goLine input{width:96px;flex:1;max-width:160px;min-width:66px}
+.sourceViewer .matches{margin:0 0 8px;gap:4px}.matches button{font-size:.9rem;min-height:39px}
+.sourceViewer .matches:has(+small:empty){display:none}
+.listing{padding:6px 0;white-space:normal;position:relative;max-height:58vh;min-height:40px;overscroll-behavior:contain}
+.sourceLine{display:flex;min-width:100%;width:max-content;align-items:baseline;white-space:pre;line-height:1.56}
+.sourceLine>span{padding:0 10px;min-width:0;flex:auto}.sourceLine:before{content:attr(data-number);display:block;position:sticky;left:0;user-select:none;-webkit-user-select:none;text-align:right;padding:0 8px;min-width:3.3em;color:var(--sub);font-size:.88em;border-right:1px solid var(--line);background:Canvas}
+.sourceLine.atLine{background:color-mix(in srgb,var(--accent) 18%,Canvas)}.listing.wrap .sourceLine{width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+.sourceLine mark{background:light-dark(#ffea95,#ffd985);color:#362710;border-radius:3px}
+@media(max-width:390px){.sourceViewer .matches button{flex:auto;font-size:.83rem;padding:.44em}.sourceViewer .goLine button{font-size:.9rem}}
+
+nav{flex-wrap:wrap;overflow:visible}
+@media(max-width:870px){nav button{padding:8px 7px;font-size:.89rem;flex:auto}}
+@media(max-width:390px){nav button{padding:7px 5px;font-size:.83rem}}
+@media(max-width:350px){nav button{padding:6px 4px;font-size:.78rem}}
 </style></head><body><header><strong id="name">Repository</strong><select id="branches" aria-label="Branch"></select></header><nav id="nav"></nav><main id="content"></main><p id="status" role="status"></p><script>
 'use strict'
 const call=q=>window.webkit.messageHandlers.magsRepo.postMessage(q);
@@ -59,7 +81,7 @@ async function refresh(){const result=await call({action:'info'});info=result;ws
 let opened=false;
 async function load(){await refresh();if(!opened&&info.openRecovery){opened=true;view='saved';nav();try{return await openResult(info.openRecovery)}catch{return savedResults()}}commit=null;page=0;path='';view='files';await tree()}
 $('branches').onchange=()=>{const selected=$('branches').value;$('branches').value=branch;run(navigate(async()=>{branch=selected;$('branches').value=branch;commit=null;path='';page=0;view='files';await tree()}))}
-function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['Compare','compare',()=>compareSetup()],['Pull requests','prs',()=>pullList()],['Worker results','saved',()=>savedResults()],['New branch','branch',async()=>{view='branch';newBranch()}],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
+function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['Compare','compare',()=>compareSetup()],['Pull requests','prs',()=>pullList()],['Worker results','saved',()=>savedResults()],['New branch','branch',async()=>{view='branch';newBranch()}],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,key==='github'?fn:navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
 function paging(hasNext,loader){const row=e('div');row.className='row';if(page)row.append(btn('Previous',async()=>{page--;await loader()}));if(hasNext)row.append(btn('Next',async()=>{page++;await loader()}));main.append(row)}
 async function conflicts(){view='conflicts';const result=await call({action:'conflicts'});clear();nav();main.append(e('h2','Mac sync conflicts'));if(!result.count){main.append(e('p','No conflicting files in the paired checkouts.'));return}for(const row of result.rows){const b=btn(row.path,async()=>conflict(row));b.className='entry';main.append(b)}}
 async function conflict(version){const result=await call({...version,action:'conflict'});const row=result.rows.find(r=>r.scope===version.scope&&r.path===version.path);if(!row){await conflicts();return}
@@ -68,7 +90,91 @@ async function conflict(version){const result=await call({...version,action:'con
  main.append(btn('Keep Mac version',()=>save('local')),btn('Use cloud version',()=>save('cloud')));
  if(row.localText!==undefined&&row.cloudText!==undefined){const area=e('textarea');area.value=row.localText;area.setAttribute('aria-label','Merged text');area.oninput=()=>draft={dirty:true,path:row.path};main.append(e('h3','Merge by hand'),area,btn('Save merged text',()=>save('merge',area.value)))}
 }
-async function tree(){const data=await call({action:'tree',branch,commit,path,page});readCommit=data.commit;clear();nav();const heading=e('h2',path||'Files');main.append(heading);if(commit)main.append(e('small','History · '+commit.slice(0,12)));if(path)main.append(btn('Parent folder',async()=>{path=path.split('/').slice(0,-1).join('/');page=0;await tree()}));for(const row of data.entries){const child=path?path+'/'+row.name:row.name;const b=btn((row.type==='tree'?'▸ ':'')+row.name,async()=>{if(row.type==='tree'){path=child;page=0;await tree()}else if(row.type==='blob'){await readFile(child,data.commit)}else status.textContent='Open this Git reference on GitHub.'});b.className='entry';main.append(b)}paging((page+1)*200<data.total,tree)}
+const searchKinds=[['all','All files'],['scene','Scenes & prefabs'],['script','Code & shaders'],['art','Art & materials'],['model','3D models'],['animation','Animation & VFX'],['sound','Audio & video'],['data','Docs & data'],['meta','Unity metadata']]
+function fileSearch(target,selected=null){
+ const form=e('div');form.className='findBox'
+ const input=e('input');input.type='search';input.placeholder='File or folder name';input.maxLength=150;input.setAttribute('aria-label','Search file names')
+ input.value=selected?.search??''
+ const type=e('select');type.setAttribute('aria-label','Asset type')
+ for(const [value,label] of searchKinds)type.append(new Option(label,value))
+ type.value=selected?.kind??'all'
+ const local=e('input');local.type='checkbox';local.checked=selected?!!selected.path:!!path
+ const apply=()=>{
+  const search=input.value.trim()
+  if(search.split(/\s+/).length>12)throw Error('Use up to 12 search terms.')
+  return searchFiles({search,kind:type.value,path:local.checked?path:'',commit:target,branch})
+ }
+ input.onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing)run(apply)}
+ type.onchange=()=>run(apply)
+ const go=btn('Search',apply);go.className='primary'
+ const row=actionRow(input,go);row.classList.add('changeSearch')
+ const options=actionRow(type)
+ if(path){const label=e('label');label.append(local,' This folder only');options.append(label)}
+ form.append(row,options)
+ return form
+}
+async function searchFiles(spec,index=0,y=0){
+ const data=await call({...spec,page:index,action:'tree'})
+ if(data.commit!==spec.commit||data.search!==spec.search||data.kind!==spec.kind)throw Error('Refresh the repository to search this version.')
+ clear();nav()
+ main.append(backButton('Back to folder',tree))
+ heading('Search results',(spec.path||'All folders')+' · '+spec.commit.slice(0,10))
+ main.append(fileSearch(spec.commit,spec))
+ if(!data.total)main.append(e('p','No files found. Try another name or file type.'))
+ else main.append(e('p','Showing '+(index*100+1)+'–'+(index*100+data.entries.length)+' of '+data.total))
+ if(data.hidden)main.append(e('small',data.hidden+' matching .meta '+(data.hidden===1?'file is':'files are')+' hidden. Choose Unity metadata to see them.'))
+ for(const item of data.entries){
+  const parts=item.name.split('/'),name=parts.pop()
+  const b=btn('',()=>{
+   const offset=scrollY
+   return readFile(item.name,spec.commit,null,false,{back:()=>searchFiles(spec,index,offset)})
+  })
+  b.className='entry found'
+  const ext=name.includes('.')?name.split('.').pop():''
+  const badge=e('span',ext&&ext.length<=6?ext.toUpperCase():'FILE');badge.className='fileType'
+  const box=e('span',name);box.append(e('small',parts.join('/')||'Repository root'))
+  b.append(badge,box);main.append(b)
+ }
+ const bar=actionRow()
+ if(index>0)bar.append(btn('Previous',()=>searchFiles(spec,index-1)))
+ if((index+1)*100<data.total)bar.append(btn('Next',()=>searchFiles(spec,index+1)))
+ main.append(bar);scrollTo(0,y)
+}
+async function fileLog(file,target,back,index=0){
+ const data=await call({action:'history',path:file,commit:target,branch,page:index})
+ if(data.commit!==target)throw Error('File history changed. Open the file again.')
+ clear();nav();scrollTo(0,0)
+ main.append(backButton('Back to file',back))
+ heading('File history',file).append(e('small','Changes at this path on the first-parent history through '+target.slice(0,10)+'. Earlier names are separate.'))
+ if(!data.history.length)main.append(e('p','No earlier commits at this path.'))
+ for(const row of data.history){
+  const b=btn(row.subject||'Untitled commit',()=>changeList({mode:'commit',branch,commit:row.commit},()=>fileLog(file,target,back,index),file.length<=200?file:''))
+  b.className='entry';b.append(e('small',row.commit.slice(0,10)+' · '+new Date(row.date).toLocaleString()));main.append(b)
+ }
+ const actions=actionRow()
+ if(index)actions.append(btn('Newer',()=>fileLog(file,target,back,index-1)))
+ if(data.history.length===50)actions.append(btn('Older',()=>fileLog(file,target,back,index+1)))
+ main.append(actions)
+}
+async function tree(){
+ const data=await call({action:'tree',branch,commit,path,page})
+ readCommit=data.commit;clear();nav()
+ heading(path||'Files',(commit?'Snapshot · ':'')+shortBranch(branch)+' · '+data.commit.slice(0,10))
+ if(commit)main.append(backButton('Latest files',async()=>{commit=null;path='';page=0;await tree()}))
+ if(path)main.append(backButton('Parent folder',async()=>{path=path.split('/').slice(0,-1).join('/');page=0;await tree()}))
+ main.append(fileSearch(data.commit))
+ for(const row of data.entries){
+  const child=path?path+'/'+row.name:row.name
+  const b=btn((row.type==='tree'?'▸ ':'')+row.name,async()=>{
+   if(row.type==='tree'){path=child;page=0;await tree()}
+   else if(row.type==='blob')await readFile(child,data.commit)
+   else status.textContent='Open this Git reference on GitHub.'
+  })
+  b.className='entry';main.append(b)
+ }
+ paging((page+1)*200<data.total,tree);scrollTo(0,0)
+}
+
 function reference(name){
  const r=info.branches.find(x=>x.name===name)
  return r?{branch:r.name,commit:r.commit}:null
@@ -230,11 +336,102 @@ async function bytes(file,target,source,ref){let first,out,offset=0;for(let i=0;
 }}
  throw Error('File is incomplete.')}
 function code(s){const pre=e('pre');const tokens=/(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:class|struct|enum|fn|func|def|let|const|var|return|import|using|public|private|override|void|if|else|switch|case|true|false|null|async|await|int|float)\b)/g;let at=0;for(const m of s.matchAll(tokens)){pre.append(document.createTextNode(s.slice(at,m.index)));const n=e('span',m[0]);n.className=m[0].startsWith('//')?'comment':/^["']/.test(m[0])?'literal':'keyword';pre.append(n);at=m.index+m[0].length}pre.append(document.createTextNode(s.slice(at)));return pre}
+// Render a page at a time so a long source file stays responsive in WebKit.
+function sourceViewer(text,isMarkdown){
+ const root=e('section'),tools=actionRow(),section=e('div'),note=e('small')
+ root.className='sourceViewer';tools.classList.add('sourceTools')
+ const shown=text.slice(0,1048576),rows=shown.replace(/\r\n?/g,'\n').split('\n')
+ let offset=0,selected=-1,wrap=innerWidth<650,find='',hits=[],hit=-1
+ const listing=e('pre');listing.className='listing'
+ const search=e('input');search.type='search';search.maxLength=150;search.placeholder='Find in file';search.setAttribute('aria-label','Find in file')
+ const number=e('input');number.type='number';number.inputMode='numeric';number.min=1;number.max=rows.length;number.placeholder='Line';number.setAttribute('aria-label','Go to line')
+ const summary=e('small');summary.setAttribute('role','status')
+ const position=e('small')
+ const next=btn('Next match',()=>move(1)),prev=btn('Previous match',()=>move(-1))
+ const previous=btn('Previous lines',()=>{selected=-1;offset=Math.max(0,offset-250);draw(true)})
+ const more=btn('More lines',()=>{selected=-1;offset+=250;draw(true)})
+ const wrapping=btn('Wrap lines',()=>{wrap=!wrap;setWrap()})
+ function setWrap(){listing.classList.toggle('wrap',wrap);wrapping.setAttribute('aria-pressed',String(wrap))}
+ function jump(index){
+  const row=listing.children[index-offset]
+  if(row)listing.scrollTop=Math.max(0,row.offsetTop-listing.clientHeight/3)
+ }
+ function draw(scroll=false){
+  listing.replaceChildren();setWrap()
+  const end=Math.min(offset+250,rows.length)
+  for(let i=offset;i<end;i++){
+   const line=e('span'),body=e('span'),content=rows[i]
+   line.className='sourceLine';line.dataset.number=i+1
+   if(i===selected)line.classList.add('atLine')
+   const start=find?content.toLowerCase().indexOf(find):-1
+   if(start>=0){
+    const lower=content.toLowerCase();let last=0,match=start,count=0
+    while(match>=0&&count++<100){
+     body.append(document.createTextNode(content.slice(last,match)),e('mark',content.slice(match,match+find.length)))
+     last=match+find.length;match=lower.indexOf(find,last)
+    }
+    body.append(document.createTextNode(content.slice(last)))
+   }
+   else if(content.length<6000)body.append(...code(content).childNodes)
+   else body.textContent=content
+   if(!content)body.append(e('br'))
+   line.append(body);listing.append(line,document.createTextNode('\n'))
+  }
+  previous.hidden=offset===0;more.hidden=end===rows.length
+  position.textContent='Lines '+(offset+1)+'–'+end+' of '+rows.length.toLocaleString()
+  listing.scrollTop=0
+  if(selected>=0)jump(selected)
+  if(scroll)listing.scrollIntoView({block:'nearest'})
+ }
+ function select(index){selected=index;offset=Math.floor(index/250)*250;draw()}
+ function move(step){
+  const word=search.value.toLowerCase()
+  if(!word){clearFind();return}
+  if(word!==find){
+   find=word;hit=-1;hits=[]
+   rows.forEach((row,i)=>{if(row.toLowerCase().includes(find))hits.push(i)})
+  }
+  if(!hits.length){summary.textContent='No matching lines';selected=-1;draw();return}
+  hit=hit===-1?(step>0?0:hits.length-1):(hit+step+hits.length)%hits.length
+  summary.textContent='Matching line '+(hit+1)+' of '+hits.length
+  select(hits[hit])
+ }
+ function clearFind(){find='';search.value='';hit=-1;hits=[];summary.textContent='';selected=-1;draw()}
+ function go(){
+  const n=Number(number.value)
+  if(!Number.isInteger(n)||n<1||n>rows.length){summary.textContent='Enter a line from 1 to '+rows.length+'.';return}
+  summary.textContent='Line '+n;select(n-1)
+ }
+ search.onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing)run(()=>move(event.shiftKey?-1:1))}
+ search.oninput=()=>{if(!search.value)clearFind()}
+ number.onkeydown=event=>{if(event.key==='Enter')run(go)}
+ const finder=actionRow(search,btn('Find',()=>move(1)));finder.classList.add('changeSearch')
+ const goLine=actionRow(number,btn('Go',go),wrapping);goLine.classList.add('goLine')
+ const matches=actionRow(prev,next,btn('Clear',clearFind));matches.classList.add('matches')
+ function showSource(){
+  section.replaceChildren(finder,matches,summary,goLine,listing,actionRow(previous,position,more))
+  draw()
+ }
+ if(isMarkdown){
+  const doc=btn('Rendered',()=>switchView(true)),src=btn('Source',()=>switchView(false))
+  function switchView(render){
+   doc.setAttribute('aria-pressed',String(render));src.setAttribute('aria-pressed',String(!render))
+   if(render)section.replaceChildren(markdown(shown.slice(0,160000)))
+   else showSource()
+   note.textContent=render&&text.length>160000?'Rendered excerpt. Open Source to see more.':text.length>shown.length?'Showing the first 1,048,576 characters.':''
+  }
+  tools.append(doc,src);switchView(true)
+ }else{
+  showSource();if(text.length>shown.length)note.textContent='Showing the first 1,048,576 characters.'
+ }
+ root.append(tools,section,note);return root
+}
+
 function markdown(s){const a=e('article');let fence=null;for(const line of s.split('\n')){if(line.startsWith('```')){if(fence!==null){a.append(code(fence));fence=null}else fence='';continue}if(fence!==null){fence+=line+'\n';continue}const h=/^(#{1,6})\s+(.*)/.exec(line);a.append(h?e('h'+h[1].length,h[2]):e('div',line||'\u00a0'))}if(fence!==null)a.append(code(fence));return a}
 let activeViewer=null
-function fileHeader(file,target,size,review){
+function fileHeader(file,target,size,review,from){
  clear();nav();scrollTo(0,0)
- main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):backButton('Back to folder',navigate(tree)))
+ main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):from?backButton('Search results',from.back):backButton('Back to folder',navigate(tree)))
  heading(review?review.label+' · '+file:file,target.slice(0,12)+' · '+size.toLocaleString()+' bytes')
 }
 function interactiveFile(file){return /\.(glb|gltf|fbx|obj|stl|ply|dae|3mf|3ds|ogg|oga|opus|mid|midi)$/i.test(file)}
@@ -244,13 +441,14 @@ window.addEventListener('message',event=>{
  activeViewer.frame.dataset.ready=ready
  activeViewer.note.textContent=ready==='error'?'Try System preview or open another version.':activeViewer.audio?'Use the timeline to seek.':'Drag to rotate. Pinch or scroll to zoom. Select Fit model to reset.'
 })
-async function readFile(file,target,review,sourceOnly=false){
+async function readFile(file,target,review,sourceOnly=false,from=null){
  const query={...review?.source,branch,...review?.ref,commit:target,path:file}
+ const log=btn('File history',()=>fileLog(file,target,()=>readFile(file,target,review,sourceOnly,from)))
  const preview=btn('System preview',()=>call({...query,action:review?.source?'previewRecovery':'preview'}))
  if(!sourceOnly&&interactiveFile(file)){
   const model=await call({...query,action:review?.source?'viewerRecovery':'viewer'})
   if(!/^mags-artifact:\/\/[a-f0-9-]+\/viewer\/(media|index)\.html$/.test(model.url))throw Error('This version is unavailable for preview.')
-  fileHeader(file,target,model.size,review)
+  fileHeader(file,target,model.size,review,from)
   const frame=e('iframe'),note=e('p')
   frame.title=model.audio?'Audio preview':'Interactive 3D model'
   frame.className=model.audio?'player':'orbit'
@@ -258,6 +456,7 @@ async function readFile(file,target,review,sourceOnly=false){
   frame.referrerPolicy='no-referrer'
   note.className='editorNote';note.textContent=model.audio?'Preparing audio…':'Preparing model…'
   const actions=actionRow(preview)
+  if(!review)actions.append(log)
   if(!model.audio){
     const expand=btn('Expand',()=>{
      const full=frame.classList.toggle('tall')
@@ -265,20 +464,22 @@ async function readFile(file,target,review,sourceOnly=false){
      if(full)frame.scrollIntoView({block:'start'})
     })
     actions.prepend(expand)
-    if(/\.(obj|gltf|dae)$/i.test(file))actions.append(btn('View source',()=>readFile(file,target,review,true)))
+    if(/\.(obj|gltf|dae)$/i.test(file))actions.append(btn('View source',()=>readFile(file,target,review,true,from)))
   }
   activeViewer={frame,url:model.url,note,audio:model.audio}
   frame.src=model.url;main.append(frame,note,actions)
   return
  }
  const {raw,meta}=await bytes(file,target,review?.source,review?.ref)
- fileHeader(file,target,raw.length,review)
- if(sourceOnly)main.append(btn('Show 3D model',()=>readFile(file,target,review)))
+ fileHeader(file,target,raw.length,review,from)
+ if(sourceOnly)main.append(btn('Show 3D model',()=>readFile(file,target,review,false,from)))
  const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw)}catch{}
  const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',flac:'audio/flac',aac:'audio/aac',aif:'audio/aiff',aiff:'audio/aiff',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
- if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){const shown=text.slice(0,160000);main.append(ext==='md'?markdown(shown):code(shown));if(shown.length<text.length)main.append(e('small','Preview shows the first 160,000 characters.'))}
- main.append(preview);
- if(!review&&!commit&&meta.editable&&text!==undefined)main.append(btn('Edit file',()=>editor(file,target,meta.digest,text)));
+ if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){main.append(sourceViewer(text,ext==='md'||ext==='markdown'))}
+ const bar=actionRow(preview)
+ if(!review)bar.append(log)
+ if(!review&&!commit&&meta.editable&&text!==undefined)bar.prepend(btn('Edit file',()=>editor(file,target,meta.digest,text)))
+ main.append(bar)
 }
 // Retain line terminators. The empty file has no lines and a missing final
 // newline counts as a change. Large ambiguous edits stay together for review.
