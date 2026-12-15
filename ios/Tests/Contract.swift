@@ -14,6 +14,15 @@ func rejects(_ block:() throws -> Void) {
         rejects { _=try Workspace.scope(for:"../../tmp") }
         rejects { _=try Draft.preview(commit:commit,width:129,height:50,seed:0,dress:false) }
         rejects { _=try Draft.block(commit:commit,width:1,depth:-1,height:2) }
+        let savedHash=String(repeating:"a",count:64)
+        let retained=WorkerRecovery(scope:commit,parent:savedHash,digest:String(repeating:"b",count:64),artifact:savedHash,role:"unity-systems",tool:"level_generate",expected:81,outcome:nil,count:nil,branch:nil)
+        let late=Job(id:"late",state:"uncertain",commit:commit,input:String(repeating:"d",count:64),revision:3,index:0,plan:["project.run"],outputs:[],recovery:retained,reason:"workspace-advanced")
+        check(late.valid && late.artifacts == [savedHash,late.input] && !late.canApprove && !late.canCancel)
+        check(late.recovery?.pending == true && !late.needsAttention && late.guidance?.contains("81") == true)
+        var issue=late;issue.recovery=nil;issue.reason="publish"
+        check(issue.needsAttention && issue.guidance?.contains("commit history")==true)
+        let decodedLate=try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(late))
+        check(decodedLate==late)
         var enabled=profile
         enabled.extraLayouts=true
         let mesh=try Draft.block(commit:commit,width:1,depth:2,height:3)

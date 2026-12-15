@@ -193,7 +193,7 @@ import SwiftUI
         }
     }
     var jobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
-    var ready:[Job] { jobs.filter { $0.state=="review" } }
+    var ready:[Job] { jobs.filter { $0.state=="review" || ($0.recovery?.pending==true && $0.recovery?.scope==space?.scope) } }
     func importProfile(_ url:URL) throws {
         guard !paired,!busy else { throw Issue.busy }
         let scoped=url.startAccessingSecurityScopedResource()

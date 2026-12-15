@@ -182,7 +182,7 @@ struct Board:View {
     @State private var creating=false
     @State private var reviewOpen=false
     @State private var filter=0
-    var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : filter==3 ? s.jobs.filter { $0.state=="done" } : s.jobs }
+    var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : filter==3 ? s.jobs.filter { $0.state=="done" || $0.recovery?.pending==false } : filter==4 ? s.jobs.filter { $0.needsAttention } : s.jobs }
     var body:some View {
         NavigationStack {
             List {
@@ -224,12 +224,12 @@ struct Board:View {
                 }
                 Section("Service project jobs") {
                     Picker("Filter",selection:$filter) {
-                        Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3)
+                        Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3); Text("Issues").tag(4)
                     }.pickerStyle(.segmented)
                     ForEach(jobs){ job in
                         NavigationLink { Detail(id:job.id) } label:{
                             HStack(spacing:14){
-                                Image(systemName:job.plan.first=="mesh.block" ? "cube" : "map")
+                                Image(systemName:job.recovery != nil ? "arrow.triangle.branch" : job.needsAttention ? "exclamationmark.triangle" : job.plan.first=="project.run" ? "cloud" : job.plan.first=="mesh.block" ? "cube" : "map")
                                     .font(.title3).foregroundStyle(Color.signal).frame(width:40,height:40)
                                     .background(Color.signal.opacity(0.1),in:RoundedRectangle(cornerRadius:11))
                                 VStack(alignment:.leading,spacing:5){
@@ -237,7 +237,7 @@ struct Board:View {
                                     Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text(job.state.capitalized).font(.caption.bold()).foregroundStyle(job.state=="review" ? Color.signal : Color.secondary)
+                                Text(job.statusLabel).font(.caption.bold()).foregroundStyle(job.needsAttention ? Color.orange : (job.state=="review" || job.recovery?.pending==true ? Color.signal : Color.secondary))
                             }.padding(.vertical,4)
                         }
                     }

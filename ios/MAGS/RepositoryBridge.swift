@@ -62,12 +62,19 @@ final class RepositoryBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                           let url=URL(string:"https://github.com/"+repository+(dest=="pulls" ? "/pulls":"")) else { throw CocoaError(.fileReadUnknown) }
                     showGitHub(url);replyHandler(true,nil);return
                 }
-                if action=="preview" {
+                if action=="preview" || action=="previewRecovery" {
                     guard let path=body["path"] as? String,let commit=body["commit"] as? String,
                           let branch=body["branch"] as? String else { throw CocoaError(.fileReadUnknown) }
+                    var request:[String:Any]=["action":"file","path":path,"commit":commit,"branch":branch]
+                    if action=="previewRecovery" {
+                        guard let job=body["job"] as? String,let version=body["revision"] as? Int,let side=body["side"] as? String,
+                              let head=body["head"] as? String,head==commit else { throw CocoaError(.fileReadUnknown) }
+                        request=["action":"recovery","op":"file","path":path,"head":head,"revision":version,"job":job,"side":side]
+                    }
                     var bytes=Data(),digest=""
                     for page in 0..<8 {
-                        let part=try await query(["action":"file","path":path,"commit":commit,"branch":branch,"page":page])
+                        request["page"]=page
+                        let part=try await query(request)
                         guard part["commit"] as? String==commit,let size=part["size"] as? Int,size<=16777216,
                               let hash=part["digest"] as? String,let encoded=part["bytes"] as? String,
                               let chunk=Data(base64Encoded:encoded),page==0||hash==digest else { throw CocoaError(.fileReadCorruptFile) }
@@ -84,7 +91,7 @@ final class RepositoryBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                     let url=directory!.appendingPathComponent(name)
                     try bytes.write(to:url,options:.atomic);preview(url);replyHandler(true,nil);return
                 }
-                guard ["info","branch","edit","tree","file","history","conflicts","conflict","resolve"].contains(action) else { throw CocoaError(.fileReadUnknown) }
+                guard ["info","branch","edit","tree","file","history","conflicts","conflict","resolve","recovery"].contains(action) else { throw CocoaError(.fileReadUnknown) }
                 let result=try await query(body)
                 if action=="info" { repository=result["repository"] as? String }
                 replyHandler(result,nil)
@@ -101,11 +108,12 @@ import QuickLook
 struct RepositoryPanel: View {
     @EnvironmentObject var studio:Studio
     let scope:String
+    var recoveryID:String?=nil
     private struct Document:Identifiable { let id=UUID();let url:URL }
     @State private var document:Document?
     @State private var gitHub:Document?
     var body:some View {
-        RepositoryWeb(scope:scope,studio:studio,showGitHub:{gitHub=Document(url:$0)},preview:{document=Document(url:$0)})
+        RepositoryWeb(scope:scope,recoveryID:recoveryID,studio:studio,showGitHub:{gitHub=Document(url:$0)},preview:{document=Document(url:$0)})
             .id(scope)
             .navigationTitle("Repository").navigationBarTitleDisplayMode(.inline)
             .sheet(item:$gitHub){RepositorySafari(url:$0.url)}
@@ -114,13 +122,25 @@ struct RepositoryPanel: View {
 }
 private struct RepositoryWeb:UIViewRepresentable {
     let scope:String
+    let recoveryID:String?
     let studio:Studio
     let showGitHub:(URL)->Void
     let preview:(URL)->Void
     func makeCoordinator()->RepositoryBridge {
         RepositoryBridge(file:Bundle.main.url(forResource:"Repository",withExtension:"html")!,query:{ body in
             guard scope==studio.space?.scope else { throw Issue.stale }
-            return try await studio.client().repository(scope:scope,query:body)
+            var reply=try await studio.client().repository(scope:scope,query:body)
+            guard scope==studio.space?.scope else { throw Issue.stale }
+            if body["action"] as? String=="info" {
+                reply["workspace"]=studio.workspaceName
+                if let recoveryID,let job=studio.snapshot.jobs[recoveryID],job.recovery?.scope==scope,job.recovery?.pending==true {
+                    reply["openRecovery"]=["id":job.id,"revision":job.revision]
+                }
+            }
+            if body["action"] as? String=="recovery",let op=body["op"] as? String,["apply","dismiss","resume"].contains(op) {
+                Task { await studio.sync() }
+            }
+            return reply
         },showGitHub:showGitHub,preview:preview)
     }
     func makeUIView(context:Context)->WKWebView { context.coordinator.makeView() }

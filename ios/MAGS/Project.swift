@@ -73,10 +73,56 @@ struct Profile: Codable, Equatable {
     }
 }
 
+struct WorkerRecovery: Codable, Equatable {
+    let scope, parent, digest, artifact, role, tool:String
+    let expected:Int
+    let outcome:String?
+    let count:Int?
+    let branch:String?
+    var pending:Bool { outcome==nil }
+    var valid:Bool {
+        scope.isRef && parent.isDigest && digest.isDigest && artifact.isDigest && role.isLabel && tool.isLabel
+        && expected>0 && (outcome==nil || ["applied","dismissed","unchanged"].contains(outcome ?? ""))
+    }
+}
 struct Job: Codable, Identifiable, Equatable {
     let id, state, commit, input: String
     let revision, index: Int
     let plan, outputs: [String]
+    var recovery:WorkerRecovery?=nil
+    var reason:String?=nil
+    var needsAttention:Bool { (state=="failed" || state=="uncertain") && recovery==nil }
+    var statusLabel:String {
+        switch recovery?.outcome {
+        case "applied":return "Recovered"
+        case "dismissed":return "Dismissed"
+        case "unchanged":return "Reviewed"
+        default:return recovery != nil ? "Review files" : (state=="uncertain" ? "Check result":state.capitalized)
+        }
+    }
+    var guidance:String? {
+        if let r=recovery {
+            switch r.outcome {
+            case "applied":return "Published the reviewed changes to the workspace. Connected devices can now sync them."
+            case "unchanged":return "You reviewed this result and kept the current workspace."
+            case "dismissed":return "You dismissed this result. The workspace stayed unchanged."
+            default:return "The workspace changed while this tool ran on revision \(r.expected). Compare the saved files and choose what to keep. The tool won’t run again."
+            }
+        }
+        guard needsAttention else {return nil}
+        switch reason {
+        case "input":return "The worker couldn’t verify the submitted request. Refresh available tools and check its inputs."
+        case "checkout":return "The worker couldn’t open the requested revision. Check the project files and sync status before submitting again."
+        case "execute":return "The worker couldn’t finish the tool. Check required services, project files and worker availability."
+        case "tool-error":return "The tool returned an error. Check the inputs and any required project packages."
+        case "snapshot":return "The worker couldn’t verify its file changes. Check the repository before retrying."
+        case "result":return "The tool finished but the service couldn’t save the result. Check for existing outputs before retrying."
+        case "publish":return "The service couldn’t confirm publication. Pull the latest files and inspect the commit history first."
+        case "expired","timeout":return "The worker stopped responding. Check the project and any paid provider before running another job."
+        case "cancelled":return "The job was already running when cancelled. Check for completed work before submitting again."
+        default:return "The service couldn’t confirm the result. Check for existing outputs before submitting another job."
+        }
+    }
     var title: String {
         switch plan.first {
         case "level.preview": return plan.contains("dressing.preview") ? "Level & dressing" : "Level layout"
@@ -88,13 +134,14 @@ struct Job: Codable, Identifiable, Equatable {
     var artifact: String { outputs.last ?? input }
     var artifacts:[String] {
         var seen=Set<String>()
-        return (Array(outputs.reversed())+[input]).filter { seen.insert($0).inserted }
+        return ([recovery?.artifact].compactMap{$0}+Array(outputs.reversed())+[input]).filter { seen.insert($0).inserted }
     }
     var canCancel: Bool { ["queued","running","review"].contains(state) }
     var canApprove: Bool { state == "review" && index + 1 == plan.count && plan.last == "review" }
     var valid: Bool {
         id.isLabel && commit.isRef && input.isDigest && revision > 0 && (1...32).contains(plan.count)
         && (0...plan.count).contains(index) && outputs.allSatisfy(\.isDigest)
+        && (recovery == nil || (plan == ["project.run"] && state == "uncertain" && recovery?.valid == true))
     }
 }
 struct Event: Codable {

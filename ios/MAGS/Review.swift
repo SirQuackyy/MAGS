@@ -20,9 +20,27 @@ struct Detail:View {
         List {
             if let j=job {
                 Section {
-                    LabeledContent("State",value:j.state.capitalized)
+                    LabeledContent("State",value:j.statusLabel)
                     LabeledContent("Revision",value:String(j.revision))
                     Text(j.id).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                if let message=j.guidance {
+                    Section(j.recovery != nil ? "Worker files" : "Needs attention") {
+                        Text(message).font(.callout)
+                        if let r=j.recovery {
+                            if let count=r.count { LabeledContent("Files published",value:String(count)) }
+                            if r.pending && r.scope==s.space?.scope {
+                                NavigationLink {
+                                    RepositoryPanel(scope:r.scope,recoveryID:j.id)
+                                } label: { Label("Review saved files",systemImage:"arrow.triangle.branch") }
+                            } else if r.scope != s.space?.scope {
+                                Text("Switch to the workspace used for this job to open its files.").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if let branch=r.branch {
+                                Text(branch).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
                 Section("Steps"){
                     ForEach(Array(j.plan.enumerated()),id:\.offset){ n,step in
@@ -45,7 +63,7 @@ struct Detail:View {
                             Payload(data:bytes)
                         }
                         Label(String(verified.prefix(20))+"…",systemImage:"checkmark.shield").font(.caption.monospaced()).foregroundStyle(Color.signal)
-                        if j.outputs.contains(verified),let store=s.savedResults {
+                        if verified != j.input,let store=s.savedResults {
                             Button(pinned ? "Remove offline copy" : "Save for offline review") {
                                 do {
                                     if pinned { try store.remove(verified) }
@@ -76,7 +94,7 @@ struct Detail:View {
                     guard ordered.indices.contains(selected) else { selected=0;return }
                     let hash=ordered[selected]
                     do {
-                        if j.outputs.contains(hash),let store=s.savedResults {
+                        if hash != j.input,let store=s.savedResults {
                             do {
                                 if let local=try store.read(hash) {
                                     try Task.checkCancellation()

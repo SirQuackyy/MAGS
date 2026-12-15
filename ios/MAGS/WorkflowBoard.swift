@@ -22,7 +22,7 @@ struct WorkflowBoard: View {
         }
     }
     private var shownJobs:[Job] {
-        filter == .review ? studio.ready : studio.jobs.filter { $0.state=="failed" }
+        filter == .review ? studio.ready : studio.jobs.filter { $0.needsAttention }
     }
     @EnvironmentObject var studio: Studio
     @State private var flows: [WorkspaceWorkflow] = []
@@ -51,6 +51,9 @@ struct WorkflowBoard: View {
                         NavigationLink { Detail(id:job.id) } label: {
                             VStack(alignment:.leading,spacing:4) {
                                 ServiceJobTitle(job:job)
+                                if job.recovery?.pending==true {
+                                    Label("Review saved worker files",systemImage:"arrow.triangle.branch").font(.subheadline).foregroundStyle(Color.signal)
+                                } else if let reason=job.guidance { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                 Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                         }
