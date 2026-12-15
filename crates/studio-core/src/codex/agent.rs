@@ -344,9 +344,27 @@ pub struct TurnControl {
     pub lease: Duration,
     pub sink: Sink,
     pub cancel: watch::Receiver<bool>,
+    pub manual_pause: Option<watch::Receiver<bool>>,
     pub auto_approve_commands: Arc<Vec<Regex>>,
     pub compaction: CompactionPolicy,
     pub max_transient_retries: u32,
+}
+
+impl TurnControl {
+    async fn paused(&self) {
+        if let Some(mut rx) = self.manual_pause.clone() {
+            if rx.wait_for(|paused| *paused).await.is_ok() { return; }
+        }
+        std::future::pending::<()>().await;
+    }
+
+    async fn wait_open(&self) -> Result<()> {
+        tokio::select! {
+            biased;
+            _ = self.paused() => bail!("Task paused before submission"),
+            _ = self.gate.wait_open() => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -457,7 +475,7 @@ impl AgentSession {
 
     /// Run one turn to completion.
     pub async fn run_turn(&mut self, text: &str, output_schema: Option<Value>, ctl: &TurnControl) -> Result<TurnOutcome> {
-        ctl.gate.wait_open().await;
+        ctl.wait_open().await?;
         let mut input = vec![UserInput::text(text)];
         for (name, path) in std::mem::take(&mut self.pending_skills) {
             input.push(UserInput::Skill { name: name.clone(), path: path.clone() });
@@ -481,6 +499,7 @@ impl AgentSession {
         let mut interrupt = ctl.cancel.clone();
         interrupt.borrow_and_update();
         let started = loop {
+            if ctl.manual_pause.as_ref().is_some_and(|rx| *rx.borrow()) { bail!("Task paused"); }
             match self.server.turn_start(&params).await {
                 Ok(started) => break started,
                 Err(e) => {
@@ -491,6 +510,7 @@ impl AgentSession {
                     }
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = ctl.paused() => bail!("Task paused while waiting for compaction"),
                         _ = interrupt.changed() => bail!("interrupted while waiting for context compaction"),
                     }
                 }
@@ -521,6 +541,7 @@ impl AgentSession {
         // Only interrupts requested while this turn runs apply to it (not ones sent while it
         // waited at the gate or before it started).
         cancel.borrow_and_update();
+        let mut stopping = false;
 
         loop {
             tokio::select! {
@@ -540,6 +561,7 @@ impl AgentSession {
                                 let mut interrupted = cancel.clone();
                                 let answer = tokio::select! {
                                     biased;
+                                    _ = ctl.paused() => None,
                                     _ = interrupted.changed() => None,
                                     changed = response.changed() => changed.ok().and_then(|_| *response.borrow()),
                                     _ = tokio::time::sleep(Duration::from_secs(300)) => None,
@@ -673,6 +695,12 @@ impl AgentSession {
                         self.nudge(&turn_id, &stall, ctl, &mut out).await;
                     }
                 }
+                _ = ctl.paused(), if !stopping => {
+                    // Keep consuming the original turn until its terminal event.
+                    // A completed result can race the interrupt and must be saved.
+                    stopping = true;
+                    let _ = self.server.turn_interrupt(&self.thread_id, &turn_id).await;
+                }
                 changed = cancel.changed() => {
                     if changed.is_ok() && *cancel.borrow() {
                         let _ = self.server.turn_interrupt(&self.thread_id, &turn_id).await;
@@ -763,14 +791,15 @@ impl AgentSession {
         loop {
             let outcome = self.run_turn(&input, output_schema.clone(), ctl).await?;
             if outcome.status == TurnStatus::Completed {
-                self.manage_context(ctl).await?;
+                if !ctl.manual_pause.as_ref().is_some_and(|rx| *rx.borrow()) { self.manage_context(ctl).await?; }
                 return Ok(outcome);
             }
+            if ctl.manual_pause.as_ref().is_some_and(|rx| *rx.borrow()) { return Ok(outcome); }
             if outcome.is_rate_limited() {
                 let err = outcome.error.clone().unwrap();
                 let until = ctl.gate.trip(&err, crate::db::now_ms());
                 (ctl.sink)(AgentEvent::RateLimited { until_ms: until, message: err.message });
-                ctl.gate.wait_open().await;
+                ctl.wait_open().await?;
                 input = resilience::CONTINUE_AFTER_PAUSE.into();
                 continue;
             }
@@ -783,7 +812,10 @@ impl AgentSession {
             }
             if outcome.is_transient() && transient < ctl.max_transient_retries {
                 transient += 1;
-                tokio::time::sleep(Duration::from_secs(5 * (1 << transient))).await;
+                tokio::select! {
+                    _ = ctl.paused() => return Ok(outcome),
+                    _ = tokio::time::sleep(Duration::from_secs(5 * (1 << transient))) => {}
+                }
                 input = "The previous attempt was interrupted by a transient service error. Continue where you left off.".into();
                 continue;
             }
@@ -903,6 +935,7 @@ mod tests {
                 lease: Duration::from_secs(180),
                 sink,
                 cancel: rx,
+                manual_pause: None,
                 auto_approve_commands: Arc::new(vec![Regex::new(r"^dotnet build").unwrap()]),
                 compaction: CompactionPolicy::default(),
                 max_transient_retries: 0,
@@ -1273,6 +1306,35 @@ mod tests {
         assert_eq!(o.status, TurnStatus::Completed);
         assert_eq!(turns, vec!["u1", "u2"]);
         assert!(log.lock().iter().any(|l| l.contains("RateLimited")));
+    }
+
+    #[tokio::test]
+    async fn manual_pause_interrupts_the_selected_turn_and_waits_for_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, mut fake) = pair();
+        let log = Arc::new(Mutex::new(vec![]));
+        let (mut ctl, _cancel) = ctl(log.clone());
+        let (tx,rx) = watch::channel(false);
+        ctl.manual_pause=Some(rx);
+        let d = dir.path().to_path_buf();
+        let agent = tokio::spawn(async move {
+            let mut s = AgentSession::start(client, spec(&d)).await.unwrap();
+            s.run_turn("work", None, &ctl).await.unwrap()
+        });
+        let ts = fake.recv().await;
+        fake.reply(&ts, json!({"thread":{"id":"th"},"model":"m"})).await;
+        let t1 = fake.recv().await;
+        assert_eq!(t1["method"], "turn/start");
+        fake.reply(&t1, json!({"turn":{"id":"u1","items":[],"status":"inProgress"}})).await;
+        tx.send_replace(true);
+        let int=tokio::time::timeout(Duration::from_secs(3),fake.recv()).await.unwrap();
+        assert_eq!(int["method"], "turn/interrupt");
+        assert_eq!(int["params"], json!({"threadId": "th", "turnId": "u1"}));
+        fake.reply(&int, json!({})).await;
+        assert!(!agent.is_finished());
+        fake.send(json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"u1","items":[],"status":"interrupted"}}})).await;
+        let out = agent.await.unwrap();
+        assert_eq!(out.status, TurnStatus::Interrupted);
     }
 
     #[tokio::test]

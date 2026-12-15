@@ -320,6 +320,17 @@ func rejects(_ block:() throws -> Void) {
             check(DesktopProgress.rows([primary],live:[live(screen,"done",99)]).first?.running==true)
             check(DesktopProgress.rows([DesktopActivity(v:1,feed:screen,items:[merged])],live:[active]).first?.running==false)
             check(DesktopProgress.rows([],live:[live("invalid","running")]).isEmpty)
+            let cleared=DesktopActivity(v:1,feed:screen,items:[],removed:[first.id])
+            let retained=DesktopProgress.rows([cleared,second],live:[active])
+            check(retained.count==1 && retained.first?.feed==session)
+            var held=first
+            held.manualPause=true
+            check(DesktopProgress.rows([DesktopActivity(v:1,feed:screen,items:[held])],live:[]).first?.running==false)
+            for op in ["pause-workflow","resume-workflow","pause-task","resume-task","cancel-workflow","delete-workflow"] {
+                let r=DesktopDevice.Receipt(id:session,op:op,state:"started")
+                check(r.valid && r.action != "Start planning" && !r.message.contains("planning"))
+            }
+            print("PASS • manual holds, workflow controls and per-desktop removals with stale live data")
             print("PASS • desktop progress reconciles live and checkpoint rows per Mac, excludes cloud jobs and preserves merges")
             print("PASS • legacy completion, blocked merge, merged commit and active work")
         }

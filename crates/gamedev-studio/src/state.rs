@@ -40,6 +40,8 @@ pub struct Lane {
 
 #[derive(Default)]
 pub struct IdeaView {
+    pub cancelled: bool,
+    pub planning_failed: bool,
     pub title: String,
     pub gate: Option<GateState>,
     pub blueprint: Option<FeatureBlueprint>,

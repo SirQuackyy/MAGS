@@ -156,6 +156,14 @@ impl StudioApp {
                 this.go_tab(Tab::Blueprint);
                 cx.notify();
             }));
+        let held=self.backend.studio().is_some_and(|s|s.db.manually_paused(id,None).unwrap_or(false));
+        let active=v.nodes.iter().any(|n|!n.status.is_terminal());
+        let pause_id=id.to_owned();
+        let end_id=id.to_owned();
+        let remove=!active && v.gate!=Some(studio_core::blueprint::GateState::AwaitingApproval);
+        let can_end=remove && (!v.nodes.is_empty() || v.gate==Some(studio_core::blueprint::GateState::Rejected) || status.label=="Failed")
+            || !remove && matches!(v.gate,Some(studio_core::blueprint::GateState::Approved|studio_core::blueprint::GateState::AwaitingApproval));
+        let confirming=self.nav.confirm_workflow.as_ref()==Some(&(end_id.clone(),remove));
         let retry_id = id.to_owned();
         let check_id = id.to_owned();
         let open_id = id.to_owned();
@@ -163,6 +171,23 @@ impl StudioApp {
             .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
             .hover(|d| d.border_color(rgb(0x506077)));
         row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
+            .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
+                button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
+                .on_click(cx.listener(move|this,_,_,cx|{
+                    if let Some(s)=this.backend.studio(){this.backend.spawn("workflow",s.set_paused(pause_id.clone(),None,!held));}
+                    cx.notify();
+                }))))
+            .when(can_end,|d|d.child(button(SharedString::from(format!("end-{id}")),
+                match (confirming,remove) {(true,true)=>"Confirm delete from history",(true,false)=>"Confirm cancel",(false,true)=>"Delete",(false,false)=>"Cancel workflow"}, ERR)
+                .on_click(cx.listener(move|this,_,_,cx|{
+                    if confirming {
+                        if let Some(s)=this.backend.studio(){this.backend.spawn("workflow",s.end_workflow(end_id.clone(),remove));}
+                        this.nav.confirm_workflow=None;
+                    } else {this.nav.confirm_workflow=Some((end_id.clone(),remove));}
+                    cx.notify();
+                }))))
+            .when(confirming,|d|d.child(hint("Project files and commits are kept."))
+                .child(button(SharedString::from(format!("keep-{id}")),"Keep",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();}))))
             .when(status.label == "Merge blocked" && done == total && total > 0, |d| d.child(
                 button(SharedString::from(format!("check-merge-{id}")), "Recheck merge", ACCENT)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -254,7 +279,7 @@ impl StudioApp {
     }
 
     pub(super) fn workflow_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(id) = self.model.selected_idea.as_ref() else {
+        let selected=self.model.selected_idea.clone(); let Some(id) = selected.as_ref() else {
             return self.workflows(false, cx);
         };
         let Some(v) = self.model.ideas.get(id) else { return self.workflows(false, cx) };
@@ -275,6 +300,44 @@ impl StudioApp {
                     .on_click(cx.listener(|this, _, _, cx| { this.nav.show_graph = !this.nav.show_graph; cx.notify(); })))
                 .child(command("activity", "Open activity", palette::Cmd::Tab(Tab::Activity), cx)));
             if self.nav.show_graph { out = out.child(self.dag_view(cx)); }
+            if let Some(studio)=self.backend.studio() {
+                let rows=studio.db.tasks(id).unwrap_or_default();
+                let flags=studio.db.meta_prefixed(&format!("mags-pause:{id}/")).unwrap_or_default();
+                let draining=studio.db.meta_prefixed(&format!("mags-drain:{id}/")).unwrap_or_default();
+                for (n,_,summary) in rows {
+                    let pair=(id.clone(),n.id.clone());
+                    let expanded=self.nav.task_detail.as_ref()==Some(&pair);
+                    let paused=flags.iter().any(|(k,_)|k==&format!("mags-pause:{id}/{}",n.id));
+                    let stopping=draining.iter().any(|(k,_)|k==&format!("mags-drain:{id}/{}",n.id));
+                    let label=if stopping {"Pausing".to_owned()}else{format!("{:?}",n.status)};
+                    let mut row=div().flex().items_center().gap_2().child(div().flex_1().child(
+                        button(SharedString::from(format!("summary-{id}-{}",n.id)),format!("{}  {}  ·  {label}",if expanded {"⌄"}else{"›"},n.title),if expanded{ACCENT}else{MUTED})
+                        .on_click(cx.listener(move|this,_,_,cx|{
+                            this.nav.task_detail=if expanded {None}else{Some(pair.clone())};cx.notify();
+                        }))));
+                    if paused || matches!(n.status,TaskStatus::Running|TaskStatus::Ready|TaskStatus::Pending) {
+                        let (idea,task)=(id.clone(),n.id.clone());
+                        row=row.child(button(SharedString::from(format!("hold-{id}-{}",n.id)),if paused {"Resume task"}else{"Pause task"},ACCENT)
+                            .on_click(cx.listener(move|this,_,_,cx|{
+                                if let Some(s)=this.backend.studio(){this.backend.spawn("task",s.set_paused(idea.clone(),Some(task.clone()),!paused));}
+                                cx.notify();
+                            })));
+                    }
+                    let mut block=card().child(row);
+                    if expanded {
+                        let result=summary.filter(|v|!v.trim().is_empty()).unwrap_or_else(||match n.status {
+                            TaskStatus::Cancelled=>"Cancelled before completion.",TaskStatus::Paused=>"Paused. No result recorded yet.",
+                            TaskStatus::Done|TaskStatus::Failed=>"No summary was saved for this task.",_=>"No result recorded yet."
+                        }.into());
+                        block=block.child(hint(format!("{} · {} · Attempts {} · Depends on {}",n.id,n.role.display_name(),n.attempts,if n.deps.is_empty(){"none".into()}else{n.deps.join(", ")})))
+                            .child(n.detail).child(title(match n.status {TaskStatus::Done=>"Completion summary",TaskStatus::Failed=>"Failure details",_=>"Latest result"})).child(result);
+                        for cp in self.checkpoints.iter().filter(|c|c.idea_id==*id && c.task_id==n.id).take(8) {
+                            block=block.child(hint(format!("{} · {}",cp.label,cp.commit_oid.chars().take(10).collect::<String>())));
+                        }
+                    }
+                    out=out.child(block);
+                }
+            }
         }
         out
     }

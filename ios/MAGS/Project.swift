@@ -790,7 +790,7 @@ struct ReviewIndex {
         desktop.reduce(0) { $0 + $1.items.filter { $0.gate=="awaiting-approval" }.count }
     }
     static func sources(_ space:Workspace) -> [Entry] {
-        space.visible.filter { DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
+        space.visible.filter { $0.path.hasPrefix("Docs/Studio/Removed/") || DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
     }
     func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
     func containsPlan(_ run:DesktopActivity.Run,feed:String,scope currentScope:String)->Bool {
@@ -822,19 +822,20 @@ struct DesktopProgress: Identifiable {
         rows.filter{$0.running && online.contains($0.feed)}.count
     }
     static func rows(_ desktop:[DesktopActivity],live:[LiveRun]) -> [DesktopProgress] {
+        let removed=Set(desktop.flatMap { device in (device.removed ?? []).map { "mac-"+device.feed+"/"+$0 } })
         var byID=[String:DesktopProgress]()
         for device in desktop {
             let source="mac-"+device.feed
             for run in device.items {
                 let id=source+"/"+run.id
-                let status=run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
+                let status=run.manualPause != true && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
                 let nodes=run.tasks.map{ LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }
                 let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:nodes)
                 byID[id]=DesktopProgress(feed:device.feed,row:row)
             }
         }
         for row in live {
-            guard row.source.hasPrefix("mac-"),row.id.hasPrefix(row.source+"/"),
+            guard !removed.contains(row.id),row.source.hasPrefix("mac-"),row.id.hasPrefix(row.source+"/"),
                   row.id.count>row.source.count+1, row.stamp>0 else {continue}
             let feed=String(row.source.dropFirst(4))
             guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
@@ -857,6 +858,7 @@ struct DesktopActivity: Decodable, Identifiable {
     let v: Int
     let feed: String
     let items: [Run]
+    var removed:[String]? = nil
     var id: String { feed }
 
     struct Run: Decodable, Identifiable {
@@ -868,6 +870,9 @@ struct DesktopActivity: Decodable, Identifiable {
         var mergeState: String? = nil
         var mergeCommit: String? = nil
         var originalTitle: String? = nil
+        var manualPause:Bool? = nil
+        var controlRevision:String? = nil
+        var unfinished:Bool { tasks.contains { !["done","failed","cancelled"].contains($0.status) } }
         var displayTitle: String { originalTitle ?? title }
         var allDone: Bool { !tasks.isEmpty && tasks.allSatisfy { $0.status == "done" } }
         var mergeBlocked: Bool { allDone && mergeState == "merge blocked" }
@@ -882,7 +887,9 @@ struct DesktopActivity: Decodable, Identifiable {
         }
         var failed: Bool { tasks.contains { $0.status=="failed" } }
         var stateLabel: String {
-            if failed { return "Failed" }
+            if gate=="cancelled" {return "Cancelled"}
+            if manualPause==true { return tasks.contains(where:{$0.pausing==true}) ? "Pausing" : "Paused" }
+            if failed || gate=="planning-failed" { return "Failed" }
             if allDone {
                 switch mergeState {
                 case "merged": return "Merged"
@@ -905,6 +912,10 @@ struct DesktopActivity: Decodable, Identifiable {
         let attempts, retries: Int
         var attempt:String? = nil
         var brief:String? = nil
+        var manualPause:Bool? = nil
+        var pausing:Bool? = nil
+        struct Point:Decodable {let label,commitID:String;let stamp:Int64}
+        var history:[Point]? = nil
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)
@@ -972,6 +983,11 @@ struct WorkspaceWorkflow: Identifiable {
     let entry: Entry
     let value: WorkflowRecord
     var id: String { value.source ?? report }
+    var removable:Bool {["failed","rejected","discarded","applied","cancelled","completed","done","closed"].contains(value.gate) && !(value.execution?.tasks.contains(where:{$0.state=="running"}) ?? false)}
+    var historyMarker:String? {
+        guard removable,let hash=entry.blob?.h,hash.isDigest else{return nil}
+        return "Docs/Studio/Removed/"+hash+".txt"
+    }
 }
 
 enum DesktopDecision:String {
@@ -1134,6 +1150,8 @@ struct Pickup:Decodable {
 }
 
 struct DesktopDevice: Decodable, Identifiable {
+    var pauseVersion:Int? = nil
+    static let workflowOps=["pause-workflow","resume-workflow","pause-task","resume-task","cancel-workflow","delete-workflow"]
     struct Transfer:Decodable {let source,id:String}
     var desktopFirst:Bool? = nil
     var pickups:[Pickup]? = nil
@@ -1182,12 +1200,18 @@ struct DesktopDevice: Decodable, Identifiable {
         var valid:Bool {
             UUID(uuidString:id)?.uuidString.lowercased()==id &&
             ["queued","started","stale","failed","expired"].contains(state) &&
-            (op=="start" || DesktopDecision(rawValue:op) != nil) &&
+            (op=="start" || DesktopDecision(rawValue:op) != nil || DesktopDevice.workflowOps.contains(op)) &&
             (created.map { $0>0 && $0<32503680000000 } ?? true)
         }
         var action:String {
             switch op {
-            case "merge":return "Merge on Mac"
+            case "pause-workflow":return "Pause workflow"
+            case "resume-workflow":return "Resume workflow"
+            case "pause-task":return "Pause task"
+            case "resume-task":return "Resume task"
+            case "cancel-workflow":return "Cancel workflow"
+            case "delete-workflow":return "Delete workflow"
+            case "merge":return "Merge on desktop"
             case "asset-accept": return "Import asset"
             case "asset-reject": return "Reject asset"
             case "asset-send-back": return "Request asset changes"
@@ -1204,7 +1228,11 @@ struct DesktopDevice: Decodable, Identifiable {
             case "queued": return "Sent · waiting for the Mac to confirm"
             case "started":
                 switch op {
-                case "merge":return "Mac merged the reviewed changes locally"
+                case "pause-task","pause-workflow":return "Pause accepted. Active workers are saving their progress."
+                case "resume-task","resume-workflow":return "Resumed. Ready tasks will run as capacity allows."
+                case "cancel-workflow":return "Workflow cancelled. Project files are preserved."
+                case "delete-workflow":return "Workflow removed from history."
+                case "merge":return "Desktop merged the reviewed changes locally"
                 case "asset-accept": return "Mac imported the asset on the agent’s branch"
                 case "asset-reject": return "Mac rejected the asset"
                 case "asset-send-back": return "Mac received the revision request"
@@ -1219,6 +1247,7 @@ struct DesktopDevice: Decodable, Identifiable {
             case "expired": return "No confirmation received. Check workflows before resending."
             default:
                 if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
+                if DesktopDevice.workflowOps.contains(op) {return "The workflow changed. Refresh before trying again."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
                 return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }

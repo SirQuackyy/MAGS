@@ -329,6 +329,11 @@ extension Transport {
         }
         return records.sorted { $0.id < $1.id }
     }
+    func removeWorkflow(_ flow:WorkspaceWorkflow,in space:Workspace) async throws ->Workspace {
+        guard let path=flow.historyMarker,let current=try await workflows(in:space).first(where:{$0.id==flow.id}),
+              current.entry==flow.entry,current.historyMarker==path else {throw Issue.stale}
+        return try await insert(path,Data("removed\n".utf8),in:space)
+    }
     func workflows(in space: Workspace) async throws -> [WorkspaceWorkflow] {
         var found: [String:WorkspaceWorkflow] = [:]
         for entry in space.visible {
@@ -345,7 +350,8 @@ extension Transport {
             }
             found[item.id] = item
         }
-        return found.values.sorted {
+        let hidden=Set(space.visible.filter { $0.path.hasPrefix("Docs/Studio/Removed/") && $0.blob?.h==Data("removed\n".utf8).digest }.map(\.path))
+        return found.values.filter { !hidden.contains($0.historyMarker ?? "") }.sorted {
             if ($0.value.gate == "awaiting-approval") != ($1.value.gate == "awaiting-approval") { return $0.value.gate == "awaiting-approval" }
             return ($0.value.blueprint.title, $0.id) < ($1.value.blueprint.title, $1.id)
         }
@@ -356,7 +362,7 @@ extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
         struct ListReply: Decodable { let devices:[DesktopDevice] }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1","mergeReviews":"v1","handoff":"v1","phone":CompanionIdentity.installation])
+        let body=try JSONEncoder().encode(["op":"devices","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","handoff":"v1","phone":CompanionIdentity.installation])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
@@ -368,6 +374,19 @@ extension Transport {
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
         return rows
+    }
+
+    func controlWorkflow(_ op:String,run:DesktopActivity.Run,task:String?,device:DesktopDevice,in space:Workspace) async throws -> DesktopDevice.Receipt {
+        guard DesktopDevice.workflowOps.contains(op),space.scope.isRef,device.ready,device.pauseVersion==1,
+              let session=device.session,UUID(uuidString:session) != nil,UUID(uuidString:device.feed) != nil,
+              let hash=run.controlRevision,hash.isDigest,op.hasSuffix("-task")==((task != nil)),
+              task==nil || run.tasks.contains(where:{$0.id==task}) else {throw Issue.stale}
+        var body=["op":op,"id":UUID().uuidString.lowercased(),"session":session,"idea":run.id,"digest":hash]
+        body["task"]=task
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:JSONEncoder().encode(body),method:"POST")
+        let r=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
+        guard r.valid,r.id==body["id"],r.op==op else {throw Issue.invalid}
+        return r
     }
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,

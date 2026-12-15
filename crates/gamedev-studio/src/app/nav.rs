@@ -273,6 +273,8 @@ pub struct NavUi {
     pub window_height: f32,
     pub filter: super::workflow::Filter,
     pub show_graph: bool,
+    pub task_detail: Option<(String,String)>,
+    pub confirm_workflow: Option<(String,bool)>,
     pub event_detail: Option<String>,
     /// Tab seen at the last render (to record recents however the tab changed).
     pub last_tab: Option<Tab>,

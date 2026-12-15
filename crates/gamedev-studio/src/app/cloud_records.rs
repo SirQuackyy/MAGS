@@ -160,7 +160,7 @@ pub(super) fn read(root: &Path) -> Result<Vec<CloudFlow>> {
             flows.insert(flow.source.clone(), flow);
         }
     }
-    let mut rows: Vec<_> = flows.into_values().collect();
+    let mut rows: Vec<_> = flows.into_values().filter(|f|!removed(root,f)).collect();
     for row in &mut rows {
         if row.gate=="ready-for-review" {
             row.review=if let Some(exec)=&row.execution {MergeReview::load(root,&exec.changes).ok()} else {Some(MergeReview::default())};
@@ -347,4 +347,39 @@ mod workflow_resolution_tests {
         assert!(review.suffix("card",&changes,&chosen).is_some());
         Ok(())
     }
+}
+
+pub(super) fn removable(flow:&CloudFlow)->bool {
+    matches!(flow.gate.as_str(),"failed"|"rejected"|"discarded"|"applied"|"cancelled"|"completed"|"done"|"closed")
+        && !flow.execution.as_ref().is_some_and(|e|e.tasks.iter().any(|t|t.state=="running"))
+}
+
+fn history_path(root:&Path,digest:&str,create:bool)->Result<std::path::PathBuf>{
+    ensure!(digest.len()==64 && digest.bytes().all(|c|c.is_ascii_hexdigit()),"Invalid report digest");
+    let mut dir=root.canonicalize()?;
+    for folder in ["Docs","Studio","Removed"] {
+        dir.push(folder);
+        if create && !dir.try_exists()? {fs::create_dir(&dir)?;}
+        if dir.try_exists()? {
+            ensure!(dir.symlink_metadata()?.is_dir() && dir.canonicalize()?==dir,"Unexpected folder link");
+        }
+    }
+    Ok(dir.join(format!("{digest}.txt")))
+}
+
+fn removed(root:&Path,flow:&CloudFlow)->bool{
+    if !removable(flow) {return false;}
+    history_path(root,&flow.digest,false).is_ok_and(|p| {
+        p.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==8) && fs::read(p).is_ok_and(|b|b==b"removed\n")
+    })
+}
+
+pub(super) fn remove_history(root:&Path,digest:&str)->Result<()> {
+    use std::io::Write;
+    ensure!(read(root)?.iter().any(|f|f.digest==digest && removable(f)),"The workflow changed. Sync and retry.");
+    let path=history_path(root,digest,true)?;
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).open(path)?;
+    f.write_all(b"removed\n")?;
+    f.sync_all()?;
+    Ok(())
 }

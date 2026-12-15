@@ -1,13 +1,13 @@
 use super::{StudioApp, cloud_payload};
 use super::super::cloud_records;
 use crate::widgets::{button, theme::*};
-use gpui::{Context, div, prelude::*, rgb};
+use gpui::{Context, SharedString, div, prelude::*, rgb};
 use studio_core::events::Level;
 
 impl StudioApp {
     fn reveal_cloud_file(&self, root: std::path::PathBuf, source: String, path: String, hash: String, cx: &mut Context<Self>) {
         cx.spawn(async move |this,cx|{
-            let checked=cx.background_executor().spawn(async move { super::super::cloud_records::reviewed_file(&root,&source,&path,&hash) }).await;
+            let checked=cx.background_executor().spawn(async move { cloud_records::reviewed_file(&root,&source,&path,&hash) }).await;
             let _=this.update(cx,|this,cx| match checked {
                 Ok(file)=>cx.reveal_path(&file),
                 Err(_)=>this.backend.log(Level::Warn,"sync","Sync this workspace to load the reviewed file."),
@@ -82,17 +82,16 @@ impl StudioApp {
                 } else {
                     format!(" · after {}", task.deps.join(", "))
                 };
-                card = card
-                    .child(div().text_xs().child(format!(
-                        "{} · {} · {}{}",
-                        task.title, task.role, state, deps
-                    )))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(task.detail.clone()),
-                    );
+                let pair=(flow.source.clone(),task.id.clone());
+                let selected=self.nav.task_detail.as_ref()==Some(&pair);
+                card=card.child(button(SharedString::from(format!("cloud-task-{i}-{}",task.id)),
+                    format!("{} {} · {} · {}{}",if selected {"⌄"}else{"›"},task.title,task.role,state,deps),if selected {ACCENT}else{MUTED})
+                    .on_click(cx.listener(move |this,_,_,cx|{
+                        this.nav.task_detail=if selected{None}else{Some(pair.clone())};
+                        cx.notify();
+                    })));
+                if !selected {continue;}
+                card=card.child(div().text_xs().text_color(rgb(MUTED)).child(task.detail.clone()));
                 if let Some(task) = execution_task {
                     if let Some(attempts) = task.attempts {
                         card = card.child(div().text_xs().child(format!("Attempts: {attempts}")));
@@ -220,6 +219,25 @@ impl StudioApp {
                         card=card.child(div().text_xs().child(format!("{} · removed",change.path)));
                     }
                 }
+            }
+            if cloud_records::removable(&flow) {
+                let digest=flow.digest.clone();
+                let dir=root.clone();
+                let confirming=self.nav.confirm_workflow.as_ref()==Some(&(digest.clone(),true));
+                card=card.child(button(SharedString::from(format!("remove-cloud-{i}")),if confirming {"Confirm delete from shared history"}else{"Delete workflow"},ERR)
+                    .on_click(cx.listener(move |this,_,_,cx|{
+                        if confirming {
+                            this.nav.confirm_workflow=None;
+                            if !this.backend.studio().is_some_and(|s|s.paths.root==dir) {return}
+                            match cloud_records::remove_history(&dir,&digest) {
+                                Ok(())=>if let Some(view)=this.settings.connections.lock().unwrap().get_mut(&dir){view.cloud_flows.retain(|f|f.digest!=digest);},
+                                Err(e)=>this.backend.log(Level::Warn,"sync",format!("Could not remove workflow. {e}")),
+                            }
+                        } else {this.nav.confirm_workflow=Some((digest.clone(),true));}
+                        cx.notify();
+                    })));
+                if confirming {card=card.child(div().text_xs().child("Project files and saved work are kept. A later retry will appear again."))
+                    .child(button(SharedString::from(format!("keep-cloud-{i}")),"Keep workflow",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})));}
             }
             let closeable = matches!(flow.gate.as_str(), "failed" | "merge-needs-review")
                 && flow.standalone_asset.is_none()

@@ -2,6 +2,7 @@
 //! process: ideas, DAG task state, retry counters, threads, checkpoints,
 //! Tier-2 review items, pitches and telemetry.
 
+mod pause;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
 use crate::dag::{TaskNode, TaskStatus};
 use crate::roles::Role;
@@ -399,7 +400,7 @@ impl Db {
     pub fn ideas(&self) -> Result<Vec<IdeaRow>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id,seq,title,prompt,kind,gate,blueprint,constraints,source,created_ms FROM ideas ORDER BY seq DESC",
+                "SELECT id,seq,title,prompt,kind,gate,blueprint,constraints,source,created_ms FROM ideas WHERE NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-deleted:'||ideas.id) ORDER BY seq DESC",
             )?;
             let rows = st.query_map([], row_to_idea)?;
             rows.collect()
@@ -460,6 +461,7 @@ impl Db {
         use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='mags-deleted:'||?1 OR key='mags-cancelled:'||?1)",[idea],|r|r.get::<_,bool>(0))? {return Ok(0);}
         if let Some((id, expected)) = request {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
                 [format!("mags-desktop-retry:{id}")], |r| r.get(0))?;
@@ -492,7 +494,7 @@ impl Db {
     pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE tasks SET status=?3, updated_ms=?4 WHERE idea_id=?1 AND task_id=?2",
+                "UPDATE tasks SET status=?3, updated_ms=?4 WHERE idea_id=?1 AND task_id=?2 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-cancelled:'||?1)",
                 params![idea, task, enum_str(&s), now_ms()],
             )
             .map(|_| ())

@@ -23,7 +23,11 @@ pub(super) fn status(v: &IdeaView) -> Status {
     let any = |status| v.nodes.iter().any(|n| n.status == status);
     let settled = !v.nodes.is_empty() && v.nodes.iter().all(|n| n.status.is_terminal());
     let failed = any(TaskStatus::Failed);
-    let (group, label) = if v.discarded {
+    let (group, label) = if v.cancelled {
+        (History, "Cancelled")
+    } else if v.planning_failed {
+        (Attention,"Failed")
+    } else if v.discarded {
         (History, "Discarded")
     } else if v.merged_commit.is_some() {
         (History, "Merged")

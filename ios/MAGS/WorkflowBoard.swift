@@ -243,19 +243,20 @@ struct WorkflowBoard: View {
             Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
             Text(run.stateLabel)
             Text(progress(run)).font(.subheadline)
+            if latest != nil { DesktopWorkflowControl(run:run,feed:feed.id,task:nil) }
             if latest == nil || !studio.onlineFeeds.contains(feed.id) {
-                Label("Last synced status. Reconnect the Mac for live updates.",systemImage:"clock")
+                Label("Last synced status. Reconnect this desktop for live updates.",systemImage:"clock")
             }
             Text("Updated " + Date(timeIntervalSince1970:Double(run.updated)/1000).formatted()).font(.caption)
             if run.allDone, run.mergeState == "merged", let commit=run.mergeCommit {
                 Text("Merge commit " + String(commit.prefix(10))).font(.system(.caption,design:.monospaced))
             }
-            if run.mergeBlocked { Text("Review merge checks on the Mac. Completed tasks are preserved.") }
+            if run.mergeBlocked { Text("Review merge checks on this desktop. Completed tasks are preserved.") }
             if run.gate=="awaiting-approval" {
                 if let scope=studio.space?.scope,let plan=run.plan {
                     DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)
                 } else {
-                    Label("Open this plan on the Mac. A complete review copy isn’t available here.",systemImage:"macbook")
+                    Label("Open this plan on the desktop. A complete review copy isn’t available here.",systemImage:"macbook")
                 }
             }
             if run.plan==nil && run.tasks.contains(where: { $0.deps != nil }) {
@@ -265,7 +266,7 @@ struct WorkflowBoard: View {
                 })
             }
             if run.canRetry {
-                Button("Retry failed tasks on paired Mac") { desktopRetry=key }
+                Button("Retry failed tasks on this desktop") { desktopRetry=key }
                     .disabled(working || !current)
                     .confirmationDialog("Queue this retry for the paired desktop?",isPresented:showRetry,titleVisibility:.visible) {
                         Button("Queue retry") { Task { await retryDesktop(run,feed:feed.id) } }
@@ -273,14 +274,7 @@ struct WorkflowBoard: View {
             }
             if let message { Text(message).font(.callout) }
             ForEach(run.tasks) { task in
-                VStack(alignment:.leading,spacing:4) {
-                    Text(task.title)
-                    Text(task.role+" · "+task.status.capitalized).font(.caption)
-                    Text("Attempts: \(task.attempts) · Retries: \(task.retries)").font(.caption)
-                    if let offer=studio.devices.first(where:{$0.feed==feed.id})?.pickups?.first(where:{$0.attempt==task.attempt}){
-                        TaskPickup(feed:feed.id,run:run,task:task,offer:offer)
-                    }
-                }
+                DesktopTaskSummary(run:run,feed:feed.id,task:task,current:latest != nil)
             }
         }.navigationTitle(run.displayTitle)
     }
@@ -496,6 +490,8 @@ private struct WorkflowTextComparison:View {
 struct WorkflowDetail: View {
     @EnvironmentObject var studio: Studio
     let flow: WorkspaceWorkflow
+    @Environment(\.dismiss) private var dismissWorkflow
+    @State private var confirmingRemoval=false
     @State private var feedback=""
     @State private var action: String?
     @State private var reviewing: WorkflowRecord.Execution.AssetReview?
@@ -613,6 +609,25 @@ struct WorkflowDetail: View {
                 } header: { Text("Follow-ups") } footer: {
                     Text(data.gate=="applied" ? "Included in the applied result." : data.gate=="discarded" ? "Discarded with the result." : "Applying this workflow also saves these follow-ups. Discarding it leaves them out.")
                 }
+            }
+            if flow.historyMarker != nil {
+                Button("Delete workflow",role:.destructive){confirmingRemoval=true}
+                    .disabled(working || sent)
+                    .confirmationDialog("Remove this report from shared workflow history?",isPresented:$confirmingRemoval,titleVisibility:.visible){
+                        Button("Delete workflow",role:.destructive){
+                            Task {
+                                guard let base=studio.space else{return}
+                                working=true
+                                defer {working=false}
+                                do {
+                                    _=try await studio.write(in:base){api in try await api.removeWorkflow(flow,in:base)}
+                                    await studio.refreshReviewIndex()
+                                    dismissWorkflow()
+                                }catch{message="The report changed or couldn’t be removed. Refresh and try again."}
+                            }
+                        }
+                        Button("Keep workflow",role:.cancel){}
+                    } message:{Text("Project files and saved work are kept. A later retry will appear again.")}
             }
             if data.canClose || data.canRetry {
                 Section("Next steps") {
@@ -2448,5 +2463,103 @@ struct InterruptedTasks:View {
             footer:{Text("Only confirmed interruptions are listed. A sleeping or unreachable Mac keeps ownership until the interruption is verified.")}
         }.navigationTitle("Task pickup")
         .refreshable{await studio.sync();await studio.pollDesktops();await studio.refreshReviewIndex()}
+    }
+}
+
+private struct DesktopTaskSummary:View {
+    @EnvironmentObject private var studio:Studio
+    let run:DesktopActivity.Run
+    let feed:String
+    let task:DesktopActivity.Step
+    let current:Bool
+    var body:some View {
+        DisclosureGroup {
+            VStack(alignment:.leading,spacing:9) {
+                Text(task.id).font(.caption.monospaced())
+                if let brief=task.brief,!brief.isEmpty {Text(brief)}
+                if let deps=task.deps,!deps.isEmpty { Text("Depends on "+deps.joined(separator:", ")).font(.caption) }
+                Text("Attempts \(task.attempts) · Retries \(task.retries)").font(.caption)
+                Text(task.status=="done" ? "Completion summary" : task.status=="failed" ? "Failure details" : "Latest result").font(.headline)
+                if let text=task.summary,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    Text(text)
+                } else {
+                    Text(["done","failed","cancelled"].contains(task.status) ? "No summary was saved for this task." : "No result recorded yet.").foregroundStyle(.secondary)
+                }
+                ForEach(Array((task.history ?? []).enumerated()),id:\.offset) { _,point in
+                    Text(point.label+" · "+point.commitID).font(.caption.monospaced())
+                    Text(Date(timeIntervalSince1970:Double(point.stamp)/1000),style:.relative).font(.caption2)
+                }
+            }.textSelection(.enabled)
+            if current { DesktopWorkflowControl(run:run,feed:feed,task:task) }
+            if let offer=studio.devices.first(where:{$0.feed==feed})?.pickups?.first(where:{$0.attempt==task.attempt}) {
+                TaskPickup(feed:feed,run:run,task:task,offer:offer)
+            }
+        } label:{
+            VStack(alignment:.leading,spacing:5) {
+                Text(task.title).font(.subheadline.weight(.medium))
+                Text(task.role+" · "+(task.pausing==true ? "Pausing":task.status.capitalized)).font(.caption)
+            }
+        }
+    }
+}
+
+struct DesktopWorkflowControl:View {
+    @EnvironmentObject private var studio:Studio
+    let run:DesktopActivity.Run
+    let feed:String
+    let task:DesktopActivity.Step?
+    @State private var sending=false
+    @State private var confirming=false
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var error:String?
+    private var device:DesktopDevice? {studio.devices.first{$0.feed==feed}}
+    private var deleting:Bool {!run.unfinished && run.gate != "awaiting-approval"}
+    private var endLabel:String {deleting ? "Delete workflow":"Cancel workflow"}
+    private var enabled:Bool {device?.ready==true && !sending && studio.onlineFeeds.contains(feed)}
+    var body:some View {
+        Group {
+            if run.controlRevision != nil,device?.pauseVersion==1 {
+                if let task {
+                    if task.manualPause==true || ["pending","ready","running"].contains(task.status) && task.pausing != true {
+                        Button(task.manualPause==true ? "Resume task":"Pause task") { send(task.manualPause==true ? "resume-task":"pause-task") }
+                        if run.manualPause==true {Text("The workflow is still paused.").font(.caption)}
+                    }
+                } else {
+                    if run.gate=="approved" && (run.manualPause==true || run.unfinished) {
+                        Button(run.manualPause==true ? "Resume workflow":"Pause workflow") {send(run.manualPause==true ? "resume-workflow":"pause-workflow")}
+                    }
+                    if ["approved","rejected","cancelled","planning-failed","awaiting-approval"].contains(run.gate) {
+                        Button(endLabel,role:.destructive) {confirming=true}
+                            .confirmationDialog(endLabel+" on "+studio.desktopName(feed)+"?",isPresented:$confirming,titleVisibility:.visible){
+                                Button(endLabel,role:.destructive){send(deleting ? "delete-workflow":"cancel-workflow")}
+                                Button("Keep workflow",role:.cancel){}
+                            } message:{
+                                Text((deleting ? "Remove this workflow from history on connected devices.":"Stop unfinished work and keep completed tasks.")+" Project files and commits will be kept.")
+                            }
+                    }
+                }
+            } else if task==nil,device?.online==true {
+                Text("Reopen this desktop with MAGS 43 or later for workflow controls.").font(.footnote)
+            }
+        }.buttonStyle(.borderless).disabled(!enabled)
+        if let receipt {Text((device?.confirmed(receipt) ?? receipt).message).font(.footnote)}
+        if let error {Text(error).font(.footnote)}
+    }
+    private func send(_ op:String) {
+        guard enabled,let device,let base=studio.space else{return}
+        sending=true
+        error=nil
+        Task {
+            defer {sending=false}
+            do {
+                let api=try await studio.client()
+                guard studio.space?.scope==base.scope,self.device?.session==device.session,
+                      studio.verifiedReviews?.desktop.first(where:{$0.id==feed})?.items.first(where:{$0.id==run.id})?.controlRevision==run.controlRevision else {throw Issue.stale}
+                receipt=try await api.controlWorkflow(op,run:run,task:task?.id,device:device,in:base)
+            } catch {self.error="Couldn’t confirm the request. Check this desktop and refresh."}
+            await studio.pollDesktops()
+            await studio.sync()
+            await studio.refreshReviewIndex()
+        }
     }
 }
