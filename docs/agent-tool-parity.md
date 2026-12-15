@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine methods: 243 — added 37, covered 72, human-only 82, n/a 52. Tabs/surfaces: 56.
+The engine has 247 methods. The table lists 37 additions, 73 covered methods, 85 human-only actions and 52 internal methods. Tabs/surfaces: 56.
 
 ## Tabs and surfaces
 
@@ -73,6 +73,10 @@ Engine methods: 243 — added 37, covered 72, human-only 82, n/a 52. Tabs/surfac
 
 | Action | Backing function | Agent tool(s) | Status | Notes |
 |---|---|---|---|---|
+| Inspect synced project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Reports describe the last sync from the paired desktop. |
+| Start or approve a desktop workflow from Companion | `companion_request` (engine.rs) | — | human-only | A signed-in owner requests an action on a specific paired desktop. |
+| Retry failed work from Companion | `retry_failed_request` (engine.rs) | — | human-only | A retry resumes a reviewed workflow on the paired desktop. |
+| Review a desktop merge from Companion | `phone_merges` (phone_merge.rs) | — | human-only | Bind the decision to the reviewed diff and both revisions. |
 | Abilities: build | `ability_build` (abilities.rs) | `ability_build` | covered |  |
 | Abilities tab | `ability_sets` (abilities.rs) | `ability_design`, `ability_balance` | covered |  |
 | Playtest with AI | `ai_playtest` (ai_playtest.rs) | `studio_job`, `unity_play_session`, `unity_play_step` | added | job ai-playtest |
