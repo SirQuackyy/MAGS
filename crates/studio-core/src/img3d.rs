@@ -295,7 +295,7 @@ pub fn provider_face_limit(budget: u64, smart_low_poly: bool) -> u32 {
 
 /// `"rusty lantern"` → `SM_RustyLantern` (Unity static-mesh naming).
 pub fn mesh_asset_name(name: &str) -> String {
-    let name = if name.len() > 3 && name[..3].eq_ignore_ascii_case("sm_") { &name[3..] } else { name };
+    let name = if name.len() > 3 && name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("sm_")) { &name[3..] } else { name };
     let pascal: String = name
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -421,6 +421,8 @@ mod tests {
         assert_eq!(provider_face_limit(50_000, false), 200_000);
         assert_eq!(provider_face_limit(3_000, true), 3_000);
         assert_eq!(provider_face_limit(100, true), 500);
+        assert_eq!(mesh_asset_name("🪴 fern"), "SM_Fern");
+        assert_eq!(mesh_asset_name("A木 door"), "SM_ADoor");
         assert_eq!(mesh_asset_name("rusty lantern"), "SM_RustyLantern");
         assert_eq!(mesh_asset_name("SM_Crate"), "SM_Crate");
         assert_eq!(mesh_asset_name("SMG rifle"), "SM_SMGRifle");

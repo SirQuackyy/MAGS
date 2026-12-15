@@ -147,7 +147,8 @@ namespace Studio.AgentBridge
                     // replace earlier ragdoll parts on this bone
                     Remove(t.GetComponent<CharacterJoint>(), undo);
                     foreach (Collider old in t.GetComponents<Collider>()) Remove(old, undo);
-                    Rigidbody rb = t.GetComponent<Rigidbody>() ?? AddComp<Rigidbody>(t.gameObject, undo);
+                    Rigidbody rb = t.GetComponent<Rigidbody>();
+                    if (rb == null) rb = AddComp<Rigidbody>(t.gameObject, undo);
                     rb.mass = Mathf.Max(0.01f, (float)JUtil.Double(b["massFraction"], 0.05) * total);
                     SetDamping(rb, drag, angular);
                     rb.collisionDetectionMode = continuous ? CollisionDetectionMode.ContinuousSpeculative : CollisionDetectionMode.Discrete;
@@ -171,7 +172,9 @@ namespace Studio.AgentBridge
                     }
                     else if (kind == "sphere")
                     {
-                        Transform below = anim.GetBoneTransform(HumanBodyBones.Neck) ?? anim.GetBoneTransform(HumanBodyBones.Chest) ?? t.parent;
+                        Transform below = anim.GetBoneTransform(HumanBodyBones.Neck);
+                        if (below == null) below = anim.GetBoneTransform(HumanBodyBones.Chest);
+                        if (below == null) below = t.parent;
                         float r = below != null ? Mathf.Clamp(Vector3.Distance(t.position, below.position) * 0.9f, 0.05f, 0.3f) : 0.11f;
                         var sph = AddComp<SphereCollider>(t.gameObject, undo);
                         float s = Mathf.Max(MaxScale(t), 1e-4f);
@@ -285,7 +288,8 @@ namespace Studio.AgentBridge
                     Undo.SetCurrentGroupName("Studio cloth");
                 }
                 int group = Undo.GetCurrentGroup();
-                UnityEngine.Cloth cloth = smr.GetComponent<UnityEngine.Cloth>() ?? AddComp<UnityEngine.Cloth>(smr.gameObject, undo);
+                UnityEngine.Cloth cloth = smr.GetComponent<UnityEngine.Cloth>();
+                if (cloth == null) cloth = AddComp<UnityEngine.Cloth>(smr.gameObject, undo);
                 if (undo) Undo.RecordObject(cloth, "Studio cloth");
                 cloth.stretchingStiffness = Mathf.Clamp01(CliArgs.Float(args, "stretchingStiffness", 0.9f));
                 cloth.bendingStiffness = Mathf.Clamp01(CliArgs.Float(args, "bendingStiffness", 0.4f));
@@ -341,7 +345,8 @@ namespace Studio.AgentBridge
                             Transform tb = fb.HasValue ? anim.GetBoneTransform(fb.Value) : null;
                             if (ta == null || tb == null) continue;
                             GameObject holder = ColliderHolder(ta, "ClothCollider_" + ta.name, undo);
-                            CapsuleCollider cap = holder.GetComponent<CapsuleCollider>() ?? AddComp<CapsuleCollider>(holder, undo);
+                            CapsuleCollider cap = holder.GetComponent<CapsuleCollider>();
+                            if (cap == null) cap = AddComp<CapsuleCollider>(holder, undo);
                             Vector3 local = holder.transform.InverseTransformPoint(tb.position);
                             float s = Mathf.Max(MaxScale(holder.transform), 1e-4f);
                             cap.direction = LargestAxis(local);
@@ -362,7 +367,8 @@ namespace Studio.AgentBridge
                             Transform bt = bb.HasValue ? anim.GetBoneTransform(bb.Value) : null;
                             if (bt == null) continue;
                             GameObject holder = ColliderHolder(bt, "ClothSphere_" + bt.name, undo);
-                            SphereCollider sc = holder.GetComponent<SphereCollider>() ?? AddComp<SphereCollider>(holder, undo);
+                            SphereCollider sc = holder.GetComponent<SphereCollider>();
+                            if (sc == null) sc = AddComp<SphereCollider>(holder, undo);
                             sc.radius = (float)JUtil.Double(sp["radius"], 0.1) / Mathf.Max(MaxScale(holder.transform), 1e-4f);
                             sc.isTrigger = true;
                             spheres.Add(new ClothSphereColliderPair(sc));
@@ -442,10 +448,12 @@ namespace Studio.AgentBridge
                 {
                     if (mf.sharedMesh == null) continue;
                     GameObject g = mf.gameObject;
-                    MeshCollider mc = g.GetComponent<MeshCollider>() ?? g.AddComponent<MeshCollider>();
+                    MeshCollider mc = g.GetComponent<MeshCollider>();
+                    if (mc == null) mc = g.AddComponent<MeshCollider>();
                     mc.sharedMesh = mf.sharedMesh;
                     mc.convex = true;
-                    Rigidbody rb = g.GetComponent<Rigidbody>() ?? g.AddComponent<Rigidbody>();
+                    Rigidbody rb = g.GetComponent<Rigidbody>();
+                    if (rb == null) rb = g.AddComponent<Rigidbody>();
                     rb.mass = masses.TryGetValue(g.name, out float m) ? Mathf.Max(0.001f, m) : defaultMass;
                     rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
                     total += rb.mass;
@@ -477,7 +485,8 @@ namespace Studio.AgentBridge
                         Rigidbody irb = it.AddComponent<Rigidbody>();
                         irb.mass = Mathf.Max(0.01f, CliArgs.Float(args, "intactMass", total));
                     }
-                    Component d = it.GetComponent(destructibleType) ?? it.AddComponent(destructibleType);
+                    Component d = it.GetComponent(destructibleType);
+                    if (d == null) d = it.AddComponent(destructibleType);
                     var so = new SerializedObject(d);
                     void Set(string prop, float v)
                     {

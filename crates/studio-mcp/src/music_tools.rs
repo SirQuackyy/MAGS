@@ -51,7 +51,7 @@ pub const TOOLS: &[MusicTool] = &[
     },
     MusicTool {
         name: "music_fix",
-        description: "Fix a stem file in place: fit_length (trim with a short fade or pad with silence to exactly the cue length) or declick (short fades at the loop point). Writes 24-bit WAV; an MP3/OGG input is written next to it as .wav and the project path is updated.",
+        description: "Fix a music stem with fit_length (trim or pad to the cue) or declick (short fades at the loop point). Staged WAVs are updated in place. Staged MP3/OGG inputs get a WAV beside them and a project path update. For imported game audio a new 24-bit WAV is staged for review and the existing file and project stay unchanged.",
         schema: || obj(json!({
             "name": {"type": "string"},
             "cue": {"type": "string"},
@@ -250,7 +250,30 @@ async fn fix(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         "declick" => media::Fix::Declick,
         f => bail!("fix must be fit_length or declick (got {f})"),
     };
-    let (input, _) = ctx.read_path(&layer.file)?;
+    let (input, rel) = ctx.read_path(&layer.file)?;
+    if rel.starts_with("Assets/_Project/Audio/") {
+        // Accepted stems belong to the game. Fix a new reviewable copy and preserve
+        // the music project, even when two requests target the same cue.
+        let idea = ctx.idea.as_deref().context("open a workflow before staging a repaired game stem")?;
+        if rel != layer.file || !music::id_ok(&cue_id) || !music::id_ok(&layer_id)
+            || !matches!(input.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase().as_str(), "wav" | "ogg" | "mp3")
+        {
+            bail!("use a project audio file and valid cue and layer ids");
+        }
+        let dir = format!("_Staging/{idea}/audio/music/{name}");
+        let (probe, _) = ctx.write_path(&format!("{dir}/stem.wav"))?;
+        let parent = probe.parent().context("invalid staging directory")?;
+        std::fs::create_dir_all(parent)?;
+        let staged = tempfile::Builder::new().prefix(&format!("{cue_id}_{layer_id}-")).suffix(".wav").tempfile_in(parent)?;
+        let (out, out_rel) = ctx.write_path(staged.path().to_str().context("invalid staging path")?)?;
+        let f2 = fix.clone();
+        blocking(move || media::apply_fix(&input, &out, &f2)).await?;
+        let _ = staged.keep()?;
+        return Ok(json!({
+            "fixed": out_rel, "fix": fix, "staged": true, "original": rel, "projectUpdated": false,
+            "next": "Preview the repaired WAV and import it when ready. Select the imported file for this layer in the music project."
+        }));
+    }
     let out_rel = if layer.file.to_ascii_lowercase().ends_with(".wav") { layer.file.clone() } else { format!("{}.wav", layer.file.rsplit_once('.').map(|x| x.0).unwrap_or(&layer.file)) };
     let (out, _) = ctx.write_path(&out_rel)?;
     let toml_rel = format!("{}/{}.toml", music::MUSIC_DIR, p.name);
@@ -321,6 +344,32 @@ mod tests {
         for t in TOOLS {
             assert_eq!((t.schema)()["type"], "object", "{}", t.name);
         }
+    }
+
+    #[tokio::test]
+    async fn fixing_imported_audio_preserves_original_and_stages_distinct_copies() {
+        let d = tempfile::tempdir().unwrap();
+        let audio = ctx(d.path(), Role::AudioSound);
+        let rel = "Assets/_Project/Audio/Music/Orchard/pads.wav";
+        let song = d.path().join(rel);
+        std::fs::create_dir_all(song.parent().unwrap()).unwrap();
+        studio_media::audio::write_wav(&media::click_track(120.0, 1, 24_000, 4), &song, 16).unwrap();
+        let original = std::fs::read(&song).unwrap();
+        let design = d.path().join("Design/music/Orchard.toml");
+        std::fs::create_dir_all(design.parent().unwrap()).unwrap();
+        let text = format!("name = \"Orchard\"\ndefault_state = \"explore\"\n[[cue]]\nid = \"explore\"\nbpm = 120\nbars = 1\n[[cue.layer]]\nid = \"pads\"\nfile = \"{rel}\"\n[[state]]\nid = \"explore\"\ncue = \"explore\"\n");
+        std::fs::write(&design, &text).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for kind in ["fit_length", "declick", "fit_length"] {
+            let got = fix(audio.clone(), json!({"name":"Orchard","cue":"explore","layer":"pads","fix":kind})).await.unwrap();
+            assert_eq!(got["projectUpdated"], false);
+            assert_eq!(got["original"], rel);
+            let path = got["fixed"].as_str().unwrap();
+            assert!(path.starts_with("_Staging/idea-0001-x/audio/music/Orchard/explore_pads-"));
+            assert!(d.path().join(path).is_file() && seen.insert(path.to_owned()));
+        }
+        assert_eq!(std::fs::read(&song).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&design).unwrap(), text);
     }
 
     #[tokio::test]

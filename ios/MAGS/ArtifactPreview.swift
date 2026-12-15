@@ -39,6 +39,22 @@ struct JobOutputPanel:View {
             if let catalog,let files {
                 if let tool=catalog.tool {Text(tool.replacingOccurrences(of:"_",with:" ").capitalized).font(.headline)}
                 if let summary=catalog.summary { Text(summary).font(.subheadline) }
+                if let scope=catalog.scope {
+                    ForEach(Array(catalog.reviews.enumerated()),id:\.element){ n,source in
+                        NavigationLink {
+                            SubmittedAsset(scope:scope,source:source)
+                        } label: {
+                            Label(catalog.reviews.count==1 ? "Open asset review":"Open asset review \(n+1)",systemImage:"checklist")
+                        }
+                    }
+                }
+                if !catalog.listings.isEmpty {
+                    NavigationLink {
+                        ModelSearchResults(listings:catalog.listings)
+                    } label: {
+                        Label("Browse models and credits",systemImage:"square.grid.2x2")
+                    }
+                }
                 ForEach(catalog.items.prefix(12)) { item in
                     NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label:{ row(item) }
                 }
@@ -73,6 +89,118 @@ struct JobOutputPanel:View {
     }
 }
 
+private struct SubmittedAsset:View {
+    @EnvironmentObject var studio:Studio
+    let scope:String
+    let source:String
+    @State private var flow:WorkspaceWorkflow?
+    @State private var error:String?
+    @State private var reload=0
+    var body:some View {
+        Group {
+            if studio.space?.scope != scope { Text("Return to this job’s workspace to view the review.") }
+            else if let flow { WorkflowDetail(flow:flow).id(flow.entry.blob?.h) }
+            else if let error {
+                VStack {Text(error);Button("Refresh"){reload+=1}}.padding()
+            } else { ProgressView("Loading review…") }
+        }
+        .task(id:(studio.space?.head.digest ?? "")+String(reload)) {
+            guard let base=studio.space, base.scope==scope else {return}
+            do {
+                error=nil
+                let index=try await studio.reviews(in:base)
+                try Task.checkCancellation()
+                guard let next=index.cloud.first(where:{$0.id==source}) else {throw Issue.stale}
+                flow=next
+            } catch {
+                if !Task.isCancelled {flow=nil;self.error=error.localizedDescription}
+            }
+        }
+    }
+}
+
+private struct ListingThumbnail:View {
+    let url:URL
+    @State private var image:UIImage?
+    @State private var failed=false
+    var body:some View {
+        Group {
+            if let image { Image(uiImage:image).resizable().scaledToFit() }
+            else if failed { Label("Preview unavailable",systemImage:"photo") }
+            else { ProgressView() }
+        }.frame(maxWidth:.infinity,minHeight:80,maxHeight:220)
+        .background(.quaternary,in:RoundedRectangle(cornerRadius:12))
+        .task(id:url) {
+            image=nil
+            failed=false
+            do {
+                let (bytes,response)=try await NoRedirect.session.bytes(for:URLRequest(url:url,timeoutInterval:12))
+                let limit=3*1024*1024
+                guard let http=response as? HTTPURLResponse,http.statusCode==200,http.url==url,
+                      http.expectedContentLength<=limit,http.mimeType?.hasPrefix("image/")==true else { throw Issue.invalid }
+                var data=Data()
+                for try await byte in bytes {
+                    guard data.count<limit else { throw Issue.invalid }
+                    data.append(byte)
+                }
+                try Task.checkCancellation()
+                guard let source=CGImageSourceCreateWithData(data as CFData,nil),
+                      let frame=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                          kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                          kCGImageSourceThumbnailMaxPixelSize:800] as CFDictionary) else { throw Issue.invalid }
+                image=UIImage(cgImage:frame)
+            } catch { if !Task.isCancelled { failed=true } }
+        }
+    }
+}
+
+private struct ModelSearchResults:View {
+    let listings:[ModelListing]
+    @State private var previews=false
+    @State private var compatible=false
+    @State private var search=""
+    var filtered:[ModelListing] {
+        listings.filter { model in
+            (!compatible || model.allowed) &&
+            (search.isEmpty || [model.name,model.creator,model.license].joined(separator:" ").localizedCaseInsensitiveContains(search))
+        }
+    }
+    var body:some View {
+        List {
+            Section {
+                Toggle("Passes project license check",isOn:$compatible)
+                Toggle("Load images from Sketchfab",isOn:$previews)
+            } footer: {
+                Text("Open the original listing to confirm the license and download options. Images load from Sketchfab when enabled.")
+            }
+            if filtered.isEmpty { Text("No matches. Try clearing a filter.").foregroundStyle(.secondary) }
+            ForEach(filtered) { model in
+                VStack(alignment:.leading,spacing:8){
+                    if previews,let thumbnail=model.thumbnail {
+                        ListingThumbnail(url:thumbnail)
+                    }
+                    Text(model.name).font(.headline).textSelection(.enabled)
+                    Text(model.creator).foregroundStyle(.secondary).textSelection(.enabled)
+                    Label(model.license,systemImage:model.allowed ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(model.allowed ? Color.green : Color.orange)
+                    if let count=model.triangles { Text("\(count.formatted()) triangles"+(model.animated ? " · Animated":"")).font(.caption) }
+                    if !model.allowed { Text("Blocked by project policy").font(.caption.bold()) }
+                    DisclosureGroup("Credit and license details") {
+                        VStack(alignment:.leading,spacing:10) {
+                            if !model.reason.isEmpty { Text(model.reason) }
+                            if !model.attribution.isEmpty { Text(model.attribution) }
+                            Text(model.id).font(.caption.monospaced())
+                        }.textSelection(.enabled).font(.footnote).frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    Link(destination:model.url){ Label("Open on Sketchfab",systemImage:"arrow.up.right.square") }.buttonStyle(.borderless)
+                }.padding(.vertical,8)
+            }
+        }
+        .searchable(text:$search,prompt:"Model, creator or license")
+        .navigationTitle("Model results")
+    }
+}
+
 private struct OutputList:View {
     let catalog:JobArtifacts
     let files:ArtifactFiles
@@ -91,8 +219,89 @@ private let audioTypes:Set<String>=["wav","mp3","m4a","aac","aif","aiff","caf","
 private let movieTypes:Set<String>=["mp4","mov","m4v","webm","mkv","avi"]
 private let textTypes:Set<String>=["txt","md","markdown","json","toml","yaml","yml","unity","prefab","asset","mat","anim","controller","meta","asmdef","shader","shadergraph","compute","cginc","hlsl","glsl","cs","js","mjs","ts","swift","rs","py","lua","cpp","c","h","html","xml","uxml","uss","css","csv","tsv","log","gitattributes","gitignore","srt","vtt","usda","mtl"]
 
+private struct MotionPreview:View {
+    let image:CGImageSource
+    let count:Int
+    let open:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var playing=false
+    @State private var index=0
+    private func duration(_ n:Int)->Double {
+        let properties=CGImageSourceCopyPropertiesAtIndex(image,n,nil) as? [String:Any]
+        for container in ["{GIF}","{PNG}","{WebP}","{HEICS}"] {
+            if let values=properties?[container] as? [String:Any],
+               let delay=(values["UnclampedDelayTime"] ?? values["DelayTime"]) as? NSNumber,delay.doubleValue>0 {
+                return min(30,max(1.0/60,delay.doubleValue))
+            }
+        }
+        return 0.125
+    }
+    var body:some View {
+        VStack(spacing:12) {
+            if let frame=CGImageSourceCreateThumbnailAtIndex(image,index,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceShouldCache:false,kCGImageSourceThumbnailMaxPixelSize:1024] as CFDictionary) {
+                Button(action:open) { Image(uiImage:UIImage(cgImage:frame)).resizable().scaledToFit().frame(maxWidth:.infinity) }
+                    .accessibilityLabel("Open full-size animation")
+            }
+            HStack {
+                Button { playing.toggle() } label: {
+                    Image(systemName:playing ? "pause.fill":"play.fill").frame(width:42,height:42)
+                }.accessibilityLabel(playing ? "Pause animation":"Play animation")
+                Slider(value:Binding(get:{Double(index)},set:{playing=false;index=min(count-1,max(0,Int($0)))}),
+                       in:0...Double(count-1),step:1)
+                    .accessibilityLabel("Frame").accessibilityValue("\(index+1) of \(count)")
+                Text("\(index+1) / \(count)").monospacedDigit().font(.caption)
+            }
+        }
+        .onAppear { playing = !reduceMotion && count<=240 }
+        .onChange(of:reduceMotion){_,value in if value { playing=false }}
+        .task(id:playing && phase == .active) {
+            while !Task.isCancelled && playing && phase == .active {
+                do { try await Task.sleep(for:.seconds(duration(index))) } catch { return }
+                if !Task.isCancelled && playing { index=(index+1)%count }
+            }
+        }
+    }
+}
+
 struct ArtifactDetail:View {
-    let item:ResultItem
+    let first:ResultItem
+    @State private var selected:ResultItem?
+    var item:ResultItem {selected ?? first}
+    init(item:ResultItem,catalog:JobArtifacts,files:ArtifactFiles) {
+        self.first=item
+        self.catalog=catalog
+        self.files=files
+    }
+    private var frames:[ResultItem] {
+        catalog.items.filter { $0.detail=="Single view" || $0.detail=="All views" || $0.detail=="Animation" }
+    }
+    private func jump(_ next:ResultItem) {
+        url=nil; error=nil; systemPreview=nil
+        selected=next
+    }
+    @ViewBuilder private var frameControls:some View {
+        let views=frames
+        if views.count>1,let n=views.firstIndex(where:{$0.id==item.id}) {
+            HStack {
+                Button { if n>0 {jump(views[n-1])} } label:{Image(systemName:"chevron.left").frame(width:44,height:44)}
+                    .disabled(n==0).accessibilityLabel("Previous view")
+                Spacer()
+                Menu {
+                    ForEach(views) { view in
+                        Button { jump(view) } label: {
+                            Label(view.name,systemImage:view.id==item.id ? "checkmark":"photo")
+                        }
+                    }
+                } label: { Label("View \(n+1) of \(views.count)",systemImage:"square.grid.2x2") }
+                Spacer()
+                Button { if n+1<views.count {jump(views[n+1])} } label:{Image(systemName:"chevron.right").frame(width:44,height:44)}
+                    .disabled(n==views.count-1).accessibilityLabel("Next view")
+            }.buttonStyle(.bordered)
+        }
+    }
     let catalog:JobArtifacts
     let files:ArtifactFiles
     @State private var url:URL?
@@ -105,6 +314,7 @@ struct ArtifactDetail:View {
                 let ext=url.pathExtension.lowercased()
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
+                        frameControls
                         if models.contains(ext) {
                             ArtifactModel(item:item,url:url,catalog:catalog,files:files).frame(height:420)
                         } else if ["ogg","opus","mid","midi"].contains(ext) {
@@ -113,6 +323,8 @@ struct ArtifactDetail:View {
                             AudioOutput(url:url)
                         } else if movieTypes.contains(ext) {
                             MediaOutput(url:url,audio:false)
+                        } else if ["gif","png","webp","apng"].contains(ext), let source=CGImageSourceCreateWithURL(url as CFURL,nil),CGImageSourceGetCount(source)>1 {
+                            MotionPreview(image:source,count:CGImageSourceGetCount(source)) {systemPreview=url}.id(url)
                         } else if let image=CGImageSourceCreateWithURL(url as CFURL,nil),CGImageSourceGetCount(image)>0,
                                   let frame=CGImageSourceCreateThumbnailAtIndex(image,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary) {
                             Button { systemPreview=url } label:{ Image(uiImage:UIImage(cgImage:frame)).resizable().scaledToFit().frame(maxWidth:.infinity) }.accessibilityLabel("Open full-size image")
@@ -126,6 +338,12 @@ struct ArtifactDetail:View {
                         } else if QLPreviewController.canPreview(url as NSURL) {
                             NativeArtifactPreview(url:url).frame(height:440)
                         } else { FileInspection(url:url) }
+                        if let scope=catalog.scope,case .project(let file)=item.source,
+                           let selection=StagedReviewInput(scope:scope,entry:file) {
+                            NavigationLink {
+                                WorkerToolLibrary(initial:"submit_for_review",selection:selection)
+                            } label: { Label("Submit this asset for review",systemImage:"checklist") }.buttonStyle(.bordered)
+                        }
                         HStack { ShareLink(item:url){Label("Share original",systemImage:"square.and.arrow.up")}
                             Spacer()
                             if QLPreviewController.canPreview(url as NSURL) { Button("Quick Look"){systemPreview=url} }

@@ -14,6 +14,10 @@ private struct ToolRequest {
         let args = (try? JSONSerialization.jsonObject(with: Data(input.utf8))) as? [String:Any]
         let cost:String
         switch item.tool {
+        case "submit_for_review":cost=" This checks the asset and prepares a review. Applying files to the game is a separate decision."
+        case "blender_queue_lock":cost=" This inspects the model in an isolated Blender session. The source stays unchanged."
+        case "extmodels_search":cost=" Only the search terms and filters are sent to Sketchfab."
+        case "extmodels_import":cost=" Import the declared model and its license record into this project’s staging area."
         case "voice_lines_generate":
             cost=(args?["dryRun"] as? Bool)==false ? " This records dialogue using ElevenLabs credits. Preview the lines first." : " Preview only. This counts lines without using voice credits."
         case "voice_dub":
@@ -68,6 +72,7 @@ private final class ToolFiles {
 
 struct WorkerToolLibrary:View {
     var initial=""
+    var selection:StagedReviewInput?=nil
     @EnvironmentObject var studio:Studio
     @State private var directory:Data?
     @State private var proposal:ToolRequest?
@@ -79,8 +84,10 @@ struct WorkerToolLibrary:View {
 
     var body:some View {
         VStack(spacing:0) {
-            if let directory,let space=studio.space {
-                ToolLibraryPage(directory:directory,space:space,initial:initial) { role,tool,args,files,buffer in
+            if let selection,studio.space.map({selection.matches($0)}) != true {
+                ContentUnavailableView("File changed",systemImage:"arrow.triangle.2.circlepath",description:Text("This project no longer has the reviewed version of the file. Open its current version to continue."))
+            } else if let directory,let space=studio.space {
+                ToolLibraryPage(directory:directory,space:space,initial:initial,selection:selection) { role,tool,args,files,buffer in
                     guard !submitting,let profile=studio.profile,studio.space?.scope==space.scope,
                           let rows=try JSONSerialization.jsonObject(with:directory) as? [[String:Any]],
                           rows.contains(where:{$0["role"] as? String==role && $0["tool"] as? String==tool && $0["available"] as? Bool==true}) else {throw Issue.stale}
@@ -147,6 +154,7 @@ private struct ToolLibraryPage:UIViewRepresentable {
     let directory:Data
     let space:Workspace
     let initial:String
+    let selection:StagedReviewInput?
     let select:(String,String,[String:Any],[String:URL],ToolFiles)throws->Void
     @MainActor final class Coordinator:NSObject,WKScriptMessageHandlerWithReply,WKNavigationDelegate,WKUIDelegate {
         var page:ToolLibraryPage
@@ -160,7 +168,8 @@ private struct ToolLibraryPage:UIViewRepresentable {
             guard ready else {return}
             if displayed != page.directory,let rows=try? JSONSerialization.jsonObject(with:page.directory) {
                 displayed=page.directory
-                view.callAsyncJavaScript("window.magsLoad(rows, initial, true)",arguments:["rows":rows,"initial":page.initial],in:nil,in:.page,completionHandler:nil)
+                let preset=page.selection.map{["role":$0.role,"kind":$0.kind,"path":$0.entry.path]} ?? [:]
+                view.callAsyncJavaScript("window.magsLoad(rows, initial, true, preset)",arguments:["rows":rows,"initial":page.initial,"preset":preset],in:nil,in:.page,completionHandler:nil)
             }
             if head != page.space.head {
                 head=page.space.head

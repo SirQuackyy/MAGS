@@ -462,6 +462,30 @@ struct WorkflowRecord: Decodable {
     let sequence: Int?
     let blueprint: BlueprintData
     let execution: Execution?
+    let standaloneAsset:StandaloneAsset?
+    struct StandaloneAsset: Decodable {
+        struct Part: Decodable {
+            let path,original,target,hash:String
+            let bytes:Int
+        }
+        let source:String
+        let files:[Part]
+        let previews:[Execution.ReviewFile]
+        func matches(_ entries:[Entry],source id:String) -> Bool {
+            guard source==id,WorkflowRecord.isJob(id),(1...41).contains(files.count),previews.count<=12 else { return false }
+            let index=Dictionary(entries.compactMap { f in f.blob.map{(f.path,$0)} },uniquingKeysWith:{ first,_ in first })
+            let destinations=Set(index.keys.map{$0.lowercased()})
+            let base="_Staging/Workflows/"+id+"/"
+            func matches(_ path:String,_ hash:String,_ size:Int)->Bool {
+                hash.isDigest && size>0 && index[path]?.h==hash && index[path]?.size==size
+            }
+            return files.allSatisfy { f in
+                f.target.hasPrefix("Assets/_Project/") && f.path==base+f.target &&
+                !destinations.contains(f.target.lowercased()) && !destinations.contains(f.target.lowercased()+".meta") &&
+                matches(f.path,f.hash,f.bytes) && matches(f.original,f.hash,f.bytes)
+            } && previews.allSatisfy { p in p.path.hasPrefix(base+"Reviews/") && matches(p.path,p.hash,p.bytes) }
+        }
+    }
     struct BlueprintData: Decodable {
         let title, summary: String
         let tasks: [WorkTask]
@@ -524,7 +548,7 @@ struct WorkflowRecord: Decodable {
         switch gate {
         case "awaiting-approval": return "Needs your approval"
         case "approved-queued": return "Approved · Queued for workers"
-        case "ready-for-review": return "Ready to merge"
+        case "ready-for-review": return standaloneAsset == nil ? "Ready to merge" : "Accepted · Ready to import"
         case "awaiting-asset-review": return "Waiting for asset review"
         case "merge-needs-review": return "Merge needs attention"
         case "applied": return "Applied to project"

@@ -15,6 +15,12 @@ h1{font-size:1.55rem;line-height:1.2;letter-spacing:-.035em;margin:14px 0 6px}
 h2,summary{font-size:1rem;font-weight:650;margin:0}
 button,select,input,textarea{font:inherit;color:inherit;max-width:100%;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 11px;min-height:44px}
 input,select,textarea{width:100%}textarea{display:block;resize:vertical}
+.field label.check{display:flex;align-items:center;min-height:44px;gap:12px;font-weight:500;cursor:pointer}
+.check input[type=checkbox]{width:24px;min-height:24px;height:24px;flex:none;accent-color:var(--action)}
+#message.invalid,.field-error{color:#e28352}
+@media(prefers-color-scheme:light){#message.invalid,.field-error{color:#ae3b1b}}
+.field-error{margin-top:7px;font-weight:550;line-height:1.38}
+[aria-invalid=true]{border-color:#e28352}
 input[type=range]{padding:0;accent-color:var(--action)}
 input[type=color]{width:55px;padding:4px}
 button,summary{cursor:pointer;color:var(--accent)}
@@ -90,6 +96,17 @@ function button(text,action,cls){
 function option(menu,value,text){const node=el('option',text);node.value=value;menu.append(node)}
 const bridge=value=>window.webkit.messageHandlers.magsTools.postMessage(value)
 const labels={
+  submit_for_review:'Submit an asset for review',
+  blender_queue_lock:'Inspect or render in Blender',tool:'Inspection',extmodels_search:'Find models on Sketchfab',extmodels_import:'Import a Fab model',
+  get_scene_info:'Scene overview',get_object_info:'Object details',get_material_info:'Materials and textures',
+  get_rig_info:'Skeleton and bindings',get_animation_info:'Clips and facial shapes',render_model:'Render a frame',
+  surface:'Surface',original:'Original materials',clay:'Clay study',view:'Camera angle','three-quarter':'Three-quarter view',
+  listingUrl:'Fab listing URL',rightsConfirmed:'Source file permissions',licenses:'Licenses',cc0:'CC0',by:'Attribution','by-sa':'Share alike',
+  'by-nc':'Noncommercial','by-nd':'No derivatives','by-nc-nd':'Noncommercial, no derivatives','by-nc-sa':'Noncommercial, share alike',
+  look_at:'Head aim',hands_ik:'Hand targets',feet_ik:'Foot targets',rig_setup:'Set up a character rig',
+  lipsync_bake:'Bake lip-sync clips',lipsync_map:'Map facial shapes',lipsync_generate:'Generate lip-sync timing',
+  items_build:'Build inventory assets',music_fix:'Repair a music stem',perf_verify:'Verify performance changes',
+  input_rebind_ui_create:'Add a controls screen',unity_multiplayer_scene:'Create a multiplayer scene',
   codex:'Ask Codex',model_from_text:'Text to 3D model',model_from_image:'Image to 3D model',model_postprocess:'Clean up a 3D model',
   image_generate:'Create an image',material_generate:'Generate a surface material',voice_lines_generate:'Record project dialogue',
   voice_dub:'Record translated dialogue',voice_dub_status:'Check translation recordings',
@@ -151,6 +168,15 @@ const tips={
   fingers:'Generate finger bones for hand animation.',face:'Include controls for facial movement.',hdr:'Allow colors brighter than a standard display white.'
 }
 const notes={
+  cutscene_preview:'Pick a saved shot list to view the whole sequence and individual frames. Use the scene from the script, or choose where you built it.',
+  rig_setup:'Pick a character prefab and add hand, foot or head controls. You can also use a saved animation spec. The character needs a Humanoid avatar and the Animation Rigging package.',
+  items_build:'Create inventory items, recipes, loot tables and a database from the project’s item designs. Install the inventory starter kit first. Preview before writing assets.',
+  lipsync_bake:'Choose the character’s facial mapping and the dialogue lines to animate. The worker uses saved voice timing to create Unity clips. Run Lip Sync Generate first for lines without timing.',
+  music_fix:'Fix an audible click at a loop point or fit the stem to its cue. Imported music stays unchanged. Review the new WAV in staging. Staged WAV files are updated in place.',
+  perf_verify:'Select findings from the latest Performance Audit. Unity measures a baseline, tries each fix and reverts anything that fails to improve its metric. Cloud frame times describe the worker.',
+  input_rebind_ui_create:'Choose both a scene and its Input Actions file to add a controls screen. Leave both blank to install just the scripts.',
+  save_migration_scaffold:'Compare SaveData with the last saved schema. Preview the proposed files before writing migration code. Review the result and test older saves before shipping.',
+  unity_multiplayer_scene:'Create a starter scene with a network manager, player prefab, and host and join buttons. Requires the multiplayer kit and Netcode for GameObjects. The starter host listens on this computer only.',
   model_from_text:'Describe a single object. Tripo generates a reference and a 3D mesh. Blender cleans the mesh, fits the textures and checks the result. Uses Tripo credits.',
   model_from_image:'Start from a clear view of one object. Tripo uses the image to create a mesh, then Blender prepares it for the project. Uses Tripo credits.',
   audio_generate:'Make a sound effect, music track or spoken line with ElevenLabs. The worker masters the audio for game playback. Uses provider credits.',
@@ -159,6 +185,9 @@ const notes={
   model_postprocess:'Use Blender to fit, simplify and inspect an existing mesh. No new Tripo generation is needed.'
 }
 const workflows={
+  'Plan and preview a cutscene':'Inspect the available scenes and subjects. Use cutscene_script to save a shot list, then cutscene_build and cutscene_preview. Check the overview and each shot for framing and report any missing setup. Preserve unrelated scenes.',
+  'Animate dialogue':'Inspect existing dialogue, accepted voice clips and character prefabs. Use lipsync_map to inspect or detect facial shapes, lipsync_generate for offline audio timing, then lipsync_bake. Report missing lines and clips. Do not buy voice generation without approval.',
+  'Measure a scene fix':'Run perf_audit on the saved scene, then perf_verify for relevant Editor fixes only. Summarize baseline, result and any reversions. Distinguish software worker measurements from performance on the target device.',
   'Model from a brief':'Create a game prop with model_from_text from the description below. Reuse a matching staged result if one exists. Check the Blender audit and preview, fix any issues locally, and report the final model and texture paths. Ask before paying for a second generation.',
   'Reference art to model':'Use the attached concept image with model_from_image. Clean the mesh in Blender, inspect UVs, pivot, texture sizes and triangle budget, then show the turntable and any issues.',
   'Concept art first':'Generate one clear three-quarter concept image for the description below with a plain background. Save it in the project and stop for my review before any paid 3D conversion.',
@@ -222,6 +251,7 @@ const extensions={
   file:'',folder:'',attachments:'',video:'mov mp4 m4v webm avi',source:'cs shader hlsl uxml uss json asmdef md txt toml'
 }
 const fileFields={
+  'blender_queue_lock.input':'fbx glb gltf obj',
   'model_from_image.image':'concept','model_postprocess.input':'model','blender_batch.input':'model','auto_rig.input':'model',
   'mesh_budget_and_rig_auditor.path':'mesh','animation_contact_sheet_renderer.path':'animation','fracture_mesh.input':'model',
   'retarget.target':'model','retarget.sources':'motion','audio_batch_master.inputs':'audio','extmodels_import.file':'glb gltf fbx obj zip',
@@ -229,24 +259,26 @@ const fileFields={
   'texture_upscale.input':'image','texture_upscale.inputs':'image','texture_tileable.path':'image','spritesheet_import.sheet':'png',
   'spritesheet_import.json':'json','ui_screen_generate.image':'image','accessibility_audit.screenshot':'png',
   'golden_compare.baseline':'image','golden_compare.capture':'image','style_bible_checker.path':'image','submit_for_review.path':'file',
-  'ai_tree_check.path':'toml json','ai_tree_build.path':'toml','balance_simulate.model':'toml','animator_inspect.path':'controller',
-  'destructible_build.fractured':'fbx','destructible_build.intact':'prefab fbx glb','destructible_build.sidecar':'json',
+  'ai_tree_check.path':'toml json','ai_tree_build.path':'toml json','balance_simulate.model':'toml','animator_inspect.path':'controller',
+  'destructible_build.fractured':'fbx prefab','destructible_build.intact':'prefab fbx glb obj','destructible_build.sidecar':'json',
   'shader_check.path':'shader','shader_preview.material':'material','shader_preview.mesh':'model','shader_preview.shader':'shader',
   'unity_import_settings.path':'file','unity_import_unitypackage.path':'unitypackage','unity_sprite_slice.path':'image',
   'unity_sprite_animation.path':'image','unity_sprite_animation.sprites':'image','ui_resolution_matrix_renderer.uxmlPath':'uxml',
   'unity_input_replay.replayPath':'json','unity_level_build.layoutPath':'json','input_rebind_ui_create.actionsAsset':'inputactions',
   'unity_prefab_wire.fromModel':'model','unity_prefab_wire.assetRef':'file','unity_prefab_wire.assetPath':'file',
-  'feel_apply.target':'prefab unity','lipsync_map.target':'prefab fbx','vehicle_apply.path':'asset','codex.references':'attachments'
+  'rig_setup.target':'prefab','feel_apply.target':'prefab unity','lipsync_map.target':'prefab fbx','vehicle_apply.path':'asset','codex.references':'attachments'
 }
 const projectOnly=new Set(['paths','scenes','scenePath','prefabFolders','folder','scene','prefab','prefabPath','targets','fromModel','assetRef'])
 const assetFields=new Set(['unity_sprite_slice','unity_sprite_animation','unity_import_settings','shader_preview','destructible_build','animator_inspect','spritesheet_import','input_rebind_ui_create'])
+const reviewTypes={model:'fbx glb png tga jpg jpeg exr hdr',animation:'fbx glb',sprite:'png',audio:'wav ogg flac mp3',ui:'uxml uss',vfx:'efkefc efk png tga'}
 function fileType(tool,key){
+  if(tool==='submit_for_review'&&key==='path')return reviewTypes[mode()??current.restrictions.kind]??'file'
   if(tool==='material_from_textures'&&['albedo','ao','height','metallic','normal','roughness'].includes(key))return 'image'
   if(tool==='data_table'&&key==='path'&&mode()==='import')return 'csv'
   if(key==='specPath')return 'toml'
   if(['folder','prefabFolders'].includes(key))return 'folder'
   if(['scenePath','scenes','scene'].includes(key))return 'scene'
-  if(['prefab','prefabPath'].includes(key)&&!['rig2d_setup','ragdoll_build'].includes(tool))return 'prefab'
+  if(['prefab','prefabPath'].includes(key)&&tool!=='rig2d_setup')return 'prefab'
   if(key==='paths'||tool==='import_fix'&&key==='path')return 'file'
   return fileFields[tool+'.'+key]
 }
@@ -273,7 +305,24 @@ function picker(matches,select,folder=false){
   dialog.showModal()
 }
 const uploads=new Map()
+function clearFeedback(){
+  if(id('message').classList.contains('invalid'))notify('')
+  for(const e of document.querySelectorAll('.field-error'))e.remove()
+  for(const e of document.querySelectorAll('[aria-invalid=true]')){e.removeAttribute('aria-invalid');e.removeAttribute('aria-errormessage')}
+}
+id('form').addEventListener('input',clearFeedback)
+id('form').addEventListener('change',clearFeedback)
 function fail(message,node){
+  clearFeedback()
+  const field=node?.closest('.field')
+  if(field){
+    const issue=el('small',message,'field-error')
+    issue.id='field-problem'
+    issue.setAttribute('role','alert')
+    field.append(issue)
+    node.setAttribute('aria-invalid','true')
+    node.setAttribute('aria-errormessage',issue.id)
+  }
   if(node){
     const section=node.closest('details')
     if(section)section.open=true
@@ -282,13 +331,15 @@ function fail(message,node){
   }
   throw Error(message)
 }
-function notify(text){id('message').textContent=text}
+function notify(text,error=false){id('message').textContent=text;id('message').classList.toggle('invalid',error)}
 function fileInput(host,key,kind,multiple,required){
   const selected=[],list=el('div'),actions=el('div',undefined,'flex')
   const types=(extensions[kind]??kind).split(' ').filter(Boolean)
-  const matches=path=>!types.length||types.includes(path.toLowerCase().split('.').pop())
+  const review=current.tool==='submit_for_review'&&key==='path'
+  const matches=path=>(!review||!path.startsWith('_Staging/Workflows/'))&&(!types.length||types.includes(path.toLowerCase().split('.').pop()))
+  if(review)host.closest('.field').chooseReviewFile=p=>{if(matches(p))choose({path:p})}
   const unity=assetFields.has(current.tool)&&kind!=='json'
-  const folder=kind==='folder',project=projectOnly.has(key)
+  const folder=kind==='folder',project=projectOnly.has(key)||current.tool==='rig_setup'&&key==='target'
   const path=el('input')
   path.placeholder=folder?'Folder in project':kind==='shader'?'Shader name or project path':'Project file path'
   path.setAttribute('aria-label',title(key)+' path')
@@ -502,7 +553,7 @@ function menuInput(host,key,s,required){
   if(!required)option(menu,'',s.default===undefined?'Use tool default':'Default · '+title(s.default))
   for(const v of s.enum)option(menu,String(v),title(v))
   if(required&&s.default!==undefined)menu.value=String(s.default)
-  if((['action','op','kind','recipe','mode'].includes(key)||key==='purpose'&&current.tool==='image_generate')&&!id('fields').querySelector('[data-mode]'))menu.dataset.mode=key
+  if((['action','op','kind','recipe','mode'].includes(key)||key==='purpose'&&current.tool==='image_generate'||key==='tool'&&current.tool==='blender_queue_lock')&&!id('fields').querySelector('[data-mode]'))menu.dataset.mode=key
   host.append(menu)
   return ()=>menu.value===''?undefined:s.enum.find(v=>String(v)===menu.value)
 }
@@ -519,6 +570,45 @@ function textInput(host,key,s,required){
   const prompt=current.tool==='model_from_text'?'A squat teal teapot with a curved spout and a brass handle…':current.tool==='codex'?'What should Codex do in this project?':'Describe the result…'
   input.placeholder=s.default!==undefined?String(s.default):({prompt,voiceId:'ElevenLabs voice ID',name:'Name',output:'Project-relative output path',filter:'Test or namespace',query:'Search terms',text:'Enter text',brief:'Describe the design',toml:'Write or import TOML'})[key]??(required?title(key):'Optional')
   if(key==='save'&&s.type==='string')input.placeholder='Project-relative output path'
+  const projectChoices={
+    'cutscene_preview.name':/^Design\/cutscenes\/([^/]+)\.(?:toml|md)$/i,
+    'cutscene_build.name':/^Design\/cutscenes\/([^/]+)\.(?:toml|md)$/i,
+    'cutscene_script.name':/^Design\/cutscenes\/([^/]+)\.(?:toml|md)$/i,
+    'rig_setup.name':/^Design\/animation\/([^/]+)\.toml$/i,
+    'animator_build.name':/^Design\/animation\/([^/]+)\.toml$/i,
+    'animator_spec.name':/^Design\/animation\/([^/]+)\.toml$/i,
+    'lipsync_map.character':/^Design\/(?:lipsync|characters)\/([^/]+)\.(?:json|md)$/i,
+    'lipsync_bake.character':/^Design\/lipsync\/([^/]+)\.json$/i,
+    'lipsync_bake.lineIds item':/\/([^/]+)\.visemes\.json$/i,
+    'lipsync_generate.lineIds item':/\/(?:voice|Voice)\/(?:[^/]+\/)?([^/]+)\.(?:wav|ogg|mp3)$/i,
+    'music_project.name':/^Design\/music\/([^/]+)\.toml$/i,
+    'music_fix.name':/^Design\/music\/([^/]+)\.toml$/i,
+    'music_build.name':/^Design\/music\/([^/]+)\.toml$/i,
+    'music_analyze.name':/^Design\/music\/([^/]+)\.toml$/i,
+    'vfx_build.name':/^Design\/vfx\/([^/]+)\.toml$/i,
+    'vfx_preview.name':/^Design\/vfx\/([^/]+)\.toml$/i,
+    'camera_rig_build.name':/^Design\/cameras\/([^/]+)\.toml$/i,
+    'camera_rig_preview.name':/^Design\/cameras\/([^/]+)\.toml$/i,
+  }
+  const pattern=projectChoices[current.tool+'.'+key]
+  if(pattern){
+    const choices=el('select')
+    choices.setAttribute('aria-label','Saved '+title(key).toLowerCase())
+    const refresh=()=>{
+      const names=[...new Set(paths.map(p=>pattern.exec(p)?.[1]).filter(Boolean))].sort()
+      choices.replaceChildren()
+      option(choices,'','Choose from this project…')
+      for(const v of names)option(choices,v,v)
+      choices.value=names.includes(input.value)?input.value:''
+      choices.hidden=!names.length
+    }
+    choices.onchange=()=>{input.value=choices.value}
+    input.addEventListener('input',()=>{choices.value=input.value})
+    host.append(choices)
+    refresh()
+    window.addEventListener('mags-paths',refresh)
+    cleanups.push(()=>window.removeEventListener('mags-paths',refresh))
+  }
   if(current.tool==='studio_job'&&['name','replay'].includes(key)){
     const saved=[...new Set(paths.map(p=>/^Tests\/Replays\/([^/]+)\//.exec(p)?.[1]).filter(Boolean))].sort()
     input.placeholder='Recording name'
@@ -643,6 +733,33 @@ function librarySelector(host,tool){
   return ()=>menu.value||undefined
 }
 function field(host,s,key,required=false,depth=0){
+  if(current.tool==='extmodels_import'&&key==='rightsConfirmed'){
+    const input=el('input');input.type='checkbox';input.setAttribute('aria-label','Confirm sharing rights')
+    const label=el('label',undefined,'check');label.append(input,document.createTextNode(' I confirm I have these rights.'))
+    host.append(label)
+    return ()=>input.checked
+  }
+  if(current.tool==='extmodels_import'&&key==='license'){
+    const select=el('select')
+    option(select,'','Choose the license on your listing')
+    for(const v of s.enum)option(select,v,v)
+    host.append(select)
+    return ()=>select.value||undefined
+  }
+  if(key==='rig'&&current.tool==='rig_setup'&&depth===0){
+    const get=multiChoice(host,{items:{enum:['look_at','hands_ik','feet_ik']}},'Rig controls',false)
+    host.append(el('small','Head aim turns the character toward a target. Hand and foot controls let you pose limbs by moving their targets. Choose a character above.'))
+    const more=el('details')
+    more.append(el('summary','Custom rig settings'))
+    host.append(more)
+    const custom=field(more,s,key,false,depth+1)
+    return ()=>{
+      const presets=get(),opts=custom()
+      if(!presets&&!opts)return undefined
+      return {...opts,...(presets?{presets}:{})}
+    }
+  }
+  if(key==='dryRun'&&['items_build','save_migration_scaffold','lipsync_generate'].includes(current.tool))return choices(host,[[true,'Preview only'],[false,current.tool==='lipsync_generate'?'Generate timing':'Write files']],'Apply changes',true)
   if(key==='id'&&depth===0&&(['shared_library_import','shared_kit_install'].includes(current.tool)||current.tool==='asset_library_fetch'&&current.role==='audio-sound'))return librarySelector(host,current.tool)
   if(key==='voiceId'&&current.tool==='audio_generate'&&current.voices?.length)return voicePicker(host,current.voices)
   if(key==='dryRun'&&current.tool==='voice_lines_generate')return choices(host,[[true,'Free preview'],[false,'Record clips']],'Recording mode',true)
@@ -778,6 +895,15 @@ function adaptSchema(key,s){
 }
 function showField(key,value){
   switch(current.tool){
+    case 'submit_for_review':
+      if(key==='audioKind')return value==='audio'
+      if(key==='tier')return value==='model'
+      break
+    case 'lipsync_map':
+      if(key==='character')return value==='get'||value==='detect'
+      if(key==='mapping')return value==='set'
+      if(['blendShapes','renderer','target','save','scenePath'].includes(key))return value==='detect'
+      break
     case 'backlog':
       if(['status','limit'].includes(key))return value==='list'
       if(['prompt','kind','labels','priority'].includes(key))return value==='add'
@@ -803,7 +929,11 @@ function showField(key,value){
       if(key==='ops')return value==='paint'
       break
     case 'data_table':if(key==='dryRun')return value==='import';break
-    case 'extmodels_import':if(key==='file')return value==='fab';if(key==='id')return value!=='fab';break
+    case 'blender_queue_lock':
+      if(key==='name')return value==='get_object_info'
+      if(['view','frame','surface'].includes(key))return value==='render_model'
+      break
+    case 'extmodels_import':if(key==='id'||key==='assetId')return false;break
     case 'shader_create':if(key==='hlsl')return value==='custom'||!value;break
   }
   return true
@@ -811,6 +941,14 @@ function showField(key,value){
 function validate(args){
   const n=current.tool
   const requireKey=k=>{if(args[k]===undefined)fail('Provide '+title(k).toLowerCase()+'.',id('field-'+k)?.querySelector('input:not([hidden]),textarea,button,select'))}
+  if(n==='submit_for_review'){
+    requireKey('kind');requireKey('path')
+    const ref=args.path
+    if(!uploads.has(ref)&&(!/^(?:Assets|Art|Design|Docs|Tests|_Staging)\//.test(ref)||ref.startsWith('_Staging/Workflows/')||ref.split('/').some(f=>!f||f.startsWith('.'))||!reviewTypes[args.kind].split(' ').includes(ref.split('.').pop().toLowerCase())))
+      fail('Choose a matching project file or upload one. A frozen review cannot be submitted again.',id('field-path').querySelector('button'))
+    if(args.assetId&&!/^[A-Za-z0-9_-]{1,96}$/.test(args.assetId))fail('Use letters, numbers, dashes and underscores for the asset ID.',id('control-assetId'))
+    if(args.notes&&new TextEncoder().encode(args.notes).length>2000)fail('Shorten the review notes to 2,000 bytes.',id('control-notes'))
+  }
   if(n==='backlog'&&args.action==='add'){
     requireKey('prompt')
     if(args.labels?.some(l=>!/^[\w.:-]{1,32}$/.test(l)||/^(?:from:|agent$|studio-job$)/i.test(l)))fail('Use a short tag without spaces or reserved Studio labels.',id('field-labels'))
@@ -837,7 +975,28 @@ function validate(args){
   if(n==='level_sketch'&&args.action==='import_image')requireKey('image')
   if(n==='shader_preview'&&!args.shader&&!args.material)throw Error('Choose a material or enter a shader name.')
   if(n==='data_table'&&args.action==='import')requireKey('path')
-  if(n==='extmodels_import')requireKey(args.source==='fab'?'file':'id')
+  if(n==='input_rebind_ui_create'&&(args.actionsAsset||args.scenePath)){requireKey('scenePath');requireKey('actionsAsset')}
+  if(['ragdoll_build','cloth_setup'].includes(n)){
+    if(args.prefab&&args.scenePath)throw Error('Choose either a prefab or a scene.')
+    if(!args.prefab){requireKey('scenePath');requireKey('target')}
+  }
+  if(n==='rig_setup'){
+    if(args.name&&args.rig)throw Error('Use either a saved rig specification or the controls below.')
+    if(!args.name&&!args.rig)throw Error('Choose hand, foot or head controls, or select an animation spec.')
+    if(args.rig&&!args.rig.target){requireKey('target');args.rig.target=args.target}
+  }
+  if(n==='lipsync_map'){
+    if(args.action==='detect'&&!args.blendShapes?.length)requireKey('target')
+    if(args.action==='get'||args.action==='detect'&&args.save)requireKey('character')
+    if(args.action==='set')requireKey('mapping')
+  }
+  if(n==='blender_queue_lock'&&args.tool==='get_object_info')requireKey('name')
+  if(n==='extmodels_import'){
+    for(const k of ['file','listingUrl','title','author','license'])requireKey(k)
+    if(!/^https:\/\/(?:www\.)?fab\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?listings\/[a-zA-Z0-9-]{1,128}\/?([?#].*)?$/i.test(args.listingUrl))fail('Enter the original Fab listing link.',id('control-listingUrl'))
+    if(args.rightsConfirmed!==true)fail('Confirm that you can share these files with your workspace before uploading.',id('field-rightsConfirmed')?.querySelector('input'))
+    if(args.postprocess===false)for(const k of ['lods','targetHeight','triBudget'])delete args[k]
+  }
   if(n==='retarget'&&args.sources?.length>32)throw Error('Choose at most 32 animation files.')
   if(args.minPath>args.maxPath)throw Error('The shortest route must fit within the maximum path length.')
 }
@@ -849,6 +1008,12 @@ function order(key){
   return i<0?priority.length:i
 }
 function toolHelp(tool,key,source){
+  if(tool==='submit_for_review')return source.description??tips[key]
+  if(tool==='extmodels_import'&&key==='targetHeight')return 'Final height after Blender cleanup. Leave blank for automatic scale.'
+  if(['blender_queue_lock','extmodels_import','extmodels_search'].includes(tool))return source.description??tips[key]
+  if(tool==='rig_setup'&&key==='name')return 'Optional. Choose a spec under Design/animation if you have already defined a rig there.'
+  if(tool==='rig_setup'&&key==='scenePath')return 'Choose this only for a scene object. A prefab already identifies its own file.'
+  if(tool==='lipsync_bake'&&key==='rendererPath')return 'The child containing the face mesh. Leave blank to use the saved character mapping.'
   if(tool==='audio_generate'&&key==='voiceId'&&current.voices?.length)return 'Choose a premade voice or enter a voice ID from your account. Use the same voice for recurring characters.'
   if(['voice_dub','voice_lines_generate','voice_dub_status','image_generate','material_generate','texture_upscale'].includes(tool))return source.description??tips[key]
   if(tool==='studio_job'&&key==='args')return 'Only settings for the selected job are shown.'
@@ -862,6 +1027,9 @@ function toolHelp(tool,key,source){
   return tips[key]??source.description
 }
 function sectionFor(key,s,required){
+  if(current.tool==='extmodels_import'&&key==='rightsConfirmed')return 'Output'
+  if(current.tool==='blender_queue_lock')return 'Task'
+  if(current.tool==='rig_setup'&&['target','rig'].includes(key)||key==='dryRun'&&['items_build','save_migration_scaffold','lipsync_generate'].includes(current.tool))return 'Task'
   if(current.tool==='studio_job'&&key==='args'||current.tool==='voice_lines_generate'&&key==='dryRun'||current.tool==='image_generate'&&key==='purpose')return 'Task'
   if(current.tool==='voice_dub'&&key==='maxChars')return 'Settings'
   if(required||['action','op','recipe','mode','kind','source','prompt','text','input','inputs','image','voiceId','query','brief','name','file','references','albedo'].includes(key))return 'Task'
@@ -933,7 +1101,7 @@ function drawForm(){
     if(r.tool==='model_from_image'&&key==='assetId'&&fixed.submit===false)continue
     const required=schema.required?.includes(key)??false
     const section=sections.get(sectionFor(key,source,required))
-    const wrap=el('div',undefined,'field'),label=el('label',r.tool==='studio_job'&&key==='args'?'Job settings':r.tool==='audio_generate'&&key==='voiceId'&&r.voices?.length?'Voice':r.tool==='voice_lines_generate'&&key==='dryRun'?'Recording mode':title(key)),inner=el('div')
+    const wrap=el('div',undefined,'field'),label=el('label',r.tool==='rig_setup'&&key==='name'?'Saved animation spec':r.tool==='studio_job'&&key==='args'?'Job settings':r.tool==='audio_generate'&&key==='voiceId'&&r.voices?.length?'Voice':r.tool==='voice_lines_generate'&&key==='dryRun'?'Recording mode':title(key)),inner=el('div')
     wrap.id='field-'+key
     if(required)label.append(el('small','Required'))
     wrap.append(label)
@@ -953,12 +1121,12 @@ function drawForm(){
     readers.push(row)
   }
   function update(rebuild){
-    const value=mode()??fixed.action??fixed.kind??fixed.op
+    const value=mode()??fixed.action??fixed.kind??fixed.op??fixed.source
     for(const row of readers){
       const {key,inner,wrap}=row
       wrap.hidden=!showField(key,value)
       if(r.routes&&key==='kind')wrap.querySelector('.hint').textContent='Queued by '+title(r.routes.get(value))+'. Choose a different role above to narrow the list.'
-      if(rebuild&&((r.tool==='studio_job'&&key==='args')||(r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
+      if(rebuild&&((r.tool==='submit_for_review'&&key==='path')||(r.tool==='studio_job'&&key==='args')||(r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
       inner.setBounds?.()
     }
     for(const box of sections.values())box.hidden=![...box.querySelectorAll(':scope > .field')].some(n=>!n.hidden)
@@ -982,6 +1150,17 @@ function drawForm(){
   }
 }
 function withJobRouting(rows){
+  if(rows[0]?.tool==='submit_for_review'){
+    const active=rows.filter(r=>r.available)
+    if(active.length<2)return rows
+    const routes=new Map(),properties={}
+    for(const row of active){
+      Object.assign(properties,row.schema.properties)
+      for(const kind of [row.restrictions?.kind??row.schema.properties.kind.enum].flat())routes.set(kind,row.role)
+    }
+    const kind=Object.keys(reviewTypes).filter(k=>routes.has(k))
+    return [{...active[0],role:'auto',routes,restrictions:{kind},schema:{...active[0].schema,properties}},...rows]
+  }
   if(rows[0]?.tool!=='studio_job')return rows
   const routes=new Map()
   const preferred=['orchestrator','qa-telemetry','unity-systems','2d-ui-design','ideation-generalist']
@@ -1004,7 +1183,7 @@ function openTool(rows){
   if(rows.length>1){
     const menu=el('select')
     menu.setAttribute('aria-label','Tool role')
-    for(const r of rows)option(menu,r.role,r.routes?'All jobs · choose role automatically':title(r.role)+(r.available?'':' · Setup needed'))
+    for(const r of rows)option(menu,r.role,r.routes?(r.tool==='submit_for_review'?'Choose a specialist by asset type':'All jobs · choose role automatically'):title(r.role)+(r.available?'':' · Setup needed'))
     menu.value=current.role
     menu.onchange=()=>{current=rows.find(r=>r.role===menu.value);drawForm()}
     roles.append(menu)
@@ -1014,8 +1193,8 @@ function openTool(rows){
   drawForm()
   window.scrollTo(0,0)
 }
-window.magsFiles=files=>{paths=files}
-window.magsLoad=(rows,initial='',phone=false)=>{
+window.magsFiles=files=>{paths=files;window.dispatchEvent(new Event('mags-paths'))}
+window.magsLoad=(rows,initial='',phone=false,preset={})=>{
   all=rows
   mobile=phone
   const menu=id('role')
@@ -1026,6 +1205,16 @@ window.magsLoad=(rows,initial='',phone=false)=>{
   id('list').hidden=false
   draw()
   if(initial)openTool(rows.filter(r=>r.tool===initial))
+  if(initial==='submit_for_review'&&preset.path&&current?.tool===initial&&current.available){
+    const kind=id('control-kind')
+    if((current.routes?current.routes.get(preset.kind):current.role)!==preset.role)return
+    if(kind){
+      if(!Array.from(kind.options).some(o=>o.value===preset.kind))return
+      kind.value=preset.kind
+      kind.dispatchEvent(new Event('change'))
+    }else if(current.restrictions.kind!==preset.kind)return
+    id('field-path')?.chooseReviewFile?.(preset.path)
+  }
 }
 id('form').onsubmit=async event=>{
   event.preventDefault()
@@ -1034,6 +1223,7 @@ id('form').onsubmit=async event=>{
   const controls=id('fields')
   let locked=false
   try{
+    clearFeedback()
     uploads.clear()
     const values=readFields()
     id('run').disabled=true
@@ -1058,8 +1248,10 @@ id('form').onsubmit=async event=>{
     if(!role)throw Error('Choose a job supported by this role.')
     await bridge({role,tool:row.tool,args,uploads:files})
   }catch(err){
-    notify(err.message??String(err))
-    id('message').scrollIntoView({block:'center'})
+    if(!id('field-problem')){
+      notify(err.message??String(err),true)
+      id('message').scrollIntoView({block:'center'})
+    }
   }finally{
     if(locked){id('run').disabled=!current?.available;controls.inert=false;id('back').disabled=false}
   }

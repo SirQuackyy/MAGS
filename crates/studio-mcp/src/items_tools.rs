@@ -243,6 +243,42 @@ async fn items_icons(ctx: Arc<Ctx>) -> Result<Value> {
     .await
 }
 
+/// Only the typed ItemsBuild command can create these ScriptableObjects. Never grant
+/// agents permission to write serialized Unity files directly, even with force=true.
+fn validate_item_outputs(ctx: &Ctx, paths: &[String]) -> Result<()> {
+    if ctx.role != Role::UnitySystems {
+        bail!("only Unity Systems can build inventory assets");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for path in paths {
+        let (_, rel) = ctx.read_path(path)?;
+        let valid_asset = rel.strip_prefix(items::DATA_DIR)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .and_then(|tail| tail.split_once('/'))
+            .is_some_and(|(folder, name)| {
+                matches!(folder, "Items" | "Recipes" | "Loot")
+                    && name.strip_suffix(".asset").is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
+            });
+        if &rel != path || !(valid_asset || rel == items::DATABASE_ASSET) || !seen.insert(rel.to_ascii_lowercase()) {
+            bail!("unsafe or conflicting inventory asset path: {path}");
+        }
+        // An in-project symlink can also redirect an allowed path to an unrelated asset.
+        let mut component = ctx.worktree.clone();
+        for part in rel.split('/') {
+            component.push(part);
+            match std::fs::symlink_metadata(&component) {
+                Ok(m) if m.file_type().is_symlink() => bail!("inventory output uses a symlink: {path}"),
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn items_build(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let dry = a.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
@@ -261,9 +297,7 @@ async fn items_build(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         );
     }
     let paths = items::plan_paths(&plan);
-    for p in &paths {
-        ctx.write_path(p)?;
-    }
+    validate_item_outputs(&ctx, &paths)?;
     let r = ctx.bridge().call("items_build", json!({"plan": plan, "dryRun": dry}), &ctx.bridge_opts(300)).await?.into_result()?;
     if !dry {
         if let Some(idea) = ctx.idea.as_deref() {
@@ -323,6 +357,29 @@ mod tests {
         }
         for t in TOOLS {
             assert_eq!((t.schema)()["type"], "object", "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn typed_item_outputs_only() {
+        let d = tempfile::tempdir().unwrap();
+        let c = ctx(d.path(), Role::UnitySystems);
+        let allowed = [items::asset_path("item", "wood"), items::asset_path("recipe", "ingot-1"),
+            items::asset_path("table", "level_2"), items::DATABASE_ASSET.to_owned()];
+        validate_item_outputs(&c, &allowed).unwrap();
+        assert!(allowed.iter().all(|p| c.write_path(p).is_err()));
+        assert!(validate_item_outputs(&ctx(d.path(), Role::IdeationGeneralist), &allowed).is_err());
+        for bad in ["../Other", "/file", "wood/../../file", "x\\y", "a.b", ""] {
+            assert!(validate_item_outputs(&c, &[items::asset_path("item", bad)]).is_err(), "{bad}");
+        }
+        assert!(validate_item_outputs(&c, &[allowed[0].clone(), items::asset_path("item", "WOOD")]).is_err());
+        assert!(validate_item_outputs(&c, &["Assets/_Project/Other.asset".into()]).is_err());
+        #[cfg(unix)]
+        {
+            let root = d.path().join(items::DATA_DIR);
+            std::fs::create_dir_all(&root).unwrap();
+            std::os::unix::fs::symlink(d.path(), root.join("Items")).unwrap();
+            assert!(validate_item_outputs(&c, &allowed).is_err());
         }
     }
 
