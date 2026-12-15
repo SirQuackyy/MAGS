@@ -96,8 +96,11 @@ pub enum InputEvent {
     Cancel,
 }
 
-/// Minimal single/multi-line text input (no IME composition; paste via Ctrl+V).
+mod editing;
+
+/// Legacy and editor-profile text fields share the document and focus handle.
 pub struct TextInput {
+    edit: editing::Editing,
     focus: FocusHandle,
     pub text: String,
     placeholder: SharedString,
@@ -109,7 +112,7 @@ impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: &str, multiline: bool) -> Self {
-        Self { focus: cx.focus_handle(), text: String::new(), placeholder: placeholder.to_owned().into(), masked: false, multiline }
+        Self { edit: Default::default(), focus: cx.focus_handle(), text: String::new(), placeholder: placeholder.to_owned().into(), masked: false, multiline }
     }
 
     pub fn masked(mut self) -> Self {
@@ -184,6 +187,7 @@ impl TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::app::editor::enabled() { return self.field(window, cx).into_any_element(); }
         let focused = self.focus.is_focused(window);
         let shown: SharedString = if self.text.is_empty() {
             self.placeholder.clone()
@@ -212,6 +216,7 @@ impl Render for TextInput {
             .cursor_text()
             .text_color(rgb(if empty { MUTED } else { TEXT }))
             .child(div().flex().flex_wrap().child(shown).when(focused, |d| d.child(div().text_color(rgb(ACCENT)).child("▏"))))
+            .into_any_element()
     }
 }
 
