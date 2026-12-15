@@ -7,7 +7,7 @@ K05,Edit,Copy,Ctrl+C,Cmd+C,partial,clip1.log · Ctrl and Cmd session reference
 K06,Edit,Paste,Ctrl+V,Cmd+V,partial,"clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch"
 K07,Edit,Duplicate,Ctrl+D,Cmd+D,partial,panels-final.log and duplicate3.log
 K08,Edit,Select all,Ctrl+A,Cmd+A,partial,text1.log field selection
-K09,Edit,Find,Ctrl+F,Cmd+F,untested,
+K09,Edit,Find,Ctrl+F,Cmd+F,partial,"hierarchy1.log · Ctrl and Cmd Find, Enter, Escape and Project focus guard. Other panels open."
 K10,Document,Save,Ctrl+S,Cmd+S,partial,panels-final.log · scene Save only
 K11,Document,Save As,Ctrl+Shift+S,Cmd+Shift+S,untested,
 K12,Document,New scene,Ctrl+N,Cmd+N,untested,
@@ -17,8 +17,8 @@ K15,Hierarchy / Project,Delete selection,Delete,Cmd+Delete,untested,
 K16,Hierarchy / Project,Create empty GameObject,Ctrl+Shift+N,Cmd+Shift+N,untested,
 K17,Hierarchy / Project,Select or extend range,Shift+Click,Shift+Click,untested,
 K18,Hierarchy / Project,Toggle selection,Ctrl+Click,Cmd+Click,untested,
-K19,Hierarchy / Project,Navigate rows / branches,Arrow keys,Arrow keys,partial,panels-final.log · Up and Down only
-K20,Hierarchy / Project,Reveal / open selection,Double-click,Double-click,untested,
+K19,Hierarchy / Project,Navigate rows / branches,Arrow keys,Arrow keys,partial,"hierarchy1.log · Left, Right, Up and Down including collapsed children. Project navigation open."
+K20,Hierarchy / Project,Reveal / open selection,Double-click,Double-click,partial,hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open.
 K21,Scene,View tool,Q,Q,partial,input-c.log tool state
 K22,Scene,Move tool,W,W,partial,input-c.log tool state
 K23,Scene,Rotate tool,E,E,partial,input-c.log tool state and Inspector drag

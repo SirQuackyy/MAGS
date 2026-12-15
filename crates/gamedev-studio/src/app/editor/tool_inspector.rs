@@ -110,13 +110,19 @@ impl StudioApp {
         let mut files = vec![];
         match tab {
             Tab::Materials => {
-                if let Some(set) = self.materials.preview.as_ref() {
+                if let Some(set) = self
+                    .materials
+                    .preview
+                    .as_ref()
+                    .filter(|_| self.editor.tool_detail != Some((tab, "texture_upscale")))
+                {
                     files.push(set.preview.clone());
                     files.extend(set.files.iter().map(|(_, p)| p.clone()));
-                }
-                for (source, result, _) in self.upscale_ui.results.iter().take(32) {
-                    files.push(source.clone());
-                    files.push(result.clone());
+                } else {
+                    for (source, result, _) in self.upscale_ui.results.iter().take(32) {
+                        files.push(source.clone());
+                        files.push(result.clone());
+                    }
                 }
             }
             Tab::StoreKit => files.extend(self.store_kit.outputs.iter().take(128).cloned()),
@@ -145,6 +151,12 @@ impl StudioApp {
             return None;
         }
         let files = self.panel_outputs(tab);
+        let selected =
+            if tab == Tab::Materials && self.editor.tool_detail != Some((tab, "texture_upscale")) {
+                self.current_material_channel()
+            } else {
+                None
+            };
         let mut contents = div()
             .id(SharedString::from(format!(
                 "tool-details-{}",
@@ -193,7 +205,7 @@ impl StudioApp {
                     if files.is_empty() {
                         app.show_outputs(None, cx)
                     } else {
-                        app.inspect_tool_files(files.clone(), cx)
+                        app.inspect_tool_files_at(files.clone(), selected, cx)
                     }
                 })),
         );

@@ -472,7 +472,7 @@ impl Browser {
     }
 }
 impl StudioApp {
-    fn output_root(&self) -> Option<PathBuf> {
+    pub(in crate::app) fn output_root(&self) -> Option<PathBuf> {
         self.editor
             .lab
             .clone()
@@ -1897,37 +1897,59 @@ impl StudioApp {
         files: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        self.inspect_tool_files_at(files, None, cx)
+    }
+    pub(in crate::app) fn inspect_tool_files_at(
+        &mut self,
+        files: Vec<PathBuf>,
+        selected: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.output_root() else {
             return;
         };
         if !self.editor_visible() {
             return;
         }
-        let list: Vec<_> = files
-            .into_iter()
-            .take(512)
-            .filter_map(|path| {
-                let rel = if path.is_absolute() {
-                    path.strip_prefix(&root).ok()?.to_owned()
-                } else {
-                    path
+        let mut focus = None;
+        let mut list = Vec::new();
+        for (index, path) in files.into_iter().take(512).enumerate() {
+            let rel = if path.is_absolute() {
+                let Ok(rel) = path.strip_prefix(&root) else {
+                    continue;
                 };
-                if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-                    return None;
-                }
-                Some(Item {
-                    root: root.clone(),
-                    rel,
-                    source: "Tool output",
-                    review: None,
-                })
-            })
-            .collect();
-        let Some(first) = list.first().cloned() else {
-            self.editor.message = "Use Open files for an external output".into();
-            self.show_outputs(None, cx);
+                rel.to_owned()
+            } else {
+                path
+            };
+            if rel.as_os_str().is_empty()
+                || !rel.components().all(|c| matches!(c, Component::Normal(_)))
+            {
+                continue;
+            }
+            if selected == Some(index) || (selected.is_none() && list.is_empty()) {
+                focus = Some(list.len());
+            }
+            list.push(Item {
+                root: root.clone(),
+                rel,
+                source: "Tool output",
+                review: None,
+            });
+        }
+        let Some(first) = focus.and_then(|i| list.get(i)).cloned() else {
+            self.editor.message = "Use Preview → Open files for an external output".into();
+            cx.notify();
             return;
         };
+        if self.editor.lab.is_some() {
+            println!(
+                "MAGS_TOOL_OUTPUT count={} selected={} kind={}",
+                list.len(),
+                focus.unwrap_or_default(),
+                first.category()
+            );
+        }
         self.editor.release();
         let b = &mut self.editor.outputs;
         b.close(cx);

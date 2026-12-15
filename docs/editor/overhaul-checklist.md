@@ -1,6 +1,6 @@
 # MAGS desktop overhaul checklist
 
-**14 December 2026 · engine-redesign · local development**
+**14–15 December 2026 · engine-redesign · local development**
 
 The approved backlog has **28 milestones**. 24 have partial evidence and 4 await the redesigned implementation. **0 have full acceptance.** A partial milestone can have a single tested component or a working local flow. This is not a percentage of delivery.
 
@@ -27,11 +27,11 @@ Fix the 720p presentation gaps and protect the active edit. In parallel, make th
 - [x] Image comparison, GLB geometry, WAV waveform, text, GIF frames, macOS video samples and imported Unity thumbnails were tested at different layers.
 - [x] A disposable review test kept an unrelated Git edit separate, rejected changed inputs and imported the corrected set once under competing decisions.
 - [x] All 66 stable destinations and eight roles are present in the inventory. The last full paint matrix exercised both shells. All 191 tool IDs were listed from the local MCP executable.
-- [x] The locked Rust workspace at fba832c2283168d2b41df639dbd4fa45e541a48e ran 1,405 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
+- [x] The locked Rust workspace at a82d29772d4b73d59dfd8419447e18228ef9d0d5 ran 1,410 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
 
 ## Stop conditions for rollout
 
-The 20-minute run missed the presentation goal. It measured 1.16 unique painted frames/s overall, 455 ms p95 frame age and a 274 s gap. A memory correction improved a short repeat but a 75 s gap remained. Visibility was not reliably controlled. Do not promote the transport from these measurements. Only 34 of 74 shortcut rows have partial Mac input evidence and 40 are untested. Live cloud, a signed physical phone, native Windows and native Linux remain open.
+The first visibility-aware 20-minute run peaked at 147 MiB of sampled desktop memory. Foreground intervals averaged 2.2 unique paints per second. Most samples were offscreen. An optimized follow-up reduced conversion cost but did not resolve capture latency. A short direct socket test with Unity in front measured 30.02 fps active, 1.09 idle and 29.90 resumed. It did not measure GPUI or input-to-display response. Keep the transport experimental. Of 74 shortcut rows, 36 have partial Mac input evidence and 38 are untested. Live cloud, a signed physical phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -67,7 +67,7 @@ Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reache
 
 **Partial** · Depends on M01 · Reference pages 02,06
 
-Hidden URP camera, render requests, bounded GPU readback, binary socket, BGRA display, frame age and fallback are working on the Mac fixture. The long run missed its target.
+Hidden URP camera, render requests, bounded GPU readback, binary socket, BGRA display, frame age and fallback are working on the Mac fixture. The long run missed its target. Offscreen throttling and a 450 ms input lease are implemented behind capability checks. The short direct rate test passed. Presentation remains below target.
 
 - [ ] Measure visible, obscured and minimized windows separately. Fix paint gaps, pacing and stale-frame transitions.
 - [ ] Test color, orientation, sizing, Retina and project switches. Measure 720p presentation at 30 fps and p95 input to visible change under 100 ms.
@@ -75,7 +75,7 @@ Hidden URP camera, render requests, bounded GPU readback, binary socket, BGRA di
 
 **Acceptance**  Record 720p timing, memory, color and orientation. Cover Unity, resize and switch tabs. Demonstrate a labeled fallback.
 
-**Evidence**  stream.log · soak.log · recheck.log
+**Evidence**  stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log
 
 ### M03 · One reversible edit
 
@@ -160,15 +160,15 @@ Old and new packages were swapped in the lab. Fifty reconnects preserved the ses
 
 **Partial** · Depends on M06 M07 · Reference pages 02,11
 
-The live hierarchy, mesh picking, Frame, transform fields, increment rotation, light intensity, creation, duplicate and explicit Save are partially wired. A direct bridge stress run restored 100 of 100 edits.
+The live hierarchy, mesh picking, Frame, transform fields, increment rotation, light intensity, creation, duplicate and explicit Save are partially wired. A direct bridge stress run restored 100 of 100 edits. Filtering, sibling labels, additive scene headings, branch navigation and double-click Frame were added. Only the two-lantern path has live keyboard evidence.
 
-- [ ] Add camera orbit, pan and fly, axis gizmos, selection outline, additive-scene grouping and multi-select.
+- [ ] Add camera orbit, pan and fly, axis gizmos, selection outline, multi-select and scene header controls.
 - [ ] Complete rename, reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As and unsupported handoff.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  100-cycles-c.log · properties3.log · panels-final.log
+**Evidence**  100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log
 
 ### M08K · Scene commands and native Undo
 
@@ -362,20 +362,20 @@ Two newer local Companion revisions were preserved. Offline drafts, multipart in
 
 **Partial** · Depends on M10 M14 M17 · Reference pages 14,15,16
 
-The original destinations and roles remain discoverable. The Build Profiles chord reaches the existing shipping destination.
+The original destinations and roles remain discoverable. The Build Profiles chord reaches the existing shipping destination. Tool lookup shows actual advertised roles and input names. Material generation search opened the matching reference without starting a job.
 
 - [ ] Build platform profiles with ordered scenes, modules, output, runner, signing diagnostics, logs and release evidence. Test Build and Run separately from Publish.
 - [ ] Complete setup, update, keys, local trust, budgets, per-role execution, model, tools, gates and autopilot. Audit every destination.
 
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
-**Evidence**  matrix5.log · panels-final.log · describe.log
+**Evidence**  matrix5.log · panels-final.log · describe.log · routes2.log
 
 ### M09K · Keyboard acceptance
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-The row-by-row ledger has 34 partial Mac checks and 40 untested rows out of 74. There is no platform-wide pass.
+The row-by-row ledger has 36 partial Mac checks and 38 untested rows out of 74. There is no platform-wide pass.
 
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
@@ -765,7 +765,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K06 | Edit · Paste | Ctrl+V | Cmd+V | Prefer the focused field. Validate type, parent, overwrite, project and destination. | partial clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch |
 | K07 | Edit · Duplicate | Ctrl+D | Cmd+D | Duplicate the active selection through Unity. Preserve references and Undo where supported. | partial panels-final.log and duplicate3.log |
 | K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial text1.log field selection |
-| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | untested  |
+| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial hierarchy1.log · Ctrl and Cmd Find, Enter, Escape and Project focus guard. Other panels open. |
 | K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial panels-final.log · scene Save only |
 | K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | untested  |
 | K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | untested  |
@@ -775,8 +775,8 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | untested  |
 | K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | untested  |
 | K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | untested  |
-| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial panels-final.log · Up and Down only |
-| K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | untested  |
+| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial hierarchy1.log · Left, Right, Up and Down including collapsed children. Project navigation open. |
+| K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | partial hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open. |
 | K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial input-c.log tool state |
 | K22 | Scene · Move tool | W | W | Show translation handles. Suspend while flying. | partial input-c.log tool state |
 | K23 | Scene · Rotate tool | E | E | Show rotation handles. Suspend while flying. | partial input-c.log tool state and Inspector drag |

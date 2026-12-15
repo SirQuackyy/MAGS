@@ -23,6 +23,8 @@ use studio_core::materials::{self, MaterialEntry, MaterialSource, MaterialSpec};
 use studio_core::unity::{CallOptions, UnityBridge};
 use studio_media::pbr::{self, BuiltSet, MaterialType, PbrParams, MATERIAL_TYPES};
 
+mod preview;
+mod studio;
 const CELLS: usize = 20;
 
 pub struct MaterialsUi {
@@ -34,6 +36,7 @@ pub struct MaterialsUi {
     pub albedo: Option<PathBuf>,
     pub preview: Option<BuiltSet>,
     render_n: u32,
+    draft: preview::Draft,
     pub busy: Option<String>,
     pub status: Option<(String, u32)>,
     pub saved: Option<(String, MaterialSpec)>,
@@ -55,6 +58,7 @@ impl MaterialsUi {
             albedo: None,
             preview: None,
             render_n: 0,
+            draft: Default::default(),
             busy: None,
             status: None,
             saved: None,
@@ -155,11 +159,14 @@ fn ok_image(p: &Path) -> bool {
 
 impl StudioApp {
     fn mat_bg<T: Send + 'static>(&mut self, label: &str, fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static, cx: &mut Context<Self>, done: impl FnOnce(&mut StudioApp, T, &mut Context<StudioApp>) + 'static) {
+        let origin = self.output_root();
+        let identity = self.materials.name.clone();
         self.materials.busy = Some(label.into());
         let handle = self.backend.rt.spawn(fut);
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("background task failed: {e}")));
             let _ = this.update(cx, |app, cx| {
+                if app.materials.name != identity || app.output_root() != origin { return; }
                 app.materials.busy = None;
                 match r {
                     Ok(v) => done(app, v, cx),
@@ -180,6 +187,7 @@ impl StudioApp {
 
     /// Re-derive the maps for the current albedo + knobs into a fresh preview folder.
     fn mat_render(&mut self, cx: &mut Context<Self>) {
+        if self.editor_visible() { self.render_draft(cx); return; }
         let (Some(albedo), Some(s)) = (self.materials.albedo.clone(), self.backend.studio()) else { return };
         self.materials.render_n += 1;
         let name = self.mat_name(cx);
@@ -204,11 +212,16 @@ impl StudioApp {
     }
 
     fn mat_pick(&mut self, cx: &mut Context<Self>) {
+        let origin = self.output_root();
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select an albedo / photo (PNG, JPG, WebP, TGA)".into()) });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 let _ = this.update(cx, |app, cx| {
                     if let Some(p) = paths.into_iter().find(|p| ok_image(p)) {
+                        if app.output_root() != origin { return; }
+                        app.materials.draft.sample = false;
+                        app.materials.draft.recipe = None;
+                        app.materials.draft.channel = 0;
                         app.materials.albedo = Some(p);
                         app.mat_render(cx);
                     }
@@ -237,6 +250,7 @@ impl StudioApp {
         }
         let root = s.paths.root.clone();
         let name = self.mat_name(cx);
+        let recipe = text.clone();
         let hint = self.materials.params.material.prompt_hint();
         let out = s.paths.studio_dir().join("previews").join("materials").join(&name).join(format!("albedo_{}.png", studio_core::db::now_ms()));
         self.mat_bg(
@@ -257,7 +271,10 @@ impl StudioApp {
                 .await?
             },
             cx,
-            |app, path, cx| {
+            move |app, path, cx| {
+                app.materials.draft.sample = false;
+                app.materials.draft.recipe = Some(recipe);
+                app.materials.draft.channel = 0;
                 app.materials.albedo = Some(path);
                 app.mat_render(cx);
             },
@@ -407,6 +424,10 @@ impl StudioApp {
     }
 
     pub(super) fn materials_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor_visible() && self.materials.draft.root != self.output_root() {
+            self.materials = MaterialsUi::new(cx);
+            self.materials.draft.root = self.output_root();
+        }
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         if !self.materials.lib_loaded && self.backend.studio().is_some() {
@@ -514,6 +535,9 @@ impl StudioApp {
             grid = grid.child(card);
         }
         let dup_note = if self.materials.duplicates.is_empty() { None } else { Some(chip(format!("{} group(s) of duplicate materials (same shader + textures): {}", self.materials.duplicates.len(), self.materials.duplicates.iter().map(|g| g.join(" = ")).take(3).collect::<Vec<_>>().join("; ")), WARN)) };
+        if self.editor_visible() {
+            return self.studio_materials(grid, tags, dup_note, hits.is_empty(), cx);
+        }
         div()
             .flex()
             .flex_col()

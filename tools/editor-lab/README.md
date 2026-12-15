@@ -82,3 +82,15 @@ python3 tools/editor-lab/inventory.py target/debug/gamedev-studio-mcp "$E/MAGS-P
 cmp "$E/role-inventory.json" docs/editor/role-inventory.json
 cmp "$E/tool-inputs.tsv" crates/gamedev-studio/src/app/editor/tool-inputs.tsv
 ```
+
+## Preview a material and check rate changes
+
+Launch the standalone MediaLab with MAGS_EDITOR_START=materials. Select Local sample to render a ceramic surface with the local PBR code. Choose a map, adjust roughness and open Inspect all 7 files. Review should open on that channel. Escape returns to the draft. The lab disables project saves and paid generation. MAGS_CHECK_INPUT=materials runs this sequence through GPUI on the marked MediaLab. MAGS_CHECK_INPUT=routes and hierarchy use the interactive North Pier project instead.
+
+The separate idle.py probe requires the updated package and exclusive use of the viewport. It measures binary arrivals, never requests Play, and checks that the clean project, Editor session and selection survive the transitions.
+
+```sh
+python3 tools/editor-lab/idle.py "$P" --seconds 10 --cycles 1
+```
+
+Each cycle has three phases. Record the Editor focus separately with --observer when comparing rates. Socket timing and presentation are different checks.
