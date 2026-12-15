@@ -248,6 +248,10 @@ impl StudioApp {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    let live=active.clone();
+                                    if let Ok(assets)=tokio::task::spawn_blocking(move||studio_core::phone_assets::pending(&live.paths.root,&live.db)).await {
+                                        response["assets"]=assets;
+                                    }
                                     if let Some(pending) = active.pending_tool() {
                                         response["tool"] = match pending.companion_view() {
                                             Some((id, body)) => serde_json::json!({"id":id, "body":body}),

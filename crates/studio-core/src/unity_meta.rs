@@ -16,11 +16,11 @@ pub fn deterministic_guid(rel: &str) -> String {
     digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
-fn meta_for_file(guid: &str) -> String {
+pub(crate) fn meta_for_file(guid: &str) -> String {
     format!("fileFormatVersion: 2\nguid: {guid}\n")
 }
 
-fn meta_for_folder(guid: &str) -> String {
+pub(crate) fn meta_for_folder(guid: &str) -> String {
     format!(
         "fileFormatVersion: 2\nguid: {guid}\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {{}}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n"
     )

@@ -1,4 +1,6 @@
 import SwiftUI
+import ImageIO
+import UIKit
 
 struct WorkflowBoard: View {
     enum Filter:String,CaseIterable { case all="All",review="Review",failed="Failed" }
@@ -40,7 +42,7 @@ struct WorkflowBoard: View {
             Picker("Show workflows",selection:$filter) {
                 ForEach(Filter.allCases,id:\.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            if filter == .all || filter == .review && studio.devices.contains(where:{$0.tool != nil}) { DesktopControlSection(reviewsOnly:filter == .review) }
+            if filter == .all || filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) { DesktopControlSection(reviewsOnly:filter == .review) }
             if filter != .all && !shownJobs.isEmpty {
                 Section("Service project jobs") {
                     ForEach(shownJobs) { job in
@@ -55,7 +57,7 @@ struct WorkflowBoard: View {
             }
             if current && filter != .all && shownFlows.isEmpty && shownJobs.isEmpty &&
                 desktop.allSatisfy({visibleRuns($0).isEmpty}) &&
-                (filter != .review || !studio.devices.contains(where:{$0.tool != nil})) {
+                (filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})) {
                 ContentUnavailableView(filter == .review ? "No pending decisions" : "No failed runs",
                     systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
                     description:Text("Pull down to check again."))
@@ -420,7 +422,7 @@ struct DesktopStatusLine:View {
     @EnvironmentObject private var studio:Studio
     var body:some View {
         let active=studio.devices.filter(\.online)
-        let pending=active.filter { $0.tool != nil }
+        let pending=active.filter { $0.pendingReviews>0 }
         let label=studio.deviceError ? "Status unavailable" : studio.deviceCheck == nil ? "Checking…" :
             active.isEmpty ? "No Mac connected" : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
         HStack {
@@ -430,7 +432,7 @@ struct DesktopStatusLine:View {
                 Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
                     .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
                 if !pending.isEmpty {
-                    Label(pending.allSatisfy { $0.tool?.local==true } ? "Review on Mac" : "Tool approval needed",systemImage:"hand.raised.fill")
+                    Label(pending.allSatisfy { ($0.tool==nil || $0.tool?.local==true) && ($0.assets?.items.isEmpty ?? true) } ? "Review on Mac" : "Review needed",systemImage:"hand.raised.fill")
                         .font(.caption.bold()).foregroundStyle(.orange)
                 }
             }
@@ -449,7 +451,7 @@ private struct DesktopControlSection: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
-            ForEach(studio.devices.filter { !reviewsOnly || $0.tool != nil }) { device in
+            ForEach(studio.devices.filter { !reviewsOnly || $0.pendingReviews>0 }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
                     HStack(spacing:6) {
@@ -466,6 +468,25 @@ private struct DesktopControlSection: View {
                     } label: { Label("Recent requests",systemImage:"clock.arrow.circlepath") }
                 }
                 if let scope=studio.space?.scope {
+                    if let assets=device.assets {
+                        ForEach(assets.items) { asset in
+                            if let detail=asset.detail {
+                                NavigationLink {
+                                    MacAssetReview(feed:device.feed,scope:scope,session:device.session ?? "",asset:asset,detail:detail)
+                                } label: {
+                                    VStack(alignment:.leading,spacing:5) {
+                                        Label("Review "+detail.kindTitle,systemImage:"square.stack.3d.up").foregroundStyle(.orange)
+                                        Text(detail.assetId ?? (detail.files[0].path as NSString).lastPathComponent).font(.callout.bold())
+                                        Text(detail.role+" · Revision "+String(detail.revision)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        if assets.local>0 {
+                            Label("\(assets.local) asset reviews need the Mac. The files are missing, sensitive, too large, or require a local decision.",systemImage:"lock.shield")
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                    }
                     if let prompt=device.tool {
                         if prompt.local==true {
                             Label("A tool needs review on the Mac. Its complete arguments can’t be shown here.",systemImage:"lock.shield")
@@ -752,6 +773,168 @@ private struct DesktopReview: View {
             receipt=try await api.runOnDesktop(selected,in:base,id:ticket,approve:run,decision:action,feedback:feedback)
             message=nil
         } catch { message="Couldn’t confirm this decision. Check the latest plan and desktop status." }
+        await studio.pollDesktops()
+    }
+}
+
+// The Mac owns the pending decision. Project checkpoints only supply preview
+// bytes. An import requires the same live offer and a verified complete set.
+private struct MacAssetReview: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,session:String
+    let asset:MacAsset
+    let detail:MacAsset.Detail
+    @State private var catalog:JobArtifacts?
+    @State private var files:ArtifactFiles?
+    @State private var loading=false
+    @State private var sending=false
+    @State private var feedback=""
+    @State private var problem:String?
+    @State private var choice:DesktopDecision?
+    @State private var ticket=UUID()
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var checked=0
+    @State private var attempt=0
+    @State private var thumbnail:UIImage?
+    private var device:DesktopDevice? {
+        studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed && $0.session==session}) : nil
+    }
+    private var current:Bool { device?.online==true && device?.assets?.items.contains(asset)==true }
+    private var enabled:Bool { current && device?.ready==true && !sending && receipt==nil }
+    private var validNote:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && feedback.utf8.count<=4000 }
+    private var total:Int { detail.files.reduce(0) { $0+$1.size } }
+    private var amount:String { ByteCountFormatter.string(fromByteCount:Int64(total),countStyle:.file) }
+    private var title:String { detail.assetId ?? (detail.files[0].path as NSString).lastPathComponent }
+    private var fullReport:String {
+        guard let json=try? JSONSerialization.jsonObject(with:Data(asset.body.utf8)),
+              let bytes=try? JSONSerialization.data(withJSONObject:json,options:[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes]) else {return asset.body}
+        return String(decoding:bytes,as:UTF8.self)
+    }
+    var body: some View {
+        List {
+            Section {
+                Label(device?.name ?? "Mac disconnected",systemImage:"desktopcomputer")
+                Text(title).font(.headline).textSelection(.enabled)
+                Text(detail.kindTitle+" · Revision "+String(detail.revision)+" · "+amount).foregroundStyle(.secondary)
+                Text(detail.branch+" · "+String(detail.head.prefix(8))).font(.caption.monospaced()).textSelection(.enabled)
+                if !detail.notes.isEmpty { Text(detail.notes) }
+                if let note=detail.feedback,!note.isEmpty { Text("Previous feedback").font(.caption.bold());Text(note) }
+                if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
+                else if !current {
+                    Label("The Mac, asset or branch changed. Open the latest request before deciding.",systemImage:"clock").foregroundStyle(.orange)
+                }
+            }
+            if current && receipt==nil {
+                Section {
+                    if let catalog,let files {
+                        if let thumbnail,let item=catalog.items.first {
+                            NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label: {
+                                Image(uiImage:thumbnail).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:224)
+                                    .accessibilityLabel("Open "+item.name)
+                            }
+                        }
+                        ForEach(catalog.items) { item in
+                            NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label: {
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(item.name)
+                                    Text(item.detail).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Label(catalog.items.count == 1 ? "File verified" : "All "+String(catalog.items.count)+" files verified",systemImage:"checkmark.shield").foregroundStyle(Color.signal)
+                    } else if loading {
+                        ProgressView("Verifying files · \(checked) of \(detail.files.count)",value:Double(checked),total:Double(detail.files.count))
+                    } else {
+                        Button("Load and verify "+amount) {attempt+=1}
+                    }
+                    DisclosureGroup("Complete review and file hashes") {
+                        Text(verbatim:fullReport).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                } header: { Text("Files to import") } footer: {
+                    Text("Tap a file to inspect it. The paths show where the Mac will import the files on the agent’s branch.")
+                }
+                if let problem { Text(problem).foregroundStyle(.orange) }
+                Section {
+                    Button("Accept and import on Mac") {choice = .importAsset}
+                        .disabled(!enabled || catalog==nil || !feedback.isEmpty)
+                    DisclosureGroup("Send back or reject") {
+                        TextField("What should change, or why reject it?",text:$feedback,axis:.vertical)
+                            .lineLimit(3...10).disabled(sending).onChange(of:feedback) { _,_ in ticket=UUID() }
+                        if !feedback.isEmpty {
+                            Text(validNote ? "Clear this note to accept the current revision." : "Add a reason up to 4,000 bytes.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Ask the agent to revise") { choice = .reviseAsset }.disabled(!enabled || !validNote)
+                        Button("Reject asset",role:.destructive) { choice = .rejectAsset }.disabled(!enabled || !validNote)
+                    }
+                } footer: {
+                    Text("Import creates a commit on this role’s branch and may refresh Unity. Merging it into your game is a separate decision.")
+                }
+            }
+        }
+        .navigationTitle("Review asset")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+        .task(id:attempt) {
+            if current && catalog==nil && (total<=12*1024*1024 || attempt>0) {await verify()}
+        }
+        .confirmationDialog("Confirm your asset decision",isPresented:Binding(get:{choice != nil},set:{if !$0 {choice=nil}}),titleVisibility:.visible,presenting:choice) { action in
+            Button(action == .importAsset ? "Import verified files" : action == .reviseAsset ? "Send to agent" : "Reject asset",role:action == .rejectAsset ? .destructive : nil) {
+                Task {await decide(action)}
+            }
+        } message: { action in
+            Text(action == .importAsset ? "Import \(detail.files.count) \(detail.files.count == 1 ? "file" : "files") for \(title) on \(detail.branch)? Existing assets are protected." : "Send this feedback to the Mac for \(title)?\n\n"+feedback)
+        }
+    }
+    private func verify() async {
+        guard !loading,current,let base=studio.space else{return}
+        loading=true;checked=0;problem=nil
+        defer {loading=false}
+        do {
+            let name=studio.workspaceName
+            guard try Workspace.scope(for:name)==base.scope else {throw Issue.stale}
+            let tree=try detail.treeName(project:name)
+            let link=try await studio.client()
+            let workspace=try await link.workspace(named:tree)
+            let entries=try detail.matchingFiles(in:workspace)
+            let rows=zip(entries,detail.files).map { e,f in
+                ResultItem(id:"file/"+e.path,name:(e.path as NSString).lastPathComponent,source:.project(e),detail:f.destination)
+            }
+            let result=JobArtifacts(tool:nil,summary:nil,items:rows,deleted:[],scope:workspace.scope,
+                                    files:Dictionary(uniqueKeysWithValues:entries.map{($0.path,$0)}))
+            let store=ArtifactFiles {
+                guard studio.space?.scope==base.scope else {throw Issue.stale}
+                return try await studio.client()
+            }
+            for item in rows {
+                try Task.checkCancellation()
+                guard current else {throw Issue.stale}
+                let url=try await store.url(item,in:result)
+                if checked==0,let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                   let thumb=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                       kCGImageSourceCreateThumbnailFromImageAlways:true,
+                       kCGImageSourceCreateThumbnailWithTransform:true,
+                       kCGImageSourceThumbnailMaxPixelSize:640
+                   ] as CFDictionary){thumbnail=UIImage(cgImage:thumb)}
+                checked+=1
+            }
+            try Task.checkCancellation()
+            guard current else {throw Issue.stale}
+            catalog=result;files=store
+        } catch {
+            if !Task.isCancelled {problem="The agent branch hasn’t synced these exact files yet. Let the Mac finish syncing, then try again."}
+        }
+    }
+    private func decide(_ action:DesktopDecision) async {
+        guard enabled,let selected=device,let base=studio.space,
+              action == .importAsset ? (catalog != nil && feedback.isEmpty) : validNote else {return}
+        sending=true
+        defer {sending=false}
+        do {
+            let link=try await studio.client()
+            guard current,studio.space?.scope==base.scope else {throw Issue.stale}
+            receipt=try await link.runOnDesktop(selected,in:base,id:ticket,decision:action,feedback:feedback,asset:asset)
+            problem=nil
+        } catch { problem="Couldn’t confirm the decision. Check Recent requests on this Mac before trying again." }
         await studio.pollDesktops()
     }
 }

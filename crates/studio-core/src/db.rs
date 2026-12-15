@@ -705,14 +705,60 @@ impl Db {
         })
     }
 
+    /// Reserve a live phone ticket and re-read the complete offer while the
+    /// pending row is protected from replacement by a second MCP process.
+    pub(crate) fn phone_asset_decision(&self, root: &Path, id: i64, expected: &str, ticket: &str,
+                                         decision: &crate::review::ReviewDecision) -> Result<Option<ReviewItem>> {
+        use crate::review::ReviewDecision;
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT 1 FROM meta WHERE key=?1",[ticket],|_|Ok(())).optional()?.is_some(){return Ok(None)}
+        let row=tx.query_row("SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",[id],row_to_review).optional()?;
+        let Some(mut item)=row.filter(|i|crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
+            tx.commit()?;
+            return Ok(None)
+        };
+        let (status,note,destination)=match decision {
+            ReviewDecision::Accept=>(ReviewStatus::Imported,None,Some(crate::phone_assets::import(root,&item,expected)?)),
+            ReviewDecision::Reject{reason}=>(ReviewStatus::Rejected,Some(reason),None),
+            ReviewDecision::SendBack{feedback}=>(ReviewStatus::SentBack,Some(feedback),None),
+        };
+        if let Some(note)=note {anyhow::ensure!(!note.trim().is_empty()&&note.len()<=4000&&!note.contains('\0'),"Include feedback")}
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')",[ticket])?;
+        tx.execute("UPDATE review_items SET status=?2,feedback=COALESCE(?3,feedback),destination=?4,decided_ms=?5 WHERE id=?1 AND status='pending'",
+            params![id,enum_str(&status),note,destination,now_ms()])?;
+        tx.commit()?;
+        item.status=status;
+        item.destination=destination;
+        if let Some(note)=note {item.feedback=Some(note.clone());}
+        Ok(Some(item))
+    }
+
+    /// Serialize local imports with phone decisions, including the filesystem changes.
+    pub(crate) fn import_pending(&self, id:i64, apply:impl FnOnce(&ReviewItem) -> Result<String>) -> Result<(ReviewItem, String)> {
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut item=tx.query_row(
+            "SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",
+            [id],row_to_review
+        ).optional()?.context("Review no longer pending")?;
+        let dest=apply(&item)?;
+        tx.execute("UPDATE review_items SET status='imported',destination=?2,decided_ms=?3 WHERE id=?1 AND status='pending'",params![id,dest,now_ms()])?;
+        tx.commit()?;
+        item.status=ReviewStatus::Imported;
+        item.destination=Some(dest.clone());
+        Ok((item,dest))
+    }
+
     pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1",
-                params![id, enum_str(&status), feedback, destination, now_ms()],
-            )
-            .map(|_| ())
-        })
+        let previous = if status==ReviewStatus::Pending {"sent-back"} else {"pending"};
+        let count=self.with(|c| c.execute(
+            "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1 AND status=?6",
+            params![id, enum_str(&status), feedback, destination, now_ms(), previous],
+        ))?;
+        anyhow::ensure!(count==1,"This review has already been answered");
+        Ok(())
     }
 
     /// Asset ids (blueprint manifest ids) accepted for an idea.

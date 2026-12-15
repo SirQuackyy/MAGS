@@ -37,10 +37,10 @@ pub fn destination_for(kind: AssetKind, idea: &str, staged_rel: &str) -> Result<
 /// commit it on the role branch. Unity imports it on its next refresh (the
 /// engine also asks a live Editor to `asset_refresh`).
 pub fn accept(db: &Db, id: i64) -> Result<(ReviewItem, String)> {
-    let item = db.review_item(id)?.context("review item not found")?;
-    if item.status != ReviewStatus::Pending {
-        bail!("item {id} is {:?}, not pending", item.status);
-    }
+    db.import_pending(id, |item| import(item, id))
+}
+
+fn import(item: &ReviewItem, id:i64) -> Result<String> {
     let (src, _) = resolve_in_root(&item.worktree, &item.path)?;
     if !src.is_file() {
         bail!("staged file {} is missing", src.display());
@@ -61,11 +61,10 @@ pub fn accept(db: &Db, id: i64) -> Result<(ReviewItem, String)> {
     // Deterministic GUIDs: every worktree that later imports this asset agrees on its ID.
     crate::unity_meta::ensure_meta_files(&item.worktree)?;
     crate::worktree::commit_all(&item.worktree, &format!("Accept {} for {} (review #{id})", dest_rel, item.idea_id))?;
-    db.decide_review(id, ReviewStatus::Imported, None, Some(&dest_rel))?;
-    Ok((db.review_item(id)?.unwrap(), dest_rel))
+    Ok(dest_rel)
 }
 
-fn sidecars(src: &Path) -> Vec<PathBuf> {
+pub(crate) fn sidecars(src: &Path) -> Vec<PathBuf> {
     let Some(stem) = src.file_stem().and_then(|s| s.to_str()) else { return vec![] };
     let Some(dir) = src.parent() else { return vec![] };
     std::fs::read_dir(dir)

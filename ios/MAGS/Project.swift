@@ -610,8 +610,65 @@ struct WorkspaceWorkflow: Identifiable {
 enum DesktopDecision:String {
     case approve,revise,reject
     case allowTool="allow-tool",declineTool="decline-tool"
+    case importAsset="asset-accept",reviseAsset="asset-send-back",rejectAsset="asset-reject"
 }
+struct MacAsset: Decodable, Identifiable, Equatable {
+    let id,body,digest:String
+    struct Detail: Decodable {
+        struct File: Decodable {
+            let path,hash,destination:String
+            let size:Int
+        }
+        let id,idea,role,kind,head,notes:String
+        let assetId,feedback:String?
+        let revision:Int
+        let files:[File]
+        var kindTitle:String { ["ui":"UI","vfx":"VFX"][kind] ?? kind.capitalized }
+        var branch:String { "studio/"+idea+"/"+role }
+        func treeName(project:String) throws -> String {
+            guard project.matches("[a-zA-Z0-9_-]{3,80}"),idea.isLabel,role.isLabel else {throw Issue.invalid}
+            let data=try JSONSerialization.data(withJSONObject:[project,"ref: refs/heads/"+branch],options:[.withoutEscapingSlashes])
+            return "tree-"+data.digest
+        }
+        func matchingFiles(in space:Workspace) throws -> [Entry] {
+            try files.map { file in
+                guard let entry=space.visible.first(where:{$0.path==file.path}),entry.blob?.h==file.hash,entry.blob?.size==file.size else { throw Issue.stale }
+                return entry
+            }
+        }
+    }
+    var detail:Detail? {
+        let data=Data(body.utf8)
+        guard id.matches("[1-9][0-9]{0,17}"),data.count<=16000,data.digest==digest,
+              let d=try? JSONDecoder().decode(Detail.self,from:data),d.id==id,d.idea.isLabel,d.role.isLabel,d.head.isRef,d.revision>0,
+              (1...32).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,
+              Set(d.files.map{$0.destination.lowercased()}).count==d.files.count else {return nil}
+        let roots=["model":("models","Art/Models"),"animation":("animations","Art/Animations"),"sprite":("sprites","Art/Sprites"),
+                   "ui":("ui","UI"),"audio":("audio","Audio"),"vfx":("vfx","Art/VFX")]
+        guard let (folder,dest)=roots[d.kind] else {return nil}
+        let prefix="_Staging/"+d.idea+"/"+folder+"/"
+        var total=0
+        for file in d.files {
+            guard file.hash.isDigest,(1...268435456).contains(file.size),file.path.hasPrefix(prefix),file.path.utf8.count<=500,
+                  !file.path.contains("\\"),!file.path.contains("\0"),
+                  !file.path.split(separator:"/",omittingEmptySubsequences:false).contains(where:{$0.isEmpty||$0.hasPrefix(".")}),
+                  file.destination=="Assets/_Project/"+dest+"/"+d.idea+"/"+String(file.path.dropFirst(prefix.count)) else {return nil}
+            total+=file.size
+        }
+        return total<=268435456 ? d:nil
+    }
+}
+
 struct DesktopDevice: Decodable, Identifiable {
+    struct Assets:Decodable {
+        let items:[MacAsset]
+        let local:Int
+        var valid:Bool {
+            (0...100000).contains(local) && items.count<=12 && Set(items.map(\.id)).count==items.count && items.allSatisfy { $0.detail != nil }
+        }
+    }
+    var assets:Assets? = nil
+    var pendingReviews:Int { online ? (tool==nil ? 0:1) + (assets?.items.count ?? 0) + (assets?.local ?? 0) : 0 }
     struct ToolPrompt:Decodable,Equatable {
         let local:Bool?
         let id,body,digest:String?
@@ -638,6 +695,9 @@ struct DesktopDevice: Decodable, Identifiable {
         }
         var action:String {
             switch op {
+            case "asset-accept": return "Import asset"
+            case "asset-reject": return "Reject asset"
+            case "asset-send-back": return "Request asset changes"
             case "approve": return "Approve plan"
             case "revise": return "Request changes"
             case "reject": return "Reject plan"
@@ -651,6 +711,9 @@ struct DesktopDevice: Decodable, Identifiable {
             case "queued": return "Sent · waiting for the Mac to confirm"
             case "started":
                 switch op {
+                case "asset-accept": return "Mac imported the asset on the agent’s branch"
+                case "asset-reject": return "Mac rejected the asset"
+                case "asset-send-back": return "Mac received the revision request"
                 case "approve": return "Mac started the approved workflow"
                 case "revise": return "Mac received your feedback and started revising"
                 case "reject": return "Mac rejected this plan"
@@ -660,7 +723,9 @@ struct DesktopDevice: Decodable, Identifiable {
                 }
             case "failed": return "Couldn’t start. Check Activity on the Mac."
             case "expired": return "No confirmation received. Check workflows before resending."
-            default: return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
+            default:
+                if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
+                return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }
         }
     }

@@ -328,12 +328,13 @@ extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
         struct ListReply: Decodable { let devices:[DesktopDevice] }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices"])
+        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1"])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
+                  (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
@@ -342,11 +343,22 @@ extension Transport {
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
-                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil) async throws -> DesktopDevice.Receipt {
+                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
-        if let tool {
+        if let asset {
+            guard device.supportsReview,asset.detail != nil,device.assets?.items.contains(asset)==true,tool==nil,approve==nil,prompt==nil,
+                  [.importAsset,.reviseAsset,.rejectAsset].contains(decision) else {throw Issue.stale}
+            if decision != .importAsset {
+                let note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard !note.isEmpty,note.utf8.count<=4000,!note.contains("\0") else {throw Issue.invalid}
+                payload["prompt"]=note
+            } else if !feedback.isEmpty {throw Issue.invalid}
+            payload["op"]=decision.rawValue
+            payload["idea"]=asset.id
+            payload["digest"]=asset.digest
+        } else if let tool {
             guard device.supportsReview,device.tool==tool,tool.valid,let key=tool.id,let digest=tool.digest,
                   [.allowTool,.declineTool].contains(decision),approve==nil,prompt==nil,feedback.isEmpty else { throw Issue.stale }
             payload["op"]=decision.rawValue

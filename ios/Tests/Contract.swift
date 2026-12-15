@@ -140,6 +140,12 @@ func rejects(_ block:() throws -> Void) {
         let mismatch=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:changed))
         check(mismatch.plan==nil)
         let toolID=UUID().uuidString.lowercased(),toolText="gamedev-studio / unity_compile\n\n{}"
+        let imageHash=Data("icon".utf8).digest
+        let imagePath="_Staging/idea-art/sprites/Apple.png"
+        let offerRaw:[String:Any]=["id":"12","idea":"idea-art","role":"2d-ui-design","kind":"sprite","head":String(repeating:"c",count:40),"notes":"Apple","revision":2,
+            "files":[["path":imagePath,"destination":"Assets/_Project/Art/Sprites/idea-art/Apple.png","hash":imageHash,"size":4] as [String:Any]]]
+        let offerBytes=try JSONSerialization.data(withJSONObject:offerRaw)
+        let mobileAsset=["id":"12","body":String(decoding:offerBytes,as:UTF8.self),"digest":offerBytes.digest]
         let pending=["id":toolID,"body":toolText,"digest":Data(toolText.utf8).digest]
         api.send={req in
             let url=req.url!
@@ -147,7 +153,7 @@ func rejects(_ block:() throws -> Void) {
             let query=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
             let value:[String:Any]
             if query["op"]=="devices" {
-                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending] as [String:Any]]]
+                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending,"assets":["items":[mobileAsset],"local":0] as [String:Any]] as [String:Any]]]
             } else {
                 check(query["session"]==session && url.lastPathComponent==screen)
                 if query["op"]=="approve" {
@@ -156,6 +162,9 @@ func rejects(_ block:() throws -> Void) {
                     check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]=="Adjust QA")
                 } else if ["allow-tool","decline-tool"].contains(query["op"]) {
                     check(query["idea"]==toolID && query["digest"]==pending["digest"] && query["body"]==nil && query["prompt"]==nil)
+                } else if ["asset-accept","asset-send-back","asset-reject"].contains(query["op"]) {
+                    check(query["digest"]==offerBytes.digest && query["idea"]=="12" && query["body"]==nil)
+                    check(query["prompt"]==(query["op"]=="asset-accept" ? nil : "Simplify"))
                 } else { check(query["op"]=="start" && query["prompt"]=="Brief" && query["digest"]==nil) }
                 value=["op":query["op"]!,"id":query["id"]!,"state":"queued"]
             }
@@ -163,6 +172,24 @@ func rejects(_ block:() throws -> Void) {
         }
         let devices=try await api.desktops(in:space)
         check(devices.count==1 && devices[0].ready)
+        let asset=devices[0].assets!.items[0]
+        let art=asset.detail!
+        let tree=try art.treeName(project:"cloud-orchard")
+        check(tree=="tree-e62b6995ca410ecc8faab6ca1ca0c944c3c94d5749a26d5bf9c9ac65cbe84b74")
+        let picture=Entry(path:imagePath,blob:.init(h:imageHash,size:4,parts:[imageHash]))
+        let roleTree=Workspace(scope:try Workspace.scope(for:tree),head:space.head,manifest:.init(v:1,revision:1,parent:"",files:[picture]))
+        let matched=try art.matchingFiles(in:roleTree)
+        check(matched.count==1 && matched[0].path==imagePath)
+        do {_ = try art.matchingFiles(in:space);fatalError()} catch Issue.stale {}
+        for action in [DesktopDecision.importAsset,.reviseAsset,.rejectAsset] {
+            let reply=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:action,feedback:action == .importAsset ? "" : "Simplify",asset:asset)
+            check(reply.op==action.rawValue)
+        }
+        let altered=MacAsset(id:"12",body:asset.body+" ",digest:asset.digest)
+        check(altered.detail==nil)
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.importAsset,asset:altered);fatalError() } catch Issue.stale {}
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.rejectAsset,asset:asset);fatalError() } catch Issue.invalid {}
+        print("PASS • exact Mac asset files, Git worktree scope, import, revision, rejection and digest drift")
         let planned=try await api.runOnDesktop(devices[0],in:space,id:UUID(),prompt:" Brief ")
         let accepted=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea)
         check(planned.state=="queued" && accepted.op=="approve")

@@ -91,7 +91,7 @@ private let audioTypes:Set<String>=["wav","mp3","m4a","aac","aif","aiff","caf","
 private let movieTypes:Set<String>=["mp4","mov","m4v","webm","mkv","avi"]
 private let textTypes:Set<String>=["txt","md","markdown","json","toml","yaml","yml","unity","prefab","asset","mat","anim","controller","meta","asmdef","shader","shadergraph","compute","cginc","hlsl","glsl","cs","js","mjs","ts","swift","rs","py","lua","cpp","c","h","html","xml","uxml","uss","css","csv","tsv","log","gitattributes","gitignore","srt","vtt","usda","mtl"]
 
-private struct ArtifactDetail:View {
+struct ArtifactDetail:View {
     let item:ResultItem
     let catalog:JobArtifacts
     let files:ArtifactFiles
