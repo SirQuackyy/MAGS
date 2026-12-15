@@ -506,9 +506,19 @@ impl Editor {
         }
         if let Some(link) = &self.link {
             let entering = matches!(op, Operation::Play("enter"));
+            #[cfg(target_os = "macos")]
+            let interaction = matches!(&op, Operation::Objects(args) if matches!(
+                args["action"].as_str(), Some("begin" | "commit" | "cancel" | "undo" | "redo")
+            ));
             if link.send.try_send((op, Instant::now())).is_ok() {
                 if entering {
                     self.journal.start();
+                }
+                // Keep the bounded precision lease through release and the
+                // first acknowledgement frames, including keyboard Undo.
+                #[cfg(target_os = "macos")]
+                if interaction {
+                    self.motion_lease.sample();
                 }
                 self.busy = true;
                 self.message = "Awaiting Unity…".into();
@@ -885,8 +895,7 @@ impl StudioApp {
             visible
                 && e.connected
                 && e.still.is_none()
-                && e.state["playing"] == false
-                && (e.drag.is_some() || e.camera_drag.is_some()),
+                && e.state["playing"] == false,
             Instant::now(),
         );
         e.reconcile(visible, cx);

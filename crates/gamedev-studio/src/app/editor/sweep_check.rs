@@ -397,18 +397,41 @@ impl StudioApp {
                     guard!(changed, "unconfirmed translation");
                     cx.update_window(window, |_, w, cx| key("ctrl-z", true, w, cx))
                         .unwrap();
-                    wait!(900);
                 }
-                let restored = this
-                    .update(cx, |s, _| {
-                        let e = &s.editor;
-                        clean(e)
-                            && e.drag.is_none()
-                            && e.camera_drag.is_none()
-                            && e.state["selection"] == original
-                    })
-                    .unwrap_or(false);
-                guard!(restored, "selection or dirty state changed");
+                // A successful Undo receipt can precede the first post-Undo
+                // camera frame. Wait for the unchanged selection AND a fresh
+                // image. Never repeat a command or move the timing interval.
+                let check_start = now();
+                let mut restored = false;
+                for _ in 0..60 {
+                    wait!(50);
+                    guard!(
+                        cx.update_window(window, |_, w, _| w.is_window_active())
+                            .unwrap_or(false),
+                        "window lost focus during restoration"
+                    );
+                    restored = this
+                        .update(cx, |s, _| {
+                            let e = &s.editor;
+                            clean(e)
+                                && e.drag.is_none()
+                                && e.camera_drag.is_none()
+                                && e.state["selection"] == original
+                                && e.picture.as_ref().is_some_and(|p| p.capture >= check_start)
+                        })
+                        .unwrap_or(false);
+                    if restored {
+                        break;
+                    }
+                }
+                println!(
+                    "MAGS_SWEEP_SETTLED {phase} ms={}",
+                    now().saturating_sub(check_start)
+                );
+                guard!(
+                    restored,
+                    "selection, dirty state or fresh frame unconfirmed"
+                );
                 println!("MAGS_SWEEP_RESTORED {phase}");
             }
             println!("MAGS_SWEEP_COMPLETE");
