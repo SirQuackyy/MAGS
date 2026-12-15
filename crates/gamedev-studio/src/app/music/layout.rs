@@ -111,6 +111,10 @@ impl StudioApp {
 
     pub(super) fn music_view(&mut self, projects: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
         if self.backend.studio().is_none() {
+            #[cfg(debug_assertions)]
+            if self.editor_visible() && std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("music") && self.music_ui.project.is_some() {
+                return div().flex().flex_col().gap_2().child("Local control test · unlinked stems").child(self.music_editor(cx)).into_any_element();
+            }
             return div().p_4().text_sm().text_color(rgb(MUTED)).child("Open a game project to compose its adaptive music.").into_any_element();
         }
         let mut top = div().flex().flex_col().gap_2();

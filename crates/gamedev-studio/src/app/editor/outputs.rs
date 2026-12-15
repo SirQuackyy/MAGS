@@ -467,6 +467,28 @@ impl Browser {
         }
         *self = Default::default();
     }
+    pub(super) fn playback(&mut self, cmd: Command) {
+        if self.confirm || self.loading {
+            return;
+        }
+        let n = self.loaded.as_ref().map_or(0, |l| l.sequence.len());
+        if n < 2 {
+            return;
+        }
+        match cmd {
+            Command::PreviewPlayback => {
+                self.advance_at = if self.advance_at.is_some() {
+                    None
+                } else {
+                    Some(Instant::now())
+                }
+            }
+            Command::Branch(next) => {
+                self.seek_sample((self.frame + if next { 1 } else { n - 1 }) % n)
+            }
+            _ => {}
+        }
+    }
     fn seek_sample(&mut self, index: usize) {
         if self
             .loaded
@@ -1312,9 +1334,7 @@ impl StudioApp {
                                 row()
                                     .child(tool("previous-animation", "‹", false).on_click(
                                         cx.listener(move |s, _, _, cx| {
-                                            let b = &mut s.editor.outputs;
-                                            b.advance_at = None;
-                                            b.advance(n - 1);
+                                            s.editor.outputs.playback(Command::Branch(false));
                                             cx.notify()
                                         }),
                                     ))
@@ -1326,21 +1346,14 @@ impl StudioApp {
                                         )
                                         .on_click(
                                             cx.listener(|s, _, _, cx| {
-                                                let b = &mut s.editor.outputs;
-                                                b.advance_at = if b.advance_at.is_some() {
-                                                    None
-                                                } else {
-                                                    Some(Instant::now())
-                                                };
+                                                s.editor.outputs.playback(Command::PreviewPlayback);
                                                 cx.notify()
                                             }),
                                         ),
                                     )
                                     .child(tool("next-animation", "›", false).on_click(
                                         cx.listener(|s, _, _, cx| {
-                                            let b = &mut s.editor.outputs;
-                                            b.advance_at = None;
-                                            b.advance(1);
+                                            s.editor.outputs.playback(Command::Branch(true));
                                             cx.notify()
                                         }),
                                     )),
@@ -1707,6 +1720,7 @@ impl StudioApp {
             ] } else if video { &[
                 ("open",0.,0.,0.),("movie",65.,470.,0.),("seek",1090.,375.,0.),
                 ("play",972.,423.,0.),("pause",972.,423.,0.),("next",1006.,423.,0.),("end",1128.,477.,0.),
+                ("left",0.,0.,0.),("right",0.,0.,0.),("space",0.,0.,0.),("space",0.,0.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
             ] } else { &[
                 ("open",0f32,0f32,0f32),("pin",875.,130.,0.),("second",65.,255.,0.),("divider",565.,420.,-104.),
@@ -1727,7 +1741,9 @@ impl StudioApp {
                 }).unwrap();
                 if step=="finish" {cx.update(|app|app.quit());return}
                 cx.update_window(handle,|_,w,cx|{
-                    if matches!(step,"open"|"return"){
+                    if matches!(step,"left"|"right"|"space"){
+                        w.dispatch_keystroke(Keystroke::parse(step).unwrap(),cx);
+                    }else if matches!(step,"open"|"return"){
                         w.dispatch_keystroke(Keystroke::parse(if step=="open"{"ctrl-shift-i"}else{"ctrl-1"}).unwrap(),cx);
                     }else if step!="compare" {
                         let at=|d|point(px(x+d),px(y));

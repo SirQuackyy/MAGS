@@ -12,6 +12,9 @@ pub enum Command {
     SaveAs,
     Play,
     Pause,
+    PreviewPlayback,
+    MusicMute,
+    MusicSolo,
     Step,
     Tool(usize),
     Panel(Panel),
@@ -61,7 +64,14 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Play, "Play / Stop", "ctrl-p"),
     (Command::Playtests, "Playtest events", ""),
     (Command::Pause, "Pause / Resume", "ctrl-shift-p"),
+    (Command::MusicMute, "Mute selected layer", "m"),
+    (Command::MusicSolo, "Solo selected layer", "s"),
     (Command::Step, "Step", "ctrl-alt-p"),
+    (
+        Command::PreviewPlayback,
+        "Play / pause media preview",
+        "space",
+    ),
     (Command::Panel(Panel::Scene), "Scene", "ctrl-1"),
     (Command::Panel(Panel::Game), "Game", "ctrl-2"),
     (Command::Panel(Panel::Inspector), "Inspector", "ctrl-3"),
@@ -91,8 +101,16 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
     (Command::Find, "Find in focused panel", "ctrl-f"),
     (Command::FindBelow, "Find in Project or Console", ""),
-    (Command::Branch(false), "Collapse or select parent", "left"),
-    (Command::Branch(true), "Expand or select child", "right"),
+    (
+        Command::Branch(false),
+        "Collapse, select parent or previous frame",
+        "left",
+    ),
+    (
+        Command::Branch(true),
+        "Expand, select child or next frame",
+        "right",
+    ),
     (Command::Row(false), "Next hierarchy row", "down"),
     (Command::Row(true), "Previous hierarchy row", "up"),
     (Command::FocusGame, "Focus Unity Game", ""),
@@ -166,6 +184,9 @@ pub fn install(cx: &mut gpui::App) {
             Command::Play
             | Command::Pause
             | Command::Step
+            | Command::PreviewPlayback
+            | Command::MusicMute
+            | Command::MusicSolo
             | Command::FocusGame
             | Command::Tests
             | Command::RunBuild
@@ -205,7 +226,16 @@ pub fn key(command: Command) -> String {
     );
     s.split('-')
         .map(|k| {
-            if k.len() == 1 {
+            if matches!(k, "left" | "right" | "space" | "up" | "down") {
+                match k {
+                    "left" => "←",
+                    "right" => "→",
+                    "up" => "↑",
+                    "down" => "↓",
+                    _ => "Space",
+                }
+                .to_owned()
+            } else if k.len() == 1 {
                 k.to_uppercase()
             } else {
                 k.to_string()
@@ -274,7 +304,8 @@ impl StudioApp {
 
     fn editor_focus(&self, w: &Window) -> bool {
         self.editor.enabled
-            && self.pane_focus(w).is_focused(w)
+            && (self.pane_focus(w).is_focused(w)
+                || (self.tab == Tab::Music && self.music_ui.focus.is_focused(w)))
             && !self.palette_open
             && !self.onboarding.open
             && self.diff_review.is_none()
@@ -366,7 +397,20 @@ impl StudioApp {
         {
             return;
         }
+        let music =
+            self.tab == Tab::Music && self.editor_visible() && self.music_ui.focus.is_focused(w);
+        if matches!(cmd, Command::MusicMute | Command::MusicSolo) && !music {
+            return;
+        }
+        let preview = matches!(self.tab, Tab::Cutscenes | Tab::Review)
+            && self.editor_visible()
+            && self.focus.is_focused(w);
+        if cmd == Command::PreviewPlayback && !preview && !music {
+            return;
+        }
         if self.tab != Tab::Home
+            && !(preview && matches!(cmd, Command::Branch(_)))
+            && !(music && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && matches!(
                 cmd,
                 Tool(_)
@@ -387,7 +431,7 @@ impl StudioApp {
             return;
         }
         cx.stop_propagation();
-        if !ev.is_held {
+        if !ev.is_held || (music && matches!(cmd, Command::Branch(_) | Command::Row(_))) {
             self.editor_action(&EditorAction(cmd), w, cx);
         }
     }
@@ -565,6 +609,25 @@ impl StudioApp {
             {
                 e.maximized = false;
                 e.find_object(cx);
+            }
+            Command::PreviewPlayback
+            | Command::Branch(_)
+            | Command::Row(_)
+            | Command::MusicMute
+            | Command::MusicSolo
+                if self.tab == Tab::Music && !e.legacy =>
+            {
+                self.music_preview_command(cmd, cx)
+            }
+            Command::PreviewPlayback | Command::Branch(_)
+                if self.tab == Tab::Cutscenes && !e.legacy =>
+            {
+                self.storyboard_command(cmd);
+            }
+            Command::PreviewPlayback | Command::Branch(_)
+                if self.tab == Tab::Review && !e.legacy =>
+            {
+                e.outputs.playback(cmd);
             }
             Command::Row(_) | Command::Branch(_)
                 if self.tab == Tab::Home && e.panel == Panel::Hierarchy =>

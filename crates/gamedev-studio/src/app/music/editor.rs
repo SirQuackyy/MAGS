@@ -6,6 +6,7 @@ use super::inspector::{cells, on, sid};
 use super::{Confirm, Sel, TextTarget};
 use crate::app::perf::tip;
 use crate::app::StudioApp;
+use crate::app::editor::shortcuts::{Command,key};
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, prelude::*, px, relative, rgb, Context, Div, KeyDownEvent, MouseButton, SharedString};
 use studio_core::music::{self, mix, view, Cue, Layer, INTENSITY};
@@ -17,29 +18,42 @@ const SLIDER_CELLS: usize = 41;
 
 impl StudioApp {
     fn music_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        // The flagged shell resolves these through the shared profile at the window.
+        if self.editor_visible() { return; }
         let m = ev.keystroke.modifiers;
         if m.control || m.platform || m.alt || m.shift || (ev.is_held && matches!(ev.keystroke.key.as_str(),"s"|"m"|"space")) {return}
-        match ev.keystroke.key.as_str() {
-            "space" => self.music_toggle_play(cx),
-            "m" | "s" => {
-                if let Sel::Layer(c, l) = self.music_ui.sel.clone() {
-                    if self.music_ui.cue.as_deref() == Some(c.as_str()) {
-                        let lane = self.music_ui.lanes.entry(l).or_default();
-                        if ev.keystroke.key == "m" {
-                            lane.mute = !lane.mute;
-                        } else {
-                            lane.solo = !lane.solo;
-                        }
-                        self.music_push_gains();
-                    }
-                }
-            }
-            "up" | "right" => self.music_set_intensity(self.music_ui.intensity + 0.05),
-            "down" | "left" => self.music_set_intensity(self.music_ui.intensity - 0.05),
+        let cmd = match ev.keystroke.key.as_str() {
+            "space" => Command::PreviewPlayback,
+            "m" => Command::MusicMute,
+            "s" => Command::MusicSolo,
+            "up" | "right" => Command::Row(true),
+            "down" | "left" => Command::Row(false),
             _ => return,
-        }
+        };
+        self.music_preview_command(cmd,cx);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(in crate::app) fn music_preview_command(&mut self, cmd: Command, cx:&mut Context<Self>) {
+        let ui=&mut self.music_ui;
+        if ui.confirm.is_some() || ui.editing.is_some() || ui.busy.is_some() {return}
+        let Some(cue)=ui.cue.as_deref().and_then(|name|ui.project.as_ref()?.cue(name)) else {return};
+        match cmd {
+            Command::PreviewPlayback => self.music_toggle_play(cx),
+            Command::MusicMute | Command::MusicSolo => {
+                let Sel::Layer(c,l)=&ui.sel else {return};
+                if *c!=cue.id || !cue.layers.iter().any(|layer|layer.id==*l) {return}
+                let lane=ui.lanes.entry(l.clone()).or_default();
+                if cmd==Command::MusicMute {lane.mute=!lane.mute;}else{lane.solo=!lane.solo;}
+                self.music_push_gains();
+            }
+            Command::Row(increase) | Command::Branch(increase) => {
+                let value=ui.intensity+if increase {0.05}else{-0.05};
+                self.music_set_intensity(value);
+            }
+            _=>{}
+        }
     }
 
     pub(super) fn music_set_intensity(&mut self, v: f32) {
@@ -52,8 +66,15 @@ impl StudioApp {
         let Some(c) = self.music_ui.cue.as_ref().and_then(|id| p.cue(id)).cloned() else {
             return div().flex().flex_col().gap_2().p_3().child(div().text_sm().text_color(rgb(MUTED)).child("This project has no cues yet.")).child(button("mu-firstcue", "+ Add your first cue", ACCENT).on_click(on(cx, |a, w, cx| a.music_begin_text(TextTarget::AddCue, "", w, cx))));
         };
+        let hint = if self.editor_visible() {
+            format!("{} play · {}{} intensity · {}/{} mute/solo",key(Command::PreviewPlayback),key(Command::Row(true)),key(Command::Row(false)),key(Command::MusicMute),key(Command::MusicSolo))
+        } else {"Space play · ↑↓ intensity · M/S mute/solo".to_owned()};
         let playing = self.music_ui.playing.as_deref() == Some(c.id.as_str());
         let params = mix::param_values(&p, self.music_ui.intensity, &self.music_ui.params);
+        let root_path=self.music_root();
+        let mix=super::preview_mix::describe(&c, &params, &self.music_ui.lanes, |file| {
+            self.music_ui.peaks.contains_key(file) && root_path.as_ref().is_some_and(|r|r.join(file).is_file())
+        });
         let focus = self.music_ui.focus.clone();
 
         let mut root = div()
@@ -75,6 +96,7 @@ impl StudioApp {
 
         // header + transport
         let cid = c.id.clone();
+        let play_key=if self.editor_visible(){key(Command::PreviewPlayback)}else{"Space".into()};
         root = root.child(
             div()
                 .flex()
@@ -82,7 +104,7 @@ impl StudioApp {
                 .gap_3()
                 .child(
                     primary("mu-play", if playing { "■  Stop" } else { "▶  Play" }, if playing { WARN } else { OK })
-                        .tooltip(tip(if cfg!(any(windows, target_os = "macos")) { "Play this cue's stems together, looping (Space). Drag intensity while it plays." } else { "Preview needs the Windows or macOS build (Space)" }))
+                        .tooltip(tip(if cfg!(any(windows, target_os = "macos")) { format!("Play this cue’s stems together ({play_key}). Adjust intensity during playback.") } else { "Preview needs the Windows or macOS build".to_owned() }))
                         .on_click(on(cx, |a, _, cx| a.music_toggle_play(cx))),
                 )
                 .child(
@@ -97,7 +119,7 @@ impl StudioApp {
                         .tooltip(tip("Cue settings (tempo, length, key, mood) in the inspector"))
                         .on_click(on(cx, move |a, _, _| a.music_ui.sel = Sel::Cue(cid.clone()))),
                 )
-                .child(chip("Space play · ↑↓ intensity · M/S mute/solo", MUTED)),
+                .child(chip(hint, MUTED)),
         );
 
         // intensity
@@ -119,7 +141,7 @@ impl StudioApp {
                         .child(big_slider(x, cx))
                         .child(div().w(px(110.)).text_sm().text_color(rgb(ACCENT)).child(format!("{x:.2} · {}", view::intensity_word(x)))),
                 )
-                .child(div().text_xs().text_color(rgb(MUTED)).pl(px(100.)).child(view::hearing_line(&c, &params))),
+                .child(div().text_xs().text_color(rgb(MUTED)).pl(px(100.)).child(mix.summary)),
         );
         for q in &p.parameters {
             let id = q.id.clone();
@@ -136,7 +158,7 @@ impl StudioApp {
         let head = self.music_position().and_then(|pos| view::playhead_col(pos, c.length_s(), total_cols));
         root = root.child(ruler(&c, head.map(|h| h / cols)));
         for (i, l) in c.layers.iter().enumerate() {
-            root = root.child(self.music_lane(&c, l, i, &params, cols, head, cx));
+            root = root.child(self.music_lane(&c, l, mix.levels[i], &params, cols, head, cx));
         }
         let cid2 = c.id.clone();
         root = root.child(
@@ -156,14 +178,13 @@ impl StudioApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn music_lane(&mut self, c: &Cue, l: &Layer, i: usize, params: &std::collections::BTreeMap<String, f32>, cols: usize, head: Option<usize>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn music_lane(&mut self, c: &Cue, l: &Layer, level: Option<f32>, params: &std::collections::BTreeMap<String, f32>, cols: usize, head: Option<usize>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let color = view::role_color(&l.role);
         let lane = self.music_ui.lanes.get(&l.id).copied().unwrap_or_default();
         let selected = self.music_ui.sel == Sel::Layer(c.id.clone(), l.id.clone());
-        let heard = mix::audible(&c.layers.iter().map(|x| self.music_ui.lanes.get(&x.id).copied().unwrap_or_default()).collect::<Vec<_>>())[i];
+        let gain = level.unwrap_or_default();
         let x = params.get(&l.param).copied().unwrap_or(0.0);
-        let env = mix::envelope(l, x);
-        let gain = if heard { env } else { 0.0 };
+        let status = if lane.mute { "muted".to_owned() } else if level.is_none() { "no source ready".into() } else if gain>0. { format!("{:.0}% gain", gain*100.) } else { "silent".into() };
         let (cid, lid) = (c.id.clone(), l.id.clone());
 
         let (m_c, m_l) = (cid.clone(), lid.clone());
@@ -180,21 +201,21 @@ impl StudioApp {
                     .items_center()
                     .gap_1()
                     .child(div().size(px(10.)).rounded_full().bg(rgb(color)))
-                    .child(div().flex_1().text_sm().text_color(rgb(if heard { TEXT } else { MUTED })).truncate().child(l.id.clone()))
-                    .child(toggle(&format!("mu-m-{}", l.id), "M", lane.mute, ERR, "Mute this lane in the preview (M)", cx, move |a| {
+                    .child(div().flex_1().text_sm().text_color(rgb(if gain > 0.0 { TEXT } else { MUTED })).truncate().child(l.id.clone()))
+                    .child(toggle(&format!("mu-m-{}", l.id), "M", lane.mute, ERR, &format!("Mute this lane in the preview ({})", if self.editor_visible(){key(Command::MusicMute)}else{"M".into()}), cx, move |a| {
                         let e = a.music_ui.lanes.entry(m_l.clone()).or_default();
                         e.mute = !e.mute;
                         let _ = &m_c;
                         a.music_push_gains();
                     }))
-                    .child(toggle(&format!("mu-s-{}", l.id), "S", lane.solo, WARN, "Solo this lane in the preview (S)", cx, move |a| {
+                    .child(toggle(&format!("mu-s-{}", l.id), "S", lane.solo, WARN, &format!("Solo this lane in the preview ({})", if self.editor_visible(){key(Command::MusicSolo)}else{"S".into()}), cx, move |a| {
                         let e = a.music_ui.lanes.entry(s_l.clone()).or_default();
                         e.solo = !e.solo;
                         let _ = &s_c;
                         a.music_push_gains();
                     })),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {:+.0} dB · {}", if l.role.is_empty() { "other" } else { l.role.as_str() }, l.volume_db, if gain > 0.01 { format!("{:.0}% now", gain * 100.0) } else { "silent now".into() })))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {:+.0} dB · {}", if l.role.is_empty() { "other" } else { l.role.as_str() }, l.volume_db, status)))
             .child(meter(gain, color));
 
         let wave: Div = if l.file.is_empty() {
@@ -214,7 +235,7 @@ impl StudioApp {
                 .child(button(sid(&["mu-imp", &l.id]), "Import…", MUTED).on_click(on(cx, |a, _, cx| a.music_pick_files(cx))))
         } else {
             match self.music_ui.peaks.get(&l.file) {
-                Some(peaks) => waveform(peaks, c.bars as usize, cols, head, color, heard && env > 0.01),
+                Some(peaks) => waveform(peaks, c.bars as usize, cols, head, color, gain > 0.0),
                 None => div().flex_1().h(px(WAVE_H)).flex().items_center().pl_2().rounded_sm().bg(rgb(BG)).text_xs().text_color(rgb(MUTED)).child(if self.music_root().is_some_and(|r| r.join(&l.file).is_file()) { "reading waveform…".to_owned() } else { format!("missing: {}", l.file) }),
             }
         };
@@ -377,5 +398,5 @@ fn range_track(l: &Layer, x: f32, color: u32) -> Div {
         .items_center()
         .gap_2()
         .child(div().flex_1().flex().flex_col().gap(px(1.)).child(track).child(div().flex().h(px(4.)).child(div().w(relative(x.clamp(0.0, 1.0)))).child(div().w(px(2.)).h_full().bg(rgb(ACCENT)))))
-        .child(div().w(px(150.)).text_xs().text_color(rgb(MUTED)).truncate().child(format!("{}{follows}", view::layer_range_text(l))))
+        .child(div().w(px(150.)).text_xs().text_color(rgb(MUTED)).truncate().child(format!("Range {:.2}–{:.2}{follows}", l.min, l.max)))
 }

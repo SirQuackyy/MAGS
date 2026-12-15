@@ -2,6 +2,7 @@
 //! strip (optionally generated per shot with the OpenAI Images API and the style bible),
 //! "Build in Unity" (Timeline + Cinemachine via the bridge) and a contact sheet of the result.
 
+mod transport;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
@@ -15,6 +16,9 @@ const STORYBOARD_BATCH: usize = 12;
 
 #[derive(Default)]
 pub struct CutsceneUi {
+    transport: transport::Transport,
+    loaded_root: Option<PathBuf>,
+    loaded_script: Option<String>,
     list: Vec<ScriptEntry>,
     selected: Option<String>,
     editor: Option<Entity<TextInput>>,
@@ -75,16 +79,27 @@ fn generate_storyboard(root: &Path, script: &CutsceneScript, key: &str) -> anyho
 
 impl StudioApp {
     fn refresh_cutscenes(&mut self, force: bool) {
+        let root = self.output_root();
         let now = studio_core::db::now_ms();
-        if !force && now - self.cutscene_ui.loaded_ms < 3000 {
-            return;
+        let ui = &mut self.cutscene_ui;
+        if ui.loaded_root != root {
+            *ui = CutsceneUi::default();
+            ui.loaded_root = root.clone();
         }
-        self.cutscene_ui.loaded_ms = now;
-        if let Some(s) = self.backend.studio() {
-            self.cutscene_ui.list = s.cutscenes();
-            if self.cutscene_ui.selected.is_none() {
-                self.cutscene_ui.selected = self.cutscene_ui.list.first().map(|e| e.name.clone());
+        if force || now - ui.loaded_ms >= 3000 {
+            ui.loaded_ms = now;
+            ui.list = root.as_deref().map(cutscene::list).unwrap_or_default();
+            if ui.selected.is_none() {
+                ui.selected = ui.list.first().map(|e| e.name.clone());
             }
+            ui.loaded_script = None;
+        }
+        if ui.selected != ui.loaded_script || ui.selected.is_none() {
+            if let Some(root) = &root {
+                let entry = ui.list.iter().find(|e| Some(&e.name) == ui.selected.as_ref());
+                ui.transport.load(root, entry);
+            }
+            ui.loaded_script.clone_from(&ui.selected);
         }
     }
 
@@ -213,7 +228,8 @@ impl StudioApp {
         self.refresh_cutscenes(false);
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let entry = self.cutscene_ui.selected.as_ref().and_then(|n| self.cutscene_ui.list.iter().find(|e| &e.name == n)).cloned();
-        let editor = entry.as_ref().map(|e| self.cutscene_editor(e, cx));
+        let editor = entry.as_ref().filter(|_| root.is_some()).map(|e| self.cutscene_editor(e, cx));
+        let timing = self.editor_visible().then(|| self.storyboard_transport(cx));
         let ui = &self.cutscene_ui;
         let busy = ui.busy;
 
@@ -365,17 +381,19 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
+            .when_some(timing, |d, t| d.child(t))
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Select a shot list to edit its script. Build in Unity creates a Timeline in the open scene.",
+                if root.is_some() { "Select a shot list to edit its script. Build in Unity creates a Timeline in the open scene." }
+                else { "Preview only. Choose a saved shot list, then click a shot to jump to its first frame." },
             ))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(button("cs-new", "+ New cutscene", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    .when(root.is_some(), |d| d.child(button("cs-new", "+ New cutscene", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                         this.new_cutscene();
                         cx.notify();
-                    })))
+                    }))))
                     .child(button("cs-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_cutscenes(true);
                         this.cutscene_ui.editor_for = None;

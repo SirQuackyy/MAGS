@@ -11,6 +11,7 @@ mod graph;
 mod inspector;
 mod layout;
 mod live;
+mod preview_mix;
 mod sidebar;
 
 use super::StudioApp;

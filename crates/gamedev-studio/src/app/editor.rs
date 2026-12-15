@@ -661,6 +661,7 @@ impl StudioApp {
             match std::env::var("MAGS_EDITOR_START").as_deref() {
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
+                Ok("storyboard") => self.tab = Tab::Cutscenes,
                 _ => {}
             }
         }
@@ -680,6 +681,11 @@ impl StudioApp {
             .clone()
             .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()));
         let visible = !e.legacy && root.is_some();
+        self.tick_storyboard(
+            visible && self.tab == Tab::Cutscenes && !self.palette_open,
+            cx,
+        );
+        let e = &mut self.editor;
         let reset = e
             .link
             .as_ref()

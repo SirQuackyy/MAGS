@@ -8,6 +8,12 @@ impl StudioApp {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music")
+            && self.backend.studio().is_none()
+        {
+            self.check_music_keys(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("materials") {
             self.check_materials(cx);
             return;
@@ -36,7 +42,13 @@ impl StudioApp {
             let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
             let hierarchy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
             let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
-            let steps:&[&str]=if lower {
+            let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
+            let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
+            let steps:&[&str]=if child {
+                &["ctrl-1","select","ctrl-shift-n","undo-child","select","cmd-shift-n","undo-child","select","ctrl-5","cmd-shift-n","ctrl-1","finish"]
+            }else if timing {
+                &["ctrl-1","ctrl-6","left","right","right","left","space","wait","space","right","jump-shot","left","ctrl-k","space","escape","ctrl-1","space","finish"]
+            }else if lower {
                 &["ctrl-1","ctrl-5","ctrl-f","filter-lantern","next-row","prev-row","enter","wait","escape","escape","ctrl-shift-c","cmd-f","filter-errors","enter","wait","escape","ctrl-1","finish"]
             }else if hierarchy {
                 &["ctrl-1","select","left","next-row","prev-row","right","right","left","ctrl-f","filter-lantern","next-row","enter","cmd-f","filter-lantern","escape","ctrl-5","ctrl-f","escape","ctrl-4","select","double-click","wait","finish"]
@@ -75,6 +87,7 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
+                    if timing {println!("MAGS_TIMING before={step} tab={:?} state={:?} palette={} dirty={} unityPlay={}",app.tab,app.storyboard_position(),app.palette_open,e.state["dirty"],e.state["playing"]);}
                     if lower {println!("MAGS_LOWER step={step} tab={:?} panel={:?} searching={} count={} thumbnail={} project={:?} detail={} dirty={}",app.tab,e.panel,e.search.field.is_some(),e.lower_matches().len(),e.outputs.has_unity_thumbnail(),e.outputs.selected_project_file(),e.search.has_detail(),e.state["dirty"]);}
                     if hierarchy {
                         let selected=e.rows.iter().position(|r|r["id"]==e.state["selection"]["id"]);
@@ -83,23 +96,31 @@ impl StudioApp {
                             e.tree.search.as_ref().map_or(0,|q|q.read(cx).text.len()));
                     }
                     if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={} detail={:?}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"],e.tool_detail);}
-                    if panels || clipboard {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
+                    if panels || clipboard || child {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_JOURNAL step={step} events={} browsing={} detail={}",e.journal.len(),e.journal.browsing,e.journal.has_detail()); println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
                     (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
                 }).unwrap();
                 if step=="finish" || !info.1 || info.0!=Some(3) {cx.update(|app|app.quit());break}
-                if (panels || clipboard) && matches!(step,"select"|"ctrl-s"|"snap") && !this.update(cx,|app,_|{
+                if child && matches!(step, "ctrl-shift-n"|"cmd-shift-n") && !this.update(cx,|app,_|{
+                    let e=&app.editor;
+                    e.rows.len()==47 && e.state["dirty"]==false && e.state["selection"]["id"]==e.rows[3]["id"] && e.state["playing"]==false
+                }).unwrap_or(false) {
+                    println!("MAGS_INPUT_GUARD unexpected parent");cx.update(|app|app.quit());break
+                }
+                if (panels || clipboard || child) && matches!(step,"select"|"ctrl-s"|"snap") && !this.update(cx,|app,_|{
                     let e=&app.editor;
                     e.rows.len()==47 && e.state["dirty"]==false
                 }).unwrap_or(false) {
                     println!("MAGS_INPUT_GUARD unexpected scene state before {step}");
                     cx.update(|app|app.quit());break
                 }
-                if (panels || clipboard) && step.starts_with("undo-") {
+                if (panels || clipboard || child) && step.starts_with("undo-") {
                     let safe=this.update(cx, |app,_|{
                         let e=&app.editor;
-                        e.state["dirty"]==true && (if step=="undo-duplicate" {
+                        e.state["dirty"]==true && (if step=="undo-child" {
+                            e.rows.len()==48 && e.state["selection"]["name"]=="GameObject" && e.state["selection"]["parent"]==e.rows[3]["id"]
+                        }else if step=="undo-duplicate" {
                             e.state["selection"]["name"].as_str().is_some_and(|name| name.starts_with("Pier Lantern ("))
                         } else {
                             e.state["selection"]["name"]=="Pier Lantern" && e.state["selection"]["rotation"][1].as_f64().is_some_and(|n| n>0.)
@@ -127,6 +148,11 @@ impl StudioApp {
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
                         "wait"=>{},
+                        "jump-shot"=>{
+                            w.dispatch_event(mov(770.,484.,None),cx);
+                            w.dispatch_event(down(770.,484.),cx);
+                            w.dispatch_event(up(770.,484.),cx);
+                        }
                         "double-click"=>{
                             let mut press=down(74.,183.);let mut release=up(74.,183.);
                             if let PlatformInput::MouseDown(e)=&mut press{e.click_count=2;}
@@ -191,7 +217,7 @@ impl StudioApp {
                             if step=="cancel"{w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),cx);}
                             w.dispatch_event(up(1095.,210.),cx);
                         }
-                        _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"=>"ctrl-z",_=>step}).unwrap(),cx);}
+                        _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"|"undo-child"=>"ctrl-z",_=>step}).unwrap(),cx);}
                     }
                 }).unwrap();
                 start=Instant::now();
@@ -229,6 +255,32 @@ impl StudioApp {
                         "check"=>{},
                         _=>{w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);}
                     }
+                }).unwrap();
+            }
+        }));
+    }
+}
+
+impl StudioApp {
+    fn check_music_keys(&mut self, cx: &mut Context<Self>) {
+        use crate::app::music::Sel;
+        use studio_core::music::{template, Template};
+        self.tab = Tab::Music;
+        self.music_ui.project = Some(template(Template::Action, "Audio lab"));
+        self.music_ui.cue = Some("explore".into());
+        self.music_ui.sel = Sel::Layer("explore".into(), "pads".into());
+        self._tasks.push(cx.spawn(async move|this,cx|{
+            for step in ["m","focus","m","s","up","right","down","left","s","m","ctrl-k","m","escape","ctrl-1","s","finish"] {
+                cx.background_executor().timer(Duration::from_millis(650)).await;
+                let (window,focus)=this.update(cx,|app,_|{
+                    let ui=&app.music_ui;
+                    let lane=ui.lanes.get("pads").copied().unwrap_or_default();
+                    println!("MAGS_MIX before={step} tab={:?} mute={} solo={} intensity={:.2} palette={}",app.tab,lane.mute,lane.solo,ui.intensity,app.palette_open);
+                    (app.editor.windows.main.unwrap(),ui.focus.clone())
+                }).unwrap();
+                if step=="finish"{cx.update(|app|app.quit());break}
+                cx.update_window(window,|_,w,cx|{
+                    if step=="focus"{w.focus(&focus,cx)}else{w.dispatch_keystroke(Keystroke::parse(step).unwrap(),cx);}
                 }).unwrap();
             }
         }));

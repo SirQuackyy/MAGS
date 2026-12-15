@@ -106,3 +106,17 @@ Run `python3 tools/editor-lab/check_split.py "$log"` on the recorded output. The
 `interrupt_preview.py` requires a disposable, clean North Pier project already attached to an interactive Editor and a debug desktop on macOS. Run it with the absolute project path, the compiled gamedev-studio executable, a new log path and `--cycles 3`. The diagnostic starts its own isolated desktop process, waits for four fresh Scene paints, suspends only that child for six seconds and observes the new stream. It never suspends the Editor. It checks for an unchanged session and selection, a clean scene and no gesture receipts. Closing an interrupted preview requires its matching owner and a confirmed release. A protocol error, an uncertain close or an initial connection failure leaves Still and Retry available.
 
 For an endurance trace, add `--require-flow` to the frame_report.py command above. The diagnostic rejects missing matches, a gap over 12 seconds between socket arrivals, early termination of arrivals and a sampled foreground freeze over 12 seconds even if the process and heartbeat stayed alive. A background without paints is recorded separately. This loose continuity threshold allows for disconnect detection and reacquisition. Measure frame rate and latency against the handoff separately.
+
+## Check Timeline, Project, Music and local media keys
+
+Use a fresh preference home for each lab. All input modes require a debug build, the editor flag and a marked lab. For a standalone storyboard preview, pass an empty marked folder and two local PNGs to `python3 tools/editor-lab/storyboard/install.py`. Launch with `MAGS_EDITOR_START=storyboard` and `MAGS_DISABLE_STREAM=1`. This preview follows the saved cutscene plan on a 30 fps timebase, with silent stills and no Unity calls for playback. It does not reproduce Cinemachine interpolation, fades or recorded sound.
+
+For automated keyboard checks, install the same fixture in the clean interactive North Pier lab with no other shot lists. Use 1180 × 740 content bounds and standard bindings. Capture each run to a different log, one desktop at a time.
+
+- `MAGS_CHECK_INPUT=timing` opens Cutscenes, steps across frame zero, plays through a cut, clicks the final empty shot, steps back, opens the palette and leaves the tab.
+- `MAGS_CHECK_INPUT=child` runs both Mac forms of Create Child and one native Undo per command. The harness checks the parent, selection, object count and clean status before proceeding. It also tries the command in Project.
+- `MAGS_CHECK_INPUT=lower` filters Project and Console and logs thumbnail and stack availability. The number of Console matches depends on existing messages.
+- Use `MAGS_CHECK_INPUT=music` with a standalone marked media lab. This keyboard fixture has three unlinked stems. It exercises controls and makes no sound.
+- Use `MAGS_CHECK_INPUT=outputs` with `MAGS_CHECK_MOVIE=1` on macOS for the six-item media fixture including a local MP4. It exercises the sampled preview.
+
+Run `python3 tools/editor-lab/check_preview_input.py --timing "$timing" --music "$music" --child "$child" --movie "$movie"` on the four corresponding logs. Keep the Project and Console run separate. Review the captures and confirm the selected object, actual Unity receipt and dirty state independently before accepting edits.
