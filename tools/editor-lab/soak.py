@@ -21,7 +21,7 @@ state=call(lab,'editor_objects',dict(action='status',editorEpoch=epoch))
 assert not state['dirty'] and state['activeScene']=='Assets/North Pier.unity'
 home=root/'soak-home'
 home.mkdir(mode=0o700,exist_ok=True)
-env=dict(os.environ,HOME=str(home),XDG_CONFIG_HOME=str(home/'config'),MAGS_EDITOR='1',MAGS_EDITOR_LAB=str(lab))
+env=dict(os.environ,HOME=str(home),XDG_CONFIG_HOME=str(home/'config'),MAGS_EDITOR='1',MAGS_EDITOR_LAB=str(lab),MAGS_TRACE_STREAM='1')
 for k in ['MAGS_CHECK_INPUT','MAGS_DISABLE_STREAM','MAGS_CHECK_MODULES','MAGS_CHECK_DRAW','MAGS_EDITOR_START','MAGS_REVIEW_FIXTURE']:
     env.pop(k,None)
 def rss(pid):

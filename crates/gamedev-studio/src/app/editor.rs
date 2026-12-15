@@ -133,15 +133,29 @@ async fn work(
     #[cfg(unix)]
     if editor.supports("viewport_open") && std::env::var_os("MAGS_DISABLE_STREAM").is_none() {
         let editor = editor.clone();
+        let trace =
+            lab().as_ref() == Some(&root) && std::env::var_os("MAGS_TRACE_STREAM").is_some();
         let tx = tx.clone();
         tokio::spawn(async move {
             if editor
                 .frames(keys, |frame| {
-                    if frame.game {
-                        game.force_send(convert(frame)).is_ok()
-                    } else {
-                        pixels.force_send(convert(frame)).is_ok()
+                    let surface = if frame.game { "game" } else { "scene" };
+                    let sink = if frame.game { &game } else { &pixels };
+                    let received = trace.then(now);
+                    let start = Instant::now();
+                    let picture = convert(frame);
+                    if let Some(at) = received {
+                        // Only the marked lab can opt into per-frame diagnostics.
+                        // No project paths, object names or pixel data in the trace.
+                        println!(
+                            "MAGS_RX {surface} {} {} {at} {} {}",
+                            picture.seq,
+                            picture.capture,
+                            start.elapsed().as_micros(),
+                            picture.drops
+                        );
                     }
+                    sink.force_send(picture).is_ok()
                 })
                 .await
                 .is_err()

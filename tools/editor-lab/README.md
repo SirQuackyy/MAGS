@@ -63,3 +63,12 @@ caffeinate -i python3 -u tools/editor-lab/soak.py "$P" target/debug/gamedev-stud
 ```
 
 The guard stops its own desktop above 768 MiB sampled RSS. Compare the total rate with windows where the desktop was frontmost. The observer samples once per interval, so transitions within an interval are approximate. No-paint intervals at startup and shutdown are recorded separately. A successful exit checks identity and state preservation. Performance has separate acceptance criteria.
+
+soak.py opts its marked fixture into MAGS_TRACE_STREAM. For a split input test, set the same variable explicitly. Calculate timing for each surface with the following command.
+
+```sh
+python3 tools/editor-lab/frame_report.py "$run/frames.log" --samples "$run/samples.log"
+python3 -m unittest discover -s tools/editor-lab -p 'test_frame_report.py'
+```
+
+A frame is matched by surface, sequence and capture timestamp. Capture-to-arrival includes rendering, GPU readback, queue and socket time. Conversion uses monotonic elapsed time. The other values use the shared machine clock in milliseconds. A GPUI paint callback can precede the display scanout. These metrics cannot establish input-to-display latency. An absent sample stays unknown.
