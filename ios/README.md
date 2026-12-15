@@ -30,6 +30,12 @@ You can also play verified layouts from Files or a preview's Level layout artifa
 
 Choose **Tools → Refresh available tools** to see the operations enabled for your service account. Select Codex for a prompt or a native action for JSON arguments. The job is bound to your current checkpoint. Wait for a server acknowledgement in Studio before closing the app. A project job runs on the cloud worker and publishes verified changes without connecting to a desktop. Sign-in, Unity licensing, graphics and provider accounts are provisioned separately on that worker.
 
+## Reading a Mac workflow
+
+Open **Workflows → All** and select the workflow under the paired Mac. The task count and the merge result are tracked separately. **Tasks complete** means every assignment finished. **Merge blocked** means the Mac has a check to resolve. **Ready to merge** means integration checks passed. **Merged** includes the recorded project commit. A disconnected Mac can leave the last synced result on screen. Check the update time and reconnect the Mac in **Settings → Project sync** for new changes.
+
+Use **Live workflows and agent output** to see the latest published tasks and messages. A live update can arrive before the matching project files. On older builds, the completed workflow title also carries the merge result. A blocked merge can be checked again on the Mac without retrying completed tasks.
+
 ## What sync covers
 
 The Studio tab reads jobs for the service project. Hosted previews default to BSP rooms. A service profile with `extraLayouts` enabled also offers caves, WFC dungeons and 3D grayboxes. Sync pauses previously queued unsupported previews and continues delivering eligible requests. You can discard a paused item or sign out and import an updated profile. Each side can be 24–128 cells, or 24–64 for WFC. Switching to WFC clamps larger dimensions to 64. Furniture is optional. Block mesh previews require a provisioned service. Review the destination project and settings before choosing **Queue preview**. Review verified artifacts and approve a final review or request cancellation. Each hosted job can incur project charges. After approval, select Level layout and choose Add layout to project to publish a checkpoint. The Files tab reads the selected workspace and verifies its file chunks. View and share files up to 16 MiB. Edit existing Markdown and text notes under Docs and Design up to 256 KiB.

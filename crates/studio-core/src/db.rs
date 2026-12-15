@@ -308,6 +308,18 @@ impl Db {
         })
     }
 
+    /// Publish both halves of the checked merge receipt in one SQLite statement.
+    pub(crate) fn record_merge_checks(&self, idea: &str, checked: &str, pin: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![format!("phone-merge-pin:{idea}"), format!("{checked}:{pin}"),
+                        format!("merge-done:{idea}"), checked],
+            ).map(|_| ())
+        })
+    }
+
     // ---------------------------------------------------------------- ideas
 
     /// Allocate `idea-<seq>-<slug>`.
@@ -1071,6 +1083,22 @@ pub fn slugify(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_merge_pin_and_timestamp_are_atomic() {
+        let db = Db::open_in_memory().unwrap();
+        db.record_merge_checks("a", "1", "before").unwrap();
+        db.with(|c| c.execute_batch(
+            "CREATE TRIGGER interrupted BEFORE UPDATE ON meta WHEN NEW.key='merge-done:a'
+             BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+        )).unwrap();
+        assert!(db.record_merge_checks("a", "2", "after").is_err());
+        assert_eq!(db.meta_get("phone-merge-pin:a").unwrap().as_deref(), Some("1:before"));
+        assert_eq!(db.meta_get("merge-done:a").unwrap().as_deref(), Some("1"));
+        db.record_merge_checks("b", "3", "other").unwrap();
+        assert_eq!(db.meta_get("phone-merge-pin:b").unwrap().as_deref(), Some("3:other"));
+        assert_eq!(db.meta_get("merge-done:b").unwrap().as_deref(), Some("3"));
+    }
 
     #[test]
     fn phone_requests_changes_or_rejects_only_the_plan_that_was_reviewed() {

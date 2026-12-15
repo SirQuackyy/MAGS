@@ -808,6 +808,12 @@ struct DesktopActivity: Decodable, Identifiable {
         let revision: String?
         let review: String?
         let tasks: [Step]
+        var mergeState: String? = nil
+        var mergeCommit: String? = nil
+        var originalTitle: String? = nil
+        var displayTitle: String { originalTitle ?? title }
+        var allDone: Bool { !tasks.isEmpty && tasks.allSatisfy { $0.status == "done" } }
+        var mergeBlocked: Bool { allDone && mergeState == "merge blocked" }
         var plan: DesktopCard? {
             guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
                   let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),
@@ -820,7 +826,18 @@ struct DesktopActivity: Decodable, Identifiable {
         var failed: Bool { tasks.contains { $0.status=="failed" } }
         var stateLabel: String {
             if failed { return "Failed" }
-            if !tasks.isEmpty && tasks.allSatisfy({ $0.status=="done" }) { return "Completed" }
+            if allDone {
+                switch mergeState {
+                case "merged": return "Merged"
+                case "merge blocked": return "Merge blocked"
+                case "ready to merge": return "Ready to merge"
+                case "reverted": return "Merge reverted"
+                case "discarded": return "Discarded"
+                default: return "Tasks complete"
+                }
+            }
+            if tasks.contains(where: { $0.status == "running" }) { return "Running" }
+            if tasks.contains(where: { $0.status == "paused" }) { return "Paused" }
             return gate.replacingOccurrences(of:"-",with:" ").capitalized
         }
     }

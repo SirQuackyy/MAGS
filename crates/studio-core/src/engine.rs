@@ -263,6 +263,13 @@ impl Studio {
     }
 
     pub(crate) fn emit(&self, e: StudioEvent) {
+        // A failed merge used to exist only as a toast. Retain the reason on
+        // the Mac so reconnecting clients can distinguish it from completion.
+        if let StudioEvent::MergeQueue { idea, message, ok } = &e {
+            let key = format!("merge-blocked:{idea}");
+            let result = if *ok { self.db.meta_delete(&key) } else { self.db.meta_set(&key, message) };
+            if let Err(err) = result { tracing::warn!("cannot save merge outcome: {err}"); }
+        }
         let feed = match &e {
             StudioEvent::Log { ts, level, source, message } if *level != Level::Debug && source != "unity" => {
                 Some((*ts, format!("{level:?}").to_ascii_lowercase(), format!("{source}: {message}")))
@@ -1723,7 +1730,7 @@ impl Studio {
         if let Ok(dag) = self.load_dag(&idea) {
             let (done, total) = dag.progress();
             if done == total && total > 0 {
-                self.clone().merge_queue(&idea).await;
+                self.clone().merge_queue(&idea, true).await;
             } else {
                 self.log(Level::Warn, "scheduler", format!("{idea}: finished with {done}/{total} tasks done"));
                 self.toast("Feature finished with failures", &format!("{idea}: {done}/{total} tasks done"));
@@ -2166,7 +2173,31 @@ impl Studio {
 
     // ------------------------------------------------------- merge & ship
 
-    async fn merge_queue(self: Arc<Self>, idea: &str) {
+    /// Retry integration checks without entering the task scheduler or resetting
+    /// attempts. Only allow finished, approved, unmerged workflows.
+    pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
+        let row = self.db.idea(idea)?.context("unknown workflow")?;
+        let (done, total) = self.load_dag(idea)?.progress();
+        if row.gate != GateState::Approved || total == 0 || done != total
+            || self.main_merge_commit(idea).is_some()
+            || self.db.meta_get(&format!("discarded:{idea}"))?.is_some() {
+            bail!("Merge checks require an approved, completed, unmerged workflow");
+        }
+        if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
+        let result = async {
+            self.db.meta_delete(&format!("merge-done:{idea}"))?;
+            self.db.meta_delete(&format!("phone-merge-pin:{idea}"))?;
+            self.clone().merge_queue(idea, false).await;
+            if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
+                bail!("{}", self.db.meta_get(&format!("merge-blocked:{idea}"))?.unwrap_or_else(|| "Merge checks did not complete".into()));
+            }
+            Ok(())
+        }.await;
+        self.executing.lock().remove(idea);
+        result
+    }
+
+    async fn merge_queue(self: Arc<Self>, idea: &str, run_automations: bool) {
         let order: Vec<Role> = match self.load_dag(idea) {
             Ok(d) => {
                 let mut seen = vec![];
@@ -2226,16 +2257,21 @@ impl Studio {
                     if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}{}", r.conflicts, r.conflicts.iter().map(|(b, _)| self.scene_conflict_hint(b)).collect::<String>()) },
                     if r.gate_violations.is_empty() { String::new() } else { format!("; merge-gate violations: {}", r.gate_violations.join(", ")) },
                 );
-                self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
                 if ok {
-                    let checked=crate::db::now_ms().to_string();
                     let Some(pin) = pin else { return };
-                    if self.db.meta_set(&format!("phone-merge-pin:{idea}"), &format!("{checked}:{pin}")).is_err()
-                        || self.db.meta_set(&done_key, &checked).is_err()
-                    {
-                        self.log(Level::Error, "git", "Could not record the checked revisions. Merge unavailable.");
+                    let checked = crate::db::now_ms().to_string();
+                    if let Err(err) = self.db.record_merge_checks(idea, &checked, &pin) {
+                        self.log(Level::Error, "git", format!("Could not save merge checks: {err}"));
+                        self.emit(StudioEvent::MergeQueue {
+                            idea: idea.into(),
+                            message: "Could not record the checked revisions. Merge unavailable.".into(),
+                            ok: false,
+                        });
                         return;
                     }
+                }
+                self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
+                if ok {
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {
@@ -2249,6 +2285,7 @@ impl Studio {
                     if !quick {
                         self.toast("Feature ready", &format!("{idea}: {msg}. Merge into your project, build, or open a PR."));
                     }
+                    if !run_automations { return; }
                     let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);

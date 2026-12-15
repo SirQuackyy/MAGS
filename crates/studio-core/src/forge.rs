@@ -120,10 +120,10 @@ pub fn run_merge_queue(
         }
         let guard = crate::guard::WriteGuard::new(*role, Some(idea));
         let dirs = accepted_dirs.get(role).cloned().unwrap_or_default();
-        let bad: Vec<String> = own_changes(&wt, base)
-            .unwrap_or_default()
+        let bad: Vec<String> = own_changes(&wt, base)?
             .into_iter()
             .filter(|f| !gate_allows(&guard, idea, &dirs, f))
+            .filter(|f| !saved_package_copy(&wt, base, f).unwrap_or(false))
             .collect();
         if !bad.is_empty() {
             report.gate_violations.extend(bad.iter().map(|f| format!("{role}: {f}")));
@@ -144,11 +144,38 @@ pub fn run_merge_queue(
 /// Files changed by the branch's own (first-parent, non-merge) commits since
 /// `base` — files merged in from dependency branches are audited on their own branch.
 pub fn own_changes(wt: &Path, base: &str) -> Result<Vec<String>> {
-    let out = worktree::git(wt, &["log", "--first-parent", "--no-merges", "--name-only", "--format=", &format!("{base}..HEAD")])?;
+    let out = worktree::git(wt, &["log", "--first-parent", "--no-merges", "--no-renames", "--name-only", "--format=", &format!("{base}..HEAD")])?;
     let mut v: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
     v.sort();
     v.dedup();
     Ok(v)
+}
+
+// carry_mac_packages copies pinned files from the user's saved project onto
+// older branches. Check both the resulting bytes and every own commit touching
+// the file. A matching subject alone must never grant package write access.
+fn saved_package_copy(wt: &Path, base: &str, path: &str) -> Result<bool> {
+    use crate::capabilities::{JOLT_ARCHIVE, PREVIOUS_JOLT};
+    const MANIFEST: &str = "Packages/manifest.json";
+    let current = format!("Packages/{JOLT_ARCHIVE}");
+    let legacy = format!("Packages/{}", PREVIOUS_JOLT.trim_start_matches("file:"));
+    let repair_path = |p: &str| p == MANIFEST || p == current || p == legacy;
+    if !repair_path(path) { return Ok(false); }
+    let entry = |rev: &str| worktree::git(wt, &["ls-tree", rev, "--", path]);
+    let pinned = entry(base)?;
+    if !pinned.starts_with("100644 blob ") || entry("HEAD")? != pinned { return Ok(false); }
+    let log = worktree::git(wt, &["log", "--first-parent", "--no-merges", "--no-renames",
+        "--format=%H", &format!("{base}..HEAD"), "--", path])?;
+    if log.trim().is_empty() { return Ok(false); }
+    for commit in log.lines() {
+        let change = worktree::git(wt, &["show", "--format=%s", "--name-only", "--no-renames", commit])?;
+        let mut lines = change.lines().filter(|s| !s.is_empty());
+        if lines.next() != Some(crate::worktree::PACKAGE_REPAIR_MESSAGE) { return Ok(false); }
+        let files: Vec<_> = lines.collect();
+        if !files.contains(&MANIFEST) || files.len() > 2 || !files.iter().all(|p| repair_path(p))
+            || entry(commit)? != pinned { return Ok(false); }
+    }
+    Ok(true)
 }
 
 /// Merge-gate rule for one changed path of `guard.role`'s branch.
@@ -289,6 +316,29 @@ mod tests {
         assert!(gate_allows(&guard, idea, &dirs, "Assets/readme.txt.meta"));
         assert!(!gate_allows(&guard, idea, &dirs, "Assets/readme.txt.bak"));
         assert!(!gate_allows(&guard, idea, &dirs, "Assets/PolygonCity/Editor/Evil.cs"), "siblings of the recorded folder stay gated");
+    }
+
+    #[test]
+    fn saved_repair_requires_pinned_bytes_and_unmodified_history() {
+        let repo = crate::worktree::tests::init_repo();
+        let mgr = WorktreeManager::new(repo.path());
+        let qa = mgr.ensure(Role::QaTelemetry, "idea-0001-repair").unwrap();
+        let archive = format!("Packages/{}", crate::capabilities::JOLT_ARCHIVE);
+        for root in [repo.path(), qa.path.as_path()] {
+            std::fs::create_dir_all(root.join("Packages")).unwrap();
+            std::fs::write(root.join(&archive), b"saved archive").unwrap();
+            std::fs::write(root.join("Packages/manifest.json"), b"saved manifest").unwrap();
+            worktree::commit_all(root, if root == repo.path() { "save" } else { worktree::PACKAGE_REPAIR_MESSAGE }).unwrap();
+        }
+        assert!(saved_package_copy(&qa.path, "main", &archive).unwrap());
+        assert!(saved_package_copy(&qa.path, "main", "Packages/manifest.json").unwrap());
+        assert!(!saved_package_copy(&qa.path, "main", "Packages/other.tgz").unwrap());
+        std::fs::write(qa.path.join(&archive), b"replacement").unwrap();
+        worktree::commit_all(&qa.path, worktree::PACKAGE_REPAIR_MESSAGE).unwrap();
+        assert!(!saved_package_copy(&qa.path, "main", &archive).unwrap());
+        std::fs::write(qa.path.join(&archive), b"saved archive").unwrap();
+        worktree::commit_all(&qa.path, "restore").unwrap();
+        assert!(!saved_package_copy(&qa.path, "main", &archive).unwrap());
     }
 
     #[test]

@@ -646,8 +646,14 @@ impl StudioApp {
             // MergeQueue is a live event. Its durable marker keeps completed work
             // actionable even if the app was closed before the user reviewed it.
             let ready = !v.discarded && s.db.meta_get(&format!("merge-done:{}", idea.id)).ok().flatten().is_some();
-            if ready && v.merge.is_none() {
+            if ready && !v.merge.as_ref().is_some_and(|m| m.1) {
                 v.merge = Some(("Integration checks passed.".to_owned(), true));
+            }
+            if !ready && v.merged_commit.is_none() && !v.nodes.is_empty()
+                && v.nodes.iter().all(|n| n.status == studio_core::dag::TaskStatus::Done) {
+                if let Ok(Some(reason)) = s.db.meta_get(&format!("merge-blocked:{}", idea.id)) {
+                    v.merge = Some((reason, false));
+                }
             }
             if !ready && v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() {
                 v.merge = None;

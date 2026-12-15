@@ -1071,7 +1071,11 @@ impl crate::engine::Studio {
     /// Run the merge queue again for a finished feature (e.g. after fixing what a plugin gate
     /// reported). A no-op while it is still executing.
     pub fn rerun_merge_queue(self: std::sync::Arc<Self>, idea: String) {
-        tokio::spawn(self.execute(idea));
+        tokio::spawn(async move {
+            if let Err(err) = self.clone().check_finished_merge(&idea).await {
+                self.log(crate::events::Level::Warn, "merge-queue", format!("{idea}: {err:#}"));
+            }
+        });
     }
 
     /// Last plugin gate run for `idea` (shown on the feature card).
