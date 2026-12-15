@@ -220,15 +220,18 @@ impl StudioApp {
             let result: anyhow::Result<()> = async {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
+                let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
                 let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_DESKTOP_REVIEW_V2", if reviews { "1" } else { "0" })
                     .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
-                    .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
+                    .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() || reviews { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     .kill_on_drop(true).spawn()?;
                 if let Some(input) = input {
                     let mut stdin = child.stdin.take().unwrap();
                     stdin.write_all(input.as_bytes()).await?;
                     stdin.shutdown().await?;
                 }
+                let mut review_pipe = child.stdin.take();
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
@@ -237,6 +240,29 @@ impl StudioApp {
                         if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
                             b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
                         }
+                    }
+                    if let Some(nonce) = line.strip_prefix("MAGS_DESKTOP_REVIEW ") {
+                        // Transient, adapter-initiated exchange. Tool arguments must
+                        // never become a project file, database entry, or log line.
+                        if nonce.len() == 36 && nonce.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+                            if let Some(pipe) = review_pipe.as_mut() {
+                                let mut response = serde_json::json!({"nonce":nonce, "tool":null});
+                                if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    if let Some(pending) = active.pending_tool() {
+                                        response["tool"] = match pending.companion_view() {
+                                            Some((id, body)) => serde_json::json!({"id":id, "body":body}),
+                                            None => serde_json::json!({"local":true}),
+                                        };
+                                    }
+                                }
+                                let mut bytes = serde_json::to_vec(&response)?;
+                                bytes.push(b'\n');
+                                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pipe.write_all(&bytes)).await, Ok(Ok(()))) {
+                                    review_pipe = None;
+                                }
+                            }
+                        }
+                        continue;
                     }
                     if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RUN ") {
                         if raw.len() <= 52000 {

@@ -356,6 +356,30 @@ impl Db {
         })
     }
 
+    /// Claim a specific review and transition it before scheduling a replan.
+    /// Concurrent approval and revision requests cannot both win.
+    pub(crate) fn review_from_phone(&self, idea: &str, ticket: &str, expected: &str, change: Option<&str>) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (raw, constraints): (String, String) = tx.query_row(
+            "SELECT blueprint,constraints FROM ideas WHERE id=? AND gate='awaiting-approval'",
+            [idea], |row| Ok((row.get(0)?,row.get(1)?)))?;
+        anyhow::ensure!(Sha256::digest(raw.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>() == expected, "The reviewed plan changed");
+        let mut all: Vec<String> = serde_json::from_str(&constraints)?;
+        let gate = if let Some(note) = change {
+            anyhow::ensure!(!note.trim().is_empty() && note.len() <= 4000 && !note.contains('\0'), "Invalid revision note");
+            all.push(note.trim().to_owned());
+            "revising"
+        } else { "rejected" };
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')", [ticket])?;
+        tx.execute("UPDATE ideas SET gate=?2,constraints=?3,updated_ms=?4 WHERE id=?1",
+                   params![idea,gate,serde_json::to_string(&all)?,now_ms()])?;
+        tx.execute("DELETE FROM meta WHERE key=?1", [format!("mags-plan-error:{idea}")])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_constraints(&self, idea: &str, constraints: &[String]) -> Result<()> {
         let j = serde_json::to_string(constraints)?;
         self.with(|c| c.execute("UPDATE ideas SET constraints=?2 WHERE id=?1", params![idea, j]).map(|_| ()))
@@ -965,6 +989,30 @@ pub fn slugify(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_requests_changes_or_rejects_only_the_plan_that_was_reviewed() {
+        use sha2::{Digest, Sha256};
+        let db = Db::open_in_memory().unwrap();
+        let id = db.create_idea("Test","feature","Full-Feature",None).unwrap();
+        let bp = crate::blueprint::tests::sample();
+        db.set_blueprint(&id, &bp).unwrap();
+        db.set_gate(&id, GateState::AwaitingApproval).unwrap();
+        let hash = Sha256::digest(serde_json::to_vec(&bp).unwrap()).iter().map(|b|format!("{b:02x}")).collect::<String>();
+        assert!(db.review_from_phone(&id,"request","wrong",Some("adjust")).is_err());
+        assert!(db.review_from_phone(&id,"request",&hash,Some(" ")).is_err());
+        assert!(db.meta_get("request").unwrap().is_none());
+        db.review_from_phone(&id,"request",&hash,Some("Keep the camera fixed")).unwrap();
+        let updated = db.idea(&id).unwrap().unwrap();
+        assert_eq!(updated.gate, GateState::Revising);
+        assert_eq!(updated.constraints, vec!["Keep the camera fixed"]);
+        assert!(db.save_tasks(&id,&[],Some(("approve",&hash))).is_err());
+        db.set_gate(&id, GateState::AwaitingApproval).unwrap();
+        assert!(db.review_from_phone(&id,"request",&hash,None).is_err());
+        db.review_from_phone(&id,"decline",&hash,None).unwrap();
+        assert_eq!(db.idea(&id).unwrap().unwrap().gate, GateState::Rejected);
+        assert!(db.save_tasks(&id,&[],Some(("approve",&hash))).is_err());
+    }
 
     #[test]
     fn paired_desktop_starts_and_approves_only_once() {

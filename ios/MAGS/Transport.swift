@@ -334,21 +334,34 @@ extension Transport {
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   !d.label.isEmpty && d.label.count<=80 && d.age>=0 &&
+                  (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
         return rows
     }
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,
-                      approve:DesktopActivity.Run?=nil) async throws -> DesktopDevice.Receipt {
+                      approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
+                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
-        if let run=approve, prompt==nil,run.plan != nil,let review=run.review {
-            payload["op"]="approve"
+        if let tool {
+            guard device.supportsReview,device.tool==tool,tool.valid,let key=tool.id,let digest=tool.digest,
+                  [.allowTool,.declineTool].contains(decision),approve==nil,prompt==nil,feedback.isEmpty else { throw Issue.stale }
+            payload["op"]=decision.rawValue
+            payload["idea"]=key
+            payload["digest"]=digest
+        } else if let run=approve, prompt==nil,run.plan != nil,let review=run.review {
+            if decision != .approve {
+                let note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard [.revise,.reject].contains(decision),device.supportsReview,!note.isEmpty,note.utf8.count<=4000,!note.contains("\0") else { throw Issue.invalid }
+                payload["prompt"]=note
+            } else if !feedback.isEmpty { throw Issue.invalid }
+            payload["op"]=decision.rawValue
             payload["idea"]=run.id
             payload["digest"]=Data(review.utf8).digest
-        } else if let text=prompt?.trimmingCharacters(in:.whitespacesAndNewlines),approve==nil,
+        } else if let text=prompt?.trimmingCharacters(in:.whitespacesAndNewlines),approve==nil,decision == .approve,feedback.isEmpty,
                   !text.isEmpty,text.utf8.count<=8192,!text.contains("\0") {
             payload["op"]="start"
             payload["prompt"]=text

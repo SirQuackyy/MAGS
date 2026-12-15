@@ -180,6 +180,7 @@ private struct WorkspaceSwitcher:View {
 struct Board:View {
     @EnvironmentObject var s:Studio
     @State private var creating=false
+    @State private var reviewOpen=false
     @State private var filter=0
     var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : filter==3 ? s.jobs.filter { $0.state=="done" } : s.jobs }
     var body:some View {
@@ -201,7 +202,9 @@ struct Board:View {
                         }
                         WorkspaceSwitcherButton()
                         HStack(spacing:24){
-                            Metric(number:s.ready.count,title:"To review",accent:.signal)
+                            Button { reviewOpen=true } label: {
+                                Metric(number:s.reviewCount,title:"To review",accent:.signal)
+                            }.buttonStyle(.plain).accessibilityLabel("Review \(s.reviewCount) pending decisions")
                             Metric(number:s.jobs.filter{$0.state=="running"}.count,title:"Running",accent:.orange)
                             Metric(number:s.snapshot.outbox.count,title:"On device",accent:.white)
                         }
@@ -210,6 +213,7 @@ struct Board:View {
                         }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large)
                     }.padding(.vertical,8)
                 }.listRowBackground(Color.panel)
+                if let failure=s.reviewError { Label(failure,systemImage:"exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
                 if let note=s.note { Label(note,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
                 NavigationLink {
                     WorkflowBoard()
@@ -238,9 +242,11 @@ struct Board:View {
                     if jobs.isEmpty { ContentUnavailableView("No matching jobs",systemImage:"tray",description:Text("New jobs appear here after the service confirms them.")) }
                 }
             }
-            .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops() }
+            .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops(); await s.refreshReviewIndex() }
+            .task(id:(s.space?.scope ?? "")+(s.space?.head.digest ?? "")) { await s.refreshReviewIndex() }
             .modifier(DesktopMonitor())
             .scrollContentBackground(.hidden).background(Color.ink)
+            .navigationDestination(isPresented:$reviewOpen) { WorkflowBoard(initial:.review) }
             .sheet(isPresented:$creating){ Composer() }
         }
     }
