@@ -1,7 +1,7 @@
 """Negative controls for the Scene motion evidence gate."""
 import unittest
 
-from check_motion import PHASES, measure, rolling_floor
+from check_motion import PHASES, measure, rolling_floor, rolling_stats, widest_gap
 
 
 def trace():
@@ -65,6 +65,39 @@ class MotionChecks(unittest.TestCase):
     def test_stall_across_second_boundary(self):
         times = [t for t in range(0, 2000, 25) if not 800 <= t < 1200]
         self.assertEqual(rolling_floor(times, 0, 2000), 24)
+
+    def test_every_window_against_direct_count(self):
+        import random
+        rand = random.Random(413)
+        for end in (1000, 1001, 1700, 3000):
+            for stamps in ([], [0, 0, 999], sorted(rand.randrange(end) for _ in range(end//30))):
+                brute = [sum(t <= stamp < t+1000 for stamp in stamps)
+                         for t in range(end-999)]
+                result = rolling_stats(stamps, 0, end)
+                self.assertEqual(result['rolling_windows'], len(brute))
+                self.assertEqual(result['min_rolling_1s'], min(brute))
+                self.assertEqual(result['slowest_start_ms'], brute.index(min(brute)))
+                self.assertEqual(result['below_30_windows'], sum(n < 30 for n in brute))
+        with self.assertRaises(ValueError):
+            rolling_stats([30, 20], 0, 2000)
+
+    def test_break_down_gap_and_keep_timestamps_optional(self):
+        self.assertEqual(widest_gap([50, 120, 155, 160, 300], 100, 200), 40)
+        self.assertEqual(widest_gap([], 10, 160), 150)
+        result = measure(self.lines, timeline=True)['phases']['pan']
+        self.assertEqual(result['times'][0], 15)
+        self.assertEqual(result['p95_frame_age_ms'], 10)
+        self.assertEqual(result['below_30_windows'], 0)
+        self.assertEqual(result['longest_silence_inside_gap_ms']['paint'], 25)
+        self.assertNotIn('times', measure(self.lines)['phases']['pan'])
+
+    def test_no_credit_for_paints_before_receipt(self):
+        import re
+        late = re.sub(r'^(MAGS_RX scene \d+ \d+) \d+', r'\1 999999', self.lines,
+                      flags=re.MULTILINE)
+        result = measure(late)
+        self.assertFalse(result['pass'])
+        self.assertEqual(result['phases']['rotate']['changed'], 0)
 
     def test_no_credit_for_wrong_inputs_or_double_undo(self):
         for old, new in [('MAGS_MOTION Pan', 'MAGS_MOTION Orbit'),
