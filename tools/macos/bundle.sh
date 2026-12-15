@@ -36,7 +36,9 @@ PLIST
 # Apple Silicon refuses to run unsigned code: sign ad-hoc (no Apple account needed).
 xcrun swiftc -O "$ROOT/tools/macos/ToolLibrary.swift" "$ROOT/ios/MAGS/RepositoryBridge.swift" -o "$APP/Contents/MacOS/mags-workspace"
 mkdir -p "$APP/Contents/Resources"
-cp "$ROOT/ios/MAGS/ToolLibrary.html" "$ROOT/ios/MAGS/Repository.html" "$APP/Contents/Resources/"
+cp "$ROOT/ios/MAGS/ToolLibrary.html" "$ROOT/ios/MAGS/Repository.html" "$ROOT/ios/MAGS/AssetModel.html" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources/AssetViewer"
+cp "$ROOT/ios/MAGS/AssetViewer/"* "$APP/Contents/Resources/AssetViewer/"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"

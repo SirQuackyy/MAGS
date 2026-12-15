@@ -22,7 +22,7 @@ struct WorkflowBoard: View {
         }
     }
     private var shownJobs:[Job] {
-        filter == .review ? studio.ready : studio.jobs.filter { $0.state=="failed" }
+        filter == .review ? studio.ready : studio.jobs.filter { $0.needsAttention }
     }
     @EnvironmentObject var studio: Studio
     @State private var flows: [WorkspaceWorkflow] = []
@@ -51,6 +51,9 @@ struct WorkflowBoard: View {
                         NavigationLink { Detail(id:job.id) } label: {
                             VStack(alignment:.leading,spacing:4) {
                                 ServiceJobTitle(job:job)
+                                if job.recovery?.pending==true {
+                                    Label("Review saved worker files",systemImage:"arrow.triangle.branch").font(.subheadline).foregroundStyle(Color.signal)
+                                } else if let reason=job.guidance { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                 Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                         }
@@ -116,7 +119,6 @@ struct WorkflowBoard: View {
         } message: { item in Text(item.prompt) }
         .refreshable { await studio.sync(); await studio.pollDesktops(); await load() }
         .task(id:studio.space?.head.digest) { await load() }
-        .modifier(DesktopMonitor())
     }
     private func nameFor(_ feed:DesktopActivity) -> String {
         studio.devices.first(where:{$0.id==feed.id})?.name ?? "Desktop · "+String(feed.id.prefix(4)).uppercased()
@@ -148,7 +150,7 @@ struct WorkflowBoard: View {
                     Label("Open this plan on the Mac. A complete review copy isn’t available here.",systemImage:"macbook")
                 }
             }
-            if run.tasks.contains(where: { $0.deps != nil }) {
+            if run.plan==nil && run.tasks.contains(where: { $0.deps != nil }) {
                 StoredTaskGraph(nodes: run.tasks.map { task in
                     LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
                              deps: task.deps ?? [], summary: task.summary)
@@ -240,6 +242,143 @@ struct WorkflowBoard: View {
     }
 }
 
+private struct WorkflowConflictChoices:View {
+    let source:String
+    let review:WorkflowMerge
+    let base:Workspace
+    @Binding var picks:[String:Bool]
+    private var files:[String:Entry] { Dictionary(base.visible.map{($0.path,$0)},uniquingKeysWith:{first,_ in first}) }
+    var body:some View {
+        let lookup=files
+        Section {
+            Text("A project file changed after this workflow started. Compare the versions and choose what to keep. Unrelated edits stay in place.")
+            ForEach(review.conflicts) { conflict in
+                let key=review.choiceKey(conflict.id)
+                VStack(alignment:.leading,spacing:9) {
+                    Label(conflict.id,systemImage:"arrow.triangle.branch").font(.headline).textSelection(.enabled)
+                    if conflict.files.count>1 {
+                        Text("This choice includes the asset and its Unity metadata.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if conflict.locked {
+                        Text("The matching asset or metadata changed outside the proposal. Keep the current pair and request another edit.").font(.callout).foregroundStyle(.orange)
+                    }
+                }
+                ForEach(conflict.files) { file in
+                    let now=lookup[file.path]
+                    let result=lookup["_Staging/Workflows/"+source+"/"+file.path]
+                    let name=String(file.path.split(separator:"/").last ?? "File")
+                    if let now {
+                        NavigationLink { FileDetail(space:base,entry:now) } label: {
+                            Label("Project · "+name,systemImage:"folder")
+                        }
+                    } else { Text("Project · "+name+" is absent").foregroundStyle(.secondary) }
+                    if file.after==nil {
+                        Label("Workflow removes "+name,systemImage:"minus.circle").foregroundStyle(.orange)
+                    } else if let result,result.blob?.h==file.after {
+                        NavigationLink { FileDetail(space:base,entry:result) } label: {
+                            Label("Workflow · "+name,systemImage:"square.stack.3d.up")
+                        }
+                        if let now,let a=now.blob,let b=result.blob,max(a.size,b.size)<=262144,WorkflowTextComparison.supports(file.path) {
+                            NavigationLink { WorkflowTextComparison(base:base,current:now,proposed:result) } label: {
+                                Label("Compare text",systemImage:"text.line.first.and.arrowtriangle.forward")
+                            }
+                        }
+                    } else { Label("Sync the proposed file again",systemImage:"exclamationmark.triangle").foregroundStyle(.orange) }
+                }
+                HStack {
+                    Button { picks[key]=false } label: {
+                        Label("Keep project",systemImage:picks[key]==false ? "checkmark.circle.fill":"circle")
+                    }
+                    if !conflict.locked {
+                        Spacer()
+                        Button { picks[key]=true } label: {
+                            Label("Use workflow",systemImage:picks[key]==true ? "checkmark.circle.fill":"circle")
+                        }
+                    }
+                }.buttonStyle(.borderless).font(.callout.weight(.semibold)).padding(.vertical,5)
+            }
+        } header: { Text("Resolve conflicts · \(review.conflicts.count)") } footer: {
+            Text("Review every choice before applying. Run QA on the combined files after syncing.")
+        }
+    }
+}
+
+private struct WorkflowTextComparison:View {
+    let base:Workspace
+    let current,proposed:Entry
+    @EnvironmentObject private var studio:Studio
+    @State private var lines:[Line]=[]
+    @State private var message:String?
+    private struct Line:Identifiable {
+        let id:Int
+        let kind:String
+        let text:String
+    }
+    static func supports(_ path:String)->Bool {
+        ["cs","md","json","txt","prefab","asset","unity","meta","mat","shader","uss","uxml","asmdef","xml","toml","anim","controller","cginc","hlsl","csv","js","py"].contains((path as NSString).pathExtension.lowercased())
+    }
+    var body:some View {
+        List {
+            Section {
+                Text(current.path).font(.callout.monospaced()).textSelection(.enabled)
+                HStack { Text("− Project").foregroundStyle(.red); Text("+ Workflow").foregroundStyle(.green) }
+            }
+            if let message { Text(message) }
+            else if lines.isEmpty {ProgressView("Comparing verified files…")}
+            ForEach(lines) { line in
+                Text(verbatim:line.kind+" "+line.text).font(.caption.monospaced()).textSelection(.enabled)
+                    .foregroundStyle(line.kind=="+" ? Color.green:line.kind=="−" ? Color.red:Color.secondary)
+                    .listRowSeparator(.hidden).listRowInsets(.init(top:2,leading:12,bottom:2,trailing:12))
+            }
+        }.navigationTitle("Compare text").navigationBarTitleDisplayMode(.inline)
+        .task(id:base.head.digest) {
+            lines=[];message=nil
+            do {
+                let api=try await studio.client()
+                async let left=api.contents(current,in:base)
+                async let right=api.contents(proposed,in:base)
+                let (a,b)=try await (left,right)
+                try Task.checkCancellation()
+                guard !a.contains(0),!b.contains(0),let original=String(data:a,encoding:.utf8),let next=String(data:b,encoding:.utf8) else { throw Issue.invalid }
+                if a==b { message="The files are identical.";return }
+                let x=original.components(separatedBy:"\n"),y=next.components(separatedBy:"\n")
+                var start=0,end=0
+                while start<min(x.count,y.count) && x[start]==y[start] {start+=1}
+                while end<min(x.count,y.count)-start && x[x.count-end-1]==y[y.count-end-1] {end+=1}
+                let old=Array(x[start..<(x.count-end)]),new=Array(y[start..<(y.count-end)])
+                guard old.count+new.count<=6000 else {message="This change is large. Open each version to inspect it.";return}
+                var result=[Line]()
+                func emit(_ kind:String,_ text:String) {
+                    result.append(.init(id:result.count,kind:kind,text:text))
+                }
+                if start>3 {emit("…","\(start-3) unchanged lines")}
+                for line in x[max(0,start-3)..<start] {emit(" ",line)}
+                if old.count+new.count<=1200 {
+                    var removed=Set<Int>(),added=Set<Int>()
+                    for edit in new.difference(from:old) {
+                        switch edit {
+                        case .remove(let n,_,_):removed.insert(n)
+                        case .insert(let n,_,_):added.insert(n)
+                        }
+                    }
+                    var i=0,j=0
+                    while i<old.count || j<new.count {
+                        if i<old.count && (removed.contains(i) || j==new.count) {emit("−",old[i]);i+=1}
+                        else if j<new.count && (added.contains(j) || i==old.count) {emit("+",new[j]);j+=1}
+                        else { emit(" ",old[i]);i+=1;j+=1 }
+                    }
+                } else {
+                    for text in old {emit("−",text)}
+                    for text in new {emit("+",text)}
+                }
+                for text in x.suffix(end).prefix(3) {emit(" ",text)}
+                if end>3 {emit("…","\(end-3) unchanged lines")}
+                lines=result
+            } catch {if !Task.isCancelled {message="Couldn’t compare these versions. Open the original files or refresh the workflow."}}
+        }
+    }
+}
+
 struct WorkflowDetail: View {
     @EnvironmentObject var studio: Studio
     let flow: WorkspaceWorkflow
@@ -249,7 +388,21 @@ struct WorkflowDetail: View {
     @State private var message: String?
     @State private var working=false
     @State private var sent=false
+    @State private var fileChoices=[String:Bool]()
     private var data: WorkflowRecord { flow.value }
+    private func mergeReview(_ base:Workspace)->WorkflowMerge? {
+        guard data.standaloneAsset==nil,data.gate=="ready-for-review",base.visible.contains(flow.entry),
+              let hash=flow.entry.blob?.h else {return nil}
+        return WorkflowMerge(changes:data.execution?.changes ?? [],space:base,card:hash)
+    }
+    private var mergeReady:Bool {
+        if data.standaloneAsset != nil {return currentAsset}
+        guard let base=studio.space,let review=mergeReview(base),review.suffix(fileChoices) != nil else{return false}
+        let versions=Dictionary(base.visible.map{($0.path,$0.blob!.h)},uniquingKeysWith:{a,_ in a})
+        return review.changes.allSatisfy { c in
+            c.after==nil || versions["_Staging/Workflows/"+flow.id+"/"+c.path]==c.after
+        }
+    }
     private var currentAsset:Bool {
         guard let proposal=data.standaloneAsset else {return true}
         guard let base=studio.space,base.visible.contains(flow.entry) else {return false}
@@ -258,6 +411,12 @@ struct WorkflowDetail: View {
     private var hasFeedback:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     private var feedbackReady:Bool { hasFeedback && feedback.trimmingCharacters(in:.whitespacesAndNewlines).utf8.count<=4000 }
     private var decisionPrompt:String {
+        if action=="apply",let base=studio.space,let review=mergeReview(base),!review.conflicts.isEmpty {
+            let kept=review.conflicts.filter {fileChoices[review.choiceKey($0.id)]==false}.count
+            return "Apply the reviewed combination to \(studio.workspaceName)? Keep \(kept) of \(review.conflicts.count) conflicting groups from the current project. Run QA again afterwards."
+        }
+        if action=="close" {return "Close this workflow without merging? Its task history stays available. You won’t be able to retry this run."}
+        if action=="followup" {return "Close this run and add one follow-up to the shared backlog? A Mac with Autopilot enabled may start it automatically."}
         if data.standaloneAsset==nil {return "Submit this decision for the displayed blueprint?"}
         switch action {
         case "asset-accept":return "Prepare these files for import? You’ll confirm before they’re added to the game."
@@ -310,8 +469,32 @@ struct WorkflowDetail: View {
                     Text(data.gate=="applied" ? "Included in the applied result." : data.gate=="discarded" ? "Discarded with the result." : "Applying this workflow also saves these follow-ups. Discarding it leaves them out.")
                 }
             }
-            if data.canRetry {
-                Button("Retry failed tasks") { action="retry" }.disabled(working || sent)
+            if data.canClose || data.canRetry {
+                Section("Next steps") {
+                    if data.gate=="merge-needs-review" {
+                        Label("The worker could not verify a complete merge. Review the task results and asset decisions above.",systemImage:"arrow.triangle.branch")
+                    }
+                    if data.canRetry {
+                        Button("Retry failed tasks") { action="retry" }
+                        Text("Resumes failed tasks and cancelled dependents. Completed tasks stay complete.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if data.canClose {
+                        Button("Return to backlog") { action="followup" }
+                        Text("Creates a new priority 3 item linked to this report. A Mac with Autopilot enabled may start it automatically.").font(.footnote).foregroundStyle(.secondary)
+                        Button("Close without merging",role:.destructive) { action="close" }
+                        Text("Both options close this run. The report stays in history. No changes from this run will be applied to the game.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }.disabled(working || sent)
+            }
+            if let closure=data.execution?.closure {
+                Section("Outcome") {
+                    Label("Closed without merging",systemImage:"checkmark.circle")
+                    if let id=closure.followup {
+                        Text("Follow-up added to the shared backlog.").font(.callout)
+                        Text(id).font(.caption.monospaced()).textSelection(.enabled)
+                        NavigationLink("Open backlog"){WorkflowBoard()}
+                    }
+                }
             }
             if !data.blueprint.critique.isEmpty {
                 Section("Critique") {
@@ -367,6 +550,16 @@ struct WorkflowDetail: View {
                     }
                 }.disabled(working || sent)
             }
+            if let base=studio.space,let review=mergeReview(base),!review.conflicts.isEmpty {
+                WorkflowConflictChoices(source:flow.id,review:review,base:base,picks:$fileChoices)
+            }
+            if let resolved=data.execution?.resolution {
+                Section("Reviewed selection") {
+                    LabeledContent("Files published",value:String(resolved.published))
+                    ForEach(resolved.preserved,id:\.self) { name in Label("Kept project · "+name,systemImage:"checkmark.shield") }
+                    if !resolved.preserved.isEmpty {Text("Run QA on the combined files.").font(.footnote).foregroundStyle(.orange)}
+                }
+            }
             if let changes=data.execution?.changes, !changes.isEmpty {
                 Section("Proposed changes") {
                     ForEach(changes) { change in
@@ -381,7 +574,10 @@ struct WorkflowDetail: View {
             }
             if data.gate=="ready-for-review" {
                 Section(data.standaloneAsset == nil ? "Merge decision" : "Import decision") {
-                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.disabled(!currentAsset)
+                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.disabled(!mergeReady)
+                    if !mergeReady && data.standaloneAsset==nil {
+                        Text("Resolve each conflict and sync the reviewed files before applying.").font(.footnote).foregroundStyle(.orange)
+                    }
                     Button("Discard proposed changes",role:.destructive) { action="discard" }
                 }.disabled(working || sent)
             }
@@ -403,6 +599,8 @@ struct WorkflowDetail: View {
     private func confirmation(_ choice:String) -> String {
         switch choice {
         case "retry": return "Retry failed tasks and their cancelled dependents"
+        case "close": return "Close without merging"
+        case "followup": return "Close and add follow-up"
         case "approve": return "Accept and queue workflow"
         case "revise": return "Send revision request"
         case "apply": return "Apply reviewed changes"
@@ -433,12 +631,21 @@ struct WorkflowDetail: View {
                 let verb=String(choice.dropFirst(6)), note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard ["accept","reject","send-back"].contains(verb), verb=="accept" || (!note.isEmpty && note.utf8.count<=4000) else { throw Issue.invalid }
                 input="review asset \(flow.id) \(hash) \(item.id) \(verb)"+(verb=="accept" ? "" : ": "+note)
+            } else if choice=="close" || choice=="followup" {
+                guard let hash=flow.entry.blob?.h,base.scope==studio.space?.scope,base.head==studio.space?.head else {throw Issue.stale}
+                input=try latest.value.closeCommand(original:flow.id,digest:hash,followup:choice=="followup")
             } else if choice=="retry" {
                 guard latest.value.canRetry, let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
                 input="retry workflow "+flow.id+" "+hash
             } else if ["apply","discard"].contains(choice) {
                 guard data.gate=="ready-for-review", let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
-                input=choice+" workflow "+flow.id+" "+hash
+                var suffix=""
+                if choice=="apply",data.standaloneAsset==nil {
+                    guard mergeReady,base.scope==studio.space?.scope,base.head==studio.space?.head,
+                          let review=mergeReview(base),let selected=review.suffix(fileChoices) else {throw Issue.stale}
+                    suffix=selected
+                }
+                input=choice+" workflow "+flow.id+" "+hash+suffix
             } else {
                 input=try data.command(action:choice,original:flow.id,note:reason)
             }
@@ -449,13 +656,164 @@ struct WorkflowDetail: View {
     }
 }
 
-struct DesktopMonitor: ViewModifier {
-    @EnvironmentObject private var studio: Studio
-    @Environment(\.scenePhase) private var phase
-    func body(content: Content) -> some View {
-        content.task(id:phase == .active ? studio.space?.scope : nil) {
-            guard phase == .active else { return }
-            await studio.monitorDesktops()
+struct ReviewCenter:View {
+    @EnvironmentObject private var studio:Studio
+    @State private var history=false
+    private var summary:ReviewSummary { studio.reviewSummary }
+    private var index:ReviewIndex? { studio.verifiedReviews }
+    private var cloud:[WorkspaceWorkflow] { (index?.cloud ?? []).filter { $0.value.needsReview } }
+    private var desktops:[DesktopActivity] { (index?.desktop ?? []).filter { $0.items.contains { $0.gate=="awaiting-approval" } } }
+    private var reviewed:[Job] {
+        studio.jobs.filter { job in
+            if let recovery=job.recovery {return recovery.scope==studio.space?.scope && !recovery.pending}
+            return job.state=="done" && job.plan.last=="review"
+        }
+    }
+    var body:some View {
+        List {
+            Section {
+                VStack(alignment:.leading,spacing:14) {
+                    Label(studio.workspaceName,systemImage:"folder.fill").font(.headline)
+                    HStack(spacing:8) {
+                        summaryColumn(summary.phone,"On iPhone",.signal)
+                        summaryColumn(summary.waiting,"Waiting",.orange)
+                        summaryColumn(summary.mac,"On Mac",.secondary)
+                    }
+                    if summary.waiting>0 {
+                        Text("Waiting for a Mac to reconnect, a request to finish, or a workflow issue to be resolved.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if summary.mac>0 {
+                        Text("Open MAGS on the Mac to review items with incomplete or private details.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical,6)
+                Picker("Review inbox",selection:$history) {
+                    Text("To review").tag(false)
+                    Text("Recent").tag(true)
+                }.pickerStyle(.segmented)
+            }.listRowBackground(Color.panel)
+            if studio.deviceError || studio.reviewError != nil || studio.note != nil {
+                Section("Sync status") {
+                    if studio.deviceError { Label("Desktop status unavailable",systemImage:"desktopcomputer.trianglebadge.exclamationmark") }
+                    if let message=studio.reviewError { Text(message) }
+                    if let note=studio.note { Text(note) }
+                    Button("Refresh reviews") { Task { await refresh() } }
+                }.foregroundStyle(.orange)
+            } else if studio.deviceCheck==nil || index==nil {
+                ProgressView("Checking the workspace and connected Macs…")
+            }
+            if history { recent } else { inbox }
+        }
+        .navigationTitle("Review")
+        .toolbar { ToolbarItem(placement:.topBarTrailing) {
+            Button { Task { await refresh() } } label:{ Image(systemName:"arrow.clockwise") }
+                .accessibilityLabel("Refresh pending decisions")
+        } }
+        .refreshable { await refresh() }
+        .scrollContentBackground(.hidden).background(Color.ink)
+    }
+    private func summaryColumn(_ number:Int,_ label:String,_ color:Color)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(String(number)).font(.title.bold().monospacedDigit()).foregroundStyle(color)
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,alignment:.leading).accessibilityElement(children:.combine)
+    }
+    private func refresh() async {
+        await studio.sync()
+        await studio.pollDesktops()
+        await studio.refreshReviewIndex()
+    }
+    @ViewBuilder private var inbox:some View {
+        if summary.total==0,studio.deviceCheck != nil,index != nil,!studio.deviceError,studio.reviewError==nil,studio.note==nil {
+            ContentUnavailableView("You’re caught up",systemImage:"checkmark.circle",description:Text("New decisions appear here while Companion is open."))
+        }
+        if studio.devices.contains(where:{$0.pendingReviews>0}) {DesktopControlSection(reviewsOnly:true)}
+        if let scope=studio.space?.scope {
+            ForEach(desktops) { feed in
+                Section(studio.devices.first(where:{$0.feed==feed.feed})?.name ?? "Paired Mac · "+feed.feed.prefix(4).uppercased()) {
+                    ForEach(feed.items.filter{$0.gate=="awaiting-approval"}) { run in
+                        NavigationLink {
+                            List {
+                                Text(run.title).font(.title2.bold())
+                                if let plan=run.plan {
+                                    DesktopReview(run:run,plan:plan,feed:feed.feed,scope:scope)
+                                } else {
+                                    Label("Open this plan on the Mac to see all of its details.",systemImage:"macbook")
+                                }
+                            }.navigationTitle("Mac blueprint").navigationBarTitleDisplayMode(.inline)
+                        } label: {
+                            VStack(alignment:.leading,spacing:6) {
+                                Label(run.title,systemImage:"list.bullet.rectangle").font(.headline)
+                                if run.plan==nil {Text("Review on Mac").foregroundStyle(.orange)}
+                                else if studio.devices.first(where:{$0.feed==feed.feed})?.ready != true {
+                                    Text("Waiting for the Mac").foregroundStyle(.orange)
+                                } else {Text("Approve, request changes or reject").foregroundStyle(Color.signal)}
+                            }.font(.callout)
+                        }
+                    }
+                }
+            }
+        }
+        if !cloud.isEmpty {
+            Section("Cloud workflows") { ForEach(cloud) { flowRow($0) } }
+        }
+        if !studio.ready.isEmpty {
+            Section("Project results") {
+                ForEach(studio.ready) { job in
+                    NavigationLink { Detail(id:job.id) } label: {
+                        VStack(alignment:.leading,spacing:6) {
+                            ServiceJobTitle(job:job).font(.headline)
+                            Label(job.recovery != nil ? "Compare worker files" : "Check output and approve",systemImage:job.recovery != nil ? "arrow.triangle.branch":"checkmark.shield")
+                                .font(.callout).foregroundStyle(Color.signal)
+                        }
+                    }
+                }
+            }
+        }
+        Section {
+            NavigationLink { WorkflowBoard() } label: { DesktopStatusLine() }
+            NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
+        } footer: {
+            Text("Both devices sign in to this workspace through MAGS. A Mac action needs that Mac online. Cloud reviews work independently.")
+        }
+    }
+    private func flowRow(_ flow:WorkspaceWorkflow)->some View {
+        NavigationLink { WorkflowDetail(flow:flow) } label: {
+            VStack(alignment:.leading,spacing:5) {
+                Text(flow.value.blueprint.title).font(.headline)
+                Text(flow.value.stateLabel).font(.callout).foregroundStyle(Color.signal)
+            }
+        }
+    }
+    @ViewBuilder private var recent:some View {
+        let devices=studio.devices.filter{!$0.history.isEmpty}
+        let workflows=(index?.cloud ?? []).filter { ["approved-queued","applied","discarded","rejected","cancelled"].contains($0.value.gate) }
+        if devices.isEmpty && reviewed.isEmpty && workflows.isEmpty && index != nil && studio.deviceCheck != nil {
+            ContentUnavailableView("No recent decisions",systemImage:"clock",description:Text("Confirmed Mac requests and reviewed results will appear here."))
+        }
+        if let scope=studio.space?.scope,!devices.isEmpty {
+            Section("Mac requests") {
+                ForEach(devices) { device in
+                    NavigationLink { MacReceiptList(feed:device.feed,scope:scope) } label: {
+                        VStack(alignment:.leading,spacing:4) {
+                            Label(device.name,systemImage:"desktopcomputer")
+                            if let last=device.last { Text(last.message).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+        }
+        if !workflows.isEmpty {Section("Cloud decisions") {ForEach(workflows) { flowRow($0) }}}
+        if !reviewed.isEmpty {
+            Section("Reviewed project results") {
+                ForEach(reviewed) { job in
+                    NavigationLink { Detail(id:job.id) } label: {
+                        VStack(alignment:.leading,spacing:4) {
+                            ServiceJobTitle(job:job)
+                            Text(job.recovery==nil ? "Approved" : job.statusLabel).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -606,7 +964,6 @@ private struct MacReceiptList: View {
         }
         .navigationTitle("Recent requests")
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(DesktopMonitor())
         .refreshable { await studio.pollDesktops() }
     }
 }
@@ -668,7 +1025,6 @@ private struct DesktopBrief:View {
         }
         .navigationTitle("New desktop workflow")
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(DesktopMonitor())
     }
     private func send() async {
         guard !sending,receipt==nil,let selected=device,selected.ready,valid,let base=studio.space,base.scope==scope else { return }
@@ -725,7 +1081,6 @@ private struct DesktopToolReview:View {
             if let message { Text(message).foregroundStyle(.orange) }
         }
         .navigationTitle("Review tool")
-        .modifier(DesktopMonitor())
         .confirmationDialog(choice == .allowTool ? "Allow this call once?" : "Decline this call?",
             isPresented:Binding(get:{choice != nil},set:{ if !$0 { choice=nil } }),titleVisibility:.visible,presenting:choice) { action in
             Button(action == .allowTool ? "Allow once" : "Decline",role:action == .allowTool ? nil : .destructive) {
@@ -763,9 +1118,20 @@ private struct DesktopReview: View {
     @State private var ticket=UUID()
     @State private var receipt:DesktopDevice.Receipt?
     private var device:DesktopDevice? { studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed}):nil }
+    private var matches:Bool {studio.verifiedReviews?.containsPlan(run,feed:feed,scope:scope)==true}
     var body:some View {
         Section("Review on iPhone") {
+            if let device { Label(device.name,systemImage:"desktopcomputer") }
             Text(plan.card.summary).textSelection(.enabled)
+            if let review=run.review {
+                Text("Plan \(Data(review.utf8).digest.prefix(10)) · \(plan.card.tasks.count) tasks")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+        }
+        StoredTaskGraph(nodes:plan.card.tasks.map { task in
+            LiveNode(id:task.id,title:task.title,role:task.role,status:"planned",deps:task.deps,summary:task.detail)
+        })
+        Section("Tasks and constraints") {
             ForEach(Array(plan.card.tasks.enumerated()),id:\.offset) { _,step in
                 VStack(alignment:.leading,spacing:5) {
                     Text(step.title).font(.headline)
@@ -785,7 +1151,11 @@ private struct DesktopReview: View {
         Section {
             if let receipt {
                 DesktopReceiptLine(receipt:receipt,device:device)
+            } else if !matches {
+                Label("Checking the current plan. If the draft changed, return to Review and open its latest version.",systemImage:"arrow.triangle.2.circlepath")
+                    .foregroundStyle(.orange)
             } else if let device, device.online {
+                if !device.ready { ProgressView("Waiting for the Mac to confirm its previous request…") }
                 Button("Approve and run on Mac") { choice = .approve }
                     .disabled(sending || !device.ready || !feedback.isEmpty)
                 if device.supportsReview {
@@ -815,7 +1185,6 @@ private struct DesktopReview: View {
             Text(action == .approve ? "This starts work in the Mac’s project branches using its last local commit. Uncommitted edits aren’t included. Merge review stays separate." :
                 action == .revise ? "The Mac will revise the blueprint and wait for your approval again." : "The Mac will close this blueprint without starting its tasks.")
         }
-        .modifier(DesktopMonitor())
     }
     private func pretty(_ text:String)->String {
         guard let object=try? JSONSerialization.jsonObject(with:Data(text.utf8)),
@@ -823,12 +1192,12 @@ private struct DesktopReview: View {
         return String(decoding:data,as:UTF8.self)
     }
     private func decide(_ action:DesktopDecision) async {
-        guard !sending,receipt==nil,let selected=device,selected.ready,let base=studio.space,base.scope==scope else { return }
+        guard !sending,receipt==nil,matches,let selected=device,selected.ready,let base=studio.space,base.scope==scope else { return }
         sending=true
         defer { sending=false }
         do {
             let api=try await studio.client()
-            guard studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
+            guard matches,studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
             receipt=try await api.runOnDesktop(selected,in:base,id:ticket,approve:run,decision:action,feedback:feedback)
             message=nil
         } catch { message="Couldn’t confirm this decision. Check the latest plan and desktop status." }
@@ -932,7 +1301,6 @@ private struct MacAssetReview: View {
         }
         .navigationTitle("Review asset")
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(DesktopMonitor())
         .task(id:attempt) {
             if current && catalog==nil && (total<=12*1024*1024 || attempt>0) {await verify()}
         }
@@ -1064,7 +1432,6 @@ private struct MacMergeReview: View {
         }
         .navigationTitle("Review merge")
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(DesktopMonitor())
         .task(id:offer.digest){await load()}
         .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on Mac?",isPresented:$confirmation,titleVisibility:.visible) {
             Button("Merge reviewed changes"){Task{await decide()}}

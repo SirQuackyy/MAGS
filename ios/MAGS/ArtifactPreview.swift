@@ -13,13 +13,12 @@ struct ServiceJobTitle:View {
         Text(tool ?? job.title)
             .task(id:"\(job.commit)/\(job.input)") {
                 tool=nil
-                guard job.plan==["project.run"] else {return}
+                guard job.plan==["project.run"],job.target==nil else {return}
                 do {
                     let bytes=try await studio.client().object(job.commit,job.input)
-                    let request=try JSONSerialization.jsonObject(with:bytes) as? [String:Any]
-                    guard let name=request?["tool"] as? String,name.isLabel else{return}
+                    let label=try JobTarget.verified(bytes,for:job)
                     try Task.checkCancellation()
-                    tool=name=="codex" ? "Codex":name.replacingOccurrences(of:"_",with:" ").capitalized
+                    tool=label.label
                 } catch {}
             }
     }

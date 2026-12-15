@@ -62,11 +62,30 @@ p{margin:.5em 0 .75em}
 .multi-info small{margin:0}
 .flip [aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--panel);box-shadow:0 1px 4px #0002}
 #count{font-size:.9rem;color:var(--muted)}[hidden]{display:none!important}
+#activity{margin:0 0 14px}#activity summary{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#activity summary::after{content:'+';font-weight:400;font-size:1.15rem}#activity[open] summary::after{content:'−'}
+#activity .job{border-top:1px solid var(--line);padding:12px 0 2px;overflow-wrap:anywhere}
+#activity .job strong{font-weight:600}#activity .job small{margin:5px 0}
+#activity .job .state{background:var(--bg);color:var(--accent);font-size:.84rem;font-weight:600;padding:5px 9px;border-radius:8px}
+#activity .job .attention{color:#c87233}#activity .job .link{font-size:.93rem;margin-right:12px}
+#activity .filters{flex-wrap:wrap}#activity .filters>*{flex-basis:135px}
+#activity .filters .short{flex:0 0 auto}#jobRows{max-height:48vh;overflow-y:auto}
+#copyInfo{overflow-wrap:anywhere}#copyInfo details{margin:10px 0 0}#copyInfo .delta{font-size:.92rem;font-weight:550;color:#bf681c}
+@media(prefers-color-scheme:dark){#copyInfo .delta{color:#ffc17f}}
+.oldField{padding:7px 0 4px 12px;border-left:2px solid var(--line);margin-top:6px}.oldField strong{font-size:.9rem}
+.confirm-copy{display:flex;align-items:center;gap:10px;min-height:48px;font-size:.92rem}.confirm-copy input{flex:none;width:24px;height:24px;min-height:0;accent-color:var(--action)}
 </style>
 </head>
 <body>
 <main>
 <section id="list">
+<details hidden class="panel" id="activity">
+<summary id="activityTitle">Workspace jobs</summary>
+<div class="flex filters"><input type="search" id="jobQuery" placeholder="Tool, role or ID" aria-label="Find a cloud job">
+<select aria-label="Filter jobs" id="jobState"><option value="">All states</option><option value="active">Active</option><option value="review">Review</option><option value="issues">Issues</option><option value="done">Finished</option></select>
+<button type="button" class="short" id="refreshActivity">Refresh</button></div>
+<small id="jobCount" aria-live="polite"></small>
+<div id="jobRows"></div></details>
 <input id="search" aria-label="Search tools" type="search" placeholder="Search by tool, task or file type">
 <div class="flex filters"><select id="role" aria-label="Discipline"></select><select id="filter" aria-label="Availability"><option value="">All tools</option><option value="on">Ready to run</option><option value="off">Setup needed</option></select></div>
 <div id="count" aria-live="polite"></div><div id="results"></div>
@@ -335,6 +354,15 @@ function fail(message,node){
   throw Error(message)
 }
 function notify(text,error=false){id('message').textContent=text;id('message').classList.toggle('invalid',error)}
+function restore(host,value){
+  if(value===undefined)return
+  if(host.restoreValue)return host.restoreValue(value)
+  const select=host.querySelector(':scope > select')
+  if(select&&[...select.options].some(o=>o.value===String(value))){
+    select.value=String(value)
+    select.dispatchEvent(new Event('change',{bubbles:true}))
+  }
+}
 function fileInput(host,key,kind,multiple,required){
   const selected=[],list=el('div'),actions=el('div',undefined,'flex')
   const types=(extensions[kind]??kind).split(' ').filter(Boolean)
@@ -393,6 +421,14 @@ function fileInput(host,key,kind,multiple,required){
     selected.push(item)
     path.value=''
     render()
+  }
+  host.restoreValue=v=>{
+    const items=multiple&&Array.isArray(v)?v:[v]
+    for(const p of items){
+      if(typeof p!=='string'||!p||p.length>500||copying?.differences.some(d=>d.path===p&&d.state==='removed'))continue
+      if((review||current.tool==='unity_live_eval')&&!matches(p))continue
+      choose({path:p})
+    }
   }
   actions.append(button(mobile?'Project':'Choose from project',()=>picker(p=>matches(p)&&(!unity||p.startsWith('Assets/')),p=>choose({path:p}),folder)))
   if(!mobile)actions.hidden=paths.length===0
@@ -505,6 +541,7 @@ function choices(host,values,label,selected){
   for(const [v,name] of values)container.append(button(name,()=>{value=v;refresh()}))
   refresh()
   host.append(container)
+  host.restoreValue=v=>{if(values.some(([item])=>item===v)){value=v;refresh()}}
   return ()=>value
 }
 const ranges={
@@ -543,6 +580,7 @@ function numeric(host,s,key,required){
   host.setBounds=bounds
   adj.oninput=()=>box.value=adj.value
   box.oninput=()=>adj.value=box.value
+  host.restoreValue=v=>{if(typeof v==='number'&&Number.isFinite(v)){box.value=String(v);bounds()}}
   return ()=>{
     if(!required&&box.value===''&&!box.validity.badInput)return undefined
     const value=box.valueAsNumber
@@ -636,6 +674,9 @@ function textInput(host,key,s,required){
     input.oninput=()=>{if(/^#[0-9a-f]{6}$/i.test(input.value))swatch.value=input.value}
     row.append(swatch,input);host.append(row)
   }else host.append(input)
+  host.restoreValue=v=>{
+    if(typeof v==='string'){input.value=v;input.dispatchEvent(new Event('input',{bubbles:true}))}
+  }
   if(long&&mobile){
     const file=el('input')
     file.type='file';file.hidden=true
@@ -682,6 +723,12 @@ function voicePicker(host,voices){
   custom.hidden=true
   menu.onchange=()=>{custom.hidden=menu.value!=='custom'}
   host.append(menu,custom)
+  host.restoreValue=v=>{
+    if(typeof v!=='string')return
+    menu.value=voices.some(item=>item.id===v)?v:'custom'
+    if(menu.value==='custom')custom.value=v
+    menu.onchange()
+  }
   return ()=>(menu.value==='custom'?custom.value.trim():menu.value)||undefined
 }
 function multiChoice(host,s,key,required){
@@ -713,6 +760,12 @@ function multiChoice(host,s,key,required){
     clear.hidden=!selected.size
   }
   info.append(status,clear);host.append(grid,info);draw()
+  host.restoreValue=v=>{
+    if(!Array.isArray(v))return
+    selected.clear()
+    for(const name of v)if(variants.includes(name)&&selected.size<(s.maxItems??variants.length))selected.add(name)
+    draw()
+  }
   return ()=>{
     if(!selected.size&&!required)return undefined
     if(selected.size<(s.minItems??1))fail('Choose at least '+(s.minItems??1)+' for '+title(key)+'.',host)
@@ -756,7 +809,15 @@ function field(host,s,key,required=false,depth=0){
     const more=el('details')
     more.append(el('summary','Custom rig settings'))
     host.append(more)
+    const presetsRestore=host.restoreValue
     const custom=field(more,s,key,false,depth+1)
+    host.restoreValue=v=>{
+      if(!v||Array.isArray(v)||typeof v!=='object')return
+      const {presets,...rest}=v
+      if(copying?.args.target&&rest.target===copying.args.target)delete rest.target
+      presetsRestore(presets)
+      if(Object.keys(rest).length){more.open=true;restore(more,rest)}
+    }
     return ()=>{
       const presets=get(),opts=custom()
       if(!presets&&!opts)return undefined
@@ -790,6 +851,12 @@ function field(host,s,key,required=false,depth=0){
       const get=field(row,s.items??{},key+' item',true,depth+1)
       if(s.minItems!==s.maxItems||!s.minItems)row.append(button('Remove',()=>row.remove(),'link'))
       rows.push({row,get})
+      return row
+    }
+    host.restoreValue=v=>{
+      if(!Array.isArray(v)||v.length>Math.min(400,s.maxItems??400))return
+      box.replaceChildren()
+      for(const entry of v){const row=add();if(row)restore(row,entry)}
     }
     host.append(box)
     if(s.minItems!==s.maxItems||!s.minItems)host.append(button('Add '+title(key).toLowerCase().replace(/s$/,''),add))
@@ -807,6 +874,7 @@ function field(host,s,key,required=false,depth=0){
   }
   if(type==='object'){
     const group=el('div'),readers=[]
+    let keepEmpty=false
     host.append(group)
     function member(k,spec,mandatory){
       const row=el('div',undefined,'field')
@@ -828,8 +896,9 @@ function field(host,s,key,required=false,depth=0){
         sync()
       }
     }
+    let addSetting
     if(s.additionalProperties!==false){
-      host.append(button('Add setting',()=>{
+      addSetting=()=>{
         const row=el('div',undefined,'item'),name=el('input')
         name.placeholder='Setting name'
         name.setAttribute('aria-label','Setting name')
@@ -837,7 +906,19 @@ function field(host,s,key,required=false,depth=0){
         const get=field(row,typeof s.additionalProperties==='object'?s.additionalProperties:{},'value',true,depth+1)
         row.append(button('Remove setting',()=>row.remove(),'link'))
         readers.push({row,key:()=>name.value.trim(),get})
-      }))
+        return {row,name}
+      }
+      host.append(button('Add setting',addSetting))
+    }
+    host.restoreValue=value=>{
+      if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>400)return
+      keepEmpty=Object.keys(value).length===0
+      for(const [key,v] of Object.entries(value)){
+        if(['__proto__','constructor','prototype'].includes(key))continue
+        let row=readers.find(r=>r.key()===key)?.row
+        if(!row&&addSetting){const extra=addSetting();extra.name.value=key;row=extra.row}
+        if(row)restore(row,v)
+      }
     }
     return ()=>{
       const result=Object.create(null)
@@ -846,7 +927,7 @@ function field(host,s,key,required=false,depth=0){
         if(!key||Object.hasOwn(result,key)||['__proto__','prototype','constructor'].includes(key))fail('Enter a unique setting name.',row.row)
         if(v!==undefined)result[key]=v
       }
-      return Object.keys(result).length||required?result:undefined
+      return Object.keys(result).length||required||keepEmpty?result:undefined
     }
   }
   const menu=el('select'),inner=el('div')
@@ -862,6 +943,11 @@ function field(host,s,key,required=false,depth=0){
   }
   menu.onchange=change
   change()
+  host.restoreValue=v=>{
+    menu.value=Array.isArray(v)?'array':v===null?'null':typeof v
+    change()
+    restore(inner,v)
+  }
   return ()=>get()
 }
 const spriteOptions={
@@ -989,7 +1075,12 @@ function validate(args){
   if(n==='rig_setup'){
     if(args.name&&args.rig)throw Error('Use either a saved rig specification or the controls below.')
     if(!args.name&&!args.rig)throw Error('Choose hand, foot or head controls, or select an animation spec.')
-    if(args.rig&&!args.rig.target){requireKey('target');args.rig.target=args.target}
+    if(args.rig){
+      if(!args.rig.target)requireKey('target')
+      // A top-level target overrides the rig specification. Keep an older
+      // request with only that target in its original, unambiguous form.
+      if(args.target&&(!copying?.args.rig||Object.hasOwn(copying.args.rig,'target')))args.rig.target=args.target
+    }
   }
   if(n==='lipsync_map'){
     if(args.action==='detect'&&!args.blendShapes?.length)requireKey('target')
@@ -1050,6 +1141,7 @@ function codexForm(host){
   const group=el('div',undefined,'panel')
   host.append(group)
   const kind=choices(group,[[false,'Project task'],[true,'Feature workflow']],'Request',false)
+  const setKind=group.restoreValue
   const menu=el('select')
   menu.setAttribute('aria-label','Workflow examples')
   option(menu,'','Start with a workflow…')
@@ -1062,6 +1154,12 @@ function codexForm(host){
   host.append(files)
   files.append(el('h2','References'),el('p','Attach images, videos, audio or files for Codex to use in this workspace.','hint'))
   const references=fileInput(files,'references','attachments',true,false)
+  host.restoreValue=args=>{
+    if(typeof args.prompt!=='string')return
+    const feature=/^\s*feature\s*:\s*/i
+    setKind(feature.test(args.prompt))
+    restore(group,args.prompt.replace(feature,''))
+  }
   return ()=>{
     const prompt=(kind()?'feature: ':'')+(menu.value?workflows[menu.value]+'\n\n':'')+get()
     return {prompt,references:references()}
@@ -1087,6 +1185,7 @@ function drawForm(){
   id('availability').hidden=r.available
   id('run').disabled=!r.available
   id('run').textContent=r.available?'Review cloud task':'Worker setup needed'
+  delete host.restoreValue
   if(r.tool==='codex'){readFields=codexForm(host);return}
   const schema=JSON.parse(JSON.stringify(r.schema))
   const fixed=Object.create(null)
@@ -1120,6 +1219,7 @@ function drawForm(){
     const row={key,wrap,inner,section,source,label,required}
     function build(){
       inner.replaceChildren()
+      delete inner.restoreValue
       row.get=field(inner,adaptSchema(key,source),key,required)
       const first=inner.querySelector('input:not([hidden]),textarea,select')
       if(first){first.id='control-'+key;label.htmlFor=first.id}
@@ -1142,6 +1242,16 @@ function drawForm(){
   const selector=host.querySelector('[data-mode]')
   if(selector)selector.addEventListener('change',()=>update(true))
   update(false)
+  host.restoreValue=args=>{
+    // Apply the mode before constructing its dependent controls.
+    const key=selector?.dataset.mode
+    if(key&&Object.hasOwn(args,key))restore(readers.find(r=>r.key===key).inner,args[key])
+    for(const row of readers){
+      if(row.key===key||row.wrap.hidden||!Object.hasOwn(args,row.key)||row.key==='rightsConfirmed')continue
+      restore(row.inner,args[row.key])
+      if(row.section.tagName==='DETAILS')row.section.open=true
+    }
+  }
   const settings=Object.entries(fixed).map(([k,v])=>title(k)+' '+(typeof v==='boolean'?(v?'on':'off'):title(v)))
   if(settings.length&&r.tool!=='unity_live_eval')host.append(el('p','Worker settings · '+settings.join(' · '),'hint'))
   if(!readers.length)host.append(el('p','This action uses the current workspace.','hint'))
@@ -1181,8 +1291,13 @@ function withJobRouting(rows){
   const source=rows.find(r=>r.available)
   return [{...source,role:'auto',routes,restrictions:{...source.restrictions,kind:[...routes.keys()].sort()}},...rows]
 }
-function openTool(rows){
-  rows=withJobRouting(rows)
+let copying=null
+const reservedPrompt=v=>/^\s*(?:(?:approve|revise|reject)\s+feature|(?:apply|discard|retry)\s+workflow|review\s+asset|plan\s+backlog)\b/i.test(v)
+function openTool(rows,draft=null){
+  copying=draft
+  id('back').hidden=!!draft&&mobile
+  id('copyInfo')?.remove()
+  if(!draft)rows=withJobRouting(rows)
   if(!rows.length)return
   current=rows.find(r=>r.available)??rows[0]
   scrollPosition=window.scrollY
@@ -1199,7 +1314,108 @@ function openTool(rows){
   id('list').hidden=true
   id('detail').hidden=false
   drawForm()
+  if(draft)restoreTask(draft)
+  if(!draft)id('back').hidden=false
   window.scrollTo(0,0)
+}
+function sameFields(a,b){
+  if(a===b)return true
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false
+  const keys=Object.keys(a)
+  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&sameFields(a[k],b[k]))
+}
+function restoreTask(draft){
+  const box=el('section',undefined,'panel')
+  box.id='copyInfo'
+  id('title').after(box)
+  box.append(el('h2','Editing a copy · '+title(draft.state)),el('p','From r'+draft.revision+' · current project r'+draft.checkpoint+' · '+title(draft.role),'hint'))
+  box.append(el('p','Sending creates a separate job and may use credits again. Check existing results and output names first.'))
+  const args=draft.args
+  let differences=[]
+  try{
+    restore(id('fields'),args)
+    let actual=readFields()
+    if(current.tool==='codex')actual={prompt:actual.prompt}
+    differences=[...new Set([...Object.keys(args),...Object.keys(actual)])].filter(k=>!sameFields(actual[k],args[k]))
+  }catch{differences=null;clearFeedback()}
+  for(const d of draft.differences)box.append(el('p',title(d.state)+' · '+d.path,'delta'))
+  if(current.tool==='extmodels_import')box.append(el('p','Confirm that you still have permission to share the source file.','delta'))
+  if(differences===null)box.append(el('p','Some settings need fresh input. Check required fields and compare the original settings below.','delta'))
+  else if(differences.length)box.append(el('p','Review these settings before sending. The current form differs for '+differences.map(title).join(', ')+'.','delta'))
+  else box.append(el('small','All original settings matched the editable form.'))
+  const details=el('details')
+  details.append(el('summary','Original settings'))
+  function enumerate(node,v,depth){
+    if(v!==null&&typeof v==='object'&&depth<20){
+      for(const [key,value] of Object.entries(v)){
+        const group=el('div',undefined,'oldField')
+        group.append(el('strong',Array.isArray(v)?'Item '+(Number(key)+1):title(key)))
+        enumerate(group,value,depth+1)
+        node.append(group)
+      }
+    }else node.append(el('p',typeof v==='boolean'?(v?'On':'Off'):String(v),'hint'))
+  }
+  enumerate(details,args,0)
+  box.append(details)
+  if(!differences||differences.length||draft.differences.length||draft.state==='uncertain'){
+    const label=el('label',undefined,'confirm-copy'),input=el('input')
+    input.type='checkbox';input.id='copyReviewed'
+    label.append(input,document.createTextNode('I checked the previous result, files and settings.'))
+    box.append(label)
+  }
+}
+window.magsCopy=draft=>{
+  id('copyInfo')?.remove()
+  copying=null
+  const row=all.find(r=>r.role===draft.role&&r.tool===draft.tool&&r.available)
+  if(!row||!draft.args||!Array.isArray(draft.differences)||draft.tool==='codex'&&reservedPrompt(draft.args.prompt)){
+    id('list').hidden=true;id('detail').hidden=false;id('fields').replaceChildren()
+    current=null;id('title').textContent='Unable to reopen this task'
+    id('description').textContent='Check the current tool directory. Use Review for workflow decisions.'
+    id('roles').replaceChildren();id('run').disabled=true;id('back').hidden=mobile
+    return
+  }
+  openTool([row],draft)
+}
+// Render only the native client's scoped job projection, never user prompts.
+window.magsHistory=(jobs,workspace,refreshed=false)=>{
+  const host=id('activity'),list=id('jobRows'),q=id('jobQuery'),state=id('jobState')
+  host.hidden=false
+  if(refreshed)host.open=true
+  id('activityTitle').textContent='Workspace jobs · '+workspace
+  id('refreshActivity').onclick=()=>bridge({refreshJobs:true})
+  function drawHistory(){
+    list.replaceChildren()
+    const text=q.value.trim().toLowerCase().split(/\s+/)
+    const categories={active:['running','queued'],review:['review-files','review'],issues:['failed','uncertain'],done:['done','applied','dismissed','unchanged','cancelled']}
+    const rows=jobs.filter(job=>(!state.value||categories[state.value]?.includes(job.state))&&
+      text.every(word=>[job.id,job.role,title(job.role),job.tool,title(job.tool),job.state].join(' ').toLowerCase().includes(word)))
+    id('jobCount').textContent=jobs.length?rows.length+' of '+jobs.length+' recent jobs · latest activity first':'New cloud jobs for this workspace will appear here.'
+    const hints={
+      'review-files':'Open Repository → Worker results to compare changes before publishing.',
+      uncertain:'Check the project and provider first. This task may have already produced files or used credits.',
+      failed:'Review the source files and required services before starting a new task.',
+      applied:'The reviewed files were published to this workspace.',
+      dismissed:'The worker result was dismissed. No files were applied.'
+    }
+    for(const job of rows){
+      const row=el('section',undefined,'job'),header=el('div',undefined,'flex')
+      const attention=[...categories.review,...categories.issues].includes(job.state)
+      const label=job.state==='uncertain'?'Check result':title(job.state)
+      header.append(el('strong',title(job.tool)),el('span',label,'state short'+(attention?' attention':'')))
+      const time=Number.isSafeInteger(job.submittedAt)?' · '+new Date(job.submittedAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):''
+      row.append(header,el('small',title(job.role)+' · r'+job.revision+time),el('small',job.id,'mono'))
+      if(Object.hasOwn(hints,job.state))row.append(el('p',hints[job.state],'hint'))
+      const match=all.find(item=>item.tool===job.tool&&item.role===job.role)
+      if(match)row.append(button('Open tool',()=>openTool([match]),'link'))
+      if(match?.available&&['done','failed','uncertain','cancelled'].includes(job.state))
+        row.append(button('Edit a copy',()=>bridge({copyTask:job.id}),'link'))
+      list.append(row)
+    }
+  }
+  q.oninput=drawHistory
+  state.onchange=drawHistory
+  drawHistory()
 }
 window.magsFiles=files=>{paths=files;window.dispatchEvent(new Event('mags-paths'))}
 window.magsLoad=(rows,initial='',phone=false,preset={})=>{
@@ -1212,6 +1428,7 @@ window.magsLoad=(rows,initial='',phone=false,preset={})=>{
   id('detail').hidden=true
   id('list').hidden=false
   draw()
+  if(preset.copy){window.magsCopy(preset.copy);return}
   if(initial)openTool(rows.filter(r=>r.tool===initial))
   if(initial==='codex'&&current?.tool===initial&&current.available&&preset.prompt){
     const box=id('fields').querySelector('textarea')
@@ -1236,13 +1453,18 @@ window.magsLoad=(rows,initial='',phone=false,preset={})=>{
 id('form').onsubmit=async event=>{
   event.preventDefault()
   if(!current?.available||id('run').disabled)return
-  const row=current
+  const row=current,copy=copying
   const controls=id('fields')
   let locked=false
   try{
     clearFeedback()
     uploads.clear()
     const values=readFields()
+    if(copying){
+      if(id('copyReviewed')&&!id('copyReviewed').checked)fail('Check the previous result, files and settings first.',id('copyReviewed'))
+      if(row.tool==='codex'&&reservedPrompt(values.prompt))throw Error('Use Review for workflow decisions.')
+      if(row.role!==copying.role||row.tool!==copying.tool)throw Error('Reopen this tool to continue.')
+    }
     id('run').disabled=true
     controls.inert=true
     id('back').disabled=true
@@ -1259,11 +1481,11 @@ id('form').onsubmit=async event=>{
       delete args.references
       if(new TextEncoder().encode(args.prompt).length>8192)throw Error('Shorten the request or attach long text as a file.')
     }
-    if(current!==row)return
+    if(current!==row||copying!==copy)return
     notify('')
     const role=row.routes?row.routes.get(args.kind):row.role
     if(!role)throw Error('Choose a job supported by this role.')
-    await bridge({role,tool:row.tool,args,uploads:files})
+    await bridge({role,tool:row.tool,args,uploads:files,...(copy?{copyID:copy.id}:{})})
   }catch(err){
     if(!id('field-problem')){
       notify(err.message??String(err),true)
@@ -1274,6 +1496,8 @@ id('form').onsubmit=async event=>{
   }
 }
 id('back').onclick=()=>{
+  copying=null
+  id('copyInfo')?.remove()
   for(const release of cleanups)release()
   cleanups=[]
   id('detail').hidden=true

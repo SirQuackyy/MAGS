@@ -73,14 +73,160 @@ struct Profile: Codable, Equatable {
     }
 }
 
+struct WorkerRecovery: Codable, Equatable {
+    let scope, parent, digest, artifact, role, tool:String
+    let expected:Int
+    let outcome:String?
+    let count:Int?
+    let branch:String?
+    var pending:Bool { outcome==nil }
+    var valid:Bool {
+        scope.isRef && parent.isDigest && digest.isDigest && artifact.isDigest && role.isLabel && tool.isLabel
+        && expected>0 && (outcome==nil || ["applied","dismissed","unchanged"].contains(outcome ?? ""))
+    }
+}
+// Only display metadata. Arguments remain in the authenticated object store.
+struct JobTarget: Codable, Equatable {
+    let scope,digest:String
+    let revision:Int
+    let role,tool:String
+    var valid:Bool { scope.isRef && digest.isDigest && revision>0 && role.isLabel && tool.isLabel }
+    var label:String { tool=="codex" ? "Codex" : tool.replacingOccurrences(of:"_",with:" ").capitalized }
+    var discipline:String { role.replacingOccurrences(of:"-",with:" ").capitalized }
+    static func verified(_ bytes:Data,for job:Job) throws -> Self {
+        guard job.plan==["project.run"],bytes.count<=65536,bytes.digest==job.input,
+              let keys=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+              Set(keys.keys)==["scope","digest","revision","tool","role","args"],keys["args"] is [String:Any] else { throw Issue.invalid }
+        let value=try JSONDecoder().decode(Self.self,from:bytes)
+        guard value.valid,job.target==nil || job.target==value,
+              job.recovery.map({ $0.scope==value.scope && $0.role==value.role && $0.tool==value.tool && $0.expected==value.revision && $0.parent==value.digest }) ?? true else { throw Issue.stale }
+        return value
+    }
+}
+
+// A copy is a temporary editable draft. It never carries a command ID,
+// uploads, provider permission, approval, or an old submission checkpoint.
+struct PreviousTask {
+    let job:Job
+    let source:JobTarget
+    let current:Pointer
+    let args:[String:Any]
+    let differences:[[String:String]]
+    static func decision(_ prompt:String) -> Bool {
+        prompt.range(of:#"(?i)^\s*(?:(?:approve|revise|reject)\s+feature|(?:apply|discard|retry)\s+workflow|review\s+asset|plan\s+backlog)\b"#,options:.regularExpression) != nil
+    }
+    init(job:Job,raw:Data,original:Manifest,space:Workspace) throws {
+        let label=try JobTarget.verified(raw,for:job)
+        guard job.mayCopy,space.scope==label.scope,space.head.digest.isDigest,
+              label.revision<=space.head.revision,original.v==1,original.revision==label.revision,
+              (label.revision != space.head.revision || label.digest==space.head.digest),
+              original.files.count<=24000,Set(original.files.map(\.path)).count==original.files.count,
+              space.manifest.revision==space.head.revision,
+              let value=try JSONSerialization.jsonObject(with:raw) as? [String:Any],
+              var input=value["args"] as? [String:Any] else {throw Issue.stale}
+        if label.tool=="codex" {
+            guard let text=input["prompt"] as? String,input.count==1,!Self.decision(text) else {throw Issue.stale}
+        }
+        input.removeValue(forKey:"rightsConfirmed")
+        var referenced=Set<String>(),nodes=0
+        func collect(_ value:Any,_ depth:Int=0) throws {
+            nodes+=1
+            guard nodes<=8000,depth<=20 else {throw Issue.oversized}
+            if let v=value as? String {
+                if v.utf8.count<=2048 {referenced.insert(v)}
+                if v.contains("\n") {
+                    for line in v.components(separatedBy:"\n") where line.hasPrefix("- ") {
+                        referenced.insert(String(line.dropFirst(2)))
+                    }
+                }
+            } else if let items=value as? [Any] {
+                for sub in items {try collect(sub,depth+1)}
+            } else if let object=value as? [String:Any] {
+                for (key,sub) in object {
+                    guard !["prototype","constructor","__proto__"].contains(key) else {throw Issue.invalid}
+                    try collect(sub,depth+1)
+                }
+            }
+        }
+        try collect(input)
+        func hashes(_ files:[Entry]) -> [String:String] {
+            var result=[String:String]()
+            for entry in files where referenced.contains(entry.path) {result[entry.path]=entry.blob?.h}
+            return result
+        }
+        let before=hashes(original.files),now=hashes(space.manifest.files)
+        self.differences=referenced.sorted().compactMap { path in
+            guard before[path] != now[path] else {return nil}
+            return ["path":path,"state":now[path]==nil ? "removed" : before[path]==nil ? "created":"changed"]
+        }
+        self.job=job;self.source=label;self.current=space.head;self.args=input
+    }
+    var preset:[String:Any] {
+        ["id":job.id,"state":job.state,"role":source.role,"tool":source.tool,"revision":source.revision,
+         "checkpoint":current.revision,"args":args,"differences":differences]
+    }
+    func matches(_ space:Workspace) -> Bool { source.scope==space.scope && current==space.head }
+}
 struct Job: Codable, Identifiable, Equatable {
     let id, state, commit, input: String
     let revision, index: Int
     let plan, outputs: [String]
+    var recovery:WorkerRecovery?=nil
+    var reason:String?=nil
+    var target:JobTarget?=nil
+    var submittedAt:Int64?=nil
+    var projectScope:String? { target?.scope ?? recovery?.scope }
+    var submitted:Date? {
+        guard let submittedAt,submittedAt>0,submittedAt<253402300800000 else { return nil }
+        return Date(timeIntervalSince1970:Double(submittedAt)/1000)
+    }
+    func belongs(to scope:String?) -> Bool {
+        // Legacy layout previews are service-wide and have no project files.
+        plan != ["project.run"] || (scope != nil && projectScope==scope)
+    }
+    func matchesSearch(_ text:String) -> Bool {
+        let haystack=[id,title,target?.tool ?? "",target?.discipline ?? "",target?.role ?? "",statusLabel,reason ?? ""].joined(separator:" ")
+        return text.split(whereSeparator:\.isWhitespace).allSatisfy{haystack.localizedCaseInsensitiveContains(String($0))}
+    }
+    var mayCopy:Bool {
+        plan==["project.run"] && ["done","failed","uncertain","cancelled"].contains(state) && recovery==nil
+    }
+    var needsAttention:Bool { (state=="failed" || state=="uncertain") && recovery==nil }
+    var statusLabel:String {
+        switch recovery?.outcome {
+        case "applied":return "Recovered"
+        case "dismissed":return "Dismissed"
+        case "unchanged":return "Reviewed"
+        default:return recovery != nil ? "Review files" : (state=="uncertain" ? "Check result":state.capitalized)
+        }
+    }
+    var guidance:String? {
+        if let r=recovery {
+            switch r.outcome {
+            case "applied":return "Published the reviewed changes to the workspace. Connected devices can now sync them."
+            case "unchanged":return "You reviewed this result and kept the current workspace."
+            case "dismissed":return "You dismissed this result. The workspace stayed unchanged."
+            default:return "The workspace changed while this tool ran on revision \(r.expected). Compare the saved files and choose what to keep. The tool won’t run again."
+            }
+        }
+        guard needsAttention else {return nil}
+        switch reason {
+        case "input":return "The worker couldn’t verify the submitted request. Refresh available tools and check its inputs."
+        case "checkout":return "The worker couldn’t open the requested revision. Check the project files and sync status before submitting again."
+        case "execute":return "The worker couldn’t finish the tool. Check required services, project files and worker availability."
+        case "tool-error":return "The tool returned an error. Check the inputs and any required project packages."
+        case "snapshot":return "The worker couldn’t verify its file changes. Check the repository before retrying."
+        case "result":return "The tool finished but the service couldn’t save the result. Check for existing outputs before retrying."
+        case "publish":return "The service couldn’t confirm publication. Pull the latest files and inspect the commit history first."
+        case "expired","timeout":return "The worker stopped responding. Check the project and any paid provider before running another job."
+        case "cancelled":return "The job was already running when cancelled. Check for completed work before submitting again."
+        default:return "The service couldn’t confirm the result. Check for existing outputs before submitting another job."
+        }
+    }
     var title: String {
         switch plan.first {
         case "level.preview": return plan.contains("dressing.preview") ? "Level & dressing" : "Level layout"
-        case "project.run": return "Cloud project task"
+        case "project.run": return target?.label ?? "Cloud project task"
         case "mesh.block": return "Block mesh"
         default: return plan.first?.replacingOccurrences(of: ".", with: " ").capitalized ?? "Project job"
         }
@@ -88,13 +234,16 @@ struct Job: Codable, Identifiable, Equatable {
     var artifact: String { outputs.last ?? input }
     var artifacts:[String] {
         var seen=Set<String>()
-        return (Array(outputs.reversed())+[input]).filter { seen.insert($0).inserted }
+        return ([recovery?.artifact].compactMap{$0}+Array(outputs.reversed())+[input]).filter { seen.insert($0).inserted }
     }
     var canCancel: Bool { ["queued","running","review"].contains(state) }
     var canApprove: Bool { state == "review" && index + 1 == plan.count && plan.last == "review" }
     var valid: Bool {
         id.isLabel && commit.isRef && input.isDigest && revision > 0 && (1...32).contains(plan.count)
         && (0...plan.count).contains(index) && outputs.allSatisfy(\.isDigest)
+        && (recovery == nil || (plan == ["project.run"] && state == "uncertain" && recovery?.valid == true))
+        && (target == nil || (plan == ["project.run"] && target?.valid==true && (recovery==nil ||
+            (target?.scope==recovery?.scope && target?.tool==recovery?.tool && target?.role==recovery?.role && target?.digest==recovery?.parent && target?.revision==recovery?.expected))))
     }
 }
 struct Event: Codable {
@@ -156,7 +305,13 @@ struct Snapshot: Codable {
         guard page.count <= 100 else { throw Issue.invalid }
         var next = self
         for event in page {
-            let j = event.job
+            var j = event.job
+            if let previous=next.jobs[j.id] {
+                guard previous.input==j.input,previous.commit==j.commit,previous.plan==j.plan,
+                      previous.target==nil || j.target==nil || previous.target==j.target else { throw Issue.invalid }
+                j.target=j.target ?? previous.target
+                j.submittedAt=j.submittedAt ?? previous.submittedAt
+            }
             guard next.cursor < Int64.max, event.seq == next.cursor+1, j.valid,
                   (next.jobs[j.id]?.revision ?? 0) == j.revision-1 else { throw Issue.invalid }
             next.cursor = event.seq
@@ -500,6 +655,16 @@ struct WorkflowRecord: Decodable {
         let state: String
         let tasks: [TaskState]
         let changes: [Change]?
+        let resolution:Resolution?
+        let closure:Closure?
+        struct Closure:Decodable {
+            let from:String
+            let followup:String?
+        }
+        struct Resolution:Decodable {
+            let preserved:[String]
+            let published:Int
+        }
         let reviews: [AssetReview]?
         let proposals: [Proposal]?
         struct Proposal: Decodable {
@@ -521,7 +686,9 @@ struct WorkflowRecord: Decodable {
             let path: String
             let before, after: String?
             let bytes: Int
+            var partnerBefore:String?=nil
             var id: String { path }
+            var group:String { path.hasPrefix("Assets/") && path.hasSuffix(".meta") ? String(path.dropLast(5)):path }
         }
         struct TaskState: Decodable {
             let id, state: String
@@ -540,6 +707,15 @@ struct WorkflowRecord: Decodable {
         let id = String(path.dropFirst(dir.count).dropLast(5))
         return isJob(id) ? id : nil
     }
+    var canClose:Bool {
+        guard let execution,standaloneAsset==nil,execution.state==gate,
+              (execution.reviews ?? []).isEmpty,execution.closure==nil else {return false}
+        return gate=="failed" || gate=="merge-needs-review"
+    }
+    func closeCommand(original:String,digest:String,followup:Bool) throws -> String {
+        guard canClose,Self.isJob(original),source==original,digest.isDigest else {throw Issue.stale}
+        return "discard workflow \(original) \(digest) "+(followup ? "followup-v1":"close-v1")
+    }
     var canRetry: Bool {
         guard gate=="failed", let tasks=execution?.tasks else { return false }
         return tasks.contains { $0.state=="failed" } && tasks.allSatisfy { ["done","failed","cancelled"].contains($0.state) }
@@ -551,6 +727,8 @@ struct WorkflowRecord: Decodable {
         case "ready-for-review": return standaloneAsset == nil ? "Ready to merge" : "Accepted · Ready to import"
         case "awaiting-asset-review": return "Waiting for asset review"
         case "merge-needs-review": return "Merge needs attention"
+        case "discarded" where execution?.closure != nil:
+            return execution?.closure?.followup==nil ? "Closed without merging" : "Returned to backlog"
         case "applied": return "Applied to project"
         case "rejected": return "Rejected"
         default: return gate.replacingOccurrences(of: "-", with: " ").capitalized
@@ -565,8 +743,39 @@ struct WorkflowRecord: Decodable {
 }
 
 extension WorkflowRecord {
-    var needsReview:Bool { ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
+    var needsReview:Bool { canClose || ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
 }
+// A review can be visible while its Mac is asleep, busy, or unable to share
+// complete details. Count those separately from decisions available here.
+struct ReviewSummary:Equatable {
+    private(set) var phone=0
+    private(set) var mac=0
+    private(set) var waiting=0
+    var total:Int { phone+mac+waiting }
+
+    init(jobs:[Job],devices:[DesktopDevice],index:ReviewIndex?) {
+        phone=jobs.count
+        for device in devices where device.online {
+            let restricted=(device.tool?.local==true ? 1:0)+(device.assets?.local ?? 0)+(device.merges?.local ?? 0)
+            mac+=restricted
+            let available=device.pendingReviews-restricted
+            if device.ready { phone+=available } else { waiting+=available }
+        }
+        guard let index else { return }
+        for flow in index.cloud where flow.value.needsReview {
+            if flow.value.gate=="merge-needs-review" && !flow.value.canClose { waiting+=1 } else { phone+=1 }
+        }
+        for feed in index.desktop {
+            let device=devices.first { $0.feed==feed.feed }
+            for run in feed.items where run.gate=="awaiting-approval" {
+                if run.plan==nil { mac+=1 }
+                else if device?.ready==true { phone+=1 }
+                else { waiting+=1 }
+            }
+        }
+    }
+}
+
 struct ReviewIndex {
     let scope:String
     let entries:[Entry]
@@ -580,6 +789,12 @@ struct ReviewIndex {
         space.visible.filter { DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
     }
     func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
+    func containsPlan(_ run:DesktopActivity.Run,feed:String,scope currentScope:String)->Bool {
+        guard scope==currentScope,run.plan != nil else {return false}
+        return desktop.first(where:{$0.feed==feed})?.items.contains {
+            $0.id==run.id && $0.gate=="awaiting-approval" && $0.review==run.review && $0.title==run.title
+        } == true
+    }
 }
 struct DesktopActivity: Decodable, Identifiable {
     let v: Int
@@ -596,7 +811,7 @@ struct DesktopActivity: Decodable, Identifiable {
         var plan: DesktopCard? {
             guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
                   let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),
-                  record.idea==id,record.card.title==title,!record.card.tasks.isEmpty else { return nil }
+                  record.idea==id,record.card.title==title,record.card.validGraph else { return nil }
             return record
         }
         var canRetry: Bool {
@@ -621,6 +836,58 @@ struct DesktopActivity: Decodable, Identifiable {
               parts[3].hasSuffix(".json") else { return nil }
         let id=String(parts[3].dropLast(5))
         return UUID(uuidString:id)?.uuidString.lowercased()==id ? id : nil
+    }
+}
+
+// Match the worker's file order and exact contents. When either side of a
+// Unity pair changes, decide once for both. A stale selection can never be
+// reused for a different workspace, a new card or new project bytes.
+struct WorkflowMerge {
+    typealias Change=WorkflowRecord.Execution.Change
+    struct Conflict:Identifiable {
+        let id:String
+        let files:[Change]
+        let locked:Bool
+    }
+    let fingerprint:String
+    let conflicts:[Conflict]
+    let changes:[Change]
+    let identity:String
+    init?(changes:[Change],space:Workspace,card:String) {
+        guard card.isDigest,changes.count<=24000,Set(changes.map{$0.path.lowercased()}).count==changes.count else {return nil}
+        let lookup=Dictionary(space.visible.map{($0.path,$0.blob!.h)},uniquingKeysWith:{ a,_ in a })
+        let groups=Dictionary(grouping:changes,by:{$0.group})
+        var lines=[String](),different=[String:Bool]()
+        for change in changes {
+            guard change.before?.isDigest != false,change.after?.isDigest != false else {return nil}
+            let have=lookup[change.path]
+            var partner="-"
+            if let original=change.partnerBefore {
+                guard change.path.hasPrefix("Assets/"),original=="-" || original.isDigest else{return nil}
+                let other=change.path==change.group ? change.group+".meta":change.group
+                partner=lookup[other] ?? "-"
+            }
+            lines.append((have ?? "-")+"/"+partner)
+            let drift=change.partnerBefore.map{$0 != partner && groups[change.group]?.count==1} ?? false
+            if have != change.after && (have != change.before || drift) { different[change.group]=drift }
+        }
+        guard different.isEmpty || changes.count<=7000 else {return nil}
+        let sum=Data(lines.joined(separator:"\n").utf8).digest
+        fingerprint=sum
+        conflicts=different.keys.sorted().map { Conflict(id:$0,files:groups[$0]!,locked:different[$0]!) }
+        self.changes=changes
+        identity=space.scope+"/"+card+"/"+sum
+    }
+    func choiceKey(_ group:String)->String { identity+"/"+group }
+    func suffix(_ choices:[String:Bool])->String? {
+        if conflicts.isEmpty{return ""}
+        var resolved=Set<String>()
+        for conflict in conflicts {
+            guard let apply=choices[choiceKey(conflict.id)],!(apply && conflict.locked) else {return nil}
+            if !apply {resolved.insert(conflict.id)}
+        }
+        let bits=changes.map { resolved.contains($0.group) ? "0":"1" }.joined()
+        return " choices-v1 "+fingerprint+" "+bits
     }
 }
 
@@ -862,6 +1129,23 @@ struct DesktopCard:Decodable {
         let tasks:[Step]
         let risks:[String]?
         let constraints:[String]?
+        var validGraph:Bool {
+            guard !tasks.isEmpty,tasks.count<=512 else { return false }
+            let ids=Set(tasks.map(\.id))
+            guard ids.count==tasks.count,tasks.allSatisfy({ step in
+                !step.id.isEmpty && !step.role.isEmpty && !step.title.isEmpty &&
+                Set(step.deps).count==step.deps.count && step.deps.allSatisfy(ids.contains)
+            }) else { return false }
+            var complete=Set<String>()
+            while complete.count<tasks.count {
+                let before=complete.count
+                for task in tasks where !complete.contains(task.id) && task.deps.allSatisfy(complete.contains) {
+                    complete.insert(task.id)
+                }
+                if before==complete.count { return false }
+            }
+            return true
+        }
     }
     struct Step:Decodable {
         let id,title,role,detail:String

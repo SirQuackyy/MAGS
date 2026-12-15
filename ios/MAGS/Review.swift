@@ -20,9 +20,46 @@ struct Detail:View {
         List {
             if let j=job {
                 Section {
-                    LabeledContent("State",value:j.state.capitalized)
+                    LabeledContent("State",value:j.statusLabel)
+                    LabeledContent("Workspace",value:s.jobWorkspace(j))
+                    if let address=j.target {
+                        LabeledContent("Role",value:address.discipline)
+                        LabeledContent("Project checkpoint",value:String(address.revision))
+                    }
+                    if let date=j.submitted { LabeledContent("Submitted",value:date.formatted(date:.abbreviated,time:.shortened)) }
+                    if j.plan==["project.run"] && !j.belongs(to:s.space?.scope) {
+                        Label("Switch to the task’s original workspace before changing it.",systemImage:"folder.badge.questionmark")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                     LabeledContent("Revision",value:String(j.revision))
                     Text(j.id).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                if let message=j.guidance {
+                    Section(j.recovery != nil ? "Worker files" : "Needs attention") {
+                        Text(message).font(.callout)
+                        if let r=j.recovery {
+                            if let count=r.count { LabeledContent("Files published",value:String(count)) }
+                            if r.pending && r.scope==s.space?.scope {
+                                NavigationLink {
+                                    RepositoryPanel(scope:r.scope,recoveryID:j.id)
+                                } label: { Label("Review saved files",systemImage:"arrow.triangle.branch") }
+                            } else if r.scope != s.space?.scope {
+                                Text("Switch to the workspace used for this job to open its files.").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if let branch=r.branch {
+                                Text(branch).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if j.mayCopy && j.belongs(to:s.space?.scope) {
+                    Section {
+                        NavigationLink { ReopenTask(job:j) } label: {
+                            Label("Edit a copy",systemImage:"square.and.pencil")
+                        }
+                    } footer: {
+                        Text("Start a new draft using these settings. Check existing files and provider charges before sending another task. Use Review for workflow decisions.")
+                    }
                 }
                 Section("Steps"){
                     ForEach(Array(j.plan.enumerated()),id:\.offset){ n,step in
@@ -45,7 +82,7 @@ struct Detail:View {
                             Payload(data:bytes)
                         }
                         Label(String(verified.prefix(20))+"…",systemImage:"checkmark.shield").font(.caption.monospaced()).foregroundStyle(Color.signal)
-                        if j.outputs.contains(verified),let store=s.savedResults {
+                        if verified != j.input,let store=s.savedResults {
                             Button(pinned ? "Remove offline copy" : "Save for offline review") {
                                 do {
                                     if pinned { try store.remove(verified) }
@@ -76,7 +113,7 @@ struct Detail:View {
                     guard ordered.indices.contains(selected) else { selected=0;return }
                     let hash=ordered[selected]
                     do {
-                        if j.outputs.contains(hash),let store=s.savedResults {
+                        if hash != j.input,let store=s.savedResults {
                             do {
                                 if let local=try store.read(hash) {
                                     try Task.checkCancellation()
@@ -93,7 +130,7 @@ struct Detail:View {
                         bytes=result;verified=hash
                     } catch { if !Task.isCancelled { errorText=error.localizedDescription } }
                 }
-                if j.canCancel {
+                if j.canCancel && j.belongs(to:s.space?.scope) {
                     Button("Cancel job",role:.destructive){ cancelling=true }
                         .confirmationDialog("Cancel this job?",isPresented:$cancelling,presenting:j){ shown in
                             Button("Cancel job",role:.destructive) { decide(shown,false) }
@@ -101,7 +138,9 @@ struct Detail:View {
                 }
                 if let note=s.note { Text(note).foregroundStyle(.orange) }
             }
-        }.navigationTitle(job?.title ?? "Job").refreshable{ await s.sync() }
+        }.navigationTitle(job?.title ?? "Job")
+            .task(id:id) { if let job,job.target==nil { await s.identifyJobs([job]) } }
+            .refreshable{ await s.sync() }
     }
     @ViewBuilder
     private func layoutAction(_ j:Job,_ bytes:Data,_ verified:String)->some View {

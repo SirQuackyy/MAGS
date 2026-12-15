@@ -39,6 +39,16 @@ struct Transport {
         let data=try await request("events?after=\(after)")
         return try JSONDecoder().decode([Event].self,from:data)
     }
+    func previousTask(_ job:Job,in workspace:Workspace) async throws -> PreviousTask {
+        guard job.mayCopy,job.projectScope==nil || job.projectScope==workspace.scope else {throw Issue.stale}
+        let raw=try await object(job.commit,job.input)
+        let source=try JobTarget.verified(raw,for:job)
+        guard source.scope==workspace.scope,source.revision<=workspace.head.revision else {throw Issue.stale}
+        let original:Manifest
+        if source.digest==workspace.head.digest {original=workspace.manifest}
+        else {original=try JSONDecoder().decode(Manifest.self,from:try await object(source.scope,source.digest))}
+        return try PreviousTask(job:job,raw:raw,original:original,space:workspace)
+    }
     func object(_ scope:String,_ hash:String) async throws -> Data {
         guard scope.isRef,hash.isDigest else { throw Issue.invalid }
         let data=try await request("objects/"+scope+"/"+hash)

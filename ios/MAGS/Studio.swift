@@ -8,7 +8,7 @@ import SwiftUI
     @Published var space:Workspace? {
         didSet {
             if oldValue?.scope != space?.scope {
-                devices=[]; deviceCheck=nil; deviceError=false
+                suspendDesktops()
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
         }
@@ -20,9 +20,17 @@ import SwiftUI
     private var indexGeneration=UUID()
     private var indexLoad:Task<ReviewIndex,Error>?
     private var loadingEntries:[Entry]=[]
-    var reviewCount:Int {
-        let workflows = space.flatMap { base in reviewIndex.flatMap { $0.matches(base) ? $0.pending : nil } } ?? 0
-        return ready.count + devices.reduce(0) { $0 + $1.pendingReviews } + workflows
+    var verifiedReviews:ReviewIndex? {
+        guard let current=space,let reviewIndex,reviewIndex.matches(current) else { return nil }
+        return reviewIndex
+    }
+    var reviewSummary:ReviewSummary { ReviewSummary(jobs:ready,devices:devices,index:verifiedReviews) }
+    var reviewCount:Int { reviewSummary.total }
+    func suspendDesktops() {
+        deviceProbe=UUID()
+        devices=[]
+        deviceCheck=nil
+        deviceError=false
     }
     func reviews(in base:Workspace) async throws -> ReviewIndex {
         guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }
@@ -192,8 +200,52 @@ import SwiftUI
             }
         }
     }
-    var jobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
-    var ready:[Job] { jobs.filter { $0.state=="review" } }
+    var serviceJobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
+    var jobs:[Job] { serviceJobs.filter { $0.belongs(to:space?.scope) } }
+    var unidentifiedJobs:[Job] { serviceJobs.filter { $0.plan==["project.run"] && $0.target==nil } }
+    @Published private(set) var identifyingJobs=false
+    @Published private(set) var identificationError=false
+    var jobWorkspaceNames:[String:String] {
+        var names=[String:String]()
+        for name in recentWorkspaces+[workspaceName] {
+            if let scope=try? Workspace.scope(for:name) { names[scope]=name }
+        }
+        return names
+    }
+    func jobWorkspace(_ job:Job) -> String {
+        guard job.plan==["project.run"] else { return "Service preview" }
+        guard let scope=job.projectScope else { return "Workspace unverified" }
+        return jobWorkspaceNames[scope] ?? "Workspace "+String(scope.prefix(8))
+    }
+    // A bounded migration for pre-index jobs. Only keep verified labels. Never
+    // cache prompts, file contents or credentials in the journal's job list.
+    func identifyJobs(_ older:[Job]) async {
+        guard !identifyingJobs,paired,let file=journal?.file,!older.isEmpty else {return}
+        identifyingJobs=true
+        identificationError=false
+        defer {identifyingJobs=false}
+        do {
+            let api=try await client()
+            var labels=[String:JobTarget]()
+            for job in older.prefix(20) {
+                guard !Task.isCancelled,journal?.file==file,paired else {return}
+                guard job.plan==["project.run"],snapshot.jobs[job.id]?.target==nil else {continue}
+                do {
+                    let raw=try await api.object(job.commit,job.input)
+                    labels[job.id]=try JobTarget.verified(raw,for:job)
+                } catch { if Task.isCancelled {return};identificationError=true }
+            }
+            guard !Task.isCancelled,paired,journal?.file==file,!labels.isEmpty else {return}
+            var next=snapshot
+            for job in older.prefix(20) {
+                guard let label=labels[job.id],var current=next.jobs[job.id],current.input==job.input,current.commit==job.commit,current.target==nil else {continue}
+                current.target=label
+                if current.valid {next.jobs[job.id]=current}
+            }
+            try save(next)
+        } catch { if !Task.isCancelled { identificationError=true } }
+    }
+    var ready:[Job] { jobs.filter { $0.state=="review" || ($0.recovery?.pending==true && $0.recovery?.scope==space?.scope) } }
     func importProfile(_ url:URL) throws {
         guard !paired,!busy else { throw Issue.busy }
         let scoped=url.startAccessingSecurityScopedResource()

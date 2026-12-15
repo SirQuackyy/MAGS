@@ -1,6 +1,72 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'"><title>MAGS repository</title>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; frame-src mags-artifact:; base-uri 'none'; form-action 'none'"><title>MAGS repository</title>
 <style>
 :root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,sans-serif;--line:color-mix(in srgb,CanvasText 25%,transparent);--accent:light-dark(#006e5d,#73dbbb)}*{box-sizing:border-box}body{margin:auto;padding:12px 14px 60px;max-width:68rem;background:Canvas;color:CanvasText}header,nav,.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}button,select,input,textarea{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:7px;padding:.53em;max-width:100%}button{cursor:pointer}button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}select{width:min(100%,30em)}header{margin-bottom:.7em}nav{margin-bottom:.8em}.entry{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;overflow-wrap:anywhere}.entry small{display:block}small{opacity:.75}pre,textarea{font:14px/1.5 ui-monospace,monospace;tab-size:4}pre{overflow:auto;max-height:62vh;padding:.7em;border:1px solid var(--line);border-radius:7px}textarea{width:100%;min-height:12em}article{overflow-wrap:anywhere;line-height:1.5}img,video{max-width:100%;max-height:60vh}h1{font-size:1.4rem}h2{font-size:1.15rem}.keyword{color:light-dark(#7040a3,#d5a1ff)}.comment{color:light-dark(#377044,#8ad09b)}.literal{color:light-dark(#a34523,#ffb499)}#status{min-height:1.3em}#path{overflow-wrap:anywhere}button:disabled{opacity:.55}
+.result{margin:12px 0;padding:14px;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}
+.result h3{font:600 .98rem/1.45 ui-monospace,monospace;margin:.35em 0 .75em}
+.result p,.choices p{margin:.5em 0;line-height:1.4}.result>small{font-weight:650;color:var(--accent);opacity:1}
+.attention{border-color:light-dark(#ac6300,#ebae63)}.attention>small{color:light-dark(#934e02,#edb376)}
+.versions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:10px 0}
+.versions small{display:block;font-size:12px;margin-top:4px}.versions button{font-size:14px;padding:8px 3px}
+.result .row button{flex:auto}.result .row button[aria-pressed=true],.primary{background:var(--accent);color:Canvas;font-weight:600}
+.choices{padding:12px 0;border-top:1px solid var(--line)}.choices button,.result>button{margin:4px 6px 4px 0}
+h2,header,header strong,#status{overflow-wrap:anywhere;max-width:100%}main>p{line-height:1.45}button{min-height:42px}audio{max-width:100%}
+:root{--sub:color-mix(in srgb,CanvasText 69%,Canvas);--wash:color-mix(in srgb,CanvasText 4%,Canvas);--line:color-mix(in srgb,CanvasText 17%,Canvas);font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}
+body{padding:18px 18px 56px}header{justify-content:space-between;margin:0 0 12px}header strong{font-size:1.05rem}header select{font-size:.92rem;width:auto;border-radius:10px}
+nav{border-bottom:1px solid var(--line);margin-bottom:16px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:0}nav::-webkit-scrollbar{display:none}
+nav button{border:0;border-radius:0;border-bottom:2px solid transparent;white-space:nowrap;background:transparent;color:var(--sub);font-weight:500;font-size:.94rem;padding:10px 12px}
+nav button[aria-pressed=true]{border-bottom-color:var(--accent);font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.back{border:none;padding:0;color:var(--accent);font-weight:550}.back:before{content:'‹ ';font-size:1.2em}
+.intro{margin:0 0 14px}.intro h2{font-size:1.45rem;letter-spacing:-.02em;margin:8px 0}.intro p{color:var(--sub);line-height:1.45;margin:6px 0;font-size:.94rem}
+.intro small{display:block;font-size:.85rem;line-height:1.5}.intro strong{display:block;margin:14px 0 4px;font-size:1.04rem}
+h3,pre,textarea,.result h3{font-family:ui-monospace,"SF Mono",Menlo,monospace}.result{background:var(--wash);padding:16px;margin:14px 0}
+.result h3{font-size:.95rem}.versions button{background:Canvas;border-radius:10px;min-height:76px;font-weight:550}.versions small{font-weight:400;color:var(--sub);opacity:1}
+.diffButton{margin:0 0 10px;width:100%;background:transparent;color:var(--accent);font-size:.92rem;font-weight:550}
+.compare{padding:0;max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,Menlo,monospace}.compare span{display:block;padding:4px 10px}
+.gap{color:var(--sub);font-style:italic}.remove,.add{padding:3px 6px;border-radius:4px}.remove{color:light-dark(#962336,#ffbabb);background:light-dark(#fff1f1,#451e28)}.add{color:light-dark(#006141,#80eab7);background:light-dark(#e7f8ed,#0d362b)}
+@media(max-width:640px){body{padding:12px 14px 48px}header{gap:8px;margin-bottom:4px}header select{width:100%}nav{margin-bottom:7px}.result{padding:12px}.result .row button{font-size:.95rem}.versions small{font-size:.78rem}.choices{margin-top:12px}}
+.changeStats{margin:13px 0}.changeStats span,.mark{background:var(--wash);color:var(--accent);padding:6px 10px;border-radius:8px;font-size:.9rem;font-weight:600}
+.changeSearch{margin:10px 0 13px;flex-wrap:nowrap}.changeSearch input{flex:1;min-width:0;font-size:16px;margin:0}
+.refField{display:block;font-size:.89rem;font-weight:600;color:var(--sub);margin:0 0 15px}.refField select{display:block;width:100%;min-width:0;max-width:100%;margin-top:6px;font-size:1rem;font-weight:400}
+.changeRow{display:flex;gap:12px;align-items:center}.changeRow>span:last-child{min-width:0;overflow-wrap:anywhere}
+.mark{display:inline-block;flex:none;background:var(--wash);border:1px solid var(--line);min-width:33px;text-align:center;padding:6px;font:600 .9rem ui-monospace,monospace}
+.mark.deleted{color:light-dark(#9f2e31,#ffadae)}.mark.modified{color:light-dark(#875200,#ffc274)}.mark.renamed{color:light-dark(#38488d,#a5bdfb)}
+.diffHeads{display:flex;flex-wrap:wrap;gap:4px 13px;justify-content:space-between;margin-bottom:12px}.diffHeads small{font: .82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.intro,.intro h2,.intro p{overflow-wrap:anywhere}.row button{max-width:100%;overflow-wrap:anywhere}
+
+.editing{font:16px/1.55 ui-monospace,Menlo,monospace;min-height:43vh;resize:vertical;padding:12px;margin:10px 0 0}
+textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.editorNote{font-size:.95rem;line-height:1.45;color:var(--sub)}
+.editorNote:empty{margin:8px 0}.overlap h3{margin:.4em 0 .8em}.overlap summary{color:var(--accent);cursor:pointer;padding:8px 0 12px}
+.editSides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:8px 0}
+.editSides>div{min-width:0}.overlap pre{margin:.5em 0;max-height:35vh;overflow-wrap:anywhere;white-space:pre-wrap;background:Canvas}.overlap textarea{margin:12px 0 0;min-height:7em;font-size:16px}
+button:disabled{opacity:.48;cursor:default}
+@media(max-width:600px){.editSides{grid-template-columns:100%;gap:8px}.overlap .row{gap:5px}.overlap .row button{font-size:.92rem}}
+
+iframe.orbit,iframe.player{display:block;border:0;width:100%;height:clamp(275px,52vh,660px);border-radius:12px;background:#1a2026;margin-top:16px}
+iframe.orbit.tall{height:80vh}iframe.player{background:var(--wash);height:270px}
+
+.findBox{margin:10px 0 16px}.findBox .changeSearch{margin-bottom:6px}
+.findBox select{width:auto;flex:1;max-width:100%;min-width:125px}.findBox label{font-size:.93rem;display:flex;align-items:center;gap:5px;min-height:39px}
+.findBox input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+.found{display:flex;gap:12px;align-items:center;padding:12px 1px}.found .fileType{flex:none;width:56px;text-align:center;background:var(--wash);border-radius:8px;color:var(--accent);font:600 .8rem ui-monospace,monospace;padding:9px 3px}
+.found span{min-width:0}.found small{margin:3px 0;color:var(--sub);opacity:1}.sourceTools{margin:14px 0 8px}
+
+
+.sourceViewer{min-width:0;margin:8px 0 14px}.sourceViewer .goLine{margin:10px 0}.sourceViewer .goLine input{width:96px;flex:1;max-width:160px;min-width:66px}
+.sourceViewer .matches{margin:0 0 8px;gap:4px}.matches button{font-size:.9rem;min-height:39px}
+.sourceViewer .matches:has(+small:empty){display:none}
+.listing{padding:6px 0;white-space:normal;position:relative;max-height:58vh;min-height:40px;overscroll-behavior:contain}
+.sourceLine{display:flex;min-width:100%;width:max-content;align-items:baseline;white-space:pre;line-height:1.56}
+.sourceLine>span{padding:0 10px;min-width:0;flex:auto}.sourceLine:before{content:attr(data-number);display:block;position:sticky;left:0;user-select:none;-webkit-user-select:none;text-align:right;padding:0 8px;min-width:3.3em;color:var(--sub);font-size:.88em;border-right:1px solid var(--line);background:Canvas}
+.sourceLine.atLine{background:color-mix(in srgb,var(--accent) 18%,Canvas)}.listing.wrap .sourceLine{width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+.sourceLine mark{background:light-dark(#ffea95,#ffd985);color:#362710;border-radius:3px}
+@media(max-width:390px){.sourceViewer .matches button{flex:auto;font-size:.83rem;padding:.44em}.sourceViewer .goLine button{font-size:.9rem}}
+
+nav{flex-wrap:wrap;overflow:visible}
+@media(max-width:870px){nav button{padding:8px 7px;font-size:.89rem;flex:auto}}
+@media(max-width:390px){nav button{padding:7px 5px;font-size:.83rem}}
+@media(max-width:350px){nav button{padding:6px 4px;font-size:.78rem}}
 </style></head><body><header><strong id="name">Repository</strong><select id="branches" aria-label="Branch"></select></header><nav id="nav"></nav><main id="content"></main><p id="status" role="status"></p><script>
 'use strict'
 const call=q=>window.webkit.messageHandlers.magsRepo.postMessage(q);
@@ -8,13 +74,14 @@ const $=s=>document.getElementById(s),e=(t,s)=>{const n=document.createElement(t
 const btn=(s,f)=>{const b=e('button',s);b.onclick=()=>run(f);return b};
 const main=$('content'),status=$('status');let info,branch,commit,path='',page=0,view='files',pending=false,draft=null,objectURL,readCommit,ws;
 async function run(f){if(pending)return;pending=true;status.textContent='Loading…';try{await f();if(status.textContent==='Loading…')status.textContent=''}catch(x){status.textContent=String(x.message||x)}finally{pending=false}}
-function clear(){if(objectURL)URL.revokeObjectURL(objectURL);objectURL=null;main.replaceChildren()}
+function clear(){if(activeViewer){const {url}=activeViewer;activeViewer=null;call({action:'releaseViewer',url}).catch(()=>{})}if(objectURL)URL.revokeObjectURL(objectURL);objectURL=null;main.replaceChildren()}
 function discard(){return !draft||!draft.dirty||confirm('Discard the unsaved edit to '+draft.path+'?')}
 function navigate(f){return async()=>{if(!discard())return;draft=null;await f()}}
-async function refresh(){const result=await call({action:'info'});info=result;ws=result.workspace;$('name').textContent=result.repository||ws||'Repository';const select=$('branches');select.replaceChildren();if(!branch||!result.branches.some(x=>x.name===branch))branch=result.branch;for(const r of result.branches){const o=e('option',r.name===result.branch?'Paired workspace · '+r.name:r.name);o.value=r.name;select.append(o)}select.value=branch}
-async function load(){await refresh();commit=null;page=0;path='';view='files';await tree()}
+async function refresh(){const result=await call({action:'info'});info=result;ws=result.workspace;$('name').textContent=result.repository||ws||'Repository';const select=$('branches');select.replaceChildren();if(!branch||!result.branches.some(x=>x.name===branch))branch=result.branch;for(const r of result.branches){const o=e('option',r.name===result.branch?'Paired workspace · '+(ws||r.name):r.name);o.value=r.name;select.append(o)}select.value=branch}
+let opened=false;
+async function load(){await refresh();if(!opened&&info.openRecovery){opened=true;view='saved';nav();try{return await openResult(info.openRecovery)}catch{return savedResults()}}commit=null;page=0;path='';view='files';await tree()}
 $('branches').onchange=()=>{const selected=$('branches').value;$('branches').value=branch;run(navigate(async()=>{branch=selected;$('branches').value=branch;commit=null;path='';page=0;view='files';await tree()}))}
-function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['New branch','branch',async()=>{view='branch';newBranch()}],['Pull requests','prs',()=>call({action:'github',destination:'pulls'})],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
+function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['Compare','compare',()=>compareSetup()],['Pull requests','prs',()=>pullList()],['Worker results','saved',()=>savedResults()],['New branch','branch',async()=>{view='branch';newBranch()}],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,key==='github'?fn:navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
 function paging(hasNext,loader){const row=e('div');row.className='row';if(page)row.append(btn('Previous',async()=>{page--;await loader()}));if(hasNext)row.append(btn('Next',async()=>{page++;await loader()}));main.append(row)}
 async function conflicts(){view='conflicts';const result=await call({action:'conflicts'});clear();nav();main.append(e('h2','Mac sync conflicts'));if(!result.count){main.append(e('p','No conflicting files in the paired checkouts.'));return}for(const row of result.rows){const b=btn(row.path,async()=>conflict(row));b.className='entry';main.append(b)}}
 async function conflict(version){const result=await call({...version,action:'conflict'});const row=result.rows.find(r=>r.scope===version.scope&&r.path===version.path);if(!row){await conflicts();return}
@@ -23,24 +90,802 @@ async function conflict(version){const result=await call({...version,action:'con
  main.append(btn('Keep Mac version',()=>save('local')),btn('Use cloud version',()=>save('cloud')));
  if(row.localText!==undefined&&row.cloudText!==undefined){const area=e('textarea');area.value=row.localText;area.setAttribute('aria-label','Merged text');area.oninput=()=>draft={dirty:true,path:row.path};main.append(e('h3','Merge by hand'),area,btn('Save merged text',()=>save('merge',area.value)))}
 }
-async function tree(){const data=await call({action:'tree',branch,commit,path,page});readCommit=data.commit;clear();nav();const heading=e('h2',path||'Files');main.append(heading);if(commit)main.append(e('small','History · '+commit.slice(0,12)));if(path)main.append(btn('Parent folder',async()=>{path=path.split('/').slice(0,-1).join('/');page=0;await tree()}));for(const row of data.entries){const child=path?path+'/'+row.name:row.name;const b=btn((row.type==='tree'?'▸ ':'')+row.name,async()=>{if(row.type==='tree'){path=child;page=0;await tree()}else if(row.type==='blob'){await readFile(child,data.commit)}else status.textContent='Open this Git reference on GitHub.'});b.className='entry';main.append(b)}paging((page+1)*200<data.total,tree)}
-async function history(){const data=await call({action:'history',branch,commit,page});readCommit=data.commit;clear();nav();main.append(e('h2','Commit history'));for(const c of data.history){const b=btn(c.subject,async()=>{commit=c.commit;page=0;path='';view='files';await tree()});b.className='entry';b.append(e('small',c.commit.slice(0,12)+' · '+new Date(c.date).toLocaleString()));main.append(b)}paging(data.history.length===50,history)}
+const searchKinds=[['all','All files'],['scene','Scenes & prefabs'],['script','Code & shaders'],['art','Art & materials'],['model','3D models'],['animation','Animation & VFX'],['sound','Audio & video'],['data','Docs & data'],['meta','Unity metadata']]
+function fileSearch(target,selected=null){
+ const form=e('div');form.className='findBox'
+ const input=e('input');input.type='search';input.placeholder='File or folder name';input.maxLength=150;input.setAttribute('aria-label','Search file names')
+ input.value=selected?.search??''
+ const type=e('select');type.setAttribute('aria-label','Asset type')
+ for(const [value,label] of searchKinds)type.append(new Option(label,value))
+ type.value=selected?.kind??'all'
+ const local=e('input');local.type='checkbox';local.checked=selected?!!selected.path:!!path
+ const apply=()=>{
+  const search=input.value.trim()
+  if(search.split(/\s+/).length>12)throw Error('Use up to 12 search terms.')
+  return searchFiles({search,kind:type.value,path:local.checked?path:'',commit:target,branch})
+ }
+ input.onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing)run(apply)}
+ type.onchange=()=>run(apply)
+ const go=btn('Search',apply);go.className='primary'
+ const row=actionRow(input,go);row.classList.add('changeSearch')
+ const options=actionRow(type)
+ if(path){const label=e('label');label.append(local,' This folder only');options.append(label)}
+ form.append(row,options)
+ return form
+}
+async function searchFiles(spec,index=0,y=0){
+ const data=await call({...spec,page:index,action:'tree'})
+ if(data.commit!==spec.commit||data.search!==spec.search||data.kind!==spec.kind)throw Error('Refresh the repository to search this version.')
+ clear();nav()
+ main.append(backButton('Back to folder',tree))
+ heading('Search results',(spec.path||'All folders')+' · '+spec.commit.slice(0,10))
+ main.append(fileSearch(spec.commit,spec))
+ if(!data.total)main.append(e('p','No files found. Try another name or file type.'))
+ else main.append(e('p','Showing '+(index*100+1)+'–'+(index*100+data.entries.length)+' of '+data.total))
+ if(data.hidden)main.append(e('small',data.hidden+' matching .meta '+(data.hidden===1?'file is':'files are')+' hidden. Choose Unity metadata to see them.'))
+ for(const item of data.entries){
+  const parts=item.name.split('/'),name=parts.pop()
+  const b=btn('',()=>{
+   const offset=scrollY
+   return readFile(item.name,spec.commit,null,false,{back:()=>searchFiles(spec,index,offset)})
+  })
+  b.className='entry found'
+  const ext=name.includes('.')?name.split('.').pop():''
+  const badge=e('span',ext&&ext.length<=6?ext.toUpperCase():'FILE');badge.className='fileType'
+  const box=e('span',name);box.append(e('small',parts.join('/')||'Repository root'))
+  b.append(badge,box);main.append(b)
+ }
+ const bar=actionRow()
+ if(index>0)bar.append(btn('Previous',()=>searchFiles(spec,index-1)))
+ if((index+1)*100<data.total)bar.append(btn('Next',()=>searchFiles(spec,index+1)))
+ main.append(bar);scrollTo(0,y)
+}
+async function fileLog(file,target,back,index=0){
+ const data=await call({action:'history',path:file,commit:target,branch,page:index})
+ if(data.commit!==target)throw Error('File history changed. Open the file again.')
+ clear();nav();scrollTo(0,0)
+ main.append(backButton('Back to file',back))
+ heading('File history',file).append(e('small','Changes at this path on the first-parent history through '+target.slice(0,10)+'. Earlier names are separate.'))
+ if(!data.history.length)main.append(e('p','No earlier commits at this path.'))
+ for(const row of data.history){
+  const b=btn(row.subject||'Untitled commit',()=>changeList({mode:'commit',branch,commit:row.commit},()=>fileLog(file,target,back,index),file.length<=200?file:''))
+  b.className='entry';b.append(e('small',row.commit.slice(0,10)+' · '+new Date(row.date).toLocaleString()));main.append(b)
+ }
+ const actions=actionRow()
+ if(index)actions.append(btn('Newer',()=>fileLog(file,target,back,index-1)))
+ if(data.history.length===50)actions.append(btn('Older',()=>fileLog(file,target,back,index+1)))
+ main.append(actions)
+}
+async function tree(){
+ const data=await call({action:'tree',branch,commit,path,page})
+ readCommit=data.commit;clear();nav()
+ heading(path||'Files',(commit?'Snapshot · ':'')+shortBranch(branch)+' · '+data.commit.slice(0,10))
+ if(commit)main.append(backButton('Latest files',async()=>{commit=null;path='';page=0;await tree()}))
+ if(path)main.append(backButton('Parent folder',async()=>{path=path.split('/').slice(0,-1).join('/');page=0;await tree()}))
+ main.append(fileSearch(data.commit))
+ for(const row of data.entries){
+  const child=path?path+'/'+row.name:row.name
+  const b=btn((row.type==='tree'?'▸ ':'')+row.name,async()=>{
+   if(row.type==='tree'){path=child;page=0;await tree()}
+   else if(row.type==='blob')await readFile(child,data.commit)
+   else status.textContent='Open this Git reference on GitHub.'
+  })
+  b.className='entry';main.append(b)
+ }
+ paging((page+1)*200<data.total,tree);scrollTo(0,0)
+}
+
+function reference(name){
+ const r=info.branches.find(x=>x.name===name)
+ return r?{branch:r.name,commit:r.commit}:null
+}
+function shortBranch(value){return value===info.branch?'Workspace · '+ws:value}
+function heading(label,detail){
+ const box=e('section');box.className='intro'
+ box.append(e('h2',label));if(detail)box.append(e('p',detail))
+ main.append(box);return box
+}
+function actionRow(...items){const r=e('div');r.className='row';r.append(...items);return r}
+function backButton(label,fn){const b=btn(label,fn);b.className='back';return b}
+function refPicker(label,selected){
+ const container=e('label',label),menu=e('select');container.className='refField';menu.setAttribute('aria-label',label)
+ for(const r of info.branches){const o=e('option',shortBranch(r.name)+' · '+r.commit.slice(0,8));o.value=r.name;menu.append(o)}
+ menu.value=selected;container.append(menu)
+ return {container,menu}
+}
+async function history(){
+ const data=await call({action:'history',branch,commit,page})
+ readCommit=data.commit;clear();nav()
+ heading('Commit history',shortBranch(branch))
+ if(commit)main.append(backButton('Latest commits',async()=>{commit=null;page=0;await history()}))
+ for(const c of data.history){
+   const b=btn(c.subject||'Untitled commit',()=>changeList({mode:'commit',branch,commit:c.commit},history))
+   b.className='entry';b.append(e('small',c.commit.slice(0,12)+' · '+new Date(c.date).toLocaleString()))
+   main.append(b)
+ }
+ paging(data.history.length===50,history)
+}
+async function pullList(index=0){
+ view='prs';clear();nav()
+ heading('Pull requests','Inspect the code offered by GitHub for this repository. A saved pull request may already be closed. Check status and discussion on GitHub.')
+ const github=btn('Open pull requests on GitHub',()=>call({action:'github',destination:'pulls'}))
+ main.append(github)
+ const data=await call({action:'pulls',page:index})
+ main.append(e('p',data.total?data.total+' pull request '+(data.total===1?'head':'heads'):'No pull request heads are available.'))
+ for(const row of data.pulls){
+   const b=btn('Pull request #'+row.number,()=>compareSetup(row,index))
+   b.className='entry';b.append(e('small',row.commit.slice(0,12)+' · Compare code'));main.append(b)
+ }
+ const r=actionRow()
+ if(index)r.append(btn('Previous',()=>pullList(index-1)))
+ if((index+1)*40<data.total)r.append(btn('Next',()=>pullList(index+1)))
+ main.append(r)
+}
+function githubPull(n){return btn('Review #'+n+' on GitHub',()=>call({action:'github',destination:'pull',number:n}))}
+async function compareSetup(pr=null,fromPage=0,previous=null){
+ view=pr?'prs':'compare'
+ clear();nav()
+ if(pr)main.append(backButton('Pull requests',()=>pullList(fromPage)))
+ heading(pr?'Pull request #'+pr.number:'Compare branches',pr?'Choose a base branch. The Git connection supplies the proposed commit. Confirm the actual target and review status on GitHub.':'Choose the starting branch and the branch with the proposed work. This is a read-only comparison.')
+ if(pr)main.append(githubPull(pr.number))
+ if(!pr&&info.branches.length<2){
+   main.append(e('p','You need two branches for this comparison. You can compare any commit with its parent now.'),
+     btn('View commits',async()=>{page=0;view='history';commit=null;await history()}))
+   return
+ }
+ const base=refPicker('Base',previous?.baseBranch??branch),other=info.branches.find(x=>x.name!==branch&&!x.name.startsWith('mags/recovery/'))??info.branches.find(x=>x.name!==branch)
+ const target=pr?null:refPicker('Compare',previous?.branch??other.name)
+ const box=e('section');box.className='result';box.append(base.container)
+ if(target)box.append(target.container)
+ else box.append(e('p','Proposed commit · '+pr.commit.slice(0,12)))
+ const mode=e('select');mode.setAttribute('aria-label','Comparison type')
+ for(const [k,v] of [['changes','Changes since the branches split'],['tips','All differences between the two versions']]){
+   const o=e('option',v);o.value=k;mode.append(o)
+ }
+ mode.value=previous?.mode??'changes'
+ const kind=e('label','Show');kind.className='refField';kind.append(mode);box.append(kind)
+ const show=btn('Compare files',async()=>{
+   const from=reference(base.menu.value),to=pr?{branch:from.branch,commit:pr.commit,pull:pr.number}:reference(target.menu.value)
+   if(!pr&&from.branch===to.branch)throw Error('Choose two different branches.')
+   const q={...to,baseBranch:from.branch,baseCommit:from.commit,mode:mode.value}
+   await changeList(q,()=>compareSetup(pr,fromPage,q))
+ });show.className='primary';box.append(show)
+ main.append(box);scrollTo(0,0)
+}
+async function changeList(q,back,filter='',index=0){
+ const data=await call({...q,action:'compare',filter,page:index})
+ if(data.commit!==q.commit)throw Error('The selected revision changed. Pull latest and compare again.')
+ clear();nav();scrollTo(0,0)
+ main.append(backButton(q.mode==='commit'?'Commit history':'Comparison options',back))
+ if(data.unrelated){
+   heading('No common ancestor','These versions have separate histories. Compare their current files directly to see every difference.')
+   main.append(btn('Compare current files',()=>changeList({...q,mode:'tips'},back)));return
+ }
+ const pull=q.pull?'PR #'+q.pull+' · ':''
+ heading(pull+(data.subject||'Changed files'),[data.author,data.date&&new Date(data.date).toLocaleString()].filter(Boolean).join(' · '))
+ const captions=e('div');captions.className='diffHeads'
+ captions.append(e('small',(q.mode==='commit'?'Parent':q.mode==='changes'?'Common ancestor':'Base')+' · '+(data.base?.slice(0,12)??'Empty project')),
+   e('small',(q.pull?'PR head':shortBranch(q.branch))+' · '+q.commit.slice(0,12)))
+ main.append(captions)
+ if(data.diverged)main.append(e('p','The base branch has additional commits. This view shows only changes since the common ancestor.'))
+ if(q.pull)main.append(githubPull(q.pull))
+ else if(q.mode==='commit')main.append(btn('Browse this snapshot',async()=>{commit=q.commit;path='';page=0;view='files';await tree()}))
+ const stats=actionRow()
+ stats.classList.add('changeStats')
+ for(const [k,n] of Object.entries(data.counts))if(n)stats.append(e('span',n+' '+k))
+ main.append(stats)
+ const search=e('input');search.type='search';search.value=filter;search.placeholder='File or folder name';search.maxLength=200;search.setAttribute('aria-label','Find changed files')
+ const apply=()=>changeList(q,back,search.value.trim(),0)
+ search.onkeydown=event=>{if(event.key==='Enter')run(apply)}
+ const bar=actionRow(search,btn('Find',apply));bar.classList.add('changeSearch')
+ if(filter)bar.append(btn('Clear',()=>changeList(q,back)))
+ main.append(bar)
+ if(data.inaccessible)main.append(e('p',data.inaccessible+' unsupported paths omitted. Open GitHub for the full list.'))
+ if(!data.total)main.append(e('p',filter?'No matching files.':'These versions contain the same files.'))
+ else main.append(e('small','Showing '+(index*80+1)+'–'+(index*80+data.changes.length)+' of '+data.total))
+ const reopen=()=>changeList(q,back,filter,index)
+ for(const file of data.changes){
+   const row=btn('',()=>changeFile(file,q,data,reopen));row.className='entry changeRow'
+   const badge=e('span',({added:'A',deleted:'D',modified:'M',renamed:'R'})[file.state]);badge.className='mark '+file.state
+   badge.setAttribute('aria-label',file.state)
+   const name=e('span',file.path)
+   if(file.state==='renamed')name.append(e('small','Previously '+file.original))
+   if(file.modeChanged)name.append(e('small','File permissions changed'))
+   row.append(badge,name);main.append(row)
+ }
+ const r=actionRow()
+ if(index)r.append(btn('Previous',()=>changeList(q,back,filter,index-1)))
+ if((index+1)*80<data.total)r.append(btn('Next',()=>changeList(q,back,filter,index+1)))
+ main.append(r)
+}
+async function changeFile(file,q,data,back){
+ clear();nav();scrollTo(0,0);main.append(backButton('Changed files',back))
+ heading(file.path,file.state==='renamed'?'Renamed from '+file.original:file.state[0].toUpperCase()+file.state.slice(1))
+ const before=file.before?{path:file.original,branch:q.baseBranch??q.branch,commit:data.base}:null
+ const after=file.after?{path:file.path,branch:q.branch,commit:q.commit,...(q.pull?{pull:q.pull}:{})}:null
+ const row=actionRow(),reopen=()=>changeFile(file,q,data,back)
+ for(const [title,ref] of [['Before',before],['After',after]]){
+   if(!ref)continue
+   row.append(btn(title+' · '+ref.commit.slice(0,8),()=>readFile(ref.path,ref.commit,{ref,label:title,back:reopen})))
+ }
+ main.append(row)
+ if(!before&&!after){main.append(e('p','This is a Git link or submodule. Open GitHub to inspect it.'));return}
+ if(file.state==='renamed'){main.append(e('p','The file contents are identical.'));return}
+ if(interactiveFile(file.path)||/\.(png|jpe?g|gif|webp|tiff?|bmp|mp4|mov|wav|mp3|aiff?|m4a|usdz|zip|unitypackage|psd|exr|ttf|otf|dll)$/i.test(file.path)){
+   main.append(e('p','Open a version above to preview this asset.'));return
+ }
+ const get=async(ref)=>{
+   if(!ref)return ''
+   const {raw}=await bytes(ref.path,ref.commit,null,ref)
+   if(raw.length>524288||raw.includes(0))return null
+   try{return new TextDecoder('utf-8',{fatal:true}).decode(raw)}catch{return null}
+ }
+ const a=await get(before),b=await get(after)
+ if(a===null||b===null){main.append(e('p','Open each version to preview this binary or large file.'));return}
+ if(a===b){main.append(e('p','No text changes.'));return}
+ const legend=e('p'),minus=e('span','− Before'),plus=e('span','+ After')
+ minus.className='remove';plus.className='add';legend.append(minus,'  ',plus);main.append(legend,patch(a,b))
+}
 function newBranch(){clear();nav();const from=commit||info.branches.find(r=>r.name===branch)?.commit;main.append(e('h2','Create branch'),e('p','Start at '+branch+' · '+String(from).slice(0,12)));const name=e('input');name.placeholder='Branch name';main.append(name,btn('Create branch',async()=>{const newName=name.value.trim();if(!newName||!confirm('Create '+newName+' from this commit?'))return;const r=await call({action:'branch',branch,commit:from,name:newName});branch=r.branch;await load();status.textContent='Branch created.'}))}
-async function bytes(file,target){let first,out,offset=0;for(let i=0;i<8;i++){const r=await call({action:'file',branch,commit:target,path:file,page:i});if(!first){first=r;if(r.size>16777216)throw Error('File exceeds the in-app preview limit.');out=new Uint8Array(r.size)}if(first.digest!==r.digest||target!==r.commit)throw Error('File revision changed.');const b=atob(r.bytes);for(let k=0;k<b.length;k++)out[offset++]=b.charCodeAt(k);if(offset===out.length)return {raw:out,meta:first}}
+async function bytes(file,target,source,ref){let first,out,offset=0;for(let i=0;i<8;i++){const r=source?await recover({...source,op:'file',path:file,page:i}):await call({action:'file',branch,...ref,commit:target,path:file,page:i});if(!first){first=r;if(r.size>16777216)throw Error('File exceeds the in-app preview limit.');out=new Uint8Array(r.size)}if(first.digest!==r.digest||target!==r.commit)throw Error('File revision changed.');const b=atob(r.bytes);for(let k=0;k<b.length;k++)out[offset++]=b.charCodeAt(k);if(offset===out.length){
+ if(window.crypto?.subtle){
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',out)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(digest!==first.digest)throw Error('The file did not match this revision.')
+ }
+ return {raw:out,meta:first}
+}}
  throw Error('File is incomplete.')}
 function code(s){const pre=e('pre');const tokens=/(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:class|struct|enum|fn|func|def|let|const|var|return|import|using|public|private|override|void|if|else|switch|case|true|false|null|async|await|int|float)\b)/g;let at=0;for(const m of s.matchAll(tokens)){pre.append(document.createTextNode(s.slice(at,m.index)));const n=e('span',m[0]);n.className=m[0].startsWith('//')?'comment':/^["']/.test(m[0])?'literal':'keyword';pre.append(n);at=m.index+m[0].length}pre.append(document.createTextNode(s.slice(at)));return pre}
-function markdown(s){const a=e('article');let fence=null;for(const line of s.split('\n')){if(line.startsWith('```')){if(fence!==null){a.append(code(fence));fence=null}else fence='';continue}if(fence!==null){fence+=line+'\n';continue}const h=/^(#{1,6})\s+(.*)/.exec(line);a.append(h?e('h'+h[1].length,h[2]):e('div',line||'\u00a0'))}if(fence!==null)a.append(code(fence));return a}
-async function readFile(file,target){const {raw,meta}=await bytes(file,target);clear();nav();main.append(btn('Back to folder',navigate(tree)),e('h2',file));main.append(e('small',target.slice(0,12)+' · '+raw.length.toLocaleString()+' bytes'));const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true}).decode(raw)}catch{}
- const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',ogg:'audio/ogg',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
- if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){const shown=text.slice(0,160000);main.append(ext==='md'?markdown(shown):code(shown));if(shown.length<text.length)main.append(e('small','Preview shows the first 160,000 characters.'))}
- main.append(btn('System preview',()=>call({action:'preview',branch,commit:target,path:file})));
- if(!commit&&meta.editable&&text!==undefined)main.append(btn('Edit file',()=>editor(file,target,meta.digest,text)));
+// Render a page at a time so a long source file stays responsive in WebKit.
+function sourceViewer(text,isMarkdown){
+ const root=e('section'),tools=actionRow(),section=e('div'),note=e('small')
+ root.className='sourceViewer';tools.classList.add('sourceTools')
+ const shown=text.slice(0,1048576),rows=shown.replace(/\r\n?/g,'\n').split('\n')
+ let offset=0,selected=-1,wrap=innerWidth<650,find='',hits=[],hit=-1
+ const listing=e('pre');listing.className='listing'
+ const search=e('input');search.type='search';search.maxLength=150;search.placeholder='Find in file';search.setAttribute('aria-label','Find in file')
+ const number=e('input');number.type='number';number.inputMode='numeric';number.min=1;number.max=rows.length;number.placeholder='Line';number.setAttribute('aria-label','Go to line')
+ const summary=e('small');summary.setAttribute('role','status')
+ const position=e('small')
+ const next=btn('Next match',()=>move(1)),prev=btn('Previous match',()=>move(-1))
+ const previous=btn('Previous lines',()=>{selected=-1;offset=Math.max(0,offset-250);draw(true)})
+ const more=btn('More lines',()=>{selected=-1;offset+=250;draw(true)})
+ const wrapping=btn('Wrap lines',()=>{wrap=!wrap;setWrap()})
+ function setWrap(){listing.classList.toggle('wrap',wrap);wrapping.setAttribute('aria-pressed',String(wrap))}
+ function jump(index){
+  const row=listing.children[index-offset]
+  if(row)listing.scrollTop=Math.max(0,row.offsetTop-listing.clientHeight/3)
+ }
+ function draw(scroll=false){
+  listing.replaceChildren();setWrap()
+  const end=Math.min(offset+250,rows.length)
+  for(let i=offset;i<end;i++){
+   const line=e('span'),body=e('span'),content=rows[i]
+   line.className='sourceLine';line.dataset.number=i+1
+   if(i===selected)line.classList.add('atLine')
+   const start=find?content.toLowerCase().indexOf(find):-1
+   if(start>=0){
+    const lower=content.toLowerCase();let last=0,match=start,count=0
+    while(match>=0&&count++<100){
+     body.append(document.createTextNode(content.slice(last,match)),e('mark',content.slice(match,match+find.length)))
+     last=match+find.length;match=lower.indexOf(find,last)
+    }
+    body.append(document.createTextNode(content.slice(last)))
+   }
+   else if(content.length<6000)body.append(...code(content).childNodes)
+   else body.textContent=content
+   if(!content)body.append(e('br'))
+   line.append(body);listing.append(line,document.createTextNode('\n'))
+  }
+  previous.hidden=offset===0;more.hidden=end===rows.length
+  position.textContent='Lines '+(offset+1)+'–'+end+' of '+rows.length.toLocaleString()
+  listing.scrollTop=0
+  if(selected>=0)jump(selected)
+  if(scroll)listing.scrollIntoView({block:'nearest'})
+ }
+ function select(index){selected=index;offset=Math.floor(index/250)*250;draw()}
+ function move(step){
+  const word=search.value.toLowerCase()
+  if(!word){clearFind();return}
+  if(word!==find){
+   find=word;hit=-1;hits=[]
+   rows.forEach((row,i)=>{if(row.toLowerCase().includes(find))hits.push(i)})
+  }
+  if(!hits.length){summary.textContent='No matching lines';selected=-1;draw();return}
+  hit=hit===-1?(step>0?0:hits.length-1):(hit+step+hits.length)%hits.length
+  summary.textContent='Matching line '+(hit+1)+' of '+hits.length
+  select(hits[hit])
+ }
+ function clearFind(){find='';search.value='';hit=-1;hits=[];summary.textContent='';selected=-1;draw()}
+ function go(){
+  const n=Number(number.value)
+  if(!Number.isInteger(n)||n<1||n>rows.length){summary.textContent='Enter a line from 1 to '+rows.length+'.';return}
+  summary.textContent='Line '+n;select(n-1)
+ }
+ search.onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing)run(()=>move(event.shiftKey?-1:1))}
+ search.oninput=()=>{if(!search.value)clearFind()}
+ number.onkeydown=event=>{if(event.key==='Enter')run(go)}
+ const finder=actionRow(search,btn('Find',()=>move(1)));finder.classList.add('changeSearch')
+ const goLine=actionRow(number,btn('Go',go),wrapping);goLine.classList.add('goLine')
+ const matches=actionRow(prev,next,btn('Clear',clearFind));matches.classList.add('matches')
+ function showSource(){
+  section.replaceChildren(finder,matches,summary,goLine,listing,actionRow(previous,position,more))
+  draw()
+ }
+ if(isMarkdown){
+  const doc=btn('Rendered',()=>switchView(true)),src=btn('Source',()=>switchView(false))
+  function switchView(render){
+   doc.setAttribute('aria-pressed',String(render));src.setAttribute('aria-pressed',String(!render))
+   if(render)section.replaceChildren(markdown(shown.slice(0,160000)))
+   else showSource()
+   note.textContent=render&&text.length>160000?'Rendered excerpt. Open Source to see more.':text.length>shown.length?'Showing the first 1,048,576 characters.':''
+  }
+  tools.append(doc,src);switchView(true)
+ }else{
+  showSource();if(text.length>shown.length)note.textContent='Showing the first 1,048,576 characters.'
+ }
+ root.append(tools,section,note);return root
 }
-function editor(file,base,hash,text){clear();nav();const area=e('textarea');area.value=text;area.spellcheck=false;const state={path:file,dirty:false};draft=state;area.oninput=()=>state.dirty=true;main.append(e('h2','Edit '+file),area);
- const commitBtn=btn('Commit and push',async()=>{if(!confirm('Commit your edit to '+branch+'?'))return;
- try{const r=await call({action:'edit',branch,commit:base,path:file,original:hash,text:area.value});draft=null;commit=null;await refresh();await readFile(file,r.commit);status.textContent='Commit pushed.'}
- catch(x){status.textContent='Your draft is here. Pull the current version to review before pushing.';compare.hidden=false}});
- const compare=btn('Compare with latest',async()=>{await refresh();const next=info.branches.find(r=>r.name===branch)?.commit;const newer=await bytes(file,next);const latest=new TextDecoder('utf-8',{fatal:true}).decode(newer.raw);main.append(e('h2','Current branch version'),code(latest),btn('Use reviewed version as base',async()=>{base=next;hash=newer.meta.digest;status.textContent='Edit your draft above and commit when ready.'}));compare.hidden=true});
- compare.hidden=true;main.append(commitBtn,compare,btn('Cancel',navigate(()=>readFile(file,base))))}
+
+function markdown(s){const a=e('article');let fence=null;for(const line of s.split('\n')){if(line.startsWith('```')){if(fence!==null){a.append(code(fence));fence=null}else fence='';continue}if(fence!==null){fence+=line+'\n';continue}const h=/^(#{1,6})\s+(.*)/.exec(line);a.append(h?e('h'+h[1].length,h[2]):e('div',line||'\u00a0'))}if(fence!==null)a.append(code(fence));return a}
+let activeViewer=null
+function fileHeader(file,target,size,review,from){
+ clear();nav();scrollTo(0,0)
+ main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):from?backButton('Search results',from.back):backButton('Back to folder',navigate(tree)))
+ heading(review?review.label+' · '+file:file,target.slice(0,12)+' · '+size.toLocaleString()+' bytes')
+}
+function interactiveFile(file){return /\.(glb|gltf|fbx|obj|stl|ply|dae|3mf|3ds|ogg|oga|opus|mid|midi)$/i.test(file)}
+window.addEventListener('message',event=>{
+ if(!activeViewer||event.source!==activeViewer.frame.contentWindow||!event.data?.magsViewer)return
+ const ready=event.data.magsViewer
+ activeViewer.frame.dataset.ready=ready
+ activeViewer.note.textContent=ready==='error'?'Try System preview or open another version.':activeViewer.audio?'Use the timeline to seek.':'Drag to rotate. Pinch or scroll to zoom. Select Fit model to reset.'
+})
+async function readFile(file,target,review,sourceOnly=false,from=null){
+ const query={...review?.source,branch,...review?.ref,commit:target,path:file}
+ const log=btn('File history',()=>fileLog(file,target,()=>readFile(file,target,review,sourceOnly,from)))
+ const preview=btn('System preview',()=>call({...query,action:review?.source?'previewRecovery':'preview'}))
+ if(!sourceOnly&&interactiveFile(file)){
+  const model=await call({...query,action:review?.source?'viewerRecovery':'viewer'})
+  if(!/^mags-artifact:\/\/[a-f0-9-]+\/viewer\/(media|index)\.html$/.test(model.url))throw Error('This version is unavailable for preview.')
+  fileHeader(file,target,model.size,review,from)
+  const frame=e('iframe'),note=e('p')
+  frame.title=model.audio?'Audio preview':'Interactive 3D model'
+  frame.className=model.audio?'player':'orbit'
+  frame.setAttribute('allow','autoplay')
+  frame.referrerPolicy='no-referrer'
+  note.className='editorNote';note.textContent=model.audio?'Preparing audio…':'Preparing model…'
+  const actions=actionRow(preview)
+  if(!review)actions.append(log)
+  if(!model.audio){
+    const expand=btn('Expand',()=>{
+     const full=frame.classList.toggle('tall')
+     expand.textContent=full?'Reduce':'Expand'
+     if(full)frame.scrollIntoView({block:'start'})
+    })
+    actions.prepend(expand)
+    if(/\.(obj|gltf|dae)$/i.test(file))actions.append(btn('View source',()=>readFile(file,target,review,true,from)))
+  }
+  activeViewer={frame,url:model.url,note,audio:model.audio}
+  frame.src=model.url;main.append(frame,note,actions)
+  return
+ }
+ const {raw,meta}=await bytes(file,target,review?.source,review?.ref)
+ fileHeader(file,target,raw.length,review,from)
+ if(sourceOnly)main.append(btn('Show 3D model',()=>readFile(file,target,review,false,from)))
+ const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw)}catch{}
+ const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',flac:'audio/flac',aac:'audio/aac',aif:'audio/aiff',aiff:'audio/aiff',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
+ if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){main.append(sourceViewer(text,ext==='md'||ext==='markdown'))}
+ const bar=actionRow(preview)
+ if(!review)bar.append(log)
+ if(!review&&!commit&&meta.editable&&text!==undefined)bar.prepend(btn('Edit file',()=>editor(file,target,meta.digest,text)))
+ main.append(bar)
+}
+// Retain line terminators. The empty file has no lines and a missing final
+// newline counts as a change. Large ambiguous edits stay together for review.
+function linesOf(text){return text.match(/[^\n]*\n|[^\n]+$/g)??[]}
+function editsFrom(a,b){
+ let start=0,tail=0
+ while(start<a.length&&start<b.length&&a[start]===b[start])start++
+ while(tail<a.length-start&&tail<b.length-start&&a[a.length-tail-1]===b[b.length-tail-1])tail++
+ const n=a.length-start-tail,m=b.length-start-tail,span=m+1
+ if(!n&&!m)return []
+ if(!n||!m||(n+1)*span>1000000)return [{from:start,to:start+n,insert:b.slice(start,start+m)}]
+ const dp=new Uint32Array((n+1)*span)
+ for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--){
+  const at=i*span+j
+  dp[at]=a[start+i]===b[start+j]?1+dp[at+span+1]:Math.max(dp[at+1],dp[at+span])
+ }
+ const edits=[];let i=0,j=0,current=null
+ while(i<n||j<m){
+  if(i<n&&j<m&&a[start+i]===b[start+j]){current=null;i++;j++;continue}
+  if(!current){current={from:start+i,to:start+i,insert:[]};edits.push(current)}
+  if(j===m||i<n&&dp[(i+1)*span+j]>=dp[i*span+j+1]){current.to++;i++}
+  else current.insert.push(b[start+j++])
+ }
+ return edits
+}
+function reconcileText(initial,draftText,branchText){
+ if(draftText===initial||draftText===branchText)return [branchText]
+ if(initial===branchText)return [draftText]
+ const base=linesOf(initial)
+ const edits=['draft','branch'].flatMap((side,index)=>editsFrom(base,linesOf(index?branchText:draftText)).map(x=>({...x,side})))
+ edits.sort((a,b)=>a.from-b.from||a.to-b.to)
+ let i=0,pos=0
+ const pieces=[]
+ while(i<edits.length){
+  const from=edits[i].from,first=i
+  let end=edits[i++].to
+  while(i<edits.length&&(edits[i].from<end||edits[i].from===from))end=Math.max(end,edits[i++].to)
+  const apply=side=>{
+   let last=from;const parts=[]
+   for(let j=first;j<i;j++){
+    const x=edits[j];if(x.side!==side)continue
+    parts.push(base.slice(last,x.from).join(''),x.insert.join(''));last=x.to
+   }
+   return parts.join('')+base.slice(last,end).join('')
+  }
+  if(pos!==from)pieces.push(base.slice(pos,from).join(''))
+  const original=base.slice(from,end).join(''),mine=apply('draft'),latest=apply('branch')
+  pieces.push(mine===latest||mine===original?latest:latest===original?mine:{from,end,original,mine,latest})
+  pos=end
+ }
+ pieces.push(base.slice(pos).join(''))
+ return pieces
+}
+function formatOf(s){
+ const bom=s.startsWith('\uFEFF')?'\uFEFF':''
+ const line=s.match(/\r\n|\r|\n/)?.[0]??'\n'
+ const content=s.slice(bom.length)
+ return {bom,line,mixed:content.replaceAll(line,'').match(/[\r\n]/)!==null,display:content.replace(/\r\n?/g,'\n')}
+}
+function updateText(s,value){
+ const fmt=formatOf(s)
+ if(value===fmt.display)return s
+ // Preserve existing terminators for mixed-EOL files, including CRLF.
+ if(!fmt.mixed)return fmt.bom+value.replaceAll('\n',fmt.line)
+ const rows=s.slice(fmt.bom.length).match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g)??[]
+ const changes=editsFrom(linesOf(fmt.display),linesOf(value))
+ let pos=0;const out=[fmt.bom]
+ for(const edit of changes){
+  out.push(rows.slice(pos,edit.from).join(''))
+  edit.insert.forEach((row,i)=>{
+   const line=edit.from+i<edit.to?rows[edit.from+i].match(/(\r\n|\r|\n)$/)?.[0]:null
+   out.push(row.replace(/\n$/,line||fmt.line))
+  })
+  pos=edit.to
+ }
+ return out.join('')+rows.slice(pos).join('')
+}
+function textInput(label,value){
+ const area=e('textarea');area.spellcheck=false;area.autocomplete='off'
+ area.setAttribute('autocapitalize','off');area.setAttribute('autocorrect','off')
+ area.setAttribute('aria-label',label);area.value=value;return area
+}
+function editor(file,base,hash,original){
+ const editingBranch=branch,origin=info.repository,workspace=ws
+ const state={path:file,dirty:false}
+ draft=state
+ let mine=original,oldDraft=null
+ const scope=()=>shortBranch(editingBranch)+' · '+base.slice(0,10)
+ const sameOrigin=()=>branch===editingBranch&&ws===workspace&&info.repository===origin
+ function start(){
+  clear();nav();scrollTo(0,0)
+  heading(file,scope())
+  const fmt=formatOf(mine),area=textInput('Edit file contents',fmt.display)
+  area.className='editing';area.wrap='off'
+  const position=e('small'),banner=e('p');banner.className='editorNote';banner.setAttribute('role','status')
+  const update=()=>{
+   const left=area.value.slice(0,area.selectionStart)
+   position.textContent='Line '+(1+(left.match(/\n/g)?.length??0))+' · Column '+(left.length-left.lastIndexOf('\n'))+' · '+(fmt.mixed?'Mixed':fmt.line==='\r\n'?'CRLF':fmt.line==='\r'?'CR':'LF')+(fmt.bom?' · UTF-8 BOM':'')
+  }
+  const current=()=>updateText(mine,area.value)
+  area.oninput=()=>{state.dirty=area.value!==formatOf(original).display||mine!==original;update()}
+  for(const k of ['onselect','onkeyup','onclick'])area[k]=update
+  const wrap=btn('Wrap lines',()=>{const on=area.wrap==='off';area.wrap=on?'soft':'off';wrap.setAttribute('aria-pressed',on)})
+  const indent=btn('Indent',()=>{area.setRangeText('    ',area.selectionStart,area.selectionStart,'end');area.oninput();area.focus()})
+  const check=btn('Review changes',async()=>{
+   const proposed=current()
+   if(!sameOrigin())throw Error('Reopen the original workspace and branch.')
+   if(proposed===original){banner.textContent='You have no changes to push.';return}
+   if(new TextEncoder().encode(proposed).length>262144||proposed.includes('\0')){banner.textContent='Edits must be text up to 256 KB.';return}
+   area.readOnly=true
+   try{
+    const head=await call({action:'info'})
+    const next=head.branches.find(r=>r.name===editingBranch)?.commit
+    if(!next||head.repository!==origin||head.workspace!==workspace){
+     banner.textContent='The branch or workspace is unavailable. Your draft stays here. Copy it before leaving.';return
+    }
+    mine=proposed
+    if(next===base){review();return}
+    const newer=await bytes(file,next,null,{branch:editingBranch})
+    if(!newer.meta.editable||newer.raw.includes(0))throw Error('The latest version is read-only or binary.')
+    const latest=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(newer.raw)
+    if(!sameOrigin())throw Error('The branch has changed.')
+    if(mine===latest){await accepted(next,'Your edit is already on this branch.');return}
+    merge(next,newer.meta.digest,latest)
+   }catch{
+    banner.textContent='Couldn’t verify the latest text. Check the connection and whether the file was moved, deleted or made read-only. Your draft stays here.'
+   }finally{area.readOnly=false}
+  });check.className='primary'
+  const actions=actionRow(check,btn('Cancel',navigate(()=>readFile(file,base))))
+  if(oldDraft)actions.append(btn('Restore earlier draft',()=>{
+   if(!confirm('Return to the original branch revision and discard your latest adjustments?'))return
+   ;({mine,base,hash,original}=oldDraft);oldDraft=null;state.dirty=true;start()
+  }))
+  main.append(actionRow(wrap,indent,position),area,banner,actions)
+  update()
+ }
+ async function accepted(next,message){
+  state.dirty=false;draft=null;commit=null
+  clear();nav();heading('Saved to '+shortBranch(editingBranch),message+' · '+next.slice(0,10))
+  main.append(btn('Open saved file',()=>readFile(file,next)),btn('Refresh files',load))
+  try{await refresh();if(branch===editingBranch)await readFile(file,next)}catch{}
+  status.textContent=message
+ }
+ function review(){
+  clear();nav();scrollTo(0,0);main.append(backButton('Back to editor',start))
+  heading('Review your changes',scope()).append(e('strong',file))
+  const notice=e('p');notice.setAttribute('role','status')
+  const send=btn('Commit and push',async()=>{
+   if(!sameOrigin()||draft!==state)throw Error('Reopen the original branch.')
+   if(!confirm('Commit '+file+' to '+shortBranch(editingBranch)+'? Other devices will see this change.'))return
+   let result
+   try{result=await call({action:'edit',branch:editingBranch,commit:base,path:file,original:hash,text:mine})}
+   catch{send.disabled=true;notice.textContent='Push unconfirmed. Return to the editor and review again. We’ll check whether this edit already arrived or a newer change needs your attention.';return}
+   await accepted(result.commit,'Commit pushed.')
+  });send.className='primary'
+  main.append(patch(original,mine),notice,actionRow(send,btn('Keep editing',start)))
+ }
+ function merge(next,digest,latest){
+  const pieces=reconcileText(original,mine,latest)
+  const conflicts=pieces.filter(x=>typeof x!=='string')
+  const selected=new Map()
+  clear();nav();scrollTo(0,0);main.append(backButton('Back to editor',start))
+  heading(conflicts.length?'Review overlapping edits':'Combine changes',file).append(e('small',shortBranch(editingBranch)+' · '+base.slice(0,8)+' → '+next.slice(0,8)))
+  main.append(e('p',conflicts.length?'Choose how to combine each overlapping section. Separate edits are included automatically.':'The branch moved ahead. Your edits and the latest changes fit together. Review the combined draft before publishing.'))
+  const progress=e('p');progress.setAttribute('role','status');progress.className='editorNote'
+  const preview=e('div')
+  const combined=()=>pieces.map(x=>typeof x==='string'?x:selected.get(x)).join('')
+  const apply=btn('Use combined draft',()=>{
+   if(conflicts.some(x=>!selected.has(x)))return
+   oldDraft={base,hash,original,mine}
+   mine=combined();base=next;hash=digest;original=latest;state.dirty=mine!==latest
+   start();status.textContent=state.dirty?'Combined draft ready. Review changes before pushing.':'Your choices already match the branch. Nothing to push.'
+  });apply.className='primary'
+  const update=()=>{
+   apply.disabled=selected.size!==conflicts.length
+   progress.textContent=apply.disabled?selected.size+' of '+conflicts.length+' resolved':'Changes to the latest version'
+   preview.replaceChildren()
+   if(!apply.disabled)preview.append(combined()===latest?e('p','No remaining changes to push.'):patch(latest,combined()))
+  }
+  let number=0
+  for(const c of conflicts){
+   const box=e('section');box.className='result overlap'
+   const label=c.from===c.end?'Insert at line '+(c.from+1):c.from+1===c.end?'Line '+c.end:'Lines '+(c.from+1)+'–'+c.end
+   box.append(e('small','Conflict '+(++number)+' of '+conflicts.length),e('h3',label))
+   const excerpt=(label,s)=>{
+    const p=e('div');p.append(e('strong',label))
+    if(!s)p.append(e('p','No text'))
+    else {p.append(code(s));if(!s.endsWith('\n'))p.append(e('small','No final newline'))}
+    return p
+   }
+   const prior=e('details');prior.append(e('summary','Original version'),excerpt('Common version',c.original));box.append(prior)
+   const sides=e('div');sides.className='editSides';sides.append(excerpt('My draft',c.mine),excerpt('Latest on branch',c.latest))
+   const custom=textInput('Custom text for conflict '+number,formatOf(c.mine).display)
+   custom.hidden=true
+   const buttons=actionRow()
+   const set=which=>{
+    custom.hidden=which!==2
+    selected.set(c,which===0?c.mine:which===1?c.latest:updateText(c.mine||c.latest,custom.value))
+    Array.from(buttons.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(which===i)))
+    update()
+   }
+   custom.oninput=()=>set(2)
+   for(const [i,label] of ['Keep mine','Use latest','Edit section'].entries())buttons.append(btn(label,()=>set(i)))
+   box.append(sides,buttons,custom);main.append(box)
+  }
+  main.append(progress,preview,actionRow(apply,btn('Cancel merge',start)))
+  update()
+ }
+ start()
+}
+
+const recover=q=>call({...q,action:'recovery'});
+function toolName(r){if(r.tool==='level_generate')return 'Generate level';return r.tool==='codex'?'Codex':r.tool.replaceAll('_',' ').replace(/^\w/,letter=>letter.toUpperCase())}
+async function savedResults(archive=false){
+ const result=await recover({op:'list',archive});
+ view='saved';clear();nav();
+ main.append(e('h2',archive?'Reviewed worker results':'Worker results'),e('p',archive?'These decisions are complete. A saved branch stays available in Files.':'If the workspace changed during a job, review the worker’s files here. The current version stays in place until you decide.'));
+ const tabs=e('div');tabs.className='row';
+ for(const [label,flag] of [['Needs review',false],['History',true]]){
+  const button=btn(label,()=>savedResults(flag));button.setAttribute('aria-pressed',String(flag===archive));tabs.append(button)
+ }
+ main.append(tabs);
+ if(!result.jobs.length)main.append(e('p',archive?'No results reviewed yet.':'You’re all caught up.'));
+ for(const job of result.jobs){
+  const row=e('section');row.className='result';
+  const status=job.intent?'Publish interrupted':({applied:'Applied',dismissed:'Dismissed',unchanged:'Kept current files'})[job.outcome]||'Needs review';
+  row.append(e('small',status+' · Input revision '+job.expected),e('h3',toolName(job)),e('p',job.role+' · '+job.id.slice(-8)));
+  if(!archive)row.append(btn(job.intent?'Finish publishing':'Compare files',()=>openResult(job)));
+  if(archive&&job.resolvedAt)row.append(e('p',new Date(job.resolvedAt).toLocaleString()));
+  if(job.branch)row.append(btn('Browse saved branch',async()=>{
+   await refresh();if(!info.branches.some(item=>item.name===job.branch))throw Error('Saved branch unavailable.');
+   branch=job.branch;$('branches').value=branch;path='';page=0;commit=job.commit;view='files';await tree()
+  }));
+  main.append(row)
+ }
+ if(result.more)main.append(e('small',archive?'Showing the latest 50 reviews.':'Showing the latest 50. Complete reviews to see earlier results.'))
+}
+function patch(before,after){
+ const a=before.split('\n'),b=after.split('\n');
+ let start=0,tail=0;
+ while(start<a.length&&start<b.length&&a[start]===b[start])start++;
+ while(tail<a.length-start&&tail<b.length-start&&a[a.length-tail-1]===b[b.length-tail-1])tail++;
+ const n=a.length-start-tail,m=b.length-start-tail,span=m+1;
+ const result=[];
+ if(start>3)result.push(['gap','… '+(start-3)+' unchanged lines']);
+ for(let i=Math.max(0,start-3);i<start;i++)result.push(['same',a[i]]);
+ let i=0,j=0;
+ // Bounded longest common subsequence. For large blocks, show the whole
+ // replacement with the unchanged prefix/suffix collapsed instead.
+ if((n+1)*span<=1000000){
+  const dp=new Uint32Array((n+1)*span);
+  for(let k=n-1;k>=0;k--)for(let l=m-1;l>=0;l--){
+   const ix=k*span+l;
+   dp[ix]=a[start+k]===b[start+l]?dp[ix+span+1]+1:Math.max(dp[ix+1],dp[ix+span])
+  }
+  while(i<n&&j<m){
+   if(a[start+i]===b[start+j]){result.push(['same',a[start+i++]]);j++}
+   else if(dp[(i+1)*span+j]>=dp[i*span+j+1])result.push(['remove',a[start+i++]]);
+   else result.push(['add',b[start+j++]])
+  }
+ }
+ while(i<n)result.push(['remove',a[start+i++]]);
+ while(j<m)result.push(['add',b[start+j++]]);
+ for(let k=0;k<Math.min(3,tail);k++)result.push(['same',a[a.length-tail+k]]);
+ if(tail>3)result.push(['gap','… '+(tail-3)+' unchanged lines']);
+ const pre=e('pre');pre.className='compare';
+ let last='',block;
+ for(const [kind,line] of result){
+  if(last!==kind){block=e('span');block.className=kind;pre.append(block);last=kind}
+  block.append(document.createTextNode(({remove:'− ',add:'+ ',same:'  ',gap:'  '})[kind]+line+'\n'))
+ }
+ return pre
+}
+async function compareText(file,pin,head,back){
+ const values={};
+ for(const side of ['worker','current','original']){
+  if(!file[side])continue;
+  const {raw}=await bytes(file.path,head,{...pin,head,side});
+  if(raw.includes(0))throw Error('This file contains binary data. Use the version previews instead.');
+  values[side]=new TextDecoder('utf-8',{fatal:true}).decode(raw)
+ }
+ clear();nav();main.append(btn('Back to review',back),e('h2',file.path));
+ const tabs=e('div'),sheet=e('div'),buttons=[];tabs.className='row';
+ function show(lhs,rhs){
+  for(const [a,b,button] of buttons)button.setAttribute('aria-pressed',String(a===lhs&&b===rhs));
+  const legend=e('p'),names={worker:'Worker',current:'Current',original:'Original'};
+  const minus=e('span','− '+names[lhs]),plus=e('span','+ '+names[rhs]);minus.className='remove';plus.className='add';
+  legend.append(minus,'  ',plus);
+  sheet.replaceChildren(legend,values[lhs]===values[rhs]?e('p','Identical text.'):patch(values[lhs],values[rhs]))
+ }
+ for(const pair of [['current','worker','Current vs worker'],['original','worker','Worker edits'],['original','current','Workspace edits']]){
+  const [lhs,rhs,label]=pair;
+  if(!Object.hasOwn(values,lhs)||!Object.hasOwn(values,rhs))continue;
+  const button=btn(label,()=>show(lhs,rhs));buttons.push([lhs,rhs,button]);tabs.append(button)
+ }
+ main.append(tabs,sheet);show(buttons[0][0],buttons[0][1]);scrollTo(0,0)
+}
+async function openResult(record){
+ const pin={job:record.id,revision:record.revision};
+ let first=await recover({...pin,op:'review',page:0});
+ const rows=first.rows.slice(),choices=new Map();
+ const head=first.head.digest;
+ if(!first.retained.intent){
+  while(rows.length<first.total){
+   const next=await recover({...pin,op:'review',page:Math.floor(rows.length/100)});
+   if(next.head.digest!==head||!next.rows.length||next.total!==first.total)throw Error('Workspace changed. Open this review again.');
+   rows.push(...next.rows)
+  }
+ }
+ const locked=rows.filter(row=>row.locked&&!row.applied).length;
+ let search='',onlyClashes=false,offset=0;
+ async function decide(op){
+  const applying=op==='apply';
+  const picked=rows.filter(r=>!r.applied&&!r.locked&&choices.get(r.key)!=='current');
+  if(applying&&picked.some(r=>r.conflict&&!choices.has(r.key)))return;
+  const changes=picked.reduce((n,r)=>n+r.files.filter(f=>f.worker?.digest!==f.current?.digest).length,0);
+  const deletions=picked.flatMap(r=>r.files).filter(f=>f.current&&!f.worker).length;
+  const target=ws||'the paired workspace';
+  const message=op==='resume'?'Finish the previously approved publication? This won’t run the tool again.':
+   op==='dismiss'?'Dismiss this result? The workspace stays as it is. The job will leave your review list.':
+   changes?'Publish '+changes+' file change'+(changes===1?'':'s')+' to '+target+' at revision '+first.head.revision+'?'+(deletions?' This removes '+deletions+' file'+(deletions===1?'':'s')+'.':'')+' Connected devices will sync the new revision.':
+    'Keep the current workspace and mark this result reviewed?';
+  if(!confirm(message))return;
+  try{
+   const result=await recover({...pin,op,head,choices:[...choices],total:rows.length,confirm:true});
+   if(!result.outcome){await savedResults();status.textContent='Another edit arrived. Compare the files again.';return}
+   clear();nav();main.append(e('h2',result.outcome==='applied'?'Worker files published':result.outcome==='dismissed'?'Result dismissed':'Current files kept'),
+    e('p',result.outcome==='applied'?'Your devices can now sync '+result.count+' updated file'+(result.count===1?'':'s')+'.':'The workspace is unchanged.'),
+    btn('View worker results',()=>savedResults()),btn('Open paired files',async()=>{branch=info.branch;await load()}))
+  }catch{
+   const note=e('section');note.className='result attention';note.setAttribute('role','alert');
+   note.append(e('strong','Update couldn’t be confirmed'),e('p','Refresh to check whether the workspace changed or a publication needs to finish. No tool will run again.'),btn('Refresh worker results',()=>savedResults()));
+   main.prepend(note);note.scrollIntoView({block:'start'})
+  }
+ }
+ function render(){
+  clear();view='saved';nav();
+  const back=btn('All worker results',()=>savedResults());back.className='back';
+  const intro=e('section');intro.className='intro';
+  main.append(back,intro);
+  intro.append(e('h2',toolName(first.retained)),e('small',(ws||'Paired workspace')+' · Job '+pin.job.slice(-8)+' · Revision '+first.retained.expected+' → '+first.head.revision));
+  if(first.retained.intent){
+   main.append(e('p','These choices were approved, but publishing didn’t finish. Resume the saved change without starting another job.'),btn('Finish publishing',()=>decide('resume')));return
+  }
+  const n=rows.filter(row=>row.conflict&&!row.locked).length;
+  intro.append(e('strong',rows.length+' file group'+(rows.length===1?'':'s')+' · '+n+' conflict'+(n===1?'':'s')),
+   e('p','Tap a version to preview it. Choose what to keep for each conflict. Unity assets stay with their .meta files.'));
+  if(locked)intro.append(e('small','Approval and workflow records are read-only.'));
+  const box=e('div');box.className='row';
+  const filter=e('input');filter.type='search';filter.placeholder='Find a changed file';filter.value=search;filter.setAttribute('aria-label',filter.placeholder);
+  const toggle=btn('Conflicts only',async()=>{onlyClashes=!onlyClashes;offset=0;list()});
+  const grid=e('div'),footer=e('div'),counter=e('p');footer.className='choices';
+  const apply=btn('Review and publish',()=>decide('apply'));apply.className='primary';
+  const dismiss=btn('Dismiss result',()=>decide('dismiss'));
+  const update=()=>{
+   const pending=rows.filter(r=>r.conflict&&!r.locked&&!choices.has(r.key)).length;
+   const chosen=rows.filter(r=>!r.applied&&!r.locked&&(choices.get(r.key)==='worker'||(!r.conflict&&!choices.has(r.key)))).length;
+   counter.textContent=pending?pending+' more choice'+(pending===1?'':'s')+' needed':chosen?chosen+' group'+(chosen===1?'':'s')+' to publish':'No changes selected';
+   apply.disabled=pending>0;apply.textContent=chosen||pending?'Review and publish':'Keep current files'
+  };
+  function list(){
+   grid.replaceChildren();toggle.setAttribute('aria-pressed',String(onlyClashes));
+   const visible=rows.filter(r=>(!onlyClashes||r.conflict)&&r.files.some(f=>f.path.toLowerCase().includes(search.toLowerCase())));
+   if(!visible.length)grid.append(e('p','No matching files.'));
+   for(const row of visible.slice(offset,offset+30)){
+    const card=e('section');card.className='result'+(row.conflict&&!row.locked?' attention':'');
+    const status=row.applied?'Already current':row.locked?'Protected record':row.conflict?'Both changed':row.files[0].worker?(row.files[0].original?'Updated':'Added'):'Removed';
+    card.append(e('small',status),e('h3',row.key));
+    for(const f of row.files){
+     if(row.files.length>1)card.append(e('p',f.path.split('/').at(-1)));
+     const versions=e('div');versions.className='versions';
+     for(const [side,label] of [['current','Current'],['worker','Worker'],['original','Original']]){
+      const data=f[side];
+      const version=btn(label,async()=>{
+       const y=scrollY;
+       const source={...pin,head,side};
+       await readFile(f.path,head,{source,label,back:async()=>{render();scrollTo(0,y)}})
+      });
+      version.disabled=!data||data.size>16777216;
+      version.append(e('small',!data?'Absent':data.size>16777216?'Over 16 MB':data.size.toLocaleString()+' B'),e('small',data?data.digest.slice(0,8):'—'));
+      versions.append(version)
+     }
+     card.append(versions)
+     const available=[f.current,f.worker,f.original].filter(Boolean);
+     if(available.length>1&&available.every(v=>v.size<=262144)&&/\.(?:cs|cpp|txt|md|json|meta|shader|asmdef|uss|uxml|csv|yaml|yml|unity|prefab|asset|mat|anim|controller|py|js|ts|xml|toml|hlsl|cginc|glsl)$/i.test(f.path)){
+      const compare=btn('Compare text',async()=>{const y=scrollY;await compareText(f,pin,head,async()=>{render();scrollTo(0,y)})});
+      compare.className='diffButton';card.append(compare)
+     }
+    }
+    if(!row.applied&&!row.locked){
+     const pick=e('div');pick.className='row';const buttons=[];
+     const paint=()=>buttons.forEach(([key,b])=>b.setAttribute('aria-pressed',String(key===(choices.get(row.key)??(row.conflict?null:'worker')))));
+     for(const [key,label] of [['current','Keep current'],['worker',row.files.every(f=>!f.worker)?'Accept removal':'Use worker']]){
+      const b=btn(label,async()=>{choices.set(row.key,key);paint();update()});buttons.push([key,b]);pick.append(b)
+     }
+     paint();card.append(pick)
+    }
+    grid.append(card)
+   }
+   for(const [label,at] of [['Previous',offset-30],['Next',offset+30]])if(at>=0&&at<visible.length)grid.append(btn(label,async()=>{offset=at;list();box.scrollIntoView()}));
+   update()
+  }
+  filter.oninput=()=>{search=filter.value;offset=0;list()};box.append(filter,toggle);
+  footer.append(counter,apply,dismiss);if(rows.length>3)main.append(box);main.append(grid,footer);list()
+ }
+ render();scrollTo(0,0)
+}
 run(load);
 </script></body></html>

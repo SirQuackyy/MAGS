@@ -14,6 +14,116 @@ func rejects(_ block:() throws -> Void) {
         rejects { _=try Workspace.scope(for:"../../tmp") }
         rejects { _=try Draft.preview(commit:commit,width:129,height:50,seed:0,dress:false) }
         rejects { _=try Draft.block(commit:commit,width:1,depth:-1,height:2) }
+        let savedHash=String(repeating:"a",count:64)
+        let retained=WorkerRecovery(scope:commit,parent:savedHash,digest:String(repeating:"b",count:64),artifact:savedHash,role:"unity-systems",tool:"level_generate",expected:81,outcome:nil,count:nil,branch:nil)
+        let late=Job(id:"late",state:"uncertain",commit:commit,input:String(repeating:"d",count:64),revision:3,index:0,plan:["project.run"],outputs:[],recovery:retained,reason:"workspace-advanced")
+        check(late.valid && late.artifacts == [savedHash,late.input] && !late.canApprove && !late.canCancel)
+        check(late.recovery?.pending == true && !late.needsAttention && late.guidance?.contains("81") == true)
+        var issue=late;issue.recovery=nil;issue.reason="publish"
+        check(issue.needsAttention && issue.guidance?.contains("commit history")==true)
+        let decodedLate=try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(late))
+        check(decodedLate==late)
+        do {
+            let scope=try Workspace.scope(for:"studio-a")
+            let other=try Workspace.scope(for:"studio-b")
+            let raw=try JSONSerialization.data(withJSONObject:["scope":scope,"digest":savedHash,"revision":12,
+                "tool":"unity_run_tests","role":"unity-systems","args":["mode":"EditMode"]])
+            var historic=Job(id:"check-history",state:"running",commit:commit,input:raw.digest,revision:1,index:0,plan:["project.run"],outputs:[])
+            check(!historic.belongs(to:scope) && !historic.belongs(to:nil))
+            let verified=try JobTarget.verified(raw,for:historic)
+            rejects { _=try JobTarget.verified(raw+Data(" ".utf8),for:historic) }
+            historic.target=verified
+            historic.submittedAt=1700000000000
+            check(historic.submitted != nil && historic.valid && historic.belongs(to:scope) && !historic.belongs(to:other))
+            check(historic.matchesSearch("systems TESTS") && historic.matchesSearch("unity_run_tests") && !historic.matchesSearch("upload"))
+            let snap=try Snapshot().applying([Event(seq:1,type:"submit",job:historic)])
+            var done=Job(id:historic.id,state:"done",commit:commit,input:raw.digest,revision:2,index:1,plan:["project.run"],outputs:[savedHash])
+            let next=try snap.applying([Event(seq:2,type:"finish",job:done)])
+            check(next.jobs[historic.id]?.target==verified && next.jobs[historic.id]?.submittedAt==historic.submittedAt)
+            done.target=JobTarget(scope:other,digest:savedHash,revision:12,role:"unity-systems",tool:"unity_run_tests")
+            rejects { _=try snap.applying([Event(seq:2,type:"finish",job:done)]) }
+            rejects { _=try JobTarget.verified(raw,for:done) }
+            print("PASS • workspace-specific job history, search, old record migration, tamper checks and stable identity")
+        }
+        do {
+            let old=Data("old".utf8).digest, editedHash=Data("Mac".utf8).digest, new=Data("new".utf8).digest
+            let paths=["Assets/Sprite.png","Assets/Sprite.png.meta","Docs/report.md"]
+            let changes=paths.enumerated().map { n,path in
+                WorkflowRecord.Execution.Change(path:path,before:old,after:new,bytes:3,partnerBefore:n==2 ? nil:old)
+            }
+            let files=paths.enumerated().map { n,path in
+                Entry(path:path,blob:.init(h:n==1 ? editedHash:old,size:3,parts:[n==1 ? editedHash:old]))
+            }
+            let workspace=Workspace(scope:commit,head:Pointer(revision:8,digest:new),manifest:Manifest(v:1,revision:8,parent:old,files:files))
+            let merge=WorkflowMerge(changes:changes,space:workspace,card:new)!
+            check(merge.fingerprint=="0f509abb6b6785748bd817373a5381425e00958110e049c297457b6e4fce34f5")
+            check(merge.conflicts.count==1 && merge.conflicts[0].files.count==2 && merge.suffix([:])==nil)
+            let pick=[merge.choiceKey(paths[0]):false]
+            check(merge.suffix(pick)==" choices-v1 "+merge.fingerprint+" 001")
+            check(merge.suffix([merge.choiceKey(paths[0]):true])==" choices-v1 "+merge.fingerprint+" 111")
+            check(WorkflowMerge(changes:changes,space:workspace,card:old)?.suffix(pick)==nil)
+            let alone=WorkflowMerge(changes:[changes[0]],space:workspace,card:new)!
+            check(alone.conflicts[0].locked && alone.suffix([alone.choiceKey(paths[0]):true])==nil)
+            print("PASS • conflict grouping and pinned choices match the Mac and worker for an edited Unity sidecar")
+        }
+        do {
+            let scope=try Workspace.scope(for:"orchard")
+            let old=Entry.Blob(h:savedHash,size:10,parts:[savedHash])
+            let source=Manifest(v:1,revision:7,parent:savedHash,files:[Entry(path:"Art/lantern.glb",blob:old),Entry(path:"Art/old.png",blob:old)])
+            let encoded=try JSONEncoder().encode(source)
+            let newer=Manifest(v:1,revision:8,parent:encoded.digest,files:[Entry(path:"Art/lantern.glb",blob:.init(h:Data("model".utf8).digest,size:5,parts:[savedHash])),Entry(path:"Art/new.png",blob:old)])
+            let head=Pointer(revision:8,digest:try JSONEncoder().encode(newer).digest)
+            let space=Workspace(scope:scope,head:head,manifest:newer)
+            func previous(_ args:[String:Any],tool:String="extmodels_import",state:String="failed") throws -> (Data,Job) {
+                let raw=try JSONSerialization.data(withJSONObject:["scope":scope,"digest":encoded.digest,"revision":7,
+                    "tool":tool,"role":tool=="codex" ? "studio":"3d-modeling","args":args])
+                let job=Job(id:"previous",state:state,commit:commit,input:raw.digest,revision:3,index:0,plan:["project.run"],outputs:[])
+                return (raw,job)
+            }
+            let (raw,job)=try previous(["rightsConfirmed":true,"path":"Art/lantern.glb","extra":["file":"Art/old.png"],"list":["Art/new.png"]])
+            let api=Transport(profile:profile,token:"fixture") { req in
+                let url=req.url!
+                let bytes=url.lastPathComponent==encoded.digest ? encoded : raw
+                return (bytes, HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            let prior=try await api.previousTask(job,in:space)
+            check(prior.differences.compactMap{$0["state"]}==["changed","created","removed"])
+            check(prior.args["rightsConfirmed"]==nil && prior.matches(space))
+            check(!prior.matches(Workspace(scope:scope,head:Pointer(revision:9,digest:savedHash),manifest:newer)))
+            rejects { _=try PreviousTask(job:job,raw:raw,original:source,space:Workspace(scope:commit,head:head,manifest:newer)) }
+            for command in ["approve feature"," revise Feature","reject FEATURE","apply workflow","discard workflow","review asset","Retry Workflow","plan backlog"] {
+                let (cmd,j)=try previous(["prompt":command+" cloud-123 abc"],tool:"codex")
+                rejects { _=try PreviousTask(job:j,raw:cmd,original:source,space:space) }
+            }
+            let (cmd,j)=try previous(["prompt":"feature: Light the orchard\n\nProject references\n- Art/old.png"],tool:"codex",state:"done")
+            let copy=try PreviousTask(job:j,raw:cmd,original:source,space:space)
+            check(copy.differences.first?["state"]=="removed")
+            let (active,running)=try previous(["prompt":"hello"],tool:"codex",state:"running")
+            rejects { _=try PreviousTask(job:running,raw:active,original:source,space:space) }
+            check(!late.mayCopy)
+            print("PASS • verified editable drafts exclude approvals and attestations, pin scope and compare changed, new and missing files")
+        }
+        do {
+            let id="cloud-"+UUID().uuidString.lowercased()
+            func record(_ gate:String,_ state:String?=nil) throws -> WorkflowRecord {
+                let x:[String:Any]=["gate":gate,"source":id,"idea":"check","blueprintDigest":savedHash,
+                    "blueprint":["title":"Light","summary":"a","tasks":[],"critique":[]] as [String:Any],
+                    "execution":["state":state ?? gate,"tasks":[["id":"task","state":"failed"]]] as [String:Any]]
+                return try JSONDecoder().decode(WorkflowRecord.self,from:try JSONSerialization.data(withJSONObject:x))
+            }
+            for gate in ["failed","merge-needs-review"] {
+                let flow=try record(gate)
+                check(flow.needsReview && flow.canClose && flow.canRetry==(gate=="failed"))
+                try check(flow.closeCommand(original:id,digest:savedHash,followup:true)=="discard workflow "+id+" "+savedHash+" followup-v1")
+                try check(flow.closeCommand(original:id,digest:savedHash,followup:false).hasSuffix(" close-v1"))
+                rejects{_=try flow.closeCommand(original:"cloud-"+UUID().uuidString.lowercased(),digest:savedHash,followup:true)}
+            }
+            for gate in ["applied","discarded","ready-for-review","awaiting-asset-review","approved-queued"] {
+                try check(!record(gate).canClose)
+            }
+            try check(!record("failed","approved-queued").canClose)
+            print("PASS • closing or returning a blocked workflow requires the exact execution and report")
+        }
         var enabled=profile
         enabled.extraLayouts=true
         let mesh=try Draft.block(commit:commit,width:1,depth:2,height:3)

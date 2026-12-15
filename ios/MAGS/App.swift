@@ -13,17 +13,69 @@ extension Color {
         WindowGroup {
             Group {
                 if studio.paired {
-                    TabView {
-                        Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }
-                        CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }
-                        Files().tabItem { Label("Files",systemImage:"folder.fill") }
-                        Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }
-                    }.id(studio.workspaceName)
+                    WorkspaceTabs().id(studio.workspaceName)
                 } else { Welcome() }
             }
             .environmentObject(studio).preferredColorScheme(.dark).tint(.signal)
             .onAppear { studio.monitor(phase == .active) }
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
+        }
+    }
+}
+
+private struct WorkspaceTabs:View {
+    @EnvironmentObject private var studio:Studio
+    @Environment(\.scenePhase) private var phase
+    private enum Tab:Hashable {case studio,tools,review,files,sync}
+    @State private var selected:Tab = .studio
+    @State private var newCount=0
+    @State private var alertID=UUID()
+    @State private var previous:Int?
+    private var summary:ReviewSummary {studio.reviewSummary}
+    var body:some View {
+        TabView(selection:$selected) {
+            Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }.tag(Tab.studio)
+            CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }.tag(Tab.tools)
+            NavigationStack { ReviewCenter() }
+                .tabItem { Label("Review",systemImage:"checklist") }.badge(summary.total).tag(Tab.review)
+            Files().tabItem { Label("Files",systemImage:"folder.fill") }.tag(Tab.files)
+            Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }.tag(Tab.sync)
+        }
+        .safeAreaInset(edge:.top,spacing:0) {
+            if newCount>0 && summary.phone>0 && selected != .review && phase == .active {
+                HStack(spacing:14) {
+                    Button {
+                        selected = .review;newCount=0
+                    } label: {
+                        Label(summary.phone==1 ? "1 decision ready to review" : "\(summary.phone) decisions ready to review",systemImage:"checkmark.seal.fill")
+                            .font(.callout.weight(.semibold)).frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    Button { newCount=0 } label: { Image(systemName:"xmark").frame(width:44,height:44) }
+                        .accessibilityLabel("Dismiss review notice")
+                }.padding(.leading,16).padding(.trailing,4).background(Color.panel)
+            }
+        }
+        .task(id:alertID) {
+            guard newCount>0 else{return}
+            do { try await Task.sleep(for:.seconds(7));newCount=0 } catch {}
+        }
+        .onChange(of:selected) { _,tab in if tab == .review { newCount=0 } }
+        .onChange(of:summary.phone,initial:true) { _,count in
+            defer {previous=count}
+            if count==0 {newCount=0}
+            guard phase == .active,let previous,count>previous,selected != .review else{return}
+            newCount=count;alertID=UUID()
+        }
+        .onChange(of:phase) { _,phase in
+            if phase != .active { newCount=0;previous=nil;studio.suspendDesktops() }
+        }
+        .task(id:phase == .active ? studio.space?.scope : nil) {
+            guard phase == .active else { return }
+            await studio.monitorDesktops()
+        }
+        .task(id:phase == .active ? studio.space?.head.digest : nil) {
+            guard phase == .active else { return }
+            await studio.refreshReviewIndex()
         }
     }
 }
@@ -182,7 +234,47 @@ struct Board:View {
     @State private var creating=false
     @State private var reviewOpen=false
     @State private var filter=0
-    var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : filter==3 ? s.jobs.filter { $0.state=="done" } : s.jobs }
+    @State private var allWorkspaces=false
+    @State private var jobSearch=""
+    private var jobs:[Job] {
+        let items=allWorkspaces ? s.serviceJobs : s.jobs
+        return items.filter { job in
+            guard job.matchesSearch(jobSearch) || (!jobSearch.isEmpty && s.jobWorkspace(job).localizedCaseInsensitiveContains(jobSearch)) else {return false}
+            switch filter {
+            case 1:return job.state=="review" || job.recovery?.pending==true
+            case 2:return ["queued","running"].contains(job.state)
+            case 3:return job.state=="done" || job.recovery?.pending==false
+            case 4:return job.needsAttention
+            default:return true
+            }
+        }
+    }
+    @ViewBuilder private var jobFilters:some View {
+        HStack {
+            Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+            TextField("Find tool, role or job ID",text:$jobSearch)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+            if !jobSearch.isEmpty {
+                Button { jobSearch="" } label: { Image(systemName:"xmark.circle.fill") }
+                    .buttonStyle(.plain).accessibilityLabel("Clear job search")
+            }
+        }
+        Picker("Show jobs from",selection:$allWorkspaces) {
+            Text(s.workspaceName).tag(false)
+            Text("All workspaces").tag(true)
+        }
+        if s.identifyingJobs {
+            ProgressView("Checking older job records…")
+        } else if !s.unidentifiedJobs.isEmpty {
+            VStack(alignment:.leading,spacing:5) {
+                Text("\(s.unidentifiedJobs.count) older tasks still need workspace labels. All workspaces includes them.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(s.identificationError ? "Retry older records" : "Check more records") {
+                    Task { await s.identifyJobs(s.unidentifiedJobs) }
+                }.buttonStyle(.borderless)
+            }
+        }
+    }
     var body:some View {
         NavigationStack {
             List {
@@ -223,32 +315,44 @@ struct Board:View {
                     Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
                 }
                 Section("Service project jobs") {
+                    jobFilters
                     Picker("Filter",selection:$filter) {
-                        Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3)
+                        Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3); Text("Issues").tag(4)
                     }.pickerStyle(.segmented)
                     ForEach(jobs){ job in
                         NavigationLink { Detail(id:job.id) } label:{
                             HStack(spacing:14){
-                                Image(systemName:job.plan.first=="mesh.block" ? "cube" : "map")
+                                Image(systemName:job.recovery != nil ? "arrow.triangle.branch" : job.needsAttention ? "exclamationmark.triangle" : job.plan.first=="project.run" ? "cloud" : job.plan.first=="mesh.block" ? "cube" : "map")
                                     .font(.title3).foregroundStyle(Color.signal).frame(width:40,height:40)
                                     .background(Color.signal.opacity(0.1),in:RoundedRectangle(cornerRadius:11))
                                 VStack(alignment:.leading,spacing:5){
                                     ServiceJobTitle(job:job).font(.headline)
-                                    Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    if let target=job.target {
+                                        Text(target.discipline+" · r"+String(target.revision)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if allWorkspaces || job.plan != ["project.run"] {
+                                        Text(s.jobWorkspace(job)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    HStack {
+                                        Text(String(job.id.suffix(8))).font(.caption.monospaced())
+                                        if let date=job.submitted { Text(date,style:.relative).font(.caption) }
+                                    }.foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text(job.state.capitalized).font(.caption.bold()).foregroundStyle(job.state=="review" ? Color.signal : Color.secondary)
+                                Text(job.statusLabel).font(.caption.bold()).foregroundStyle(job.needsAttention ? Color.orange : (job.state=="review" || job.recovery?.pending==true ? Color.signal : Color.secondary))
                             }.padding(.vertical,4)
                         }
                     }
                     if jobs.isEmpty { ContentUnavailableView("No matching jobs",systemImage:"tray",description:Text("New jobs appear here after the service confirms them.")) }
                 }
             }
+            .task(id:s.space?.scope) {
+                allWorkspaces=false;jobSearch="";filter=0
+                await s.identifyJobs(s.unidentifiedJobs)
+            }
             .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops(); await s.refreshReviewIndex() }
-            .task(id:(s.space?.scope ?? "")+(s.space?.head.digest ?? "")) { await s.refreshReviewIndex() }
-            .modifier(DesktopMonitor())
             .scrollContentBackground(.hidden).background(Color.ink)
-            .navigationDestination(isPresented:$reviewOpen) { WorkflowBoard(initial:.review) }
+            .navigationDestination(isPresented:$reviewOpen) { ReviewCenter() }
             .sheet(isPresented:$creating){ Composer() }
         }
     }
