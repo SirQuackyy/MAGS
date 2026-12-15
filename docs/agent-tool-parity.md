@@ -75,6 +75,10 @@ The engine has 247 methods. The table lists 37 additions, 73 covered methods, 85
 |---|---|---|---|---|
 | Inspect synced project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Reports describe the last sync from the paired desktop. |
 | Start or approve a desktop workflow from Companion | `companion_request` (engine.rs) | — | human-only | A signed-in owner requests an action on a specific paired desktop. |
+| Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
+| Check integration again for a completed workflow | `check_finished_merge` (engine.rs) | — | human-only | The owner can repeat merge checks without repeating tasks. |
+| Pause or resume a workflow or task | `set_paused` (pause.rs) | — | human-only | The owner controls which tasks may run on the paired desktop. |
+| Cancel a workflow or remove it from the list | `end_workflow` (pause.rs) | — | human-only | The owner controls cancellation and removal of workflow history. |
 | Retry failed work from Companion | `retry_failed_request` (engine.rs) | — | human-only | A retry resumes a reviewed workflow on the paired desktop. |
 | Review a desktop merge from Companion | `phone_merges` (phone_merge.rs) | — | human-only | Bind the decision to the reviewed diff and both revisions. |
 | Abilities: build | `ability_build` (abilities.rs) | `ability_build` | covered |  |
