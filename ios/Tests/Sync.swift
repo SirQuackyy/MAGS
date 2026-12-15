@@ -21,6 +21,7 @@ struct SignIn {
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)
+        try await inputFiles(p,dir)
         try await foreground(p,dir)
         try await offlineReview(p,dir)
         try await offlineNotes(p,dir)
@@ -423,5 +424,61 @@ extension Reconnect {
         let saved=try await api.addBlock(fbx,job:job,in:next)
         precondition(saved.visible.count==3 && writes==3)
         print("PASS • read-only verification, mobile identity, cloud workspace and pinned job, code draft and FBX integrity")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func inputFiles(_ p:Profile,_ dir:URL) async throws {
+        let scope=try Workspace.scope(for:"upload-test")
+        let base=Manifest(v:1,revision:1,parent:"",files:[])
+        let first=Pointer(revision:1,digest:try JSONEncoder().encode(base).digest)
+        let space=Workspace(scope:scope,head:first,manifest:base)
+        var remote=first,updates=0
+        var blocks=[String:Data]()
+        let client=Transport(profile:p,token:"fixture") { req in
+            let url=req.url!
+            var status=200,data=Data()
+            if url.path.contains("/objects/") {
+                let bytes=req.httpBody!
+                precondition(req.httpMethod=="PUT" && bytes.digest==url.lastPathComponent && bytes.count<=4194304)
+                blocks[bytes.digest]=bytes
+                data=try JSONEncoder().encode(["digest":bytes.digest])
+            } else {
+                precondition(url.path.hasSuffix("/files/"+scope))
+                if req.httpMethod=="PUT" {
+                    let change=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+                    let hash=change["digest"] as! String
+                    if change["parent"] as? String==remote.digest && change["expected"] as? Int==remote.revision {
+                        let doc=try JSONDecoder().decode(Manifest.self,from:blocks[hash]!)
+                        precondition(doc.parent==remote.digest && doc.revision==remote.revision+1)
+                        remote=Pointer(revision:doc.revision,digest:hash)
+                        updates+=1
+                    } else {status=409}
+                }
+                data=try JSONEncoder().encode(remote)
+            }
+            return (data,HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!)
+        }
+        let fragment=UUID().uuidString.lowercased()
+        let clip="_Staging/cloud/inputs/"+fragment+"/Clip.mp4"
+        let sprite="Assets/_Project/Imports/"+fragment+"/Icon.png"
+        let movie=dir.appendingPathComponent("clip"),image=dir.appendingPathComponent("icon")
+        let source=Data(repeating:60,count:4200005)
+        try source.write(to:movie)
+        try Data([1,2,3]).write(to:image)
+        let batch=[clip:movie,sprite:image]
+        let saved=try await client.addToolInputs(batch,in:space)
+        precondition(saved.visible.map(\.path)==[sprite,clip] && saved.head==remote && updates==1)
+        let blob=saved.visible.last!.blob!
+        precondition(blob.h==source.digest && blob.parts.count==2 && blocks[blob.parts[0]]!+blocks[blob.parts[1]]! == source)
+        let replay=try await client.addToolInputs(batch,in:saved)
+        precondition(replay.head==saved.head && updates==1)
+        do {_=try await client.addToolInputs([clip:image],in:saved);fatalError("Overwrote a prior upload")} catch Issue.conflict {}
+        do {_=try await client.addToolInputs([clip:movie,clip.lowercased():image],in:space);fatalError("Case collision")} catch Issue.conflict {}
+        do {_=try await client.addToolInputs(["../Clip.mp4":movie],in:saved);fatalError("Invalid path accepted")} catch Issue.invalid {}
+        remote=Pointer(revision:3,digest:String(repeating:"e",count:64))
+        do {_=try await client.addToolInputs([clip+"x":movie],in:saved);fatalError("Overwrote desktop edit")} catch Issue.conflict {}
+        precondition(updates==1 && remote.revision==3)
+        print("PASS • batched inputs, verified multi-part attachment, replay, collision and concurrent desktop edit")
     }
 }

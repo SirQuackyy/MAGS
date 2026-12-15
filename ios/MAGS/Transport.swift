@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     func urlSession(_ session:URLSession, task:URLSessionTask, willPerformHTTPRedirection response:HTTPURLResponse,
@@ -199,6 +200,38 @@ struct Transport {
         doc.files.append(Entry(path:path,blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])))
         doc.files.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
         return try await publish(doc,in:space)
+    }
+    // Publish all selected inputs in one conditional manifest update, even for multi-file models.
+    func addToolInputs(_ inputs:[String:URL],in space:Workspace) async throws -> Workspace {
+        guard !inputs.isEmpty,space.head.revision>0,space.head.revision<Int.max else {throw Issue.invalid}
+        var entries=space.manifest.files
+        let existing=Dictionary(uniqueKeysWithValues:entries.map{($0.path.lowercased(),$0)})
+        guard Set(inputs.keys.map{$0.lowercased()}).count==inputs.count else {throw Issue.conflict}
+        for path in inputs.keys.sorted() {
+            guard path.matches(#"(?:_Staging/cloud/inputs|Assets/_Project/Imports)/[a-f0-9-]{36}/[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,180}\.[a-zA-Z0-9]{1,20}"#),
+                  let url=inputs[path],url.isFileURL else {throw Issue.invalid}
+            let file=try FileHandle(forReadingFrom:url)
+            defer {try? file.close()}
+            var hash=SHA256(),parts:[String]=[],size=0
+            while let block=try file.read(upToCount:4194304),!block.isEmpty {
+                try Task.checkCancellation()
+                size+=block.count
+                guard size<=268435456 else {throw Issue.oversized}
+                hash.update(data:block)
+                try await upload(block,to:space.scope)
+                parts.append(block.digest)
+            }
+            guard size>0,parts.count==(size+4194303)/4194304 else {throw Issue.invalid}
+            let digest=hash.finalize().map{String(format:"%02x",$0)}.joined()
+            let entry=Entry(path:path,blob:.init(h:digest,size:size,parts:parts))
+            if let old=existing[path.lowercased()] {
+                guard old==entry else {throw Issue.conflict}
+            } else {entries.append(entry)}
+        }
+        guard entries.count<=24000 else {throw Issue.oversized}
+        if entries.count==space.manifest.files.count {return space}
+        entries.sort{$0.path.utf8.lexicographicallyPrecedes($1.path.utf8)}
+        return try await publish(Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:entries),in:space)
     }
     private func publish(_ doc:Manifest,in space:Workspace) async throws -> Workspace {
         let encoder=JSONEncoder()

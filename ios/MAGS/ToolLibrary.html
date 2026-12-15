@@ -1,36 +1,916 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>MAGS tools</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>MAGS tools</title>
 <style>
-:root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,sans-serif;--ink:CanvasText;--line:color-mix(in srgb,CanvasText 23%,transparent);--accent:#00705c} @media(prefers-color-scheme:dark){:root{--accent:#6adbbb}}
-*{box-sizing:border-box}body{margin:0;padding:14px 16px 60px;background:Canvas;color:var(--ink)}main{max-width:54rem;margin:auto}h2{font-size:1.35rem}p{line-height:1.42}button,input,select,textarea{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:8px;padding:.58em;max-width:100%}button{cursor:pointer}button:disabled{opacity:.55}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent)}input[type=search],textarea{width:100%}.filters{display:flex;flex-wrap:wrap;gap:7px;margin:.7em 0}.entry{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:.8em .2em}.entry strong,.entry small{display:block}.entry small,small,.help{opacity:.76;line-height:1.4}.help{font-size:.88em;display:block;margin:.25em 0}.field{padding:.45em 0;margin:.25em 0}.field>label{display:block;margin:.15em 0 .35em}.field input:not([type=checkbox]),.field select{min-width:8em}.group{border-left:2px solid var(--line);padding-left:.7em}.field textarea{min-height:3em}.primary{color:var(--accent);border-color:var(--accent);font-weight:650}.status{font-size:.9em}.row{display:flex;gap:.35em;align-items:baseline;flex-wrap:wrap}[hidden]{display:none!important}
-</style></head><body><main><section id="list"><input id="search" aria-label="Search tools" type="search" placeholder="Search tools"><div class="filters"><select id="role" aria-label="Discipline"></select><select id="filter" aria-label="Availability"><option value="">All tools</option><option value="on">Runs on worker</option><option value="off">Worker setup needed</option></select></div><p id="count" aria-live="polite"></p><div id="results"></div></section><section hidden id="detail"><button type="button" id="back">‹ All tools</button><h2 id="title"></h2><div id="roles"></div><p id="description"></p><p id="availability"></p><form id="form"><div id="fields"></div><button class="primary" id="run">Review cloud task</button></form></section><p id="message" role="status"></p></main><script>
-'use strict';
-const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n};
-const id=key=>document.getElementById(key);
-const title=key=>key.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase());
-function option(menu,value,text){const o=el('option',text);o.value=value;menu.append(o)}
-function button(text,action){const b=el('button',text);b.type='button';b.onclick=action;return b}
-let all=[],current,readFields,selectedName,ready=false;
-const bridge=()=>window.webkit.messageHandlers.magsTools;
-function groups(){const set=new Map();for(const row of all){if(!set.has(row.tool))set.set(row.tool,[]);set.get(row.tool).push(row)}return set}
-function draw(){const pane=id('results');pane.replaceChildren();let n=0;const q=id('search').value.trim().toLowerCase();for(const [name,rows] of [...groups()].sort(([a],[b])=>a.localeCompare(b))){const choices=rows.filter(r=>(!id('role').value||r.role===id('role').value));if(!choices.length)continue;const available=choices.some(r=>r.available);if(id('filter').value&&(id('filter').value==='on')!==available)continue;if(q&&!choices.some(r=>(r.tool+' '+title(r.tool)+' '+r.role+' '+r.description).toLowerCase().includes(q)))continue;
- const b=button('',()=>openTool(choices));b.className='entry';b.append(el('strong',title(name)),el('small',choices.map(r=>title(r.role)).join(' · ')+' — '+(available?'Runs on worker':'Worker setup needed')));pane.append(b);n++}
- id('count').textContent=n+' '+(n===1?'tool':'tools');}
-function openTool(rows){current=rows.find(r=>r.available)||rows[0];selectedName=current.tool;const roles=id('roles');roles.replaceChildren();if(rows.length>1){const menu=el('select');menu.setAttribute('aria-label','Tool role');for(const r of rows)option(menu,r.role,title(r.role));menu.value=current.role;menu.onchange=()=>{current=rows.find(r=>r.role===menu.value);drawForm()};roles.append(menu)}else roles.append(el('small',title(current.role)));id('list').hidden=true;id('detail').hidden=false;drawForm();window.scrollTo(0,0)}
-function field(host,s={},name,depth=0){if(depth>20)throw Error('Input nesting exceeds the worker limit.');const kind=s.type;
- if(Object.hasOwn(s,'const')){host.append(el('span',String(s.const)));return ()=>s.const}
- if(Array.isArray(s.enum)){const menu=el('select');menu.setAttribute('aria-label',title(name));s.enum.forEach((v,i)=>option(menu,String(i),String(v)));if(s.default!==undefined&&s.enum.includes(s.default))menu.value=String(s.enum.indexOf(s.default));host.append(menu);return ()=>s.enum[Number(menu.value)]}
- if(!kind){const menu=el('select');menu.setAttribute('aria-label','Value type');['string','number','boolean','array','object','null'].forEach(t=>option(menu,t,title(t)));const inner=el('div');host.append(menu,inner);let read;const reset=()=>{inner.replaceChildren();read=field(inner,{type:menu.value},name,depth+1)};menu.onchange=reset;reset();return ()=>read()}
- if(kind==='null'){host.append(el('small','Empty value'));return ()=>null}
- if(kind==='object'){const readers=[];for(const [key,prop] of Object.entries(s.properties||{})){const wrap=el('div');wrap.className='field';const lab=el('label');const inner=el('div');const required=(s.required||[]).includes(key)||Object.hasOwn(prop,'const');let include=()=>true;
- if(!required){const tick=el('input');tick.type='checkbox';lab.append(tick,document.createTextNode(' '+title(key)));inner.hidden=true;tick.onchange=()=>{inner.hidden=!tick.checked};include=()=>tick.checked}else lab.append(document.createTextNode(title(key)));wrap.append(lab,inner);if(prop.description){const hint=el('small',prop.description);hint.className='help';inner.append(hint)}const get=field(inner,prop,key,depth+1);readers.push({key,include,get});host.append(wrap)}
- const extras=[];if(s.additionalProperties!==false){const box=el('div');host.append(box,button('Add property',()=>{const row=el('div');row.className='group';const key=el('input');key.placeholder='Property name';row.append(key);const get=field(row,typeof s.additionalProperties==='object'?s.additionalProperties:{},'value',depth+1);row.append(button('Remove property',()=>{row.remove()}));box.append(row);extras.push({row,key,get})}))}
- return ()=>{const out=Object.create(null);for(const r of readers)if(r.include())out[r.key]=r.get();for(const r of extras)if(r.row.isConnected){const key=r.key.value.trim();if(!key||Object.hasOwn(out,key)||Object.hasOwn(s.properties||{},key))throw Error('Use a unique name for each property.');out[key]=r.get()}return out}}
- if(kind==='array'){const box=el('div');box.className='group';const items=[];const add=()=>{const row=el('div');const get=field(row,s.items||{},name+' item',depth+1);row.append(button('Remove item',()=>row.remove()));box.append(row);items.push({row,get})};host.append(box,button('Add item',add));for(let i=0;i<(s.minItems||0);i++)add();return ()=>{const values=items.filter(i=>i.row.isConnected).map(i=>i.get());if(values.length<(s.minItems||0)||values.length>(s.maxItems??Infinity))throw Error('Check the number of items in '+title(name)+'.');return values}}
- if(kind==='boolean'){const x=el('input');x.type='checkbox';x.setAttribute('aria-label',title(name));x.checked=s.default===true;host.append(x);return ()=>x.checked}
- const numeric=kind==='integer'||kind==='number';const x=el(numeric?'input':'textarea');x.setAttribute('aria-label',title(name));if(numeric){x.type='number';x.step=kind==='integer'?'1':'any';if(s.minimum!==undefined)x.min=s.minimum;if(s.maximum!==undefined)x.max=s.maximum}else{x.rows=2;x.spellcheck=false}if(s.default!==undefined)x.value=s.default;host.append(x);
- return ()=>{if(!numeric)return x.value;const v=x.valueAsNumber;if(!x.value||!Number.isFinite(v)||(kind==='integer'&&!Number.isSafeInteger(v))||v<(s.minimum??-Infinity)||v>(s.maximum??Infinity))throw Error('Enter a valid '+kind+' for '+title(name)+'.');return v}}
-function drawForm(){const r=current;id('message').textContent='';id('title').textContent=title(r.tool);id('description').textContent=r.description;id('availability').textContent=r.available?'Runs on the cloud worker.':'Worker setup needed. '+r.requirement;const schema=JSON.parse(JSON.stringify(r.schema));for(const [key,value] of Object.entries(r.restrictions||{})){schema.properties[key]={...schema.properties[key],...(Array.isArray(value)?{enum:value}:{const:value})};schema.required=[...new Set([...(schema.required||[]),key])]};id('fields').replaceChildren();readFields=field(id('fields'),schema,r.tool);id('run').disabled=!r.available}
-window.magsLoad=rows=>{all=rows;const menu=id('role');menu.replaceChildren();option(menu,'','All disciplines');for(const r of [...new Set(rows.map(x=>x.role))].sort())option(menu,r,title(r));id('detail').hidden=true;id('list').hidden=false;draw()};
-id('form').noValidate=true;id('form').onsubmit=e=>{e.preventDefault();if(!current?.available)return;try{const args=readFields();id('message').textContent='';bridge().postMessage({role:current.role,tool:current.tool,args})}catch(err){id('message').textContent=err.message}};
-id('back').onclick=()=>{id('detail').hidden=true;id('list').hidden=false;id('message').textContent=''};id('role').onchange=id('filter').onchange=id('search').oninput=draw;bridge().postMessage({ready:true});
-</script></body></html>
+:root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,sans-serif;--bg:#f2f4f6;--panel:#fff;--ink:#17212c;--muted:#526173;--line:#d1d9df;--accent:#006e59;--action:#006e59;--paper:white}
+@media(prefers-color-scheme:dark){:root{--bg:#10151a;--panel:#1b222a;--ink:#f5f7fa;--muted:#b5c1cf;--line:#39454f;--accent:#73e2c1;--action:#73e2c1;--paper:#0b2c22}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);line-height:1.42}
+main{max-width:46rem;margin:auto;padding:14px 14px 48px}
+h1{font-size:1.55rem;line-height:1.2;letter-spacing:-.035em;margin:14px 0 6px}
+h2,summary{font-size:1rem;font-weight:650;margin:0}
+button,select,input,textarea{font:inherit;color:inherit;max-width:100%;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 11px;min-height:44px}
+input,select,textarea{width:100%}textarea{display:block;resize:vertical}
+input[type=range]{padding:0;accent-color:var(--action)}
+input[type=color]{width:55px;padding:4px}
+button,summary{cursor:pointer;color:var(--accent)}
+button:disabled{opacity:.52}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+small,.hint,#availability{font-size:.855rem;color:var(--muted);line-height:1.45;display:block}
+.hint{margin:5px 0 9px;white-space:pre-line}
+p{margin:.5em 0 .75em}
+.flex{display:flex;gap:8px;align-items:center}.flex>*{flex:1}.flex .short{flex:0 0 auto}
+.filters{margin:9px 0 16px}.filters select{font-size:.92rem}
+.group,.panel{background:var(--panel);border-radius:15px;margin:12px 0;overflow:hidden}
+.panel{padding:14px 15px}.panel>h2{color:var(--accent);margin:0 0 5px}
+.group h2{padding:15px 14px 6px;color:var(--muted);font-size:.91rem}
+.entry{display:flex;align-items:center;text-align:left;width:100%;padding:13px 14px;border:0;gap:10px;border-radius:0;color:var(--ink)}
+.entry+ .entry,.field+ .field,.item+ .item{border-top:1px solid var(--line)}
+.entry span{flex:1;min-width:0}.entry strong{font-weight:600}.entry small{margin-top:3px}
+.entry:after{content:'›';font-size:1.35rem;color:var(--muted)}
+.primary{background:var(--action);color:var(--paper);font-weight:650;border:0;width:100%;min-height:49px}
+.field{padding:12px 0}.field:last-child{padding-bottom:2px}.field>label{display:block;font-size:.96rem;font-weight:600;margin-bottom:6px}
+.field>label>small{display:inline;font-weight:400;margin-left:.5em;font-size:.78rem}
+.item{padding:7px 0}.item .entry{padding:8px 0}
+.field .field{padding:9px 0 8px 12px;margin-top:5px;border-left:2px solid var(--line)}
+.item button,.field button{font-size:.94rem}
+.link{border:0;padding:5px 0;min-height:40px;background:none}
+.file{margin:7px 0;display:flex;gap:9px;align-items:center}.file img,.file video{max-width:35%;max-height:108px;object-fit:contain;border-radius:8px}.file audio{width:100%}
+.file .filename{min-width:0;overflow-wrap:anywhere;flex:1;font-size:.9rem}
+.file button{flex-shrink:0}.formats{margin:5px 0 8px}summary{min-height:30px;padding:4px 0}
+#description{color:var(--muted);font-size:.94rem}#description details{margin:3px 0}
+#roles select{font-size:.92rem}#message{font-weight:550;margin:12px 0;color:var(--accent);overflow-wrap:anywhere}
+#picker{color:var(--ink);background:var(--panel);border:0;border-radius:15px;width:min(94vw,36rem);height:77vh;padding:14px}
+#picker::backdrop{background:#0008}#picker .entry{overflow-wrap:anywhere;border-bottom:1px solid var(--line);padding:10px 0}
+#matches{overflow:auto;height:calc(100% - 104px)}.mono{font:15px ui-monospace,monospace}
+.flip{display:flex;gap:3px;background:var(--bg);padding:3px;border-radius:11px}
+.flip button{flex:1;border:0;padding:5px;background:none;color:var(--muted)}
+.flip [aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--panel);box-shadow:0 1px 4px #0002}
+#count{font-size:.9rem;color:var(--muted)}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<section id="list">
+<input id="search" aria-label="Search tools" type="search" placeholder="Search by tool, task or file type">
+<div class="flex filters"><select id="role" aria-label="Discipline"></select><select id="filter" aria-label="Availability"><option value="">All tools</option><option value="on">Ready to run</option><option value="off">Setup needed</option></select></div>
+<div id="count" aria-live="polite"></div><div id="results"></div>
+</section>
+<section hidden id="detail">
+<button type="button" class="link" id="back">‹ All tools</button>
+<h1 id="title"></h1><div id="description"></div><div id="roles"></div><p id="availability"></p>
+<form id="form" novalidate><div id="fields"></div><p id="message" role="status"></p><button class="primary" id="run">Review cloud task</button></form>
+</section>
+</main>
+<dialog id="picker"><div class="flex"><h2>Project files</h2><button class="link short" id="cancel">Cancel</button></div><input type="search" id="fileSearch" placeholder="Find by name or folder" aria-label="Find a project file"><div id="matches"></div></dialog>
+<script>
+'use strict'
+const id=name=>document.getElementById(name)
+function el(tag,text,cls){
+  const node=document.createElement(tag)
+  if(text!==undefined)node.textContent=text
+  if(cls)node.className=cls
+  return node
+}
+function button(text,action,cls){
+  const node=el('button',text,cls)
+  node.type='button'
+  node.onclick=action
+  return node
+}
+function option(menu,value,text){const node=el('option',text);node.value=value;menu.append(node)}
+const bridge=value=>window.webkit.messageHandlers.magsTools.postMessage(value)
+const labels={
+  codex:'Ask Codex',model_from_text:'Text to 3D model',model_from_image:'Image to 3D model',model_postprocess:'Clean up a 3D model',
+  audio_generate:'Generate sound, music or speech',audio_batch_master:'Master audio files',sfx_generate:'Synthesize sound effects',
+  unity_run_tests:'Unity Run Tests',shader_preview:'Preview a shader',triBudget:'Triangle budget',lods:'Levels of detail',
+  targetHeight:'Height in metres',pbr:'Physically based materials',voiceId:'Voice ID',durationSec:'Duration in seconds',maxTexture:'Texture limit in pixels',
+  targetLufs:'Target loudness (LUFS)',crossfadeMs:'Crossfade in milliseconds',codexMode:'Request',negativePrompt:'Exclude from the model',
+  promptInfluence:'Prompt strength',seed:'Random seed',imageSeed:'Reference image seed',kind:'Type',timeoutSec:'Timeout in seconds',
+  sfx:'Sound effect',ui:'UI',qa:'QA',toml:'TOML',hlsl:'Shader code',fps:'Frames per second',uv:'UV',lowpoly:'Low poly',
+  '3d-modeling':'3D modeling','2d-ui-design':'2D art & UI','qa-telemetry':'QA & telemetry','unity-systems':'Unity systems',
+  'audio-sound':'Audio & sound','animation-rigging':'Animation & rigging'
+}
+function title(key){
+  if(typeof key!=='string')return String(key)
+  if(Object.hasOwn(labels,key))return labels[key]
+  return key.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' ').replace(/^./,c=>c.toUpperCase()).replace(/\b(2d|3d|sfx|ui|qa|uv|fps|gdd|vfx|fbx|glb|id|json|lod|csv|uxml|usd|hdr)\b/ig,s=>s.toUpperCase())
+}
+const tips={
+  addIds:'Assign stable IDs to dialogue lines so voices and subtitles follow edits.',addToBuild:'Include the scene in Unity’s build list.',
+  alignToNormal:'Tilt each item to match the surface slope.',animated:'Limit results to models with animation clips.',
+  bakeNavMesh:'Build walkable navigation data so characters can find paths.',build:'Create the requested project objects.',
+  catalog:'Check references against the project catalog.',continuousCollision:'Use continuous collision detection for fast-moving bodies. This adds CPU work.',
+  createCollections:'Create missing localization tables.',createLocales:'Add missing languages to the project.',
+  dryRun:'Preview the proposed changes before applying them.',force:'Allow work on existing results that would normally be skipped.',
+  gif:'Export the preview as an animated GIF.',humanoid:'Map the skeleton to Unity’s Humanoid rig so animations can be reused.',
+  includeComponents:'List the components attached to each object.',includeFields:'Include serialized values for each component.',
+  includeGraph:'Show how entries depend on one another.',includeLibrary:'Include shared library items alongside local ones.',
+  includeMemories:'Include saved project notes in the context.',inputSystem:'Set up Unity’s Input System for handling controls.',
+  itch:'Include the itch.io release target.',list:'Show the available runs.',listTools:'List tools available in the connected Blender session.',
+  lods:'Create lower-detail versions for viewing from farther away.',loop:'Make playback repeat and check the join for clicks.',
+  master:'Normalize loudness and limit peaks for game playback.',overwrite:'Allow the tool to replace an existing output with the same name.',
+  plan:'Show the proposed layout and placement before building.',preservePalette:'Keep the original set of colors when resizing.',
+  replace:'Replace the existing generated objects in the target.',rootMotion:'Preserve character movement in the clip. Turn off for in-place animation.',
+  save:'Write the changes to the project.',saveScene:'Save changes in the Unity scene file.',setDefault:'Use this animation as the initial state.',
+  setupScene:'Place the generated configuration into the scene.',showSkeleton:'Draw the bones over the character in the preview.',
+  steam:'Include the Steam release target.',styleBible:'Apply the project’s saved visual style to generation.',
+  submit:'Send this asset to the review queue.',sync:'Update the shared project data with the result.',
+  syncSubtitles:'Match subtitle entries to the current dialogue.',tileable:'Make opposite edges match when the image repeats.',
+  wireScene:'Connect the generated UI to the scene.',write:'Save the result as a project file.',
+  voiceId:'Choose a voice with Voice list, then enter its ID here.',modelId:'Optional provider model identifier. Leave blank for the service default.',
+  pbr:'Generate maps that describe how light interacts with the surface.',assetId:'Use the asset ID from the approved blueprint.',
+  targetHeight:'Set the desired height of the finished mesh, measured in metres.',seed:'Repeat a result with the same settings. Leave blank for a new variation.',
+  triBudget:'Target number of triangles after mesh simplification. Higher counts keep finer detail.',timeoutSec:'Maximum wait for the worker before reporting a timeout.',
+  textureQuality:'More detail can consume extra credits and memory.',geometryQuality:'Detailed geometry retains more surface detail and takes longer.',
+  maxTexture:'Largest texture dimension allowed by the asset audit.',targetLufs:'A higher value sounds louder. Use the project mix target.',
+  crossfadeMs:'Blend the end into the start to smooth a loop.',density:'Controls how densely objects are distributed.',
+  promptInfluence:'Higher values follow the sound description more closely.',masterKind:'Applies the loudness and peak settings for this use in the game.',
+  instrumental:'Keep the music free of vocals.',imageSeed:'Reuse the generated concept while trying different geometry settings.',
+  paths:'Choose project files or enter project-relative folders.',output:'Choose where the worker should write the resulting file.',
+  minPath:'Shortest allowed route in cells.',maxPath:'Longest allowed route in cells.',pixel:'Preserve sharp edges for pixel art.',
+  autofix:'Let Tripo clean the reference before reconstruction. It may change small details.',saveBlend:'Keep an editable Blender file with the result.',
+  fingers:'Generate finger bones for hand animation.',face:'Include controls for facial movement.',hdr:'Allow colors brighter than a standard display white.'
+}
+const notes={
+  model_from_text:'Describe a single object. Tripo generates a reference and a 3D mesh. Blender cleans the mesh, fits the textures and checks the result. Uses Tripo credits.',
+  model_from_image:'Start from a clear view of one object. Tripo uses the image to create a mesh, then Blender prepares it for the project. Uses Tripo credits.',
+  audio_generate:'Make a sound effect, music track or spoken line with ElevenLabs. The worker masters the audio for game playback. Uses provider credits.',
+  codex:'Describe the result you want. Attach reference files or choose a workflow to get started.',
+  shader_preview:'Choose a material or shader, then adjust the mesh, light and background for a rendered preview.',
+  model_postprocess:'Use Blender to fit, simplify and inspect an existing mesh. No new Tripo generation is needed.'
+}
+const workflows={
+  'Model from a brief':'Create a game prop with model_from_text from the description below. Reuse a matching staged result if one exists. Check the Blender audit and preview, fix any issues locally, and report the final model and texture paths. Ask before paying for a second generation.',
+  'Reference art to model':'Use the attached concept image with model_from_image. Clean the mesh in Blender, inspect UVs, pivot, texture sizes and triangle budget, then show the turntable and any issues.',
+  'Concept art first':'Generate one clear three-quarter concept image for the description below with a plain background. Save it in the project and stop for my review before any paid 3D conversion.',
+  'Prepare a sprite':'Use sprite_tool on the attached art. Trim transparent margins, check the silhouette at game size and prepare the requested atlas or sprite. Preserve the source.',
+  'Make a seamless material':'Inspect the supplied texture maps, fix visible seams, build the material with material_from_textures and render a shader_preview when available.',
+  'Rig and test motion':'Check the attached character mesh, rig it if needed, retarget supplied motion, then inspect a contact sheet for foot sliding and clipping. Keep editable sources.',
+  'Master game audio':'Use audio_batch_master on the attached clips. Match the intended loudness, check the loop boundary when relevant and report the mastered files.',
+  'Implement and test':'Inspect the project context, implement the requested change, compile with unity_compile, run relevant EditMode and PlayMode tests, then report failures and changed files.'
+}
+let all=[],current,paths=[],mobile=false,readFields,cleanups=[],scrollPosition=0
+const featured=['codex','model_from_text','model_from_image','audio_generate','model_postprocess','unity_run_tests']
+function groupName(name,row){
+  if(featured.includes(name))return 'Common tasks'
+  if(/^(audio|voice|music|sfx|lipsync|surface_audio|reverb)/.test(name))return 'Sound and music'
+  if(/(rig|animat|retarget|cloth|ragdoll|cutscene)/.test(name))return 'Animation and rigging'
+  if(/(texture|image|shader|sprite|material|style_bible|ui_|vfx)/.test(name))return 'Art, UI and materials'
+  if(/(mesh|model|asset_library|blender|fracture)/.test(name))return '3D and assets'
+  if(/^(level|terrain|environment|dressing|lighting|prop_|camera)/.test(name))return 'World building'
+  if(/^(unity_|input_|tweak)/.test(name))return 'Unity'
+  if(/^(perf|golden|soak|coverage|code_|accessibility|crash|build_|release|playtest)/.test(name))return 'Testing and release'
+  return title(row.role)
+}
+function draw(){
+  const pane=id('results'),grouped=new Map(),query=id('search').value.trim().toLowerCase()
+  pane.replaceChildren()
+  for(const row of all){
+    if(id('role').value&&row.role!==id('role').value)continue
+    if(!grouped.has(row.tool))grouped.set(row.tool,[])
+    grouped.get(row.tool).push(row)
+  }
+  let count=0
+  const sections=new Map()
+  for(const [name,rows] of grouped){
+    const ready=rows.some(r=>r.available)
+    if(id('filter').value&&(id('filter').value==='on')!==ready)continue
+    const category=groupName(name,rows[0])
+    const keywords=[name,name.replaceAll('_',' '),title(name),category,rows[0].description,...rows.map(r=>r.role)].join(' ').toLowerCase()
+    if(query&&!query.split(/\s+/).every(word=>keywords.includes(word)))continue
+    if(!sections.has(category))sections.set(category,[])
+    sections.get(category).push({name,rows,ready})
+    count++
+  }
+  for(const key of [...sections.keys()].sort((a,b)=>a==='Common tasks'?-1:b==='Common tasks'?1:a.localeCompare(b))){
+    const group=el('section',undefined,'group')
+    group.append(el('h2',key))
+    for(const {name,rows,ready} of sections.get(key).sort((a,b)=>key==='Common tasks'?featured.indexOf(a.name)-featured.indexOf(b.name):Number(b.ready)-Number(a.ready)||title(a.name).localeCompare(title(b.name)))){
+      const entry=button('',()=>openTool(rows),'entry'),text=el('span')
+      text.append(el('strong',title(name)),el('small',ready?title(rows.find(r=>r.available).role):'Worker setup needed'))
+      entry.append(text)
+      group.append(entry)
+    }
+    pane.append(group)
+  }
+  id('count').textContent=count?count+(count===1?' tool':' tools'):'No results. Try a different term or discipline.'
+}
+
+const extensions={
+  image:'png jpg jpeg webp bmp tga tif tiff heic heif',concept:'png jpg jpeg webp heic heif',png:'png',
+  audio:'wav flac mp3 ogg opus aif aiff m4a',model:'fbx glb gltf obj blend dae',mesh:'fbx glb gltf',motion:'fbx glb gltf bvh blend dae',
+  scene:'unity',prefab:'prefab',material:'mat',shader:'shader shadergraph',animation:'anim fbx glb gltf controller',
+  file:'',folder:'',attachments:'',video:'mov mp4 m4v webm avi',source:'cs shader hlsl uxml uss json asmdef md txt toml'
+}
+const fileFields={
+  'model_from_image.image':'concept','model_postprocess.input':'model','blender_batch.input':'model','auto_rig.input':'model',
+  'mesh_budget_and_rig_auditor.path':'mesh','animation_contact_sheet_renderer.path':'animation','fracture_mesh.input':'model',
+  'retarget.target':'model','retarget.sources':'motion','audio_batch_master.inputs':'audio','extmodels_import.file':'glb gltf fbx obj zip',
+  'level_sketch.image':'image','sprite_frames_generate.base':'png','sprite_tool.input':'image','sprite_tool.inputs':'image',
+  'texture_upscale.input':'image','texture_upscale.inputs':'image','texture_tileable.path':'image','spritesheet_import.sheet':'png',
+  'spritesheet_import.json':'json','ui_screen_generate.image':'image','accessibility_audit.screenshot':'png',
+  'golden_compare.baseline':'image','golden_compare.capture':'image','style_bible_checker.path':'image','submit_for_review.path':'file',
+  'ai_tree_check.path':'toml json','ai_tree_build.path':'toml','balance_simulate.model':'toml','animator_inspect.path':'controller',
+  'destructible_build.fractured':'fbx','destructible_build.intact':'prefab fbx glb','destructible_build.sidecar':'json',
+  'shader_check.path':'shader','shader_preview.material':'material','shader_preview.mesh':'model','shader_preview.shader':'shader',
+  'unity_import_settings.path':'file','unity_import_unitypackage.path':'unitypackage','unity_sprite_slice.path':'image',
+  'unity_sprite_animation.path':'image','unity_sprite_animation.sprites':'image','ui_resolution_matrix_renderer.uxmlPath':'uxml',
+  'unity_input_replay.replayPath':'json','unity_level_build.layoutPath':'json','input_rebind_ui_create.actionsAsset':'inputactions',
+  'unity_prefab_wire.fromModel':'model','unity_prefab_wire.assetRef':'file','unity_prefab_wire.assetPath':'file',
+  'feel_apply.target':'prefab unity','lipsync_map.target':'prefab fbx','vehicle_apply.path':'asset','codex.references':'attachments'
+}
+const projectOnly=new Set(['paths','scenes','scenePath','prefabFolders','folder','scene','prefab','prefabPath','targets','fromModel','assetRef'])
+const assetFields=new Set(['unity_sprite_slice','unity_sprite_animation','unity_import_settings','shader_preview','destructible_build','animator_inspect','spritesheet_import','input_rebind_ui_create'])
+function fileType(tool,key){
+  if(tool==='material_from_textures'&&['albedo','ao','height','metallic','normal','roughness'].includes(key))return 'image'
+  if(tool==='data_table'&&key==='path'&&mode()==='import')return 'csv'
+  if(key==='specPath')return 'toml'
+  if(['folder','prefabFolders'].includes(key))return 'folder'
+  if(['scenePath','scenes','scene'].includes(key))return 'scene'
+  if(['prefab','prefabPath'].includes(key)&&!['rig2d_setup','ragdoll_build'].includes(tool))return 'prefab'
+  if(key==='paths'||tool==='import_fix'&&key==='path')return 'file'
+  return fileFields[tool+'.'+key]
+}
+function picker(matches,select,folder=false){
+  const query=id('fileSearch'),list=id('matches'),dialog=id('picker')
+  const choices=folder?[...new Set(paths.flatMap(path=>path.split('/').slice(0,-1).map((_,n)=>path.split('/').slice(0,n+1).join('/'))))]:paths.filter(matches)
+  const draw=()=>{
+    list.replaceChildren()
+    const filtered=choices.filter(p=>p.toLowerCase().includes(query.value.toLowerCase()))
+    if(!filtered.length)list.append(el('p','No matching project files.'))
+    for(const path of filtered.slice(0,120)){
+      const entry=button('',()=>{dialog.close();select(path)},'entry')
+      const label=el('span')
+      label.append(el('strong',path.split('/').pop()),el('small',path))
+      entry.append(label)
+      list.append(entry)
+    }
+    if(filtered.length>120)list.append(el('small','Refine the search to see more files.'))
+  }
+  query.value=''
+  query.oninput=draw
+  id('cancel').onclick=()=>dialog.close()
+  draw()
+  dialog.showModal()
+}
+const uploads=new Map()
+function fail(message,node){
+  if(node){
+    const section=node.closest('details')
+    if(section)section.open=true
+    node.scrollIntoView({block:'center'})
+    node.focus({preventScroll:true})
+  }
+  throw Error(message)
+}
+function notify(text){id('message').textContent=text}
+function fileInput(host,key,kind,multiple,required){
+  const selected=[],list=el('div'),actions=el('div',undefined,'flex')
+  const types=(extensions[kind]??kind).split(' ').filter(Boolean)
+  const matches=path=>!types.length||types.includes(path.toLowerCase().split('.').pop())
+  const unity=assetFields.has(current.tool)&&kind!=='json'
+  const folder=kind==='folder',project=projectOnly.has(key)
+  const path=el('input')
+  path.placeholder=folder?'Folder in project':kind==='shader'?'Shader name or project path':'Project file path'
+  path.setAttribute('aria-label',title(key)+' path')
+  path.autocapitalize='none'
+  path.spellcheck=false
+  const options=el('details')
+  options.append(el('summary','Enter a path'),path)
+  if(current.tool==='shader_preview'&&key==='mesh'){
+    const menu=el('select')
+    menu.setAttribute('aria-label','Preview shape')
+    for(const shape of ['sphere','cube','quad'])option(menu,shape,title(shape))
+    menu.onchange=()=>{selected.length=0;path.value=menu.value;render()}
+    host.append(menu)
+  }
+  function render(){
+    list.replaceChildren()
+    for(const item of selected){
+      const line=el('div',undefined,'file'),label=el('div',undefined,'filename')
+      if(item.file){
+        const mime=item.file.type.split('/')[0]
+        if(['audio','video','image'].includes(mime)&&!item.companion){
+          const media=el(mime==='image'?'img':mime)
+          if(mime!=='image'){media.controls=true;media.preload='metadata'}
+          media.src=item.url
+          if(mime==='audio')label.append(media)
+          else line.append(media)
+        }
+      }
+      label.append(el('strong',item.file?.name??item.path.split('/').pop()),el('small',item.file?formatSize(item.file.size)+' · On this phone':item.path))
+      line.append(label,button('Remove',()=>{
+        selected.splice(selected.indexOf(item),1)
+        if(item.url)URL.revokeObjectURL(item.url)
+        render()
+      },'link'))
+      list.append(line)
+    }
+  }
+  path.oninput=()=>{
+    if(!multiple&&path.value.trim()&&selected.length){
+      for(const old of selected)if(old.url)URL.revokeObjectURL(old.url)
+      selected.length=0
+      render()
+    }
+  }
+  function choose(item){
+    if(!multiple&&!item.companion)selected.length=0
+    selected.push(item)
+    path.value=''
+    render()
+  }
+  actions.append(button(mobile?'Project':'Choose from project',()=>picker(p=>matches(p)&&(!unity||p.startsWith('Assets/')),p=>choose({path:p}),folder)))
+  if(!mobile)actions.hidden=paths.length===0
+  host.append(actions,list)
+  if(mobile&&!project){
+    const input=el('input')
+    input.type='file'
+    input.multiple=multiple||['model','mesh','motion'].includes(kind)
+    input.hidden=true
+    input.setAttribute('aria-label',title(key)+' upload')
+    const related=['model','mesh','motion'].includes(kind)?['bin','mtl','png','jpg','jpeg','webp','tga']:[]
+    const masks={concept:'image/*',image:'image/*',png:'image/*',audio:'audio/*',video:'video/*'}
+    input.accept=[masks[kind],...types.concat(related).map(ext=>'.'+ext)].filter(Boolean).join(',')
+    const upload=button(kind==='attachments'?'Photos or Files':'Upload',()=>input.click())
+    actions.append(upload)
+    host.append(input)
+    const notice=el('small',types.length?types.map(s=>s.toUpperCase()).join(' · '):'Images, video, audio, models or documents','formats')
+    host.append(notice)
+    if(related.length)host.append(el('small','Select a model and its companion files together. Use GLB for a self-contained model.','formats'))
+    input.onchange=async()=>{
+      const choices=[...input.files]
+      input.value=''
+      if(!choices.length)return
+      upload.disabled=true
+      try{
+        const group=crypto.randomUUID(),files=[]
+        for(let file of choices){
+          if(!file.size||file.size>268435456)throw Error('Choose a nonempty file up to 256 MiB.')
+          const ext=file.name.split('.').pop().toLowerCase()
+          const companion=related.includes(ext)
+          if(!matches(file.name)&&!companion&&!(masks[kind]==='image/*'&&file.type.startsWith('image/')))throw Error('Choose one of the listed formats.')
+          if(!companion&&masks[kind]==='image/*'&&(!matches(file.name)||['heic','heif'].includes(ext))){
+            file=await pngCopy(file)
+          }
+          if(current.tool==='model_from_image'&&file.size>20*1024*1024)throw Error('Tripo accepts a reference up to 20 MiB.')
+          const url=URL.createObjectURL(file)
+          cleanups.push(()=>URL.revokeObjectURL(url))
+          files.push({file,group,url,asset:unity,companion})
+        }
+        if(new Set(files.map(f=>uploadName(f.file).toLowerCase())).size!==files.length)throw Error('Files in the same selection need unique names.')
+        const main=files.filter(f=>!f.companion)
+        if(!main.length||!multiple&&main.length>1)throw Error('Select one main file with its companion files.')
+        if(!multiple)selected.length=0
+        for(const item of main)choose(item)
+        for(const item of files.filter(f=>f.companion))choose(item)
+        notice.textContent=unity?'These files will be added under Assets/_Project/Imports.':'Uploads are added to the project when you queue this task.'
+      }catch(error){notice.textContent=error.message}
+      finally{upload.disabled=false}
+    }
+  }
+  if(!mobile||project||['shader','model'].includes(kind))options.open=!mobile
+  if(multiple)options.append(button('Add path',()=>{if(path.value.trim())choose({path:path.value.trim()})}))
+  host.append(options)
+  return ()=>{
+    const result=[]
+    for(const item of selected){
+      if(item.file){
+        if(item.companion&&!selected.some(f=>!f.companion&&f.group===item.group))continue
+        const token='mags-input-'+crypto.randomUUID()
+        uploads.set(token,item)
+        if(!item.companion)result.push(token)
+      }else result.push(item.path)
+    }
+    if(path.value.trim())result.push(path.value.trim())
+    if(required&&!result.length)fail('Choose '+title(key).toLowerCase()+'.',actions.querySelector('button'))
+    return result.length?(multiple?result:result.at(-1)):undefined
+  }
+}
+function formatSize(n){return n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'}
+async function pngCopy(file){
+  const source=new Image(),url=URL.createObjectURL(file)
+  try{
+    source.src=url
+    await source.decode()
+    const canvas=el('canvas')
+    canvas.width=source.naturalWidth
+    canvas.height=source.naturalHeight
+    canvas.getContext('2d').drawImage(source,0,0)
+    const result=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
+    if(!result)throw Error('The image could not be converted.')
+    return new File([result],file.name.replace(/\.[^.]+$/,'')+'.png',{type:'image/png'})
+  }finally{URL.revokeObjectURL(url)}
+}
+function uploadName(file){
+  const name=file.name.normalize('NFC').replace(/[^ \p{L}\p{N}_.-]/gu,'_').replace(/^[. -]+/,'_')
+  if(!/\.[A-Za-z0-9]{1,20}$/.test(name))throw Error('Choose a file with a file extension.')
+  return name
+}
+async function stageFile(item){
+  if(item.path)return item.path
+  const {file,group,asset}=item,name=uploadName(file)
+  const path=await bridge({transfer:true,name,size:file.size,group,asset})
+  for(let offset=0;offset<file.size;offset+=393216){
+    notify('Preparing '+file.name+' · '+Math.round(100*offset/file.size)+'%')
+    const chunk=new Uint8Array(await file.slice(offset,offset+393216).arrayBuffer())
+    let text=''
+    for(let i=0;i<chunk.length;i+=8192)text+=String.fromCharCode(...chunk.subarray(i,i+8192))
+    await bridge({transfer:true,offset,chunk:btoa(text)})
+  }
+  item.path=path
+  return path
+}
+function mode(){return id('fields').querySelector('[data-mode]')?.value}
+function choices(host,values,label,selected){
+  const container=el('div',undefined,'flip')
+  container.setAttribute('role','group')
+  container.setAttribute('aria-label',label)
+  let value=selected
+  function refresh(){[...container.children].forEach((n,i)=>n.setAttribute('aria-pressed',String(values[i][0]===value)))}
+  for(const [v,name] of values)container.append(button(name,()=>{value=v;refresh()}))
+  refresh()
+  host.append(container)
+  return ()=>value
+}
+const ranges={
+  promptInfluence:[0,1,0.01],density:[0,1,.01],enemyDensity:[0,4,.05],intensity:[0,3,.05],opacity:[0,1,.01],
+  minSsim:[0,1,.01],metallic:[0,1,.01],smoothness:[0,1,.01],centerBias:[0,1,.01],rotation:[-180,180,1],
+  hour:[0,24,.25],maxSlope:[0,90,1],pinFraction:[0,1,.01],rooms:[2,40,1],colors:[2,8,1],
+  'shader_preview.size':[64,2048,1],'level_generate.width':[12,128,1],'level_generate.height':[12,128,1],
+  'audio_generate.durationSec':[.5,30,.1]
+}
+function numeric(host,s,key,required){
+  const kind=s.type,integer=kind==='integer',box=el('input')
+  box.type='number'
+  box.setAttribute('aria-label',title(key))
+  box.inputMode=integer?'numeric':'decimal'
+  const range=ranges[current.tool+'.'+key]??ranges[key]??[]
+  let lo=s.minimum??range[0],hi=s.maximum??range[1]
+  const step=range[2]??(integer?1:.01)
+  box.step=integer?'1':'any'
+  box.placeholder=s.default!==undefined?String(s.default):required?'Enter a number':'Automatic'
+  const row=el('div',undefined,'flex'),adj=el('input')
+  adj.type='range'
+  adj.setAttribute('aria-label',title(key)+' slider')
+  function bounds(){
+    if(current.tool==='audio_generate'&&key==='durationSec'){lo=mode()==='music'?3:.5;hi=mode()==='music'?600:30}
+    if(current.tool==='level_generate'&&['width','height'].includes(key))hi=mode()==='wfc'?64:128
+    if(lo!==undefined)box.min=lo
+    if(hi!==undefined)box.max=hi
+    if(lo!==undefined&&hi!==undefined&&hi>lo&&hi<=200000){
+      adj.min=lo;adj.max=hi;adj.step=step;adj.value=box.value||(s.default??lo)
+      row.prepend(adj)
+    }
+  }
+  row.append(box)
+  host.append(row)
+  bounds()
+  host.setBounds=bounds
+  adj.oninput=()=>box.value=adj.value
+  box.oninput=()=>adj.value=box.value
+  return ()=>{
+    if(!required&&box.value===''&&!box.validity.badInput)return undefined
+    const value=box.valueAsNumber
+    if(!Number.isFinite(value)||integer&&!Number.isSafeInteger(value)||value<lo||value>hi)fail('Check '+title(key).toLowerCase()+' '+(lo??'')+'–'+(hi??'')+'.',box)
+    return value
+  }
+}
+
+function menuInput(host,key,s,required){
+  const menu=el('select')
+  menu.setAttribute('aria-label',title(key))
+  if(!required)option(menu,'',s.default===undefined?'Use tool default':'Default · '+title(s.default))
+  for(const v of s.enum)option(menu,String(v),title(v))
+  if(required&&s.default!==undefined)menu.value=String(s.default)
+  if(['action','op','kind','recipe','mode'].includes(key)&&!id('fields').querySelector('[data-mode]'))menu.dataset.mode=key
+  host.append(menu)
+  return ()=>menu.value===''?undefined:s.enum.find(v=>String(v)===menu.value)
+}
+function textInput(host,key,s,required){
+  const code=['code','toml','hlsl','script'].includes(key)
+  const long=code||['text','prompt','description','negativePrompt','brief','goal','message','notes','reason','bullet'].includes(key)
+  const input=el(long?'textarea':'input')
+  input.setAttribute('aria-label',title(key))
+  input.spellcheck=long&&!code
+  if(!input.spellcheck)input.autocapitalize='none'
+  if(long)input.rows=key==='prompt'||code?5:3
+  if(code)input.className='mono'
+  if(s.maxLength)input.maxLength=s.maxLength
+  const prompt=current.tool==='model_from_text'?'A squat teal teapot with a curved spout and a brass handle…':current.tool==='codex'?'What should Codex do in this project?':'Describe the result…'
+  input.placeholder=s.default!==undefined?String(s.default):({prompt,voiceId:'ElevenLabs voice ID',name:'Name',output:'Project-relative output path',filter:'Test or namespace',query:'Search terms',text:'Enter text',brief:'Describe the design',toml:'Write or import TOML'})[key]??(required?title(key):'Optional')
+  if(key==='save'&&s.type==='string')input.placeholder='Project-relative output path'
+  if(/color|background|emission/i.test(key)&&!long){
+    const swatch=el('input')
+    swatch.type='color'
+    swatch.setAttribute('aria-label',title(key)+' picker')
+    const row=el('div',undefined,'flex')
+    swatch.className='short'
+    swatch.oninput=()=>input.value=swatch.value
+    input.oninput=()=>{if(/^#[0-9a-f]{6}$/i.test(input.value))swatch.value=input.value}
+    row.append(swatch,input);host.append(row)
+  }else host.append(input)
+  if(long&&mobile){
+    const file=el('input')
+    file.type='file';file.hidden=true
+    file.accept='.txt,.md,.toml,.json,.cs,.hlsl,.shader,.csv,.xml,.yaml,.uss,.uxml,.js,.py'
+    file.onchange=async()=>{
+      const source=file.files[0]
+      if(!source)return
+      try{
+        if(source.size>65535)throw Error('Use a shorter text file, or attach it to Codex.')
+        const text=new TextDecoder('utf-8',{fatal:true}).decode(await source.arrayBuffer())
+        if(text.includes('\0')||s.maxLength&&text.length>s.maxLength)throw Error('This file does not fit the field. Choose shorter UTF-8 text.')
+        input.value=text
+        notify('')
+      }catch(e){notify(e.message)}
+      file.value=''
+    }
+    host.append(file,button('Import text from Files',()=>file.click(),'link'))
+  }
+  if(['output','out','outputDir','path','save','assetPath','materialPath','controllerPath','clipPath','clipsFolder','presetPath','specPath'].includes(key)&&mobile){
+    host.append(button('Choose destination folder',()=>picker(()=>true,folder=>{
+      input.value=folder+'/'+input.value.split('/').pop()
+      input.focus()
+    },true),'link'))
+  }
+  return ()=>{
+    if(!input.value.trim()){
+      if(required)fail('Enter '+title(key).toLowerCase()+'.',input)
+      return undefined
+    }
+    if(s.pattern&&!new RegExp(s.pattern).test(input.value))fail('Check the format for '+title(key)+'.',input)
+    if(s.minLength&&input.value.length<s.minLength||s.maxLength&&input.value.length>s.maxLength)fail('Check the length of '+title(key)+'.',input)
+    return long?input.value:input.value.trim()
+  }
+}
+function field(host,s,key,required=false,depth=0){
+  if(depth>20)throw Error('Input nesting exceeds the worker limit.')
+  if(Object.hasOwn(s,'const')){host.append(el('small',String(s.const)));return ()=>s.const}
+  if(s.enum)return menuInput(host,key,s,required)
+  const type=s.type
+  if((type==='string'||type==='array'&&s.items?.type==='string')&&fileType(current.tool,key)){
+    return fileInput(host,key,fileType(current.tool,key),type==='array',required)
+  }
+  if(type==='boolean'){
+    return choices(host,[...(required?[]:[[undefined,s.default===undefined?'Default':s.default?'Default · on':'Default · off']]),[true,'On'],[false,'Off']],title(key),required?s.default??false:undefined)
+  }
+  if(type==='number'||type==='integer')return numeric(host,s,key,required)
+  if(type==='string')return textInput(host,key,s,required)
+  if(type==='null')return ()=>null
+  if(type==='array'){
+    const rows=[],box=el('div')
+    function add(){
+      if(rows.filter(r=>r.row.isConnected).length>=(s.maxItems??Infinity))return
+      const row=el('div',undefined,'item')
+      box.append(row)
+      const get=field(row,s.items??{},key+' item',true,depth+1)
+      if(s.minItems!==s.maxItems||!s.minItems)row.append(button('Remove',()=>row.remove(),'link'))
+      rows.push({row,get})
+    }
+    host.append(box)
+    if(s.minItems!==s.maxItems||!s.minItems)host.append(button('Add '+title(key).toLowerCase().replace(/s$/,''),add))
+    if(required)for(let i=0;i<(s.minItems??1);i++)add()
+    if(!required&&s.minItems===s.maxItems&&s.minItems>0)host.append(button('Set values',()=>{
+      if(!box.children.length)for(let i=0;i<s.minItems;i++)add()
+      else box.replaceChildren()
+    }))
+    return ()=>{
+      const values=rows.filter(i=>i.row.isConnected).map(i=>i.get())
+      if(!values.length&&!required)return undefined
+      if(values.length<(s.minItems??1)||values.length>(s.maxItems??Infinity))fail('Check the number of items in '+title(key)+'.',host)
+      return values
+    }
+  }
+  if(type==='object'){
+    const group=el('div'),readers=[]
+    host.append(group)
+    function member(k,spec,mandatory){
+      const row=el('div',undefined,'field')
+      group.append(row)
+      const caption=el('label',title(k))
+      row.append(caption)
+      if(spec.description||tips[k])row.append(el('small',spec.description||tips[k],'hint'))
+      const get=field(row,spec,k,mandatory,depth+1)
+      readers.push({row,key:()=>k,get})
+    }
+    for(const [k,spec] of Object.entries(s.properties??{}))member(k,spec,s.required?.includes(k))
+    if(s.additionalProperties!==false){
+      host.append(button('Add setting',()=>{
+        const row=el('div',undefined,'item'),name=el('input')
+        name.placeholder='Setting name'
+        name.setAttribute('aria-label','Setting name')
+        group.append(row);row.append(name)
+        const get=field(row,typeof s.additionalProperties==='object'?s.additionalProperties:{},'value',true,depth+1)
+        row.append(button('Remove setting',()=>row.remove(),'link'))
+        readers.push({row,key:()=>name.value.trim(),get})
+      }))
+    }
+    return ()=>{
+      const result=Object.create(null)
+      for(const row of readers.filter(r=>r.row.isConnected)){
+        const key=row.key(),v=row.get()
+        if(!key||Object.hasOwn(result,key)||['__proto__','prototype','constructor'].includes(key))fail('Enter a unique setting name.',row.row)
+        if(v!==undefined)result[key]=v
+      }
+      return Object.keys(result).length||required?result:undefined
+    }
+  }
+  const menu=el('select'),inner=el('div')
+  menu.setAttribute('aria-label',title(key)+' format')
+  if(!required)option(menu,'','Use tool default')
+  const types={string:'Text',number:'Number',boolean:'On or off',array:'List',object:'Settings',null:'Empty value'}
+  for(const [k,v] of Object.entries(types))option(menu,k,v)
+  host.append(menu,inner)
+  let get
+  function change(){
+    inner.replaceChildren()
+    get=menu.value?field(inner,{type:menu.value},key,true,depth+1):()=>undefined
+  }
+  menu.onchange=change
+  change()
+  return ()=>get()
+}
+const spriteOptions={
+  pack_atlas:'padding powerOfTwo maxSize trim extrude',slice_grid:'cellWidth cellHeight columns rows margin spacing skipEmpty outputDir',
+  pixelate:'factor hardAlpha upscale palette',quantize_palette:'palette dither',outline:'color thickness',
+  trim:'alphaThreshold',pad:'pixels powerOfTwo',palette_swap:'map tolerance'
+}
+function spriteSchema(op){
+  const properties={}
+  for(const name of (spriteOptions[op]??'').split(' ').filter(Boolean)){
+    const type=['trim','powerOfTwo','skipEmpty','hardAlpha','upscale','dither'].includes(name)?'boolean':
+      ['color','outputDir'].includes(name)?'string':name==='map'?'object':name==='palette'?undefined:'integer'
+    const description=({powerOfTwo:'Round the atlas dimensions up for compatibility with texture compression.',trim:'Remove transparent borders before packing.',skipEmpty:'Skip cells with no visible pixels.',hardAlpha:'Use sharp transparency edges.',upscale:'Scale the result back up after pixelation.',dither:'Mix neighboring colors to reduce banding.'})[name]
+    properties[name]={type,description}
+  }
+  return {type:'object',properties}
+}
+function adaptSchema(key,s){
+  if(key==='params'&&current.tool==='sprite_tool')return spriteSchema(mode())
+  if(key==='save'&&current.tool==='level_sketch')return {...s,type:mode()==='export'?'string':'boolean'}
+  if(key==='resolution'&&current.tool==='asset_library_fetch')return {...s,enum:['1k','2k','4k']}
+  if(key==='target'&&current.tool==='build_size_report')return {...s,enum:['windows64','macos','linux64','android','ios','webgl']}
+  if(key==='lightAngle')return {...s,type:'array',items:{type:'number'},minItems:2,maxItems:2}
+  if(current.tool==='unity_run_tests'&&key==='mode')return {...s,default:'EditMode'}
+  return s
+}
+function showField(key,value){
+  switch(current.tool){
+    case 'audio_generate':
+      if(['text','voiceId','seed'].includes(key))return value==='voice'
+      if(['prompt','durationSec'].includes(key))return value!=='voice'
+      if(key==='instrumental')return value==='music'
+      if(key==='promptInfluence')return value==='sfx'
+      if(key==='modelId')return value!=='music'
+      break
+    case 'level_generate':if(key==='maxLevel')return value==='graybox';break
+    case 'sprite_tool':if(key==='input')return value!=='pack_atlas';if(key==='inputs')return true;break
+    case 'level_sketch':
+      if(['image','colors','mapping'].includes(key))return value==='import_image'
+      if(key==='save')return ['import_image','export'].includes(value)
+      if(key==='ops')return value==='paint'
+      break
+    case 'data_table':if(key==='dryRun')return value==='import';break
+    case 'extmodels_import':if(key==='file')return value==='fab';if(key==='id')return value!=='fab';break
+    case 'shader_create':if(key==='hlsl')return value==='custom'||!value;break
+  }
+  return true
+}
+function validate(args){
+  const n=current.tool
+  const requireKey=k=>{if(args[k]===undefined)fail('Provide '+title(k).toLowerCase()+'.',id('field-'+k)?.querySelector('input:not([hidden]),textarea,button,select'))}
+  if(n==='audio_generate'){
+    if(args.kind==='voice'){requireKey('voiceId');requireKey('text')}
+    else requireKey('prompt')
+  }
+  if(n==='model_from_image'&&args.image?.startsWith('mags-input-')&&uploads.get(args.image)?.file.size>20*1024*1024)throw Error('Choose a reference up to 20 MiB.')
+  if(n==='sprite_tool'){
+    if(args.op==='pack_atlas'){requireKey('inputs');requireKey('output')}
+    if(!args.input&&!args.inputs)throw Error('Choose at least one sprite.')
+    if(args.input&&args.inputs)throw Error('Use the single sprite or the batch input.')
+  }
+  if(n==='texture_upscale'&&[args.input,args.inputs,args.folder].filter(Boolean).length!==1)throw Error('Choose a single image, a batch, or one project folder.')
+  if(n==='level_sketch'&&args.action==='import_image')requireKey('image')
+  if(n==='shader_preview'&&!args.shader&&!args.material)throw Error('Choose a material or enter a shader name.')
+  if(n==='data_table'&&args.action==='import')requireKey('path')
+  if(n==='extmodels_import')requireKey(args.source==='fab'?'file':'id')
+  if(n==='retarget'&&args.sources?.length>32)throw Error('Choose at most 32 animation files.')
+  if(args.minPath>args.maxPath)throw Error('The shortest route must fit within the maximum path length.')
+}
+
+const priority=['action','op','recipe','mode','kind','source','prompt','image','text','voiceId','input','inputs','sources','target','albedo','material','shader','mesh','name','style','type','query','preset','path','output']
+function order(key){
+  if(current.tool.startsWith('model_from_')&&['prompt','image'].includes(key))return -1
+  const i=priority.indexOf(key)
+  return i<0?priority.length:i
+}
+function toolHelp(tool,key,source){
+  if(tool.startsWith('model_from_')&&key==='kind')return 'Sets the mesh budget. Props start at 3,000 triangles, environments at 10,000, characters at 20,000 and heroes at 50,000.'
+  if(tool==='model_from_image'&&key==='image')return 'Choose a clear photo or illustration of one object, up to 20 MiB. A plain background helps preserve the outline.'
+  if(tool==='model_from_image'&&key==='name')return 'Give the model a short file name, for example RustyLantern.'
+  if(tool==='audio_batch_master'&&key==='output')return 'WAV keeps uncompressed audio. Ogg saves space. Auto lets the worker choose.'
+  if(tool==='sprite_tool'&&key==='params')return 'Adjust the selected operation. Leave optional settings blank to use its defaults.'
+  if(tool==='model_from_text'||['save','density','output','loop','build','plan','force','replace'].includes(key))return source.description??tips[key]
+  return tips[key]??source.description
+}
+function sectionFor(key,s,required){
+  if(required||['action','op','recipe','mode','kind','source','prompt','text','input','inputs','image','voiceId','query','brief','name','file','references','albedo'].includes(key))return 'Task'
+  if(fileType(current.tool,key)||['folder','paths','sources','material','shader','mesh'].includes(key))return 'Source files'
+  if(['save','saveAs','output','outputDir','saveScene','saveBlend','lods','submit','replace','overwrite','dryRun','force','write','master','masterKind'].includes(key))return 'Output'
+  if(['seed','timeoutSec','imageSeed','negativePrompt','resumeJob','modelId','assetId','maxChars','maxMinutes'].includes(key)||s.type==='object'&&key!=='params')return 'Advanced'
+  return 'Settings'
+}
+function codexForm(host){
+  const group=el('div',undefined,'panel')
+  host.append(group)
+  const kind=choices(group,[[false,'Project task'],[true,'Feature workflow']],'Request',false)
+  const menu=el('select')
+  menu.setAttribute('aria-label','Workflow examples')
+  option(menu,'','Start with a workflow…')
+  for(const key of Object.keys(workflows))option(menu,key,key)
+  const example=el('p','','hint')
+  menu.onchange=()=>{example.textContent=workflows[menu.value]??''}
+  group.append(el('p',''),menu,example)
+  const get=textInput(group,'prompt',{maxLength:8192},true)
+  const files=el('div',undefined,'panel')
+  host.append(files)
+  files.append(el('h2','References'),el('p','Attach images, videos, audio or files for Codex to use in this workspace.','hint'))
+  const references=fileInput(files,'references','attachments',true,false)
+  return ()=>{
+    const prompt=(kind()?'feature: ':'')+(menu.value?workflows[menu.value]+'\n\n':'')+get()
+    return {prompt,references:references()}
+  }
+}
+function drawForm(){
+  for(const release of cleanups)release()
+  cleanups=[]
+  const r=current,host=id('fields')
+  notify('')
+  host.replaceChildren()
+  id('title').textContent=title(r.tool)
+  id('description').replaceChildren()
+  const text=notes[r.tool]??r.description
+  const short=text.length>200?text.slice(0,197).split(' ').slice(0,-1).join(' ')+'…':text
+  id('description').append(el('p',short))
+  if(text.length>200){
+    const more=el('details')
+    more.append(el('summary','How this tool works'),el('p',text))
+    id('description').append(more)
+  }
+  id('availability').textContent=r.available?'':'Worker setup needed. '+r.requirement
+  id('availability').hidden=r.available
+  id('run').disabled=!r.available
+  id('run').textContent=r.available?'Review cloud task':'Worker setup needed'
+  if(r.tool==='codex'){readFields=codexForm(host);return}
+  const schema=JSON.parse(JSON.stringify(r.schema))
+  const fixed=Object.create(null)
+  for(const [key,value] of Object.entries(r.restrictions??{})){
+    if(!Array.isArray(value)){fixed[key]=value;continue}
+    schema.properties[key]={...schema.properties[key],enum:value}
+    schema.required=[...new Set([...(schema.required??[]),key])]
+  }
+  const sections=new Map(),readers=[]
+  for(const name of ['Task','Source files','Settings','Output','Advanced']){
+    const box=el(name==='Advanced'?'details':'section',undefined,'panel')
+    box.append(el(name==='Advanced'?'summary':'h2',name))
+    box.hidden=true
+    host.append(box)
+    sections.set(name,box)
+  }
+  const entries=Object.entries(schema.properties??{}).sort(([a],[b])=>order(a)-order(b))
+  for(const [key,source] of entries){
+    if(Object.hasOwn(fixed,key))continue
+    if(r.tool==='model_from_image'&&key==='assetId'&&fixed.submit===false)continue
+    const required=schema.required?.includes(key)??false
+    const section=sections.get(sectionFor(key,source,required))
+    const wrap=el('div',undefined,'field'),label=el('label',title(key)),inner=el('div')
+    wrap.id='field-'+key
+    if(required)label.append(el('small','Required'))
+    wrap.append(label)
+    const help=toolHelp(r.tool,key,source)
+    if(help)wrap.append(el('small',help,'hint'))
+    wrap.append(inner)
+    section.append(wrap)
+    const row={key,wrap,inner,section,source,label,required}
+    function build(){
+      inner.replaceChildren()
+      row.get=field(inner,adaptSchema(key,source),key,required)
+      const first=inner.querySelector('input:not([hidden]),textarea,select')
+      if(first){first.id='control-'+key;label.htmlFor=first.id}
+    }
+    row.build=build
+    build()
+    readers.push(row)
+  }
+  function update(rebuild){
+    const value=mode()??fixed.action??fixed.kind??fixed.op
+    for(const row of readers){
+      const {key,inner,wrap}=row
+      wrap.hidden=!showField(key,value)
+      if(rebuild&&((r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
+      inner.setBounds?.()
+    }
+    for(const box of sections.values())box.hidden=![...box.querySelectorAll(':scope > .field')].some(n=>!n.hidden)
+  }
+  const selector=host.querySelector('[data-mode]')
+  if(selector)selector.addEventListener('change',()=>update(true))
+  update(false)
+  const settings=Object.entries(fixed).map(([k,v])=>title(k)+' '+(typeof v==='boolean'?(v?'on':'off'):title(v)))
+  if(settings.length)host.append(el('p','Worker settings · '+settings.join(' · '),'hint'))
+  if(!readers.length)host.append(el('p','This action uses the current workspace.','hint'))
+  readFields=()=>{
+    const args=Object.assign(Object.create(null),fixed)
+    for(const row of readers){
+      if(row.wrap.hidden)continue
+      const value=row.get()
+      if(value!==undefined)args[row.key]=value
+    }
+    validate(args)
+    return args
+  }
+}
+function openTool(rows){
+  if(!rows.length)return
+  current=rows.find(r=>r.available)??rows[0]
+  scrollPosition=window.scrollY
+  const roles=id('roles')
+  roles.replaceChildren()
+  if(rows.length>1){
+    const menu=el('select')
+    menu.setAttribute('aria-label','Tool role')
+    for(const r of rows)option(menu,r.role,title(r.role)+(r.available?'':' · Setup needed'))
+    menu.value=current.role
+    menu.onchange=()=>{current=rows.find(r=>r.role===menu.value);drawForm()}
+    roles.append(menu)
+  }
+  id('list').hidden=true
+  id('detail').hidden=false
+  drawForm()
+  window.scrollTo(0,0)
+}
+window.magsFiles=files=>{paths=files}
+window.magsLoad=(rows,initial='',phone=false)=>{
+  all=rows
+  mobile=phone
+  const menu=id('role')
+  menu.replaceChildren()
+  option(menu,'','All disciplines')
+  for(const role of [...new Set(rows.map(r=>r.role))].sort())option(menu,role,title(role))
+  id('detail').hidden=true
+  id('list').hidden=false
+  draw()
+  if(initial)openTool(rows.filter(r=>r.tool===initial))
+}
+id('form').onsubmit=async event=>{
+  event.preventDefault()
+  if(!current?.available||id('run').disabled)return
+  const row=current
+  const controls=id('fields')
+  let locked=false
+  try{
+    uploads.clear()
+    const values=readFields()
+    id('run').disabled=true
+    controls.inert=true
+    id('back').disabled=true
+    locked=true
+    const files=[],resolved=new Map()
+    for(const [token,item] of uploads){
+      const path=await stageFile(item)
+      files.push(path)
+      resolved.set(token,path)
+    }
+    const args=JSON.parse(JSON.stringify(values,(key,value)=>resolved.get(value)??value))
+    if(row.tool==='codex'){
+      if(args.references?.length)args.prompt+='\n\nProject references\n'+args.references.map(p=>'- '+p).join('\n')
+      delete args.references
+      if(new TextEncoder().encode(args.prompt).length>8192)throw Error('Shorten the request or attach long text as a file.')
+    }
+    if(current!==row)return
+    notify('')
+    await bridge({role:row.role,tool:row.tool,args,uploads:files})
+  }catch(err){
+    notify(err.message??String(err))
+    id('message').scrollIntoView({block:'center'})
+  }finally{
+    if(locked){id('run').disabled=!current?.available;controls.inert=false;id('back').disabled=false}
+  }
+}
+id('back').onclick=()=>{
+  for(const release of cleanups)release()
+  cleanups=[]
+  id('detail').hidden=true
+  id('list').hidden=false
+  notify('')
+  window.scrollTo(0,scrollPosition)
+}
+id('role').onchange=id('filter').onchange=id('search').oninput=draw
+bridge({ready:true})
+</script>
+</body>
+</html>
