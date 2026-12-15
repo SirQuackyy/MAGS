@@ -134,6 +134,7 @@ struct Loaded {
     sha: String,
     bytes: u64,
     photo: Option<Photo>,
+    sequence: Vec<(Photo, Duration)>,
     text: Option<String>,
     caption: Option<String>,
 }
@@ -174,10 +175,58 @@ fn inspect(item: &Item) -> Result<Loaded> {
         sha,
         bytes,
         photo: None,
+        sequence: Vec::new(),
         text: None,
         caption: None,
     };
-    if picture {
+    if picture && item.extension() == "gif" {
+        use image::{AnimationDecoder, ImageDecoder};
+        let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(input))?;
+        let (width, height) = decoder.dimensions();
+        let frame_bytes = u64::from(width) * u64::from(height) * 4;
+        let budget = 64 * 1024 * 1024;
+        ensure!(
+            frame_bytes > 0 && frame_bytes <= budget,
+            "GIF exceeds the 64 MiB frame budget"
+        );
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(budget);
+        decoder.set_limits(limits)?;
+        let max_frames = (budget / frame_bytes).min(180) as usize;
+        for frame in decoder.into_frames().take(max_frames + 1) {
+            if result.sequence.len() >= max_frames {
+                result.caption = Some(format!("Preview limited to the first {max_frames} frames"));
+                break;
+            }
+            let frame = frame?;
+            let delay = Duration::from(frame.delay())
+                .clamp(Duration::from_millis(16), Duration::from_secs(60));
+            let mut rgba = frame.into_buffer();
+            let mut alpha = false;
+            for pixel in rgba.pixels_mut() {
+                pixel.0.swap(0, 2);
+                alpha |= pixel.0[3] < 255;
+            }
+            result.sequence.push((
+                Photo {
+                    image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
+                    width,
+                    height,
+                    name: format!("{}   #{}", item.name(), result.sequence.len() + 1),
+                    alpha,
+                },
+                delay,
+            ));
+        }
+        result.photo = Some(
+            result
+                .sequence
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("Empty GIF"))?
+                .0
+                .clone(),
+        );
+    } else if picture {
         let decode = || -> Result<Photo> {
             let fmt = image::ImageFormat::from_path(&result.path)?;
             let mut reader = image::ImageReader::with_format(std::io::Cursor::new(input), fmt);
@@ -256,6 +305,8 @@ pub(super) struct Browser {
     task: Option<Arc<()>>,
     viewer: Option<Entity<AssetPreview>>,
     pub(super) confirm: bool,
+    frame: usize,
+    advance_at: Option<Instant>,
     feedback: Option<Entity<TextInput>>,
 }
 impl Browser {
@@ -269,15 +320,24 @@ impl Browser {
         if let Some(viewer) = self.viewer.take() {
             viewer.update(cx, |p, cx| p.clear(cx))
         }
-        if let Some(p) = self.loaded.take().and_then(|l| l.photo) {
-            if !self
-                .reference
-                .as_ref()
-                .is_some_and(|r| Arc::ptr_eq(&r.image, &p.image))
-            {
-                cx.drop_image(p.image, None)
+        if let Some(mut output) = self.loaded.take() {
+            if output.sequence.is_empty() {
+                if let Some(p) = output.photo.take() {
+                    output.sequence.push((p, Duration::ZERO))
+                }
+            }
+            for (p, _) in output.sequence {
+                if !self
+                    .reference
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(&r.image, &p.image))
+                {
+                    cx.drop_image(p.image, None)
+                }
             }
         }
+        self.advance_at = None;
+        self.frame = 0;
         self.request = None;
         self.error = None;
         self.loading = false;
@@ -289,6 +349,24 @@ impl Browser {
             cx.drop_image(p.image, None)
         }
         *self = Default::default();
+    }
+    fn advance(&mut self, delta: usize) {
+        let Some(l) = &mut self.loaded else { return };
+        if l.sequence.is_empty() {
+            return;
+        }
+        self.frame = (self.frame + delta) % l.sequence.len();
+        let (p, delay) = &l.sequence[self.frame];
+        l.photo = Some(p.clone());
+        if self.advance_at.is_some() {
+            self.advance_at = Some(Instant::now() + *delay);
+        }
+    }
+    pub(super) fn animate(&mut self, cx: &mut Context<StudioApp>) {
+        if self.advance_at.is_some_and(|t| Instant::now() >= t) {
+            self.advance(1);
+            cx.notify();
+        }
     }
     fn filtered(&self, item: &Item) -> bool {
         match self.filter {
@@ -314,23 +392,30 @@ impl StudioApp {
         let Some(root) = self.output_root() else {
             return;
         };
-        let mut review = if self.editor.lab.is_some() {
-            vec![]
-        } else {
-            self.review.clone()
-        };
-        review.sort_by_key(|r| r.status != ReviewStatus::Pending);
+        let studio = self
+            .backend
+            .studio()
+            .filter(|s| self.editor.lab.is_none() && s.paths.root == root);
         let b = &mut self.editor.outputs;
         b.scan = true;
         b.root = Some(root.clone());
         let token = Arc::new(());
         b.task = Some(token.clone());
         cx.spawn(async move |this, cx| {
-            let (mut files, limit) = cx
+            let (mut files, limit, review) = cx
                 .background_executor()
                 .spawn(async move {
                     let path = root.canonicalize().unwrap_or(root);
-                    catalog(&path)
+                    let (files, limit) = catalog(&path);
+                    let mut review = studio
+                        .and_then(|s| s.db.review_items(None).ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .rev()
+                        .filter(|r| r.status != ReviewStatus::Superseded)
+                        .collect::<Vec<_>>();
+                    review.sort_by_key(|r| r.status != ReviewStatus::Pending);
+                    (files, limit, review)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -946,8 +1031,49 @@ impl StudioApp {
                     if p.width.max(p.height) > 4096 {
                         info = info.child(label("Preview reduced to 4096 px"))
                     }
-                    if item.extension() == "gif" {
-                        info = info.child(label("First frame only"))
+                    if l.sequence.len() > 1 {
+                        let n = l.sequence.len();
+                        let playing = b.advance_at.is_some();
+                        info = info
+                            .child(section("ANIMATION"))
+                            .child(label(format!("Frame {} / {n}", b.frame + 1)))
+                            .child(
+                                row()
+                                    .child(tool("previous-animation", "‹", false).on_click(
+                                        cx.listener(move |s, _, _, cx| {
+                                            let b = &mut s.editor.outputs;
+                                            b.advance_at = None;
+                                            b.advance(n - 1);
+                                            cx.notify()
+                                        }),
+                                    ))
+                                    .child(
+                                        tool(
+                                            "play-animation",
+                                            if playing { "Pause" } else { "Play" },
+                                            playing,
+                                        )
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| {
+                                                let b = &mut s.editor.outputs;
+                                                b.advance_at = if b.advance_at.is_some() {
+                                                    None
+                                                } else {
+                                                    Some(Instant::now())
+                                                };
+                                                cx.notify()
+                                            }),
+                                        ),
+                                    )
+                                    .child(tool("next-animation", "›", false).on_click(
+                                        cx.listener(|s, _, _, cx| {
+                                            let b = &mut s.editor.outputs;
+                                            b.advance_at = None;
+                                            b.advance(1);
+                                            cx.notify()
+                                        }),
+                                    )),
+                            );
                     }
                 }
                 if let Some(c) = &l.caption {
@@ -1097,7 +1223,13 @@ impl StudioApp {
                         let b = &mut s.editor.outputs;
                         let current = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
                         if let Some(old) = b.reference.take() {
-                            if !current.is_some_and(|p| Arc::ptr_eq(&p.image, &old.image)) {
+                            if !current.is_some_and(|p| Arc::ptr_eq(&p.image, &old.image))
+                                && !b.loaded.as_ref().is_some_and(|l| {
+                                    l.sequence
+                                        .iter()
+                                        .any(|(p, _)| Arc::ptr_eq(&p.image, &old.image))
+                                })
+                            {
                                 cx.drop_image(old.image, None)
                             }
                         } else {
@@ -1454,4 +1586,120 @@ impl StudioApp {
             cx.update(|app|app.quit());
         }));
     }
+}
+
+// Open a tool's actual results as one read-only set. A review id, when
+// present, is resolved against the current project's database, never inferred
+// from a filename or from the last submission shown by another workspace.
+impl StudioApp {
+    pub(in crate::app) fn inspect_tool_files(
+        &mut self,
+        files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if !self.editor_visible() {
+            return;
+        }
+        let list: Vec<_> = files
+            .into_iter()
+            .take(512)
+            .filter_map(|path| {
+                let rel = if path.is_absolute() {
+                    path.strip_prefix(&root).ok()?.to_owned()
+                } else {
+                    path
+                };
+                if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+                    return None;
+                }
+                Some(Item {
+                    root: root.clone(),
+                    rel,
+                    source: "Tool output",
+                    review: None,
+                })
+            })
+            .collect();
+        let Some(first) = list.first().cloned() else {
+            self.editor.message = "Use Open files for an external output".into();
+            self.show_outputs(None, cx);
+            return;
+        };
+        self.editor.release();
+        let b = &mut self.editor.outputs;
+        b.close(cx);
+        b.previous = Some(self.tab);
+        b.root = Some(root);
+        b.files = list;
+        self.tab = Tab::Review;
+        self.select_output(first, cx);
+        cx.notify();
+    }
+    pub(in crate::app) fn inspect_submission(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.editor_visible() {
+            self.go_tab(Tab::Review);
+            cx.notify();
+            return;
+        }
+        let Some(studio) = self.backend.studio() else {
+            return;
+        };
+        let Ok(Some(r)) = studio.db.review_item(id) else {
+            self.show_outputs(None, cx);
+            return;
+        };
+        let rel = if r.status == ReviewStatus::Imported {
+            r.destination.clone().unwrap_or_else(|| r.path.clone())
+        } else {
+            r.path.clone()
+        };
+        let it = Item {
+            root: r.worktree.clone(),
+            rel: rel.into(),
+            source: "Review",
+            review: Some(Box::new(r)),
+        };
+        self.editor.outputs.chosen = Some(it);
+        self.show_outputs(None, cx);
+    }
+}
+
+#[test]
+fn inspect_animation_steps_without_touching_source() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("spark.gif");
+    {
+        let mut gif = image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap());
+        for c in [0, 64, 255] {
+            gif.encode_frame(image::Frame::from_parts(
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([c, 0, 0, 255])),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(40, 1),
+            ))
+            .unwrap();
+        }
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let item = Item {
+        root: d.path().to_owned(),
+        rel: "spark.gif".into(),
+        source: "Tool output",
+        review: None,
+    };
+    let data = inspect(&item).unwrap();
+    assert_eq!(data.sequence.len(), 3);
+    assert_eq!(data.sequence[1].1, Duration::from_millis(40));
+    let mut b = Browser {
+        loaded: Some(data),
+        ..Default::default()
+    };
+    b.advance(2);
+    assert_eq!(b.frame, 2);
+    b.advance(1);
+    assert_eq!(b.frame, 0);
+    assert_eq!(bytes, std::fs::read(path).unwrap());
 }

@@ -700,7 +700,10 @@ impl StudioApp {
                 }
             }
             if let Some(sheet) = self.vfx_ui.sheet.clone().filter(|p| p.is_file()) {
-                detail = detail.child(section("UNITY PREVIEW (8 frames)")).child(img(sheet).w(px(600.)));
+                let files=std::iter::once(sheet.clone()).chain(self.vfx_ui.gif.clone()).collect::<Vec<_>>();
+                detail = detail.child(section("UNITY PREVIEW (8 frames)")).child(img(sheet).w(px(600.)))
+                    .when(self.editor_visible(),|d|d.child(button("inspect-vfx","Inspect VFX frames",ACCENT)
+                        .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(files.clone(),cx)))));
             }
             if let Some(ed) = editor {
                 detail = detail

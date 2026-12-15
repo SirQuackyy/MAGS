@@ -3,7 +3,7 @@
 //! stages, progress, turntable, cost and the review link — read from db meta
 //! (`studio_core::img3d`), where the tool records every stage.
 
-use super::{StudioApp, Tab};
+use super::StudioApp;
 use crate::widgets::{button, chip, section, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, PathPromptOptions, SharedString};
 use std::time::{Duration, Instant};
@@ -210,12 +210,13 @@ impl StudioApp {
             card = card.child(media);
             let mut actions = div().flex().gap_1();
             if let Some(m) = &j.outputs.model {
-                actions = actions.child(chip(m.clone(), MUTED));
+                let files = std::iter::once(std::path::PathBuf::from(m)).chain(j.outputs.thumbnails.iter().map(std::path::PathBuf::from)).collect::<Vec<_>>();
+                actions = actions.child(chip(m.clone(), MUTED)).when(self.editor_visible(), |d| d.child(button(("inspect-model", i as u64), "Inspect 3D", ACCENT)
+                    .on_click(cx.listener(move |s,_,_,cx| s.inspect_tool_files(files.clone(),cx)))));
             }
-            if j.review_id.is_some() {
-                actions = actions.child(button(("i3-rv", i as u64), "Open review", OK).on_click(cx.listener(|this, _, _, cx| {
-                    this.tab = Tab::Review;
-                    cx.notify();
+            if let Some(id) = j.review_id {
+                actions = actions.child(button(("i3-rv", i as u64), "Open review", OK).on_click(cx.listener(move |this, _, _, cx| {
+                    this.inspect_submission(id,cx);
                 })));
             }
             let key = j.clone();

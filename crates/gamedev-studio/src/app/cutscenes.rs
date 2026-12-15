@@ -249,6 +249,11 @@ impl StudioApp {
             if let Some(sc) = e.script.clone() {
                 let plan = cutscene::plan(&sc, &e.name).ok();
                 let mut rows = vec![];
+                let boards=sc.shots.iter().map(|shot|storyboard_path(&root,&e.name,shot)).filter(|p|p.is_file()).collect::<Vec<_>>();
+                if self.editor_visible() && !boards.is_empty(){
+                    detail=detail.child(button("inspect-boards","Browse storyboard shots",ACCENT)
+                        .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(boards.clone(),cx))));
+                }
                 for (i, shot) in sc.shots.iter().enumerate() {
                     let p = plan.as_ref().and_then(|p| p.shots.get(i));
                     let sb = storyboard_path(&root, &e.name, shot);
@@ -340,7 +345,9 @@ impl StudioApp {
                 }
             }
             if let Some(sheet) = ui.sheet.clone().filter(|p| p.is_file()) {
-                detail = detail.child(section("CONTACT SHEET (camera renders; overlay UI not included)")).child(img(sheet).w(px(530.)));
+                detail = detail.child(section("CONTACT SHEET (camera renders only)")).child(img(sheet.clone()).w(px(530.)))
+                    .when(self.editor_visible(),|d|d.child(button("inspect-shots","Inspect camera renders",ACCENT)
+                        .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(vec![sheet.clone()],cx)))));
             }
             if let Some(ed) = editor {
                 let ent = e.clone();

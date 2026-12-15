@@ -423,6 +423,11 @@ impl StudioApp {
         }
         if !k.outputs.is_empty() {
             let folder = k.outputs[0].parent().map(Path::to_path_buf);
+            if self.editor_visible() {
+                let outputs=k.outputs.clone();
+                body=body.child(button("inspect-store","Compare store images",ACCENT)
+                    .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(outputs.clone(),cx))));
+            }
             body = body.child(desk.heading("Outputs", "Outputs")).when_some(folder, |d, f| {
                 d.child(button("sk-open", "Open folder", ACCENT).on_click(cx.listener(move |_this, _, _, cx| cx.reveal_path(&f))))
             });

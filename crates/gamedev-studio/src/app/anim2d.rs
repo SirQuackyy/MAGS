@@ -422,6 +422,11 @@ impl StudioApp {
                 // filmstrip + hold editor + onion skin for the current action
                 if let Some(act) = cur.as_ref().and_then(|c| spec.actions.iter().find(|a| &a.name == c)).cloned() {
                     let files = anim2d::frames_on_disk(&root, &spec.name, &act.name);
+                    if self.editor_visible() && !files.is_empty(){
+                        let sequence=files.clone();
+                        detail=detail.child(button("inspect-sprites","Compare animation frames",ACCENT)
+                            .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(sequence.clone(),cx))));
+                    }
                     let mut strip = div().flex().flex_wrap().gap_1();
                     for (i, f) in files.iter().enumerate() {
                         let sp = spec.clone();

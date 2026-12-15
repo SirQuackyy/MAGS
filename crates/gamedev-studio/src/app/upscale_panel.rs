@@ -252,11 +252,14 @@ impl StudioApp {
         let mut results = div().flex().flex_col().gap_1();
         for (i, (out, prev, line)) in ui.results.iter().enumerate() {
             let dir = out.parent().map(|d| d.to_path_buf());
+            let files=vec![prev.clone(),out.clone()];
             results = results.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_px()
+                    .when(self.editor_visible(),|d|d.child(button(("inspect-upscale",i as u64),"Inspect comparison and output",ACCENT)
+                        .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(files.clone(),cx)))))
                     .child(div().rounded_md().overflow_hidden().child(img(prev.clone()).h(px(180.)).max_w(px(720.))))
                     .child(div().flex().gap_1().items_center().child(div().text_xs().text_color(rgb(TEXT)).child(line.clone())).when_some(dir, |d, dir| {
                         d.child(button(("up-open", i as u64), "Show folder", MUTED).on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&dir))))

@@ -592,6 +592,9 @@ impl StudioApp {
         if self.tab != Tab::Review && e.outputs.root.is_some() {
             e.outputs.close(cx);
         }
+        if visible && self.tab == Tab::Review {
+            e.outputs.animate(cx);
+        }
         e.reconcile(visible, cx);
         if !visible {
             return;

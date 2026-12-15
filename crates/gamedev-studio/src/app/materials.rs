@@ -456,7 +456,10 @@ impl StudioApp {
                     };
                     maps = maps.child(div().flex().flex_col().gap_px().child(div().rounded_sm().overflow_hidden().child(img(f.clone()).w(px(96.)).h(px(96.)))).child(div().text_xs().text_color(rgb(MUTED)).child(label)));
                 }
-                div().flex().gap_2().child(div().rounded_md().overflow_hidden().child(img(set.preview.clone()).w(px(230.)).h(px(230.)))).child(maps)
+                let files=std::iter::once(set.preview.clone()).chain(set.files.iter().map(|(_,f)|f.clone())).collect::<Vec<_>>();
+                div().flex().flex_col().gap_2().child(div().flex().gap_2().child(div().rounded_md().overflow_hidden().child(img(set.preview.clone()).w(px(230.)).h(px(230.)))).child(maps))
+                    .when(self.editor_visible(),|d|d.child(button("material-inspect","Inspect sphere and texture maps",ACCENT)
+                        .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(files.clone(),cx)))))
             }
         };
         let can_save = self.materials.albedo.is_some() && self.materials.busy.is_none();
