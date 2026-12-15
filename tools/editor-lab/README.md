@@ -195,3 +195,15 @@ python3 tools/editor-lab/workspace_browser.py target/debug/gamedev-studio "$E/wo
 ```
 
 Open Workspace with Ctrl+0 or Cmd+0. With the repository focused, Left and Right select History, Changes, Conflicts or LFS. Up and Down move across entries. Use Verify local LFS object or Ctrl+Alt+L (Cmd+Option+L on Mac). The check covers one standard local cache file up to 256 MiB and the selected pointer's digest and size. A missing, linked, changed, custom or unreadable store cannot earn a match. Remote LFS, Unity import, checkpoint acceptance and device delivery each require separate proof.
+
+### Split Play Mode
+
+Run the native `MAGS_CHECK_INPUT=play` sequence against the two-scene lab using the same window size and trace settings. After it exits, run the following command with the desktop log.
+
+```sh
+python3 tools/editor-lab/check_split.py "$run/input.log"
+```
+
+The report includes the whole session, activation through the first pause, the focused interval from the letterbox check, and the brief W press through release. Phase boundaries use the last GPUI paint timestamp before each scripted event. Each surface needs its own matched receipt, sequence and capture time. Duplicate paints receive no credit. Preserve the activation delay and the duration of the movement when presenting these numbers. Wire 2 has no camera motion acknowledgement. This rate measures new painted frames only. Use the separate Edit Mode test to measure changed pixels tied to individual gestures.
+
+On macOS the navigation-capable client uses a 36 Hz Scene target in split Play Mode. Two pending images can share one bounded publication queue. One GPU slot stays available to Game. Both streams share three image buffers. The final-frame Game capture target remains 30 Hz. The Editor process can set `MAGS_LEGACY_SPLIT_RATE=1` for the earlier 15 Hz split Scene path. Normal Edit Mode and the protocol 1 mailbox remain independent.

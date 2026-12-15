@@ -42,7 +42,8 @@ for rel in files:
     previous=old.stdout if not old.returncode else None
     prior=subprocess.check_output(['git','show','9e2049ada5bd8facacf9dd636bb91da8b5c4d3fd:'+str(source/rel)])
     paced=subprocess.check_output(['git','show','621d6616fa92f51a7d222d0dcf273c3153715db4:'+str(source/rel)])
-    if current not in (original,preview,known_preview,previous,prior,paced):
+    previous_edit=subprocess.check_output(['git','show','05b768b3ee777101079b9cc271287aa90e07c354:'+str(source/rel)])
+    if current not in (original,preview,known_preview,previous,prior,paced,previous_edit):
         raise RuntimeError('Unrecognised file, stopping before writes: '+rel)
     new=original if args.version=='original' else preview
     if new!=current:

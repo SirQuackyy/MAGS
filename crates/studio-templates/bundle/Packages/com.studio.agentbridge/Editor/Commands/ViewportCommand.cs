@@ -18,7 +18,14 @@ namespace Studio.AgentBridge
     // socket consumer. On failure the caller still owns the offered buffer.
     internal sealed class PreviewFrameSlot
     {
-        readonly BlockingCollection<byte[]> ready=new BlockingCollection<byte[]>(1);
+        readonly BlockingCollection<byte[]> ready;
+        public PreviewFrameSlot() : this(false) { }
+        internal PreviewFrameSlot(bool split)
+        {
+            // Scene and Game readbacks can complete in the same Editor update.
+            // Allow a pair without unbounding the shared three-buffer pool.
+            ready=new BlockingCollection<byte[]>(split ? 2 : 1);
+        }
         long lastQueued;
         public bool IsCompleted => ready.IsCompleted;
         public void CompleteAdding() => ready.CompleteAdding();
@@ -44,7 +51,7 @@ namespace Studio.AgentBridge
         static ViewportCommand active;
         readonly string owner;
         readonly Camera camera;
-        readonly bool navigation, axes;
+        readonly bool navigation, axes, pacedPlay;
         readonly int payloadOffset;
         readonly Vector3 homePosition;
         readonly Quaternion homeRotation;
@@ -66,7 +73,7 @@ namespace Studio.AgentBridge
         // are published: both the header and the entire payload are replaced.
         static readonly ConcurrentQueue<byte[]> pool = new ConcurrentQueue<byte[]>();
         static bool allocated;
-        readonly PreviewFrameSlot pending = new PreviewFrameSlot();
+        readonly PreviewFrameSlot pending;
         readonly Socket socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         volatile bool lost;
         bool disposed;
@@ -106,7 +113,8 @@ namespace Studio.AgentBridge
             if (!source) throw new CliException("No camera available");
             bool navigation=(int?)args["cameraNavigation"]==1 && !EditorApplication.isPlayingOrWillChangePlaymode;
             bool axes=navigation && (int?)args["selectionAxes"]==1;
-            active = new ViewportCommand(id,source,navigation,axes);
+            active = new ViewportCommand(id,source,navigation,axes,
+                (int?)args["cameraNavigation"]==1 && EditorApplication.isPlaying);
             return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
@@ -211,11 +219,19 @@ namespace Studio.AgentBridge
             return new JObject { ["closed"]=active==null };
         }
 
-        ViewportCommand(string id, Camera seed, bool navigation, bool axes)
+        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient)
         {
             owner=id;
             this.navigation=navigation;
             this.axes=axes;
+#if UNITY_EDITOR_OSX
+            // Limit the extra work to an attached preview client in Play Mode.
+            // Wire 2 stays unchanged. Older clients keep their original cadence.
+            pacedPlay=playClient && Environment.GetEnvironmentVariable("MAGS_LEGACY_SPLIT_RATE")!="1";
+#else
+            pacedPlay=false;
+#endif
+            pending=new PreviewFrameSlot(pacedPlay);
             payloadOffset=axes ? 140 : navigation ? 64 : 56;
             homePosition=seed.transform.position;
             homeRotation=seed.transform.rotation;
@@ -270,7 +286,7 @@ namespace Studio.AgentBridge
                 // The default 8 KiB Unix socket can need hundreds of reads
                 // per 720p image. Cap the sender below one sixth of a frame.
                 // A rejected advisory option must not disable the old path.
-                if (navigation && Environment.GetEnvironmentVariable("MAGS_DEFAULT_SCENE_BUFFER")!="1")
+                if ((navigation || pacedPlay) && Environment.GetEnvironmentVariable("MAGS_DEFAULT_SCENE_BUFFER")!="1")
                 {
                     try { socket.SendBufferSize=512*1024; }
                     catch (SocketException) { }
@@ -472,9 +488,9 @@ namespace Studio.AgentBridge
             {
                 double now=(double)System.Diagnostics.Stopwatch.GetTimestamp()/System.Diagnostics.Stopwatch.Frequency;
                 bool slow=idle;
-                int rate=slow ? 1 : wantGame ? 15 : 30;
+                int rate=slow ? 1 : wantGame ? (pacedPlay ? 36 : 15) : 30;
 #if UNITY_EDITOR_OSX
-                if (EditorPreviewClock.Running && !slow)
+                if ((EditorPreviewClock.Running || (pacedPlay && wantGame)) && !slow)
                 {
                     // Camera.current can remain assigned between render passes.
                     // Track real render contexts instead of inferring activity from it.
@@ -482,8 +498,7 @@ namespace Studio.AgentBridge
                     for (int i=0;i<reads.Length;i++)
                         if (inFlight[i]) reads[i].Update();
                     if (disposed || lost) return;
-                    int sceneRate=EditorPreviewClock.SceneRate(!wantGame && now-lastMotion<.35,now);
-                    if (!wantGame) rate=sceneRate;
+                    if (!wantGame) rate=EditorPreviewClock.SceneRate(now-lastMotion<.35,now);
                 }
 #endif
                 if (wasIdle!=slow) { next=0; wasIdle=slow; }
@@ -536,8 +551,13 @@ namespace Studio.AgentBridge
         {
             if (disposed || !wantGame || EditorApplication.isPaused || !EditorApplication.isPlaying ||
                 EditorApplication.timeSinceStartup<nextGame || pendingGame>0) return;
-            nextGame=EditorApplication.timeSinceStartup+1.0/30;
+            double now=EditorApplication.timeSinceStartup;
+            const double period=1.0/30;
+            // Preserve sub-frame time across Editor updates. Do not catch up
+            // after a pause, a hidden view or a slow GPU.
             Capture(true);
+            if (!pacedPlay || pendingGame>0)
+                nextGame=(pacedPlay && nextGame>=now-period ? nextGame : now)+period;
         }
 
         // Negotiated frame extension: revision, pivot, three position
@@ -584,7 +604,9 @@ namespace Studio.AgentBridge
 
         void Capture(bool game)
         {
-            if (reading>=2 || !pool.TryDequeue(out var buffer)) { drops++; return; }
+            // Keep one GPU slot available for the final Game image.
+            bool sceneBusy=pacedPlay && wantGame && !game && reading>pendingGame;
+            if (sceneBusy || reading>=2 || !pool.TryDequeue(out var buffer)) { drops++; return; }
             bool submitted=false;
             try
             {

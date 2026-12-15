@@ -3,6 +3,66 @@ import json
 import re
 from pathlib import Path
 from frame_report import summarize
+from check_motion import frame_spacing, percentile, rolling_stats
+
+
+def joint_rates(lines):
+    """Measure each stream between the paints nearest the scripted input boundaries.
+
+    Split uses wire 2. This measures first paints and cannot establish input to
+    changed-pixel latency. Identity includes capture time across reloads.
+    """
+    arrivals, paints, markers = {}, {}, {}
+    last_paint = None
+    for line in lines:
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == 'MAGS_RX':
+            _, surface, seq, captured, received, _, _ = fields
+            arrivals[(surface, int(seq), int(captured))] = int(received)
+        elif fields[0] in ('MAGS_FRAME', 'MAGS_GAME_FRAME'):
+            _, seq, age, stamp = fields
+            last_paint = int(stamp)
+            surface = 'scene' if fields[0] == 'MAGS_FRAME' else 'game'
+            key = (surface, int(seq), last_paint - int(age))
+            if key in arrivals and arrivals[key] <= last_paint:
+                paints.setdefault(key, last_paint)
+        elif fields[0] == 'MAGS_GAME' and last_paint is not None:
+            markers.setdefault(fields[1].split('=', 1)[1], last_paint)
+    results = {}
+    for name, first, last in [('unpaused', 'activate', 'ctrl-shift-p'),
+                              ('focused', 'letterbox', 'ctrl-shift-p'),
+                              ('movement', 'down', 'up')]:
+        begin, end = markers.get(first), markers.get(last)
+        if begin is None or end is None or end - begin < 1000:
+            raise ValueError('missing full second of joint Play evidence')
+        surfaces = {}
+        for surface in ('scene', 'game'):
+            frames = [(t, t-key[2]) for key, t in paints.items()
+                      if key[0] == surface and begin <= t < end]
+            if not frames:
+                raise ValueError('missing ' + surface + ' paints during ' + name)
+            times = [t for t, _ in frames]
+            span = [begin, *times, end]
+            surfaces[surface] = dict(duration_ms=end-begin, matched=len(times),
+                first_ms=times[0]-begin, trailing_ms=end-times[-1],
+                max_gap_ms=max(b-a for a, b in zip(span, span[1:])),
+                fps=round(len(times)*1000/(end-begin), 2),
+                p95_age_ms=percentile([age for _, age in frames], 95),
+                **rolling_stats(times, begin, end), **frame_spacing(times))
+        results[name] = surfaces
+    return results
+
+
+def play_receipts(receipts):
+    """Only the initial selection is optional. All play controls occur once."""
+    start = 1 if receipts and receipts[0][0] == 'select' else 0
+    controls = receipts[start:]
+    if [r[0] for r in controls] != ['enter', 'pause', 'step', 'resume', 'exit']:
+        raise ValueError('missing or duplicated Unity control')
+    return dict(controls)
+
 
 
 def check(trace):
@@ -36,14 +96,13 @@ def check(trace):
         raise ValueError("missing or repeated journal events")
     if any(j[2] != ("true" if i >= 12 else "false") for i, j in enumerate(journal)):
         raise ValueError("event selection was not retained")
-    if [r[0] for r in receipts] != ["enter", "pause", "step", "resume", "exit"]:
-        raise ValueError("missing or duplicated Unity control")
+    controls = play_receipts(receipts)
     if len([r for r in lines if r.startswith("MAGS_INPUT before=finish ") and "dirty=false" in r]) != 1:
         raise ValueError("missing clean finish")
     report = summarize(lines)
     if report["invalid_timestamps_or_rows"] or any(report.get(k, {}).get("matched", 0) < 2 for k in ("scene","game")):
         raise ValueError("missing joint socket and paint evidence")
-    return dict(receipts_ms=dict(receipts), events=journal[-1][1], timings=report)
+    return dict(receipts_ms=controls, events=journal[-1][1], timings=report, **joint_rates(lines))
 
 
 if __name__ == "__main__":
