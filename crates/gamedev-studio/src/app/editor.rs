@@ -63,12 +63,17 @@ fn convert(frame: Frame, stream: u64) -> Picture {
     // Metal camera requests are bottom-up. The end-of-frame blit already
     // has the top-down order expected by GPUI.
     if !frame.game {
+        // One scanline of scratch space keeps the socket worker on bulk
+        // copies even in development builds. Never allocate a second frame.
+        let mut row = [0u8; WIDTH * 4];
         let (upper, lower) = pixels.split_at_mut(WIDTH * HEIGHT * 2);
         for (a, b) in upper
             .chunks_exact_mut(WIDTH * 4)
             .zip(lower.chunks_exact_mut(WIDTH * 4).rev())
         {
-            a.swap_with_slice(b);
+            row.copy_from_slice(a);
+            a.copy_from_slice(b);
+            b.copy_from_slice(&row);
         }
     }
     let image =
@@ -83,6 +88,31 @@ fn convert(frame: Frame, stream: u64) -> Picture {
         seq: frame.sequence,
         capture: frame.captured_ms,
         drops: frame.dropped,
+    }
+}
+
+#[test]
+fn camera_rows_flip_once_and_final_game_rows_stay_top_down() {
+    const STRIDE: usize = WIDTH * 4;
+    let mut bytes = vec![0; STRIDE * HEIGHT];
+    for (y, row) in bytes.chunks_exact_mut(STRIDE).enumerate() {
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&[x as u8, y as u8, (y >> 8) as u8, 255]);
+        }
+    }
+    for game in [false, true] {
+        let picture = convert(Frame {
+            game, input: false, camera_ack: Some(97), transform_preview: true, axes: None,
+            sequence: 31, captured_ms: 42, dropped: 3, pixels: bytes.clone(),
+        }, 4);
+        assert_eq!((picture.stream, picture.seq, picture.capture, picture.drops), (4, 31, 42, 3));
+        assert_eq!(picture.camera_ack, Some(97));
+        let data = picture.image.as_bytes(0).unwrap();
+        assert_eq!(data.len(), bytes.len());
+        for (y, row) in data.chunks_exact(STRIDE).enumerate() {
+            let source = if game { y } else { HEIGHT - 1 - y };
+            assert_eq!(row, &bytes[source * STRIDE..(source + 1) * STRIDE]);
+        }
     }
 }
 
