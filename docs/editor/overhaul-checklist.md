@@ -27,13 +27,16 @@ Fix the 720p presentation gaps and protect the active edit. In parallel, make th
 - [x] Image comparison, GLB geometry, WAV waveform, text, GIF frames, macOS video samples and imported Unity thumbnails were tested at different layers.
 - [x] A disposable review test kept an unrelated Git edit separate, rejected changed inputs and imported the corrected set once under competing decisions.
 - [x] All 66 stable destinations and eight roles are present in the inventory. The last full paint matrix exercised both shells. All 191 tool IDs were listed from the local MCP executable.
-- [x] The locked Rust workspace at 0043f6a5af4e86c2b8abca5bd13af2bbb59d3c37 ran 1,441 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
+- [x] The locked Rust workspace at e27a84ab21e3149861a3a9482bf8d61d85841d61 ran 1,446 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
 - [x] Project Find opened the requested prefab and its Unity thumbnail. Escape restored the search. Console Find opened an existing stack trace and left the scene clean.
 - [x] The merge fixture rejected invalidated review evidence and verified the resulting merge commit against its two expected parents.
+- [x] Native keyboard and pointer events played a saved storyboard, stepped over a cut and returned from a missing shot. Music mute, solo and all four intensity arrows were exercised with unlinked stems. The controls did not exercise physical audio playback.
 
 ## Stop conditions for rollout
 
-The first visibility-aware 20-minute run peaked at 147 MiB of sampled desktop memory. Foreground intervals averaged 2.2 unique paints per second. Most samples were offscreen. An optimized follow-up reduced conversion cost but did not resolve capture latency. Twelve direct socket cycles over 36 minutes measured 25.66–29.94 fps active, 0.99–1.01 idle and 25.69–29.95 resumed. The separate split4 desktop run measured 316 ms p95 capture to paint for Scene and 62 ms for Game. Input-to-display response remains unproven. Keep the transport experimental. Of 74 shortcut rows, 36 have partial Mac input evidence and 38 are untested. Live cloud, a signed physical phone, native Windows and native Linux remain open.
+The isolated two-hour run sustained one valid session with 30,504 received frames. Foreground speed was 4.24 fps at 450 ms p95 frame age and 15,249 reported capture drops. The longest gap between paints was 2,042 ms. Capture-to-arrival p95 was 421 ms. Arrival-to-paint p95 was 39 ms. Direct active socket trials measured 25.66–29.94 fps under different conditions. Verify Editor focus and visibility under matched conditions before choosing a transport. Retain the opt-in flag, still and Unity fallback. Two earlier endurance runs hit stale heartbeats.
+
+Of 74 bindings, 41 have some Mac input evidence and 33 remain untested. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -69,7 +72,7 @@ Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reache
 
 **Partial** · Depends on M01 · Reference pages 02,06
 
-Hidden URP camera, render requests, bounded GPU readback, binary socket, BGRA display, frame age and fallback are working on the Mac fixture. The long run missed its target. Offscreen throttling and a 450 ms input lease are implemented behind capability checks. The short direct rate test passed. Presentation remains below target. A 90-minute run lost frame flow. Recovery works in forced short interruptions. Two subsequent endurance attempts stopped on stale Editor heartbeats.
+A hidden URP camera and bounded GPU readback deliver binary BGRA frames to GPUI. The isolated two-hour continuity run passed with one session and no empty foreground intervals. Earlier runs lost continuity or stopped on stale heartbeats. Foreground presentation remains below target at 4.24 fps and 450 ms p95 frame age.
 
 - [ ] Measure visible, obscured and minimized windows separately. Fix paint gaps, pacing and stale-frame transitions.
 - [ ] Test color, orientation, sizing, Retina and project switches. Measure 720p presentation at 30 fps and p95 input to visible change under 100 ms.
@@ -77,20 +80,20 @@ Hidden URP camera, render requests, bounded GPU readback, binary socket, BGRA di
 
 **Acceptance**  Record 720p timing, memory, color and orientation. Cover Unity, resize and switch tabs. Demonstrate a labeled fallback.
 
-**Evidence**  stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120
+**Evidence**  stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json
 
 ### M03 · One reversible edit
 
 **Partial** · Depends on M01 M02 · Reference pages 02,11
 
-Two identically named non-collider prefabs were picked separately. Fifty pointer moves yielded one rotation and one Unity Undo. Cancellation, redo, prefab overrides, stale edits, external Light changes and save/reopen were exercised.
+Two identically named non-collider prefabs were picked separately. Fifty pointer moves yielded one rotation and one Unity Undo. Cancellation, redo, prefab overrides, stale edits, external Light changes and save/reopen were exercised. Both Create Child shortcuts changed the correct parent, each reverted with one Unity Undo. Project focus prevented creation.
 
 - [ ] Verify a native Unity menu Undo updates the visible MAGS selection without reselection. Cover unsaved scenes, parent changes and reload during drag.
 - [ ] Check independent edits during the gesture and confirm foreign Undo groups are never collapsed.
 
 **Acceptance**  Selection matches. Exactly one Undo, correct redo, cancel, save, reopen, stale revision rejection and prefab override.
 
-**Evidence**  picking-final.log · persistence3.log · input-c.log
+**Evidence**  picking-final.log · persistence3.log · input-c.log · final9-child.log
 
 ### M04 · Real gameplay and transport decision
 
@@ -103,7 +106,7 @@ A trigger fired once. Final Game frames included HUD and nonzero listener sample
 
 **Acceptance**  Video, timings and play trace show one trigger and no input leaks. Set tested capability flags and revise estimates.
 
-**Evidence**  visibility2.log · audit-play.log · pier-play.mp4
+**Evidence**  visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result
 
 ### M05 · Editor state and commands
 
@@ -156,7 +159,7 @@ Old and new packages were swapped in the lab. Fifty reconnects preserved the ses
 
 **Acceptance**  Old bridge works with reduced features. Pass 50 reconnects, dropped acknowledgements, import, reload and unauthorized session tests.
 
-**Evidence**  reconnect2.log · lost-ack.log · migrate-old.log · migrate-new.log · overnight/interrupt1-check.log
+**Evidence**  reconnect2.log · lost-ack.log · migrate-old.log · migrate-new.log · overnight/interrupt1-check.log · overnight/final9-interrupt.result
 
 ### M08 · Scene authoring
 
@@ -264,7 +267,7 @@ Compiled tool listings match 191 unique IDs, eight role-specific grants and 66 s
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
-**Evidence**  descriptions.json · describe.log · role-inventory.json · routes3.log
+**Evidence**  descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log
 
 ### M15 · Project browser and Asset Forge
 
@@ -277,20 +280,21 @@ Project Find indexes up to 1,200 nested files. Enter opens the exact imported as
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log
 
 ### M16 · Lighting and cutscene Timeline
 
 **Partial** · Depends on M09 M14 M15 · Reference pages 11,12
 
-Light intensity and Undo were verified on a prefab fixture. Storyboards and sheets can be inspected. Sampled video has a position strip and playback controls.
+Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
-- [ ] Preview presets with the same camera and exposure. Show linked instances, overrides, restore, explicit application and separate baking.
-- [ ] Implement shot list, scrub, trim, camera blends, animation, audio, signals and safe round-trip in cutscene.rs. Preserve unsupported clips and keep timeline.rs for Codex history.
+- [ ] Preview lighting presets at matched camera and exposure. Verify linked instances, overrides, restore, application and separate baking.
+- [ ] Add continuous scrubbing, trim, blend visualization, animation, sound, signals and a round-trip with Unity. Keep unsupported clips intact and preserve Codex history.
+- [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  properties3.log · media3.log
+**Evidence**  properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result
 
 ### M17 · One Workspace
 
@@ -351,14 +355,14 @@ Redesigned desktop service actions and live cloud validation are pending.
 
 **Partial** · Depends on M12 M19 M20 · Reference pages 04,05,08,09
 
-Integrated local Companion through 66ad66a, including saved scene inspection and version-bound investigation. Eight contract, ten sync and three artifact Swift fixture checks passed. Both unsigned iOS targets built.
+Local Companion through d5656af includes scene inspection, version-bound investigation, history and repository previews. Twelve contract, eleven sync, three artifact and four repository editing checks passed. Unsigned arm64 simulator and device targets built.
 
 - [ ] Pair a signed device in a disposable workspace. Verify browsing, attachment hashes, approvals, retries, disconnect and matching checkpoint after reconnect.
 - [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  overnight/ios-integration7 · level2.log
+**Evidence**  overnight/ios-integration8 · integration8-repository.log
 
 ### M22 · Build Profiles, permissions and parity
 
@@ -377,7 +381,7 @@ The original destinations and roles remain discoverable. The Build Profiles chor
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-The row-by-row ledger has 36 partial Mac checks and 38 untested rows out of 74. There is no platform-wide pass. Find was exercised from Project and Console, including text focus, preview return and the expanded trace.
+41 Mac rows have partial input evidence and 33 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification.
 
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
@@ -390,14 +394,14 @@ The row-by-row ledger has 36 partial Mac checks and 38 untested rows out of 74. 
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-Local Rust, GPUI, Unity, package migration and mobile fixtures have evidence. The first long-run performance test failed.
+The locked workspace passed 1,446 tests with 16 ignored. Both GPUI shells have separate paint checks. Input, interactive Unity, migration and phone fixtures have their own evidence. A two-hour continuity pass still missed the presentation target.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log
+**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration9-workspace.log · overnight/final9-matrix.result
 
 ### M24 · Reversible rollout
 
@@ -767,14 +771,14 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K06 | Edit · Paste | Ctrl+V | Cmd+V | Prefer the focused field. Validate type, parent, overwrite, project and destination. | partial clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch |
 | K07 | Edit · Duplicate | Ctrl+D | Cmd+D | Duplicate the active selection through Unity. Preserve references and Undo where supported. | partial panels-final.log and duplicate3.log |
 | K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial text1.log field selection |
-| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial hierarchy1.log and lower4.log · Hierarchy, Project and Console Find. Enter opens a prefab thumbnail or stack. Escape restores selection and context. |
+| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack. |
 | K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial panels-final.log · scene Save only |
 | K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | untested  |
 | K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | untested  |
 | K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | untested  |
 | K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | untested  |
 | K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | untested  |
-| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | untested  |
+| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
 | K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | untested  |
 | K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | untested  |
 | K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. Multi-page navigation needs input evidence. |
@@ -804,9 +808,9 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K43 | Scene drag · Toggle vertex snap | Shift+V | Shift+V | Show state. Clear transient state on tool switch. | untested  |
 | K44 | Scene drag · Surface snap | Ctrl+Shift+drag | Cmd+Shift+drag | Snap to a valid surface using supported hits. Never commit an invalid target. | untested  |
 | K45 | Context · Cancel / release | Escape | Escape | Topmost modal, gesture, text edit or Game capture only. No cascading cancellation. | partial input-c.log, split-final.log and panels-final.log |
-| K46 | Editor · Enter / stop Play Mode | Ctrl+P | Cmd+P | Use play_mode. Suppress repeats. Disable during transitions. | partial split-final.log |
-| K47 | Editor · Pause / resume | Ctrl+Shift+P | Cmd+Shift+P | Replace the old secondary command palette binding. Never toggle outside Play Mode. | partial split-final.log and panels-final.log disabled in Edit |
-| K48 | Editor · Step one frame | Ctrl+Alt+P | Cmd+Option+P | Only while paused. Await acknowledgement. Ignore repeat. | partial split-final.log |
+| K46 | Editor · Enter / stop Play Mode | Ctrl+P | Cmd+P | Use play_mode. Suppress repeats. Disable during transitions. | partial final9-split.log and overnight/final9-hud.result · Single Enter Play and Stop receipts. |
+| K47 | Editor · Pause / resume | Ctrl+Shift+P | Cmd+Shift+P | Replace the old secondary command palette binding. Never toggle outside Play Mode. | partial final9-split.log and panels-final.log · Pause, resume and disabled in Edit. |
+| K48 | Editor · Step one frame | Ctrl+Alt+P | Cmd+Option+P | Only while paused. Await acknowledgement. Ignore repeat. | partial final9-split.log · One Step receipt while paused. |
 | K49 | Panel · Toggle maximize | Shift+Space | Shift+Space | Toggle only the focused dock and restore prior ratios. Respect Game and text focus. | partial panels-final.log maximize and restore |
 | K50 | Panel · Focus Scene | Ctrl+1 | Cmd+1 | Activate existing panel or reopen the tab. | partial picking-final.log and dock2.log |
 | K51 | Panel · Focus Game | Ctrl+2 | Cmd+2 | Focus the tab without implicitly entering Play Mode. | partial split-final.log |
@@ -819,10 +823,10 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial input-c.log and legacy1.log |
 | K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial panels-final.log |
 | K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | untested  |
-| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | untested  |
-| K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | untested  |
-| K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | untested  |
-| K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | untested  |
+| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples only. |
+| K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | partial final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples. |
+| K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | partial final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture. |
+| K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | partial final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture. |
 | K65 | Build · Build Profiles | Ctrl+Shift+B | Cmd+Shift+B | Open the build profile chooser. | partial panels-final.log · Ship destination only |
 | K66 | Build · Build and Run | Ctrl+B | Cmd+B | Preview target and prerequisites. Require valid build destination. Legacy profile uses BuildDev. | untested  |
 | K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial panels-final.log · Ctrl and Cmd palette |
