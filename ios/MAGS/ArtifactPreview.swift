@@ -1,0 +1,404 @@
+import SwiftUI
+import WebKit
+import QuickLook
+import AVKit
+import ImageIO
+import UniformTypeIdentifiers
+
+struct ServiceJobTitle:View {
+    @EnvironmentObject private var studio:Studio
+    let job:Job
+    @State private var tool:String?
+    var body:some View {
+        Text(tool ?? job.title)
+            .task(id:"\(job.commit)/\(job.input)") {
+                tool=nil
+                guard job.plan==["project.run"] else {return}
+                do {
+                    let bytes=try await studio.client().object(job.commit,job.input)
+                    let request=try JSONSerialization.jsonObject(with:bytes) as? [String:Any]
+                    guard let name=request?["tool"] as? String,name.isLabel else{return}
+                    try Task.checkCancellation()
+                    tool=name=="codex" ? "Codex":name.replacingOccurrences(of:"_",with:" ").capitalized
+                } catch {}
+            }
+    }
+}
+
+
+struct JobOutputPanel:View {
+    @EnvironmentObject private var studio:Studio
+    let job:Job
+    let bytes:Data
+    @State private var catalog:JobArtifacts?
+    @State private var files:ArtifactFiles?
+    @State private var warning:String?
+    @State private var retry=0
+    var body:some View {
+        Group {
+            if let catalog,let files {
+                if let tool=catalog.tool {Text(tool.replacingOccurrences(of:"_",with:" ").capitalized).font(.headline)}
+                if let summary=catalog.summary { Text(summary).font(.subheadline) }
+                ForEach(catalog.items.prefix(12)) { item in
+                    NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label:{ row(item) }
+                }
+                if catalog.items.count>12 {
+                    NavigationLink("All \(catalog.items.count) outputs") {
+                        OutputList(catalog:catalog,files:files)
+                    }
+                }
+                if !catalog.deleted.isEmpty {
+                    DisclosureGroup("Removed files (\(catalog.deleted.count))") {
+                        ForEach(catalog.deleted,id:\.self){Text($0).font(.caption).textSelection(.enabled)}
+                    }
+                }
+                if let warning { Text(warning).font(.footnote);Button("Retry project files"){retry+=1} }
+            } else { ProgressView("Reading artifact…") }
+        }
+        .task(id:"\(job.id)-\(bytes.digest)-\(retry)") {
+            warning=nil
+            let parsed=JobArtifacts.inspect(bytes,job:job)
+            catalog=parsed
+            files=ArtifactFiles(service:{try await studio.client()})
+            if parsed.tool != nil {
+                do {
+                    let next=try await parsed.atCheckpoint(raw:bytes,job:job,client:try await studio.client())
+                    try Task.checkCancellation();catalog=next
+                } catch { if !Task.isCancelled { warning="Project files could not be loaded from this job’s revision. Embedded outputs are available above." } }
+            }
+        }
+    }
+    private func row(_ item:ResultItem)->some View {
+        VStack(alignment:.leading,spacing:3){Text(item.name);Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+    }
+}
+
+private struct OutputList:View {
+    let catalog:JobArtifacts
+    let files:ArtifactFiles
+    @State private var search=""
+    var body:some View {
+        List(catalog.items.filter{search.isEmpty || ($0.name+" "+$0.detail).localizedCaseInsensitiveContains(search)}){item in
+            NavigationLink {ArtifactDetail(item:item,catalog:catalog,files:files)} label:{
+                VStack(alignment:.leading){Text(item.name);Text(item.detail).font(.caption).foregroundStyle(.secondary)}
+            }
+        }.searchable(text:$search,prompt:"Find output").navigationTitle("Job outputs")
+    }
+}
+
+private let models:Set<String>=["gltf","glb","fbx","obj","stl","ply","dae","3mf","3ds"]
+private let audioTypes:Set<String>=["wav","mp3","m4a","aac","aif","aiff","caf","flac","ogg","opus"]
+private let movieTypes:Set<String>=["mp4","mov","m4v","webm","mkv","avi"]
+private let textTypes:Set<String>=["txt","md","markdown","json","toml","yaml","yml","unity","prefab","asset","mat","anim","controller","meta","asmdef","shader","shadergraph","compute","cginc","hlsl","glsl","cs","js","mjs","ts","swift","rs","py","lua","cpp","c","h","html","xml","uxml","uss","css","csv","tsv","log","gitattributes","gitignore","srt","vtt","usda","mtl"]
+
+private struct ArtifactDetail:View {
+    let item:ResultItem
+    let catalog:JobArtifacts
+    let files:ArtifactFiles
+    @State private var url:URL?
+    @State private var error:String?
+    @State private var retry=0
+    @State private var systemPreview:URL?
+    var body:some View {
+        Group {
+            if let url {
+                let ext=url.pathExtension.lowercased()
+                ScrollView {
+                    VStack(alignment:.leading,spacing:16) {
+                        if models.contains(ext) {
+                            ArtifactModel(item:item,url:url,catalog:catalog,files:files).frame(height:420)
+                        } else if ["ogg","opus","mid","midi"].contains(ext) {
+                            ArtifactModel(item:item,url:url,catalog:catalog,files:files,audio:true).frame(height:240)
+                        } else if audioTypes.contains(ext) {
+                            AudioOutput(url:url)
+                        } else if movieTypes.contains(ext) {
+                            MediaOutput(url:url,audio:false)
+                        } else if let image=CGImageSourceCreateWithURL(url as CFURL,nil),CGImageSourceGetCount(image)>0,
+                                  let frame=CGImageSourceCreateThumbnailAtIndex(image,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary) {
+                            Button { systemPreview=url } label:{ Image(uiImage:UIImage(cgImage:frame)).resizable().scaledToFit().frame(maxWidth:.infinity) }.accessibilityLabel("Open full-size image")
+                            if CGImageSourceGetCount(image)>1 { Text("\(CGImageSourceGetCount(image)) frames").font(.caption) }
+                        } else if ["pdf","svg","usdz","usd","usdc","doc","docx","ppt","pptx","rtf","xls","xlsx"].contains(ext),QLPreviewController.canPreview(url as NSURL) {
+                            NativeArtifactPreview(url:url).frame(height:440)
+                        } else if textTypes.contains(ext) || looksLikeText(url) {
+                            TextOutput(url:url)
+                        } else if ext=="zip" {
+                            ArchiveListing(url:url)
+                        } else if QLPreviewController.canPreview(url as NSURL) {
+                            NativeArtifactPreview(url:url).frame(height:440)
+                        } else { FileInspection(url:url) }
+                        HStack { ShareLink(item:url){Label("Share original",systemImage:"square.and.arrow.up")}
+                            Spacer()
+                            if QLPreviewController.canPreview(url as NSURL) { Button("Quick Look"){systemPreview=url} }
+                        }
+                        if models.contains(ext)||audioTypes.contains(ext)||movieTypes.contains(ext)||["mid","midi"].contains(ext) {
+                            DisclosureGroup("File details"){FileInspection(url:url)}
+                        }
+                        Text(item.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }.padding()
+                }
+            } else if let error { VStack{Text(error);Button("Retry"){retry+=1}}.padding() }
+            else { ProgressView("Loading verified output…") }
+        }.navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
+        .quickLookPreview($systemPreview)
+        .task(id:"\(item.id)-\(retry)") {
+            error=nil;url=nil
+            do { let file=try await files.url(item,in:catalog);try Task.checkCancellation();url=file }
+            catch {if !Task.isCancelled {self.error=error.localizedDescription}}
+        }
+    }
+}
+
+private func prefixBytes(_ url:URL,_ n:Int)->Data {
+    guard let f=try? FileHandle(forReadingFrom:url) else {return Data()}
+    defer{try? f.close()};return (try? f.read(upToCount:n)) ?? Data()
+}
+private func looksLikeText(_ url:URL)->Bool {
+    let bytes=prefixBytes(url,2048)
+    return !bytes.isEmpty && !bytes.contains(0) && String(data:bytes,encoding:.utf8) != nil
+}
+private func fileSize(_ url:URL)->Int {
+    (try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+}
+private struct ArchiveListing:View {
+    let url:URL
+    @State private var entries:[String]=[]
+    @State private var inspected=false
+    var body:some View {
+        VStack(alignment:.leading,spacing:8){
+            if !entries.isEmpty {
+                Text("Archive contents").font(.headline)
+                ForEach(Array(entries.prefix(200).enumerated()),id:\.offset){ _,name in Text(name).font(.caption.monospaced()).textSelection(.enabled) }
+                if entries.count>200 {Text("Showing 200 of \(entries.count) entries.").font(.caption)}
+            } else if inspected {FileInspection(url:url)} else {ProgressView("Reading archive…")}
+        }.task{idRead()}
+    }
+    private func idRead(){
+        defer{inspected=true}
+        guard let f=try? FileHandle(forReadingFrom:url) else{return};defer{try? f.close()}
+        func u16(_ d:Data,_ i:Int)->Int {Int(d[i])|Int(d[i+1])<<8}
+        func u32(_ d:Data,_ i:Int)->Int {u16(d,i)|u16(d,i+2)<<16}
+        let size=fileSize(url),start=max(0,size-65557)
+        guard size>=22,(try? f.seek(toOffset:UInt64(start))) != nil,let tail=try? f.readToEnd(),
+              let end=tail.range(of:Data([80,75,5,6]),options:.backwards)?.lowerBound,end+22<=tail.count else{return}
+        let offset=u32(tail,end+16),length=u32(tail,end+12)
+        guard length<=8388608,offset<=size-length,(try? f.seek(toOffset:UInt64(offset))) != nil,
+              let bytes=try? f.read(upToCount:length) else{return}
+        var i=0,names:[String]=[]
+        while i+46<=bytes.count && names.count<24000 {
+            guard u32(bytes,i)==0x02014b50 else{return}
+            let n=u16(bytes,i+28),next=i+46+n+u16(bytes,i+30)+u16(bytes,i+32)
+            guard next<=bytes.count else{return}
+            names.append(String(decoding:bytes[(i+46)..<(i+46+n)],as:UTF8.self));i=next
+        }
+        entries=names
+    }
+}
+
+
+private struct FileInspection:View {
+    let url:URL
+    var body:some View {
+        VStack(alignment:.leading,spacing:8){
+            LabeledContent("Size",value:ByteCountFormatter.string(fromByteCount:Int64(fileSize(url)),countStyle:.file))
+            LabeledContent("Type",value:UTType(filenameExtension:url.pathExtension)?.localizedDescription ?? (url.pathExtension.isEmpty ? "Binary file":url.pathExtension.uppercased()))
+            let bytes=[UInt8](prefixBytes(url,256))
+            if bytes.isEmpty {Text("Empty file").font(.caption)} else {
+                Text("First \(bytes.count) bytes").font(.caption)
+                ScrollView(.horizontal){Text(stride(from:0,to:bytes.count,by:16).map { i in
+                    let row=bytes[i..<min(i+16,bytes.count)]
+                    let hex=row.map{String(format:"%02X",$0)}.joined(separator:" ")
+                    let ascii=row.map{(32...126).contains($0) ? String(UnicodeScalar($0)): "·"}.joined()
+                    return String(format:"%04X  ",i)+hex+"  "+ascii
+                }.joined(separator:"\n")).font(.caption.monospaced()).textSelection(.enabled)}
+            }
+        }
+    }
+}
+private struct MarkdownOutput:View {
+    let text:String
+    private struct Block:Identifiable {
+        let id:Int
+        let kind:Int
+        let text:String
+    }
+    private var blocks:[Block] {
+        var output:[Block]=[],lines:[String]=[],fenced=false
+        func emit(_ kind:Int){if !lines.isEmpty{output.append(Block(id:output.count,kind:kind,text:lines.joined(separator:"\n")));lines=[]}}
+        for line in text.components(separatedBy:.newlines) {
+            if line.hasPrefix("```") || line.hasPrefix("~~~"){emit(fenced ? -1:0);fenced.toggle();continue}
+            if fenced{lines.append(line);continue}
+            if line.trimmingCharacters(in:.whitespaces).isEmpty{emit(0);continue}
+            let hashes=line.prefix(while:{$0=="#"}).count
+            if (1...6).contains(hashes),line.dropFirst(hashes).first==" " {
+                emit(0);lines=[String(line.dropFirst(hashes+1))];emit(hashes)
+            } else if line.hasPrefix("- ")||line.hasPrefix("* "){
+                emit(0);lines=["• "+String(line.dropFirst(2))];emit(0)
+            } else {lines.append(line)}
+        }
+        emit(fenced ? -1:0);return output
+    }
+    var body:some View {
+        ForEach(blocks){block in
+            if block.kind == -1 {
+                ScrollView(.horizontal){Text(block.text).font(.footnote.monospaced()).textSelection(.enabled)}.padding(8).background(.quaternary,in:RoundedRectangle(cornerRadius:6))
+            } else {
+                let value=(try? AttributedString(markdown:block.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(block.text)
+                Text(value).font(block.kind==1 ? .title2:block.kind==2 ? .title3:block.kind>0 ? .headline:.body).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+
+private struct TextOutput:View {
+    let url:URL
+    @State private var wrap=true
+    @State private var formatted=true
+    @State private var page=0
+    private let strideBytes=32768
+    var body:some View {
+        let size=fileSize(url)
+        let ext=url.pathExtension.lowercased()
+        let pages=max(1,(size+strideBytes-1)/strideBytes)
+        VStack(alignment:.leading,spacing:10) {
+            Toggle("Wrap lines",isOn:$wrap)
+            if ["md","markdown","json"].contains(ext) && pages==1 {Toggle("Formatted",isOn:$formatted)}
+            let text=readPage()
+            if ["md","markdown"].contains(ext),formatted,pages==1 {
+                MarkdownOutput(text:text)
+            } else if wrap {Text(text).font(.footnote.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
+            else {ScrollView(.horizontal){Text(text).font(.footnote.monospaced()).textSelection(.enabled).fixedSize()}}
+            if pages>1 {HStack{Button("Previous"){page-=1}.disabled(page==0);Spacer();Text("\(page+1) / \(pages)");Spacer();Button("Next"){page+=1}.disabled(page==pages-1)}}
+        }
+    }
+    private func readPage()->String {
+        guard let f=try? FileHandle(forReadingFrom:url) else {return ""}
+        defer{try? f.close()}
+        try? f.seek(toOffset:UInt64(page*strideBytes))
+        let chunk=(try? f.read(upToCount:strideBytes+3)) ?? Data()
+        var lo=0,hi=min(strideBytes,chunk.count)
+        if page>0 {while lo<min(3,chunk.count),chunk[lo]&0xC0==0x80{lo+=1}}
+        while hi<chunk.count,chunk[hi]&0xC0==0x80{hi+=1}
+        let data=Data(chunk[lo..<max(lo,hi)])
+        if page==0,fileSize(url)<=strideBytes,url.pathExtension.lowercased()=="json",formatted,
+           let object=try? JSONSerialization.jsonObject(with:data),JSONSerialization.isValidJSONObject(object),
+           let pretty=try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]) {return String(decoding:pretty,as:UTF8.self)}
+        return String(decoding:data,as:UTF8.self)
+    }
+}
+
+private struct AudioOutput:View {
+    let url:URL
+    @State private var player:AVAudioPlayer?
+    @State private var bars:[Float]=[]
+    @State private var playing=false
+    @State private var fallback=false
+    @State private var position:Double=0
+    @State private var seeking=false
+    var body:some View {
+        if fallback { MediaOutput(url:url,audio:true) }
+        else {
+            VStack(alignment:.leading,spacing:12) {
+                if let player {
+                    if !bars.isEmpty {
+                        Canvas { context,size in
+                            let width=size.width/CGFloat(bars.count)
+                            for (i,value) in bars.enumerated() {
+                                let height=max(2,size.height*CGFloat(value))
+                                let rect=CGRect(x:CGFloat(i)*width,y:(size.height-height)/2,width:max(1,width-1),height:height)
+                                context.fill(Path(roundedRect:rect,cornerRadius:1),with:.color(Double(i)/Double(bars.count)<=position/max(player.duration,0.001) ? .accentColor:.secondary))
+                            }
+                        }.frame(height:76).accessibilityLabel("Audio waveform")
+                    }
+                    HStack {
+                        Button {
+                            if player.isPlaying {player.pause();playing=false}
+                            else {
+                                do {
+                                    try AVAudioSession.sharedInstance().setCategory(.playback)
+                                    try AVAudioSession.sharedInstance().setActive(true)
+                                    if player.currentTime>=player.duration-0.02 {player.currentTime=0}
+                                    playing=player.play()
+                                } catch {fallback=true}
+                            }
+                        } label:{Label(playing ? "Pause":"Play",systemImage:playing ? "pause.fill":"play.fill")}
+                        Spacer()
+                        Text(time(position)+" / "+time(player.duration)).monospacedDigit().font(.caption)
+                    }
+                    Slider(value:$position,in:0...max(0.001,player.duration),onEditingChanged:{ editing in
+                        seeking=editing;if !editing{player.currentTime=position}
+                    }).accessibilityLabel("Playback position")
+                    Text("\(player.numberOfChannels) channel\(player.numberOfChannels==1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                } else { ProgressView("Preparing audio…") }
+            }.task(id:url){
+                do {
+                    let p=try AVAudioPlayer(contentsOf:url);guard p.prepareToPlay() else {fallback=true;return}
+                    player=p
+                    bars=await Task.detached(priority:.utility){waveform(url)}.value
+                    while !Task.isCancelled {
+                        try await Task.sleep(for:.milliseconds(150))
+                        if playing && !p.isPlaying {playing=false;if !seeking{position=p.duration}}
+                        else if !seeking && p.isPlaying {position=p.currentTime}
+                    }
+                } catch {if !Task.isCancelled{fallback=true}}
+            }.onDisappear{player?.stop()}
+        }
+    }
+    private func time(_ seconds:Double)->String {
+        let n=Int(max(0,seconds));return String(format:"%d:%02d",n/60,n%60)
+    }
+}
+private func waveform(_ url:URL)->[Float] {
+    guard let f=try? AVAudioFile(forReading:url),f.length>0,let buffer=AVAudioPCMBuffer(pcmFormat:f.processingFormat,frameCapacity:2048) else {return []}
+    var peaks=[Float](repeating:0,count:Int(min(96,f.length)))
+    for i in peaks.indices {
+        f.framePosition=Int64(i)*f.length/Int64(peaks.count)
+        let count=AVAudioFrameCount(min(Int64(buffer.frameCapacity),f.length-f.framePosition))
+        guard (try? f.read(into:buffer,frameCount:count)) != nil,let channels=buffer.floatChannelData else {return []}
+        var peak:Float=0
+        for c in 0..<Int(buffer.format.channelCount) {
+            for n in 0..<Int(buffer.frameLength){peak=max(peak,abs(channels[c][n]))}
+        }
+        peaks[i]=peak
+    }
+    let maxPeak=max(peaks.max() ?? 0,0.000001)
+    return peaks.map{sqrt($0/maxPeak)}
+}
+
+
+private struct MediaOutput:View {
+    let url:URL
+    let audio:Bool
+    @State private var player:AVPlayer?
+    @State private var failed=false
+    var body:some View {
+        Group {
+            if failed {
+                VStack(alignment:.leading){Text("This codec could not be played on this device.");FileInspection(url:url)}
+            } else if let player {
+                VideoPlayer(player:player).frame(minHeight:audio ? 135:250)
+                    .accessibilityLabel(audio ? "Audio player":"Video player")
+                    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime,object:player.currentItem)){_ in failed=true}
+            } else {ProgressView("Preparing playback…")}
+        }.task(id:url){
+            let asset=AVURLAsset(url:url)
+            do { guard try await asset.load(.isPlayable) else {failed=true;return}
+                try Task.checkCancellation();player=AVPlayer(playerItem:AVPlayerItem(asset:asset))
+            } catch { if !Task.isCancelled {failed=true} }
+        }.onDisappear{player?.pause()}
+    }
+}
+private struct NativeArtifactPreview:UIViewControllerRepresentable {
+    let url:URL
+    final class Source:NSObject,QLPreviewControllerDataSource {
+        let url:URL;init(_ url:URL){self.url=url}
+        func numberOfPreviewItems(in controller:QLPreviewController)->Int {1}
+        func previewController(_ controller:QLPreviewController,previewItemAt index:Int)->QLPreviewItem {url as NSURL}
+    }
+    func makeCoordinator()->Source {Source(url)}
+    func makeUIViewController(context:Context)->QLPreviewController {
+        let vc=QLPreviewController();vc.dataSource=context.coordinator;return vc
+    }
+    func updateUIViewController(_ controller:QLPreviewController,context:Context){}
+}
+

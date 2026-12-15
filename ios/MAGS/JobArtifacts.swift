@@ -1,0 +1,194 @@
+import Foundation
+import CryptoKit
+import UniformTypeIdentifiers
+
+struct ResultItem: Identifiable {
+    enum Source {
+        case embedded(Data)
+        case project(Entry)
+    }
+    let id:String
+    let name:String
+    let source:Source
+    let detail:String
+}
+
+struct JobArtifacts {
+    let tool:String?
+    let summary:String?
+    var items:[ResultItem]
+    let deleted:[String]
+    let scope:String?
+    let files:[String:Entry]
+
+    static func name(_ data:Data, mime:String? = nil, suggested:String? = nil) -> String {
+        if let suggested, !suggested.isEmpty, !(suggested as NSString).pathExtension.isEmpty {
+            return (suggested as NSString).lastPathComponent
+        }
+        let p=Array(data.prefix(32)), ascii=String(decoding:data.prefix(1024),as:UTF8.self)
+        let ext:String
+        if p.starts(with:[137,80,78,71,13,10,26,10]) { ext="png" }
+        else if p.starts(with:[255,216,255]) { ext="jpg" }
+        else if ascii.hasPrefix("Kaydara FBX Binary") || ascii.hasPrefix("; FBX") { ext="fbx" }
+        else if ascii.hasPrefix("glTF") { ext="glb" }
+        else if ascii.hasPrefix("RIFF") && Array(p.dropFirst(8)).starts(with:Array("WAVE".utf8)) { ext="wav" }
+        else if ascii.hasPrefix("RIFF") && Array(p.dropFirst(8)).starts(with:Array("WEBP".utf8)) { ext="webp" }
+        else if ascii.hasPrefix("GIF8") { ext="gif" }
+        else if ascii.hasPrefix("MThd") { ext="mid" }
+        else if ascii.hasPrefix("OggS") { ext="ogg" }
+        else if ascii.hasPrefix("fLaC") { ext="flac" }
+        else if ascii.hasPrefix("ID3") { ext="mp3" }
+        else if ascii.hasPrefix("%PDF") { ext="pdf" }
+        else if ascii.hasPrefix("PK\u{3}\u{4}") {
+            let first=Array(data.prefix(300))
+            if first.count>=30 {
+                let len=Int(first[26])+Int(first[27])*256
+                let name=String(decoding:first.dropFirst(30).prefix(len),as:UTF8.self).lowercased()
+                ext=[".usd",".usda",".usdc"].contains(where:name.hasSuffix) ? "usdz":"zip"
+            } else { ext="zip" }
+        }
+        else if Array(p.dropFirst(4)).starts(with:Array("ftyp".utf8)) { ext="mp4" }
+        else if let mime,let type=UTType(mimeType:mime),let preferred=type.preferredFilenameExtension { ext=preferred }
+        else if (try? JSONSerialization.jsonObject(with:data)) != nil { ext="json" }
+        else if ascii.hasPrefix("ply\n") { ext="ply" }
+        else if ascii.contains("\nv ") && ascii.contains("\nf ") { ext="obj" }
+        else if !data.prefix(2048).contains(0),String(data:data.prefix(2048),encoding:.utf8) != nil { ext="txt" }
+        else { ext="bin" }
+        return "Output."+ext
+    }
+
+    static func inspect(_ raw:Data,job:Job) -> Self {
+        let single=ResultItem(id:"raw",name:name(raw),source:.embedded(raw),detail:"Job artifact")
+        guard let receipt=(try? JSONSerialization.jsonObject(with:raw)) as? [String:Any],
+              receipt["job"] as? String==job.id,receipt["input"] as? String==job.input,
+              let tool=receipt["tool"] as? String,let result=receipt["result"] as? [String:Any] else {
+            return Self(tool:nil,summary:nil,items:[single],deleted:[],scope:nil,files:[:])
+        }
+        var rows:[ResultItem]=[], summary:String?
+        if let obj=result["structuredContent"] as? [String:Any] {
+            if let passed=obj["passed"] as? Int,let failed=obj["failed"] as? Int,let mode=obj["mode"] as? String {
+                summary="\(mode) · \(passed) passed · \(failed) failed · \(obj["skipped"] as? Int ?? 0) skipped"
+            } else if let ok=obj["succeeded"] as? Bool { summary=ok ? "Compilation succeeded" : "Compilation failed" }
+        }
+        for (n,c) in (result["content"] as? [[String:Any]] ?? []).enumerated() {
+            let key="part-\(n)"
+            let resource=(c["resource"] as? [String:Any]) ?? c
+            let label=(resource["name"] as? String) ?? (resource["uri"] as? String).flatMap { URL(string:$0)?.lastPathComponent }
+            if let encoded=(resource["data"] ?? resource["blob"]) as? String,let bytes=Data(base64Encoded:encoded) {
+                rows.append(ResultItem(id:key,name:name(bytes,mime:resource["mimeType"] as? String,suggested:label),source:.embedded(bytes),detail:"Embedded output"))
+            } else if let text=resource["text"] as? String {
+                let bytes=Data(text.utf8), json=(try? JSONSerialization.jsonObject(with:bytes)) != nil
+                rows.append(ResultItem(id:key,name:label ?? (json ? "Result.json":"Result.txt"),source:.embedded(bytes),detail:"Tool response"))
+            }
+        }
+        if let value=result["structuredContent"],JSONSerialization.isValidJSONObject(value),
+           let pretty=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes]),
+           !rows.contains(where:{ if case .embedded(let b)=$0.source,let parsed=try? JSONSerialization.jsonObject(with:b),let o=parsed as? NSObject,let v=value as? NSObject { return o.isEqual(v) };return false }) {
+            rows.append(ResultItem(id:"structured",name:"Structured result.json",source:.embedded(pretty),detail:"Tool response"))
+        }
+        rows.append(ResultItem(id:"receipt",name:"Job receipt.json",source:.embedded(raw),detail:"Complete verified receipt"))
+        return Self(tool:tool,summary:summary,items:rows,deleted:[],scope:nil,files:[:])
+    }
+
+    func atCheckpoint(raw:Data,job:Job,client:Transport) async throws -> Self {
+        guard tool != nil,let receipt=(try JSONSerialization.jsonObject(with:raw)) as? [String:Any],
+              let hash=receipt["checkpoint"] as? String,hash.isDigest, let revision=receipt["revision"] as? Int else { throw Issue.invalid }
+        let input=try await client.object(job.commit,job.input)
+        guard let task=try JSONSerialization.jsonObject(with:input) as? [String:Any],task["tool"] as? String==tool,
+              task["role"] as? String==receipt["role"] as? String,let scope=task["scope"] as? String,scope.isRef,
+              let base=task["digest"] as? String,base.isDigest,let start=task["revision"] as? Int,start>0,start<Int.max else { throw Issue.invalid }
+        func manifest(_ digest:String,_ rev:Int) async throws -> Manifest {
+            let m=try JSONDecoder().decode(Manifest.self,from:try await client.object(scope,digest))
+            guard m.v==1,m.revision==rev,m.files.count<=24000,Set(m.files.map(\.path)).count==m.files.count else { throw Issue.invalid }
+            return m
+        }
+        let end=try await manifest(hash,revision)
+        var previous:[String:Entry]=[:]
+        if base != hash {
+            guard end.parent==base,revision==start+1 else { throw Issue.invalid }
+            previous=Dictionary(uniqueKeysWithValues:try await manifest(base,start).files.map{($0.path,$0)})
+        } else if revision != start { throw Issue.invalid }
+        let all=Dictionary(uniqueKeysWithValues:end.files.compactMap { $0.blob==nil ? nil : ($0.path,$0) })
+        var references=Set<String>()
+        func collect(_ value:Any,_ depth:Int) {
+            guard depth<20 else { return }
+            if let s=value as? String {
+                if all[s] != nil { references.insert(s);return }
+                let path=s.removingPercentEncoding ?? s
+                for root in ["Assets","Art","Design","Docs","Packages","ProjectSettings","Tests","_Staging"] {
+                    if let r=path.range(of:"/"+root+"/",options:.backwards) {
+                        let rel=String(path[path.index(after:r.lowerBound)...])
+                        if all[rel] != nil { references.insert(rel) }
+                    }
+                }
+                if s.count<=131072 {
+                    let pattern = #"(?:Assets|Art|Design|Docs|Packages|ProjectSettings|Tests|_Staging)/[^\r\n<>"`]{1,500}"#
+                    if let regex=try? NSRegularExpression(pattern:pattern) {
+                        let ns=path as NSString
+                        for match in regex.matches(in:path,range:NSRange(location:0,length:ns.length)) {
+                            var candidate=ns.substring(with:match.range)[...]
+                            while !candidate.isEmpty {
+                                if all[String(candidate)] != nil {references.insert(String(candidate));break}
+                                guard let delimiter=candidate.lastIndex(where:{$0.isWhitespace || ".,:;)]}'".contains($0)}) else {break}
+                                candidate=candidate[..<delimiter]
+                            }
+                        }
+                    }
+                }
+                if s.first=="{" || s.first=="[",let sub=try? JSONSerialization.jsonObject(with:Data(s.utf8)) { collect(sub,depth+1) }
+            } else if let d=value as? [String:Any] { for (key,child) in d where key != "data" && key != "blob" { collect(child,depth+1) } }
+            else if let list=value as? [Any] { for item in list { collect(item,depth+1) } }
+        }
+        if let result=receipt["result"] { collect(result,0) }
+        let changed=base==hash ? [] : all.keys.filter{previous[$0]?.blob?.h != all[$0]?.blob?.h}
+        let deleted=base==hash ? [] : previous.keys.filter{previous[$0]?.blob != nil && all[$0]==nil}.sorted()
+        let names=Set(changed).union(references).sorted()
+        let rows=names.compactMap { path -> ResultItem? in
+            guard let entry=all[path] else { return nil }
+            return ResultItem(id:"file/"+path,name:(path as NSString).lastPathComponent,source:.project(entry),detail:path)
+        }
+        return Self(tool:tool,summary:summary,items:rows+items,deleted:deleted,scope:scope,files:all)
+    }
+}
+
+@MainActor
+final class ArtifactFiles:ObservableObject {
+    let directory=FileManager.default.temporaryDirectory.appendingPathComponent("mags-job-"+UUID().uuidString,isDirectory:true)
+    let service:() async throws -> Transport
+    init(service:@escaping () async throws -> Transport) { self.service=service }
+    deinit { try? FileManager.default.removeItem(at:directory) }
+    func url(_ item:ResultItem,in catalog:JobArtifacts) async throws -> URL {
+        let digest:String
+        switch item.source { case .embedded(let b):digest=b.digest; case .project(let e):guard let blob=e.blob else {throw Issue.invalid};digest=blob.h }
+        let filename=(item.name as NSString).lastPathComponent
+        guard !filename.isEmpty,filename != ".",filename != ".." else { throw Issue.invalid }
+        let container=directory.appendingPathComponent(digest,isDirectory:true)
+        try FileManager.default.createDirectory(at:container,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication])
+        let dest=container.appendingPathComponent(filename)
+        if FileManager.default.fileExists(atPath:dest.path) { return dest }
+        let tmp=container.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:tmp) }
+        switch item.source {
+        case .embedded(let bytes): try bytes.write(to:tmp)
+        case .project(let entry):
+            guard let blob=entry.blob,let scope=catalog.scope else { throw Issue.invalid }
+            let api=try await service()
+            guard FileManager.default.createFile(atPath:tmp.path,contents:nil) else { throw Issue.invalid }
+            let file=try FileHandle(forWritingTo:tmp)
+            do {
+                var bytes=0,hash=SHA256()
+                for part in blob.parts {
+                    try Task.checkCancellation()
+                    let block=try await api.object(scope,part)
+                    bytes+=block.count;guard bytes<=blob.size else { throw Issue.invalid }
+                    hash.update(data:block);try file.write(contentsOf:block)
+                }
+                guard bytes==blob.size,hash.finalize().map({String(format:"%02x",$0)}).joined()==digest else { throw Issue.invalid }
+                try file.close()
+            } catch { try? file.close();throw error }
+        }
+        if !FileManager.default.fileExists(atPath:dest.path) { try FileManager.default.moveItem(at:tmp,to:dest) }
+        return dest
+    }
+}
+
