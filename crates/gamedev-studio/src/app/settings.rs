@@ -232,6 +232,10 @@ impl StudioApp {
                     stdin.shutdown().await?;
                 }
                 let mut review_pipe = child.stdin.take();
+                // Collect public per-project reports off the approval path. A slow
+                // history query must never prevent a live tool decision.
+                let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
+                let mut next_report=std::time::Instant::now();
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
@@ -248,6 +252,16 @@ impl StudioApp {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    if report_job.as_ref().is_some_and(|h|h.is_finished()) {
+                                        if let Some(done)=report_job.take(){
+                                            if let Ok(report)=done.await { response["projectReports"]=report; }
+                                        }
+                                    }
+                                    if report_job.is_none()&&std::time::Instant::now()>=next_report {
+                                        let owner=active.clone();
+                                        report_job=Some(tokio::task::spawn_blocking(move||owner.companion_reports()));
+                                        next_report=std::time::Instant::now()+std::time::Duration::from_secs(60);
+                                    }
                                     let live=active.clone();
                                     if let Ok((assets,merges))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges())).await {
                                         response["merges"]=merges;

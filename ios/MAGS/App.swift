@@ -190,6 +190,7 @@ struct Board:View {
                     NavigationLink { WorkerToolLibrary(initial:"codex") } label: { Label("Ask Codex",systemImage:"text.bubble") }
                     NavigationLink { WorkflowBoard() } label: { DesktopStatusLine() }
                     NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
+                    NavigationLink { ProjectReports() } label: { Label("Project reports",systemImage:"chart.bar.doc.horizontal") }
                 }
 
                 Section {

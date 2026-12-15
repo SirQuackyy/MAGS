@@ -130,6 +130,20 @@ func rejects(_ block:() throws -> Void) {
         do { _=try await api.saveNote("Device edit",entry:entry,in:space);fatalError() } catch Issue.conflict {}
         fail=true
         do { _=try await api.contents(entry,in:space);fatalError() } catch Issue.invalid {}
+        do {
+            let feed=UUID().uuidString.lowercased()
+            let sample=Date(timeIntervalSince1970:2000000)
+            let totals=#"{"input":53,"cachedInput":12,"output":18,"reasoning":5,"total":71}"#
+            let raw="{\"v\":1,\"usage\":{\"total\":2,\"rows\":[{\"at\":1999999000,\"tokens\":"+totals+",\"role\":\"qa-telemetry\"},{\"at\":1850000000,\"tokens\":"+totals+",\"role\":\"qa-telemetry\"}]}}"
+            let wrapped=Data(("{\"v\":1,\"captured\":1999999000,\"feed\":\""+feed+"\",\"digest\":\""+Data(raw.utf8).digest+"\",\"reports\":"+raw+"}\n").utf8)
+            let report=try DesktopReport.decode(wrapped,feed:feed,now:sample)
+            check(report.reports.usage?.totals(days:1,at:sample).first?.1==71)
+            check(report.reports.usage?.totals(days:7,at:sample).first?.1==142)
+            do {_=try DesktopReport.decode(wrapped,feed:UUID().uuidString.lowercased(),now:sample);fatalError()}catch Issue.invalid{}
+            let corrupt=Data(String(decoding:wrapped,as:UTF8.self).replacingOccurrences(of:"qa-telemetry",with:"orchestrator").utf8)
+            do {_=try DesktopReport.decode(corrupt,feed:feed,now:sample);fatalError()}catch Issue.invalid{}
+            print("PASS • report integrity, source identity, daily and weekly token windows")
+        }
         let screen=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
         let card: [String:Any]=["title":"Test","summary":"Plan","tasks":[["id":"qa","title":"Test","role":"qa-telemetry","detail":"Run","deps":[]] as [String:Any]]]
         let review=String(decoding:try JSONSerialization.data(withJSONObject:["idea":"idea-x","card":card]),as:UTF8.self)

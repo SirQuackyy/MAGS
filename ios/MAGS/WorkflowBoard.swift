@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import ImageIO
 import UIKit
 
@@ -1206,5 +1207,258 @@ private struct MacMergeFile:View {
             guard verified,studio.space?.scope==scope else{throw Issue.stale}
             result=catalog;store=cache
         } catch {notice="No matching copy is available. Let the Mac finish syncing or inspect this file on the Mac."}
+    }
+}
+
+struct ProjectReports:View {
+    @EnvironmentObject private var studio:Studio
+    @State private var reports:[DesktopReport]=[]
+    @State private var loaded=""
+    @State private var selected=""
+    @State private var failed=0
+    @State private var problem=false
+    @State private var days=7
+    private var entries:[Entry] {
+        (studio.space?.visible ?? []).filter{$0.path.matches("Docs/Studio/Reports/[0-9a-f-]{36}\\.json")}
+    }
+    private var version:String {
+        guard let space=studio.space else{return ""}
+        return ([space.scope]+entries.map{$0.path+($0.blob?.h ?? "")}).joined(separator:"/")
+    }
+    private var current:DesktopReport? {
+        guard version==loaded else{return nil}
+        return reports.first(where:{$0.id==selected}) ?? reports.first
+    }
+    private func mac(_ id:String)->String{
+        studio.devices.first(where:{$0.id==id})?.name ?? "Mac · "+id.prefix(8).uppercased()
+    }
+    private func date(_ ms:Int64)->Date { Date(timeIntervalSince1970:Double(ms)/1000) }
+    private func flag(_ state:String)->Color {
+        switch state {case "pass","go":return .signal;case "fail","no-go":return .red;case "warn","go-with-warnings":return .orange;default:return .secondary}
+    }
+    private func label(_ s:String)->String {
+        switch s {
+        case "go":return "Go"
+        case "no-go":return "No-go"
+        case "go-with-warnings":return "Warnings"
+        case "not-configured":return "Not set"
+        case "qa-telemetry":return "QA & telemetry"
+        case "2d-ui-design":return "2D art & UI"
+        case "3d-modeling":return "3D modeling"
+        default:return s.replacingOccurrences(of:"-",with:" ").capitalized
+        }
+    }
+    var body:some View {
+        List {
+            if let report=current{
+                Section {
+                    if reports.count>1 {
+                        Picker("Desktop",selection:$selected) {
+                            ForEach(reports){r in Text(mac(r.feed)).tag(r.id)}
+                        }
+                    } else {Label(mac(report.feed),systemImage:"desktopcomputer")}
+                    LabeledContent("Last report change") { Text(date(report.captured),style:.relative) }
+                    if let project=report.reports.project {
+                        LabeledContent("Unity bridge at capture",value:project.bridgeOnline ? "Online":"Offline")
+                        LabeledContent("Studio bundle",value:project.bundleCommitted ? "Committed":"Check on Mac")
+                    }
+                } footer:{Text("Saved project data from this Mac. Pull to refresh. Live desktop status is in Studio.")}
+                if let jam=report.reports.jam,jam.active,let end=jam.endsMs { jamView(jam,end) }
+                if let sessions=report.reports.sessions,!sessions.sessions.isEmpty {conflicts(sessions)}
+                if let release=report.reports.release{releaseView(release)}
+                if let usage=report.reports.usage {usageView(usage)}
+                if let performance=report.reports.performance{perfView(performance)}
+                if let crashes=report.reports.crashes{crashView(crashes)}
+            } else if loaded != version && !problem {
+                ProgressView("Loading project reports…")
+            } else {
+                ContentUnavailableView("No saved reports",systemImage:"chart.bar.doc.horizontal",
+                     description:Text("Open this project on your updated Mac. Reconnect Project sync and allow a minute for the first report."))
+            }
+            if problem || failed>0 {
+                Label("Some reports couldn’t be verified. Pull down to try again.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            Section {
+                NavigationLink {WorkerToolLibrary(initial:"doctor_quick")} label:{Label("Check project health",systemImage:"stethoscope")}
+                NavigationLink {WorkerToolLibrary(initial:"release_status")} label:{Label("Run release checks",systemImage:"checklist")}
+                NavigationLink {WorkerToolLibrary(initial:"unity_run_tests")} label:{Label("Run Unity tests",systemImage:"testtube.2")}
+            } header:{Text("Cloud tools")} footer:{
+                Text("Choose settings and confirm before running. A saved report never starts a job.")
+            }
+        }
+        .navigationTitle("Project reports")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id:version) {await load()}
+        .refreshable {await studio.sync();await load()}
+    }
+    private func load() async{
+        let key=version
+        guard let space=studio.space,!key.isEmpty else{reports=[];loaded="";return}
+        let files=entries
+        do {
+            guard files.count<=32,files.reduce(0,{ $0+min($1.blob?.size ?? 0,1500001) })<=16777216 else{throw Issue.oversized}
+            var next=[DesktopReport](),errors=0
+            if !files.isEmpty {
+                let link=try await studio.client()
+                for f in files {
+                    try Task.checkCancellation()
+                    guard key==version else{return}
+                    do {
+                        guard let blob=f.blob,blob.size<=1500000 else{throw Issue.invalid}
+                        let data=try await link.contents(f,in:space)
+                        let feed=((f.path as NSString).lastPathComponent as NSString).deletingPathExtension
+                        next.append(try DesktopReport.decode(data,feed:feed))
+                    }catch{errors+=1}
+                }
+            }
+            guard !Task.isCancelled,version==key else{return}
+            reports=next.sorted{$0.captured>$1.captured}
+            if !reports.contains(where:{$0.id==selected}){selected=reports.first?.id ?? ""}
+            failed=errors;problem=false;loaded=key
+        }catch{if key==version && !Task.isCancelled {problem=true;reports=[];loaded=key}}
+    }
+    @ViewBuilder private func jamView(_ jam:DesktopReport.Jam,_ end:Int64)->some View {
+        Section("Game jam"){
+            Text(jam.theme ?? "Game jam").font(.headline)
+            if let note=jam.constraints,!note.isEmpty{Text(note).font(.callout)}
+            TimelineView(.periodic(from:Date(),by:60)){clock in
+                if clock.date>=date(end) {Text("Deadline reached").foregroundStyle(.orange)}
+                else {
+                    LabeledContent("Time left"){ Text(date(end),style:.relative).foregroundStyle(Color.signal)}
+                    if let m=jam.milestones?.first(where:{date($0.deadlineMs)>clock.date}){LabeledContent("Next milestone",value:m.name)}
+                }
+            }
+        }
+    }
+    @ViewBuilder private func conflicts(_ list:DesktopReport.Sessions)->some View {
+        Section("Scene conflicts"){
+            ForEach(list.sessions.indices,id:\.self){i in
+                let session=list.sessions[i]
+                DisclosureGroup {
+                    ForEach(session.files.indices,id:\.self){index in Text(session.files[index]).font(.caption.monospaced()).textSelection(.enabled)}
+                    Text(session.stale ? "The branches moved. Refresh on the Mac." : "Resolve the changes in the Mac scene merge window.").font(.caption)
+                } label:{Label(session.branch,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+            }
+        }
+    }
+    @ViewBuilder private func releaseView(_ release:DesktopReport.Release)->some View {
+        Section {
+            HStack {
+                Text(release.version.map{"Version "+$0} ?? "Release checklist").font(.headline)
+                Spacer()
+                Text(label(release.verdict)).bold().foregroundStyle(flag(release.verdict))
+            }
+            let failed=release.items.filter{$0.status=="fail"}
+            let warnings=release.items.filter{$0.status=="warn"}
+            LabeledContent("Needs attention",value:"\(failed.count) failed · \(warnings.count) warnings").font(.callout)
+            ForEach(failed) { row in checkRow(row) }
+            let remaining=release.items.filter{$0.status != "fail"}
+            if !remaining.isEmpty {
+                DisclosureGroup("Other checks (\(remaining.count))"){ForEach(remaining){row in checkRow(row)}}
+            }
+        } header:{Text("Mac release checks")} footer:{Text("This is the recorded desktop verdict. Confirm the latest project and player before publishing.")}
+    }
+    private func checkRow(_ row:DesktopReport.Release.Item)->some View {
+        HStack(alignment:.top){
+            VStack(alignment:.leading,spacing:4) {
+                Text(row.title).font(.callout)
+                Text(row.atMs.map{date($0).formatted(date:.abbreviated,time:.shortened)} ?? "No run recorded").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(label(row.status)).font(.callout.bold()).foregroundStyle(flag(row.status))
+        }
+    }
+    @ViewBuilder private func usageView(_ usage:DesktopReport.Usage)->some View {
+        let roles=usage.totals(days:days,at:Date())
+        let count=roles.reduce(Int64(0)){$0+$1.1}
+        Section {
+            Picker("Time range",selection:$days){
+                Text("24 hours").tag(1);Text("7 days").tag(7);Text("All").tag(0)
+            }.pickerStyle(.segmented)
+            LabeledContent("Tokens",value:count.formatted()).font(.headline.monospacedDigit())
+            ForEach(roles.indices,id:\.self){i in
+                VStack(alignment:.leading,spacing:8){
+                    LabeledContent(label(roles[i].0),value:roles[i].1.formatted()).font(.callout)
+                    ProgressView(value:Double(roles[i].1),total:Double(max(count,1))).tint(.signal)
+                }.padding(.vertical,4)
+            }
+            if usage.total>usage.rows.count {Text("Showing \(usage.rows.count) of \(usage.total) sessions.").font(.caption).foregroundStyle(.orange)}
+            NavigationLink("View usage by feature and task"){WorkerToolLibrary(initial:"usage_report")}
+        } header:{Text("Codex usage on Mac")} footer:{Text("Counts sessions by their last update. Cloud-only sessions and media credits are excluded.")}
+    }
+
+    @ViewBuilder private func perfView(_ perf:DesktopReport.Performance)->some View{
+        Section {
+            if perf.profilerRuns.isEmpty && perf.builds.isEmpty {Text("No recorded scenes or player builds.").foregroundStyle(.secondary)}
+            ForEach(perf.profilerRuns.indices,id:\.self){i in
+                let scene=perf.profilerRuns[i]
+                if let latest=scene.runs.last {
+                    VStack(alignment:.leading,spacing:8){
+                        Text(scene.scene).font(.callout.bold()).textSelection(.enabled)
+                        HStack {
+                            Text(latest.p95Ms.map{String(format:"%.1f ms · p95",$0)} ?? "No p95 sample")
+                                .font(.title3.monospacedDigit().bold())
+                            Spacer()
+                            Text(latest.pass ? "Passed":"Failed").foregroundStyle(latest.pass ? Color.signal:Color.red).font(.callout.bold())
+                        }
+                        if scene.runs.compactMap(\.p95Ms).count>1 {
+                            Chart {
+                                ForEach(scene.runs.indices,id:\.self){index in
+                                    if let ms=scene.runs[index].p95Ms {
+                                        LineMark(x:.value("Run",index+1),y:.value("p95 in ms",ms)).foregroundStyle(Color.signal)
+                                        PointMark(x:.value("Run",index+1),y:.value("p95 in ms",ms)).foregroundStyle(scene.runs[index].pass ? Color.signal:Color.red)
+                                    }
+                                }
+                            }.chartXAxis(.hidden).frame(height:100)
+                        }
+                        DisclosureGroup("Latest capture") {
+                            if let n=latest.p50Ms{LabeledContent("Median",value:String(format:"%.1f ms",n))}
+                            if let n=latest.p99Ms{LabeledContent("99th percentile",value:String(format:"%.1f ms",n))}
+                            if let n=latest.drawCalls{LabeledContent("Draw calls",value:n.formatted())}
+                            if let n=latest.gcAllocBytes{LabeledContent("GC allocation",value:n.formatted()+" bytes")}
+                            Text(date(latest.tsMs),format:.dateTime.month().day().hour().minute())
+                        }.font(.caption)
+                    }.padding(.vertical,3)
+                }
+            }
+            ForEach(perf.builds.indices,id:\.self){i in
+                let target=perf.builds[i]
+                if let build=target.builds.last {
+                    LabeledContent(target.target+" player",value:build.ok ? build.sizeBytes.map{ByteCountFormatter.string(fromByteCount:$0,countStyle:.file)} ?? "Built":"Build failed")
+                }
+            }
+            if !perf.alerts.isEmpty{
+                DisclosureGroup("Recent alerts"){
+                    ForEach(perf.alerts.indices,id:\.self){i in
+                        Text(perf.alerts[i].alert).font(.callout)
+                    }
+                }
+            }
+            NavigationLink("Compare previous runs"){WorkerToolLibrary(initial:"perf_history")}
+        } header:{Text("Performance")} footer:{Text("p95 shows the frame time that 95% of frames met or beat. Lower times are faster.")}
+    }
+    @ViewBuilder private func crashView(_ list:DesktopReport.Crashes)->some View{
+        let open=list.groups.filter{$0.status=="open"}.sorted{$0.hits>$1.hits}
+        Section {
+            LabeledContent("Open crash groups",value:String(open.count))
+            ForEach(open.indices,id:\.self){index in
+                let crash=open[index]
+                DisclosureGroup {
+                    LabeledContent("Occurrences",value:String(crash.hits))
+                    LabeledContent("Reports",value:String(crash.count))
+                    LabeledContent("Last seen",value:date(crash.lastMs).formatted(date:.abbreviated,time:.shortened))
+                    ForEach(crash.topFrames.indices,id:\.self){i in
+                        let frame=crash.topFrames[i]
+                        VStack(alignment:.leading,spacing:4){
+                            Text(frame.method)
+                            if let path=frame.path {Text(path+(frame.line.map{" · Line "+String($0)} ?? "")).foregroundStyle(.secondary)}
+                        }.font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    Text("Signature\n"+crash.signature).font(.caption.monospaced()).textSelection(.enabled)
+                } label:{Text(crash.title).font(.callout.bold())}
+            }
+            if list.total>list.groups.count {Text("Showing the newest \(list.groups.count) of \(list.total) groups before filtering.").font(.caption)}
+            NavigationLink("Filter crash reports"){ WorkerToolLibrary(initial:"crash_list") }
+        } header:{Text("Crash triage")} footer:{Text("Up to five project frames per group. Raw logs stay on your Mac.")}
     }
 }

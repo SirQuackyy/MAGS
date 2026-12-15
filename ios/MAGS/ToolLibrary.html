@@ -48,6 +48,12 @@ p{margin:.5em 0 .75em}
 #matches{overflow:auto;height:calc(100% - 104px)}.mono{font:15px ui-monospace,monospace}
 .flip{display:flex;gap:3px;background:var(--bg);padding:3px;border-radius:11px}
 .flip button{flex:1;border:0;padding:5px;background:none;color:var(--muted)}
+.multi{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.multi button{display:inline-flex;gap:6px;align-items:center;justify-content:center;max-width:100%;overflow-wrap:anywhere;min-height:44px;text-align:left;color:var(--ink);padding:8px 12px;font-size:.92rem;background:transparent}
+.multi button[aria-pressed=true]{background:var(--accent);color:#0c221c;border-color:var(--accent);font-weight:650}
+.multi button span{font-size:.84rem;opacity:.7}
+.multi-info{display:flex;gap:8px;justify-content:space-between;align-items:center}
+.multi-info small{margin:0}
 .flip [aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--panel);box-shadow:0 1px 4px #0002}
 #count{font-size:.9rem;color:var(--muted)}[hidden]{display:none!important}
 </style>
@@ -87,6 +93,10 @@ const labels={
   codex:'Ask Codex',model_from_text:'Text to 3D model',model_from_image:'Image to 3D model',model_postprocess:'Clean up a 3D model',
   image_generate:'Create an image',material_generate:'Generate a surface material',voice_lines_generate:'Record project dialogue',
   voice_dub:'Record translated dialogue',voice_dub_status:'Check translation recordings',
+  only:'Checks to include',window:'Time range',top:'Most expensive tasks','7d':'Last 7 days','24h':'Last 24 hours',signature:'Crash signature',
+  crash_list:'Investigate crashes',usage_report:'Token usage',perf_history:'Performance history',doctor_quick:'Check project health',
+  jam_status:'Game jam countdown',scene_merge_status:'Scene merge conflicts',release_status:'Release checklist',
+  perf:'Performance',golden:'Golden images',soak:'Soak tests','save-compat':'Save compatibility','build-size':'Build size',
   dryRun:'Preview only',regenerateUnknown:'Re-record untracked clips',lineIds:'Dialogue line IDs',sourceLocale:'Original language',
   maxChars:'Character limit',fixSeams:'Repair repeating edges',tileable:'Make repeatable',aoStrength:'Crease shading',aoRadius:'Shading radius',
   transparentBackground:'Transparent background',tiling:'Surface repeats',tts:'Text to speech',
@@ -580,6 +590,41 @@ function voicePicker(host,voices){
   host.append(menu,custom)
   return ()=>(menu.value==='custom'?custom.value.trim():menu.value)||undefined
 }
+function multiChoice(host,s,key,required){
+  const variants=s.items.enum,selected=new Set(),grid=el('div',undefined,'multi')
+  grid.setAttribute('role','group');grid.setAttribute('aria-label',title(key))
+  const info=el('div',undefined,'multi-info'),status=el('small')
+  status.setAttribute('aria-live','polite')
+  const clear=button('Clear',()=>{selected.clear();draw()},'link')
+  const rows=variants.map(value=>{
+    const sign=el('span')
+    sign.setAttribute('aria-hidden','true')
+    const b=button('',()=>{
+      if(selected.has(value))selected.delete(value)
+      else if(selected.size<(s.maxItems??variants.length))selected.add(value)
+      draw()
+    })
+    b.append(sign,document.createTextNode(title(value)))
+    grid.append(b)
+    return {value,b,sign}
+  })
+  function draw(){
+    for(const {value,b,sign} of rows){
+      const on=selected.has(value)
+      b.setAttribute('aria-pressed',String(on))
+      b.disabled=!on&&selected.size>=(s.maxItems??variants.length)
+      sign.textContent=on?'✓':'+'
+    }
+    status.textContent=selected.size?selected.size+' selected':required?'Choose at least '+(s.minItems??1):key==='only'?'All checks included':'Use tool defaults'
+    clear.hidden=!selected.size
+  }
+  info.append(status,clear);host.append(grid,info);draw()
+  return ()=>{
+    if(!selected.size&&!required)return undefined
+    if(selected.size<(s.minItems??1))fail('Choose at least '+(s.minItems??1)+' for '+title(key)+'.',host)
+    return [...selected]
+  }
+}
 function field(host,s,key,required=false,depth=0){
   if(key==='voiceId'&&current.tool==='audio_generate'&&current.voices?.length)return voicePicker(host,current.voices)
   if(key==='dryRun'&&current.tool==='voice_lines_generate')return choices(host,[[true,'Free preview'],[false,'Record clips']],'Recording mode',true)
@@ -596,6 +641,7 @@ function field(host,s,key,required=false,depth=0){
   if(type==='number'||type==='integer')return numeric(host,s,key,required)
   if(type==='string')return textInput(host,key,s,required)
   if(type==='null')return ()=>null
+  if(type==='array'&&s.items?.enum?.length&&s.items.enum.length<=30&&!s.default)return multiChoice(host,s,key,required)
   if(type==='array'){
     const rows=[],box=el('div')
     function add(){

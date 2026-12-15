@@ -844,3 +844,103 @@ struct DesktopCard:Decodable {
         let deps:[String]
     }
 }
+
+// Reports are display data only. No report or checklist can authorize a job.
+struct DesktopReport:Decodable,Identifiable {
+    let v:Int
+    let feed,digest:String
+    let captured:Int64
+    let reports:Summary
+    var id:String {feed}
+    struct Summary:Decodable{
+        let v:Int
+        let project:Project?
+        let release:Release?
+        let usage:Usage?
+        let performance:Performance?
+        let jam:Jam?
+        let crashes:Crashes?
+        let sessions:Sessions?
+    }
+    struct Project:Decodable {let initialized,bundleCommitted,bridgeOnline:Bool}
+    struct Release:Decodable {
+        let version:String?
+        let verdict:String
+        let items:[Item]
+        struct Item:Decodable,Identifiable{
+            let id,title,status,tab,refresh:String
+            let atMs:Int64?
+        }
+    }
+    struct Usage:Decodable {
+        let total:Int
+        let rows:[Row]
+        struct Row:Decodable {
+            let role:String
+            let idea,task:String?
+            let at:Int64
+            let tokens:Tokens
+        }
+        struct Tokens:Decodable {let input,cachedInput,output,reasoning,total:Int64}
+        func totals(days:Int,at:Date)->[(String,Int64)] {
+            let since=days==0 ? 0:Int64(at.addingTimeInterval(-Double(days)*86400).timeIntervalSince1970*1000)
+            var counts=[String:Int64]()
+            for row in rows where row.at>=since {counts[row.role,default:0]+=row.tokens.total}
+            return counts.map{($0.key,$0.value)}.sorted{$0.1==$1.1 ? $0.0<$1.0 : $0.1>$1.1}
+        }
+    }
+    struct Performance:Decodable {
+        let profilerRuns:[Scene]
+        let builds:[Target]
+        let alerts:[Alert]
+        struct Scene:Decodable{let scene:String;let runs:[Run]}
+        struct Run:Decodable{let tsMs:Int64;let pass:Bool;let p50Ms,p95Ms,p99Ms,gcAllocBytes,drawCalls:Double?}
+        struct Target:Decodable{let target:String;let builds:[Build]}
+        struct Build:Decodable{let tsMs:Int64;let ok:Bool;let sizeBytes:Int64?;let durationS:Double?}
+        struct Alert:Decodable{let atMs:Int64;let alert:String}
+    }
+    struct Jam:Decodable{
+        let active:Bool
+        let theme,constraints:String?
+        let endsMs:Int64?
+        let milestones:[Milestone]?
+        struct Milestone:Decodable{let name:String;let deadlineMs:Int64}
+    }
+    struct Crashes:Decodable{
+        let total:Int
+        let groups:[Group]
+        struct Group:Decodable{
+            let signature,title,status:String
+            let hits,count:Int
+            let lastMs:Int64
+            let topFrames:[Frame]
+        }
+        struct Frame:Decodable{let method:String;let path:String?;let line:Int?}
+    }
+    struct Sessions:Decodable{
+        let waitingForUser:Int
+        let sessions:[Conflict]
+        struct Conflict:Decodable{let branch:String;let files:[String];let stale:Bool}
+    }
+    static func decode(_ data:Data,feed:String,now:Date=Date())throws->Self{
+        guard data.count<=1500000,UUID(uuidString:feed)?.uuidString.lowercased()==feed else{throw Issue.invalid}
+        let value=try JSONDecoder().decode(Self.self,from:data)
+        let payload=Data((",\"reports\":").utf8)
+        guard value.v==1,value.reports.v==1,value.feed==feed,value.digest.isDigest,
+              value.captured>0,value.captured<Int64(now.timeIntervalSince1970*1000)+300000,
+              let marker=data.range(of:payload),data.suffix(2)==Data("}\n".utf8),marker.upperBound<=data.count-2,
+              Data(data[marker.upperBound..<(data.count-2)]).digest==value.digest else{throw Issue.invalid}
+        if let usage=value.reports.usage{
+            guard usage.rows.count<=2500,usage.total>=usage.rows.count,
+                  usage.rows.allSatisfy({ $0.role.isLabel && $0.at>=0 && (0...1000000000000).contains($0.tokens.total) })
+            else{throw Issue.invalid}
+        }
+        if let list=value.reports.release?.items{
+            guard list.count<=100,Set(list.map(\.id)).count==list.count else{throw Issue.invalid}
+        }
+        if let scenes=value.reports.performance?.profilerRuns {
+            guard scenes.count<=2048,scenes.allSatisfy({$0.runs.count<=50}) else{throw Issue.invalid}
+        }
+        return value
+    }
+}

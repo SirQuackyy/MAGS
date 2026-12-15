@@ -67,6 +67,7 @@ pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
 mod phone_merge;
+mod companion_reports;
 /// Release manager: version, go/no-go checklist, release branch + tag, hotfix branches.
 pub mod release;
 /// Agent performance review: per-role stats, failure patterns, routing advice, AGENT.md proposals.
