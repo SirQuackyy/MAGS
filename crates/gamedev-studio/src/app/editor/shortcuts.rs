@@ -111,12 +111,12 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::FindBelow, "Find in Project or Console", ""),
     (
         Command::Branch(false),
-        "Collapse, select parent or previous frame",
+        "Collapse, select parent, previous frame or event",
         "left",
     ),
     (
         Command::Branch(true),
-        "Expand, select child or next frame",
+        "Expand, select child, next frame or event",
         "right",
     ),
     (Command::Row(false), "Next hierarchy row", "down"),
@@ -499,6 +499,12 @@ impl StudioApp {
         if !e.enabled {
             return;
         }
+        #[cfg(debug_assertions)]
+        if e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-keys")
+            && matches!(cmd, Command::OpenUnity | Command::RunBuild | Command::BuildPreview)
+        {
+            println!("MAGS_BUILD_KEY_DISPATCH {cmd:?}");
+        }
         if e.camera_drag.is_some()
             || matches!(
                 cmd,
@@ -721,6 +727,13 @@ impl StudioApp {
                 if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>
             {
                 e.repository_command(cmd);
+            }
+            Command::Branch(later)
+                if self.tab == Tab::Home && !e.legacy && e.mode == Mode::Playtest
+                    && !e.maximized && e.panel == Panel::Game && !e.journal.browsing
+                    && e.journal.selected_id().is_some() =>
+            {
+                e.journal.advance(later);
             }
             Command::Row(_) | Command::Branch(_)
                 if (self.tab == Tab::Home || e.dock.scene_focus) && e.panel == Panel::Hierarchy =>

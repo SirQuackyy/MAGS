@@ -15,7 +15,7 @@ enum Event {
 impl Event {
     fn description(&self) -> (&'static str, String, String) {
         match self {
-            Self::Sent => ("MAGS", "Play requested".into(), "Waiting for Unity".into()),
+            Self::Sent => ("MAGS", "Play requested".into(), "Sent to Unity".into()),
             Self::Reply(action, ok, ms) => (
                 if *ok { "Unity" } else { "Check" },
                 match *action {
@@ -66,6 +66,8 @@ pub(super) struct Journal {
     next: u64,
     selected: Option<u64>,
     pub(super) browsing: bool,
+    #[cfg(debug_assertions)]
+    pub(super) track: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }
 
 impl Journal {
@@ -108,6 +110,183 @@ impl Journal {
         self.push(Event::Input(bit, down));
     }
 
+    // Draw only retained observations. A selection never contains a command,
+    // and remains tied to its original ID as newer replies arrive.
+    fn markers(&self) -> Vec<(u64, f32)> {
+        let Some((_, first, _)) = self.entries.back() else {
+            return vec![];
+        };
+        let last = self.entries.front().unwrap().1;
+        let span = (last - *first).as_secs_f64();
+        self.entries
+            .iter()
+            .map(|(id, t, _)| {
+                let fraction = if span > 0. {
+                    ((*t - *first).as_secs_f64() / span) as f32
+                } else {
+                    0.
+                };
+                (*id, fraction)
+            })
+            .collect()
+    }
+
+    fn closest(marks: &[(u64, f32)], fraction: f32) -> Option<u64> {
+        if !fraction.is_finite() {
+            return None;
+        }
+        // Ties prefer the newest entry. Arrows also reach coincident events.
+        marks
+            .iter()
+            .min_by(|a, b| (a.1 - fraction).abs().total_cmp(&(b.1 - fraction).abs()))
+            .map(|m| m.0)
+    }
+
+    pub(super) fn selected_id(&self) -> Option<u64> {
+        self.selected
+    }
+
+    pub(super) fn advance(&mut self, later: bool) {
+        let Some(i) = self.entries.iter().position(|r| Some(r.0) == self.selected) else {
+            return;
+        };
+        let next = if later {
+            i.saturating_sub(1)
+        } else {
+            (i + 1).min(self.entries.len() - 1)
+        };
+        self.selected = Some(self.entries[next].0);
+    }
+
+    fn ruler(&self, cx: &mut Context<StudioApp>) -> gpui::Div {
+        let marks = self.markers();
+        let location = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+        let hit = location.clone();
+        #[cfg(debug_assertions)]
+        let debug_track = self.track.clone();
+        let mut track = div()
+            .id("playtest-ruler")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(22.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0x2b303a)))
+            .rounded_sm()
+            .tooltip(crate::app::perf::tip(
+                "Inspect the nearest event. Use Left and Right to step through events.".to_string(),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(11.))
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgb(0x566175)),
+            )
+            .child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        location.set(Some(bounds));
+                        #[cfg(debug_assertions)]
+                        debug_track.set(Some(bounds));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        let mut alerts = 0;
+        let mut latest = None;
+        let mut selected = None;
+        // Paint unconfirmed replies last so overlapping input cannot hide them.
+        let mut warnings = Vec::new();
+        for ((id, _, event), (_, x)) in self.entries.iter().zip(&marks) {
+            let (color, height) = match event {
+                Event::Reply(_, false, _) => {
+                    alerts += 1;
+                    latest.get_or_insert(*id);
+                    warnings.push(*x);
+                    (WARN, 18.)
+                }
+                Event::Reply(..) => (OK, 14.),
+                Event::Sent => (0xa4aec1, 12.),
+                Event::Input(..) | Event::Capture(_) => (0x799eff, 8.),
+            };
+            if Some(*id) == self.selected {
+                selected = Some(*x);
+            }
+            track = track.child(
+                div()
+                    .absolute()
+                    .top(px(11. - height / 2.))
+                    .left(gpui::relative(*x))
+                    .w(px(3.))
+                    .h(px(height))
+                    .bg(rgb(color))
+                    .rounded_sm(),
+            );
+        }
+        for x in warnings {
+            track = track.child(
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .left(gpui::relative(x))
+                    .w(px(4.))
+                    .h(px(18.))
+                    .bg(rgb(WARN)),
+            );
+        }
+        if let Some(x) = selected {
+            track = track.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gpui::relative(x))
+                    .w(px(2.))
+                    .h_full()
+                    .bg(rgb(0xffffff)),
+            );
+        }
+        let track = track.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, ev: &gpui::MouseDownEvent, w, cx| {
+                let Some(b) = hit.get() else { return };
+                let width = f32::from(b.size.width);
+                if width <= 0. {
+                    return;
+                }
+                let fraction = f32::from(ev.position.x - b.origin.x) / width;
+                if let Some(id) = Self::closest(&marks, fraction) {
+                    app.inspect_play_event(id, false, w, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        );
+        let stamp = |d: Duration| format!("{:02}:{:02}", d.as_secs() / 60, d.as_secs() % 60);
+        row()
+            .px_3()
+            .gap_3()
+            .h(px(28.))
+            .flex_none()
+            .child(label(stamp(self.entries.back().unwrap().1)))
+            .child(track)
+            .child(label(stamp(self.entries.front().unwrap().1)))
+            .when_some(latest, |d, id| {
+                d.child(
+                    div()
+                        .id("playtest-unconfirmed")
+                        .text_color(rgb(WARN))
+                        .cursor_pointer()
+                        .child(format!("Check {alerts}"))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            app.inspect_play_event(id, false, w, cx)
+                        })),
+                )
+            })
+    }
+
     pub(super) fn panel(&self, cx: &mut Context<StudioApp>) -> gpui::Div {
         let mut list = col().id("playtest-log").overflow_y_scroll().flex_1().p_1();
         for (id, elapsed, event) in &self.entries {
@@ -135,9 +314,8 @@ impl Journal {
                     .child(div().w(px(52.)).text_color(rgb(color)).child(source))
                     .child(div().flex_1().min_w_0().truncate().child(action))
                     .child(label(detail).truncate())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.editor.journal.selected = (!selected).then_some(key);
-                        cx.notify();
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        app.inspect_play_event(key, true, w, cx);
                     })),
             );
         }
@@ -151,16 +329,21 @@ impl Journal {
             .entries
             .iter()
             .find(|e| Some(e.0) == self.selected)
-            .map(|(_, _, event)| match event {
-                Event::Reply(_, true, _) => "Time until Unity replied. The frame can arrive later.",
-                Event::Reply(_, false, _) => "Check Unity before trying again. No automatic retry.",
-                Event::Capture(_) | Event::Input(..) => {
-                    "Observed in MAGS. Check the Game view for the effect in Unity."
-                }
-                Event::Sent => "MAGS queued the Play request for the attached Editor.",
+            .map(|(_, elapsed, event)| {
+                let (source, action, detail) = event.description();
+                let hint = match event {
+                    Event::Reply(_, false, _) => "Check Unity before retrying",
+                    Event::Capture(_) | Event::Input(..) => "Observed locally",
+                    _ => source,
+                };
+                format!(
+                    "{}.{:03}s   {action} · {detail}   ·   {hint}",
+                    elapsed.as_secs(),
+                    elapsed.subsec_millis()
+                )
             })
-            .unwrap_or("Newest first   ·   Select an event for details");
-        panel = panel.child(
+            .unwrap_or_else(|| "Select an event   ·   ← → to inspect   ·   Newest first".into());
+        panel = panel.child(self.ruler(cx)).child(
             row()
                 .px_3()
                 .h(px(29.))
@@ -168,6 +351,26 @@ impl Journal {
                 .child(label(info).truncate()),
         );
         panel.child(list)
+    }
+}
+
+impl StudioApp {
+    fn inspect_play_event(
+        &mut self,
+        id: u64,
+        toggle: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.release();
+        let j = &mut self.editor.journal;
+        if !j.entries.iter().any(|row| row.0 == id) {
+            return;
+        }
+        j.selected = (!(toggle && j.selected == Some(id))).then_some(id);
+        self.editor.panel = Panel::Game;
+        w.focus(&self.pane_focus(w), cx);
+        cx.notify();
     }
 }
 
@@ -189,6 +392,37 @@ mod tests {
         j.start();
         assert_eq!(j.entries.len(), 1);
         assert!(j.entries[0].0 > 64);
+    }
+    #[test]
+    fn ruler_handles_collisions_and_keeps_selection_after_a_new_receipt() {
+        let mut j = Journal::default();
+        assert_eq!(Journal::closest(&j.markers(), 0.), None);
+        j.start();
+        j.input(1, true);
+        j.receipt("pause", false, 123);
+        for entry in &mut j.entries {
+            entry.1 = Duration::from_secs(7);
+        }
+        assert_eq!(Journal::closest(&j.markers(), 0.), Some(3));
+        assert_eq!(Journal::closest(&j.markers(), f32::NAN), None);
+        j.entries[0].1 = Duration::from_secs(17);
+        assert_eq!(Journal::closest(&j.markers(), 0.2), Some(2));
+        j.selected = Journal::closest(&j.markers(), 0.9);
+        assert_eq!(j.selected, Some(3));
+        j.advance(false);
+        assert_eq!(j.selected, Some(2));
+        j.advance(false);
+        j.advance(false);
+        assert_eq!(j.selected, Some(1));
+        j.advance(true);
+        j.advance(true);
+        j.advance(true);
+        assert_eq!(j.selected, Some(3));
+        j.receipt("exit", true, 10);
+        assert_eq!(j.selected, Some(3));
+        assert_eq!(j.entries.len(), 4);
+        j.start();
+        assert!(j.selected.is_none());
     }
     #[test]
     fn receipt_and_input_sources_are_distinct() {

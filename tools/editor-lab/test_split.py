@@ -1,7 +1,7 @@
 """Prove that Play timing cannot borrow frames across surfaces or Play boundaries."""
 import unittest
 
-from check_split import joint_rates, play_receipts
+from check_split import joint_rates, play_receipts, ruler_selection
 
 
 def synthetic():
@@ -19,6 +19,15 @@ def synthetic():
 
 
 class SplitTests(unittest.TestCase):
+    def test_ruler_rejects_missed_and_double_dispatched_keys(self):
+        changes = ["MAGS_RULER click 1", "MAGS_RULER right 2",
+                   "MAGS_RULER left 1", "MAGS_RULER right 2"]
+        self.assertIsNone(ruler_selection([]))
+        self.assertEqual(ruler_selection(changes), [1, 2, 1, 2])
+        for bad in (changes[1:], changes + changes[-1:], changes[:-1] + ["MAGS_RULER right 1"]):
+            with self.assertRaises(ValueError):
+                ruler_selection(bad)
+
     def test_optional_initial_selection_only(self):
         receipts = [(op, 1) for op in ['enter', 'pause', 'step', 'resume', 'exit']]
         select = [('select', 10)]

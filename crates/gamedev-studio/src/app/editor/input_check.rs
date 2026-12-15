@@ -41,6 +41,7 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this,cx|{
             let mut index=0;
             let mut start=Instant::now();
+            let build_keys=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("build-keys");
             let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
@@ -55,7 +56,10 @@ impl StudioApp {
             let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
             let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
             let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
-            let steps:&[&str]=if fly {
+            let steps:&[&str]=if build_keys {
+                &["ctrl-1","ctrl-b","ctrl-1","cmd-b","cmd-1","ctrl-shift-u","cmd-shift-u","f5",
+                    "prompt","cmd-b","ctrl-b","cmd-shift-u","f5","finish"]
+            }else if fly {
                 &["ctrl-1","alt-pan-view","dolly-view","fly-down","w","shift-d","up","release-d",
                   "a","release-a","s","release-s","q","release-q","e","release-e","zoom-view",
                   "w","fly-up","wait","up","fly-down","w","escape","fly-up","up",
@@ -112,6 +116,10 @@ impl StudioApp {
                 let info=this.update(cx,|app,cx|{
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
+                    if build_keys {
+                        println!("MAGS_BUILD_KEYS before={step} tab={:?} clean={} blocked={}",
+                            app.tab,e.state["dirty"]==false,e.message=="Unavailable in this context");
+                    }
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
                     if timing {println!("MAGS_TIMING before={step} tab={:?} state={:?} palette={} dirty={} unityPlay={}",app.tab,app.storyboard_position(),app.palette_open,e.state["dirty"],e.state["playing"]);}
                     if lower {println!("MAGS_LOWER step={step} tab={:?} panel={:?} searching={} count={} thumbnail={} project={:?} detail={} dirty={}",app.tab,e.panel,e.search.field.is_some(),e.lower_matches().len(),e.outputs.has_unity_thumbnail(),e.outputs.selected_project_file(),e.search.has_detail(),e.state["dirty"]);}
@@ -165,6 +173,9 @@ impl StudioApp {
                     }).unwrap_or(false);
                     if !safe {println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
+                let track=if play && step=="event-row" {
+                    this.update(cx,|app,_|app.editor.journal.track.get()).unwrap_or(None)
+                } else {None};
                 let bounds=this.update(cx,|app,_|app.editor.camera_bounds.get()).unwrap_or(None);
                 if (step.starts_with("pick-") || step.ends_with("-view") || step.starts_with("fly-")) && bounds.is_none(){continue}
                 if picking && matches!(step,"rotate"|"ctrl-z") {
@@ -296,8 +307,17 @@ impl StudioApp {
                         "activate"=>{cx.activate(true);w.activate_window();},
                         "down"=>{w.dispatch_keystroke(Keystroke::parse("w").unwrap(),cx);},
                         "up"=>{w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:Keystroke::parse("w").unwrap()}),cx);},
-                        "capture"|"letterbox"|"event-row"|"select"|"tests"|"still-click"=>{
-                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(877.,246.)}else if step=="letterbox"{(877.,88.)}else if step=="event-row"{(755.,560.)}else if step=="still-click"{(777.,52.)}else{(823.,507.)};
+                        "event-row"=>{
+                            if let Some(b)=track {
+                                let x=f32::from(b.origin.x)+2.;
+                                let y=f32::from(b.origin.y+b.size.height*0.5);
+                                w.dispatch_event(mov(x,y,None),cx);
+                                w.dispatch_event(down(x,y),cx);
+                                w.dispatch_event(up(x,y),cx);
+                            }
+                        }
+                        "capture"|"letterbox"|"select"|"tests"|"still-click"=>{
+                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(877.,246.)}else if step=="letterbox"{(877.,88.)}else if step=="still-click"{(777.,52.)}else{(823.,507.)};
                             w.dispatch_event(mov(x,y,None),cx);
                             w.dispatch_event(down(x,y),cx);
                             w.dispatch_event(up(x,y),cx);
@@ -316,6 +336,19 @@ impl StudioApp {
                         _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"|"undo-child"=>"ctrl-z",_=>step}).unwrap(),cx);}
                     }
                 }).unwrap();
+                if play && step=="event-row" {
+                    // Select the first event with a pointer, then inspect both
+                    // directions with real GPUI keystrokes. Never replay a receipt.
+                    for key in ["click","right","left","right"] {
+                        if key!="click" {
+                            cx.update_window(handle,|_,w,cx|{
+                                w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                            }).unwrap();
+                        }
+                        let id=this.update(cx,|app,_|app.editor.journal.selected_id()).ok().flatten();
+                        println!("MAGS_RULER {key} {}",id.unwrap_or(0));
+                    }
+                }
                 start=Instant::now();
                 index+=1;
             }

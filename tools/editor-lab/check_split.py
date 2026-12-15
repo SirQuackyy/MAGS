@@ -65,6 +65,16 @@ def play_receipts(receipts):
 
 
 
+def ruler_selection(lines):
+    changes = [s for s in lines if s.startswith("MAGS_RULER ")]
+    if not changes:
+        return None  # Earlier fixtures inspected rows only.
+    if changes != ["MAGS_RULER click 1", "MAGS_RULER right 2",
+                   "MAGS_RULER left 1", "MAGS_RULER right 2"]:
+        raise ValueError("ruler click or event navigation missed its intended entry")
+    return [1, 2, 1, 2]
+
+
 def check(trace):
     lines = trace.splitlines()
     if any(marker in trace for marker in ("MAGS_INPUT_GUARD", "MAGS_INPUT_TIMEOUT", "panicked at")):
@@ -102,7 +112,7 @@ def check(trace):
     report = summarize(lines)
     if report["invalid_timestamps_or_rows"] or any(report.get(k, {}).get("matched", 0) < 2 for k in ("scene","game")):
         raise ValueError("missing joint socket and paint evidence")
-    return dict(receipts_ms=controls, events=journal[-1][1], timings=report, **joint_rates(lines))
+    return dict(receipts_ms=controls, events=journal[-1][1], ruler=ruler_selection(lines), timings=report, **joint_rates(lines))
 
 
 if __name__ == "__main__":
