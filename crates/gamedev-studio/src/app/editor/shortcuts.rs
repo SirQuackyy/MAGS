@@ -245,6 +245,10 @@ pub fn key(command: Command) -> String {
                     _ => "Space",
                 }
                 .to_owned()
+            } else if k == "alt" {
+                if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_owned()
+            } else if k == "shift" {
+                "Shift".to_owned()
             } else if k.len() == 1 {
                 k.to_uppercase()
             } else {

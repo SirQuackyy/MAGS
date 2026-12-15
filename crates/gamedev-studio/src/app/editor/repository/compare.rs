@@ -80,7 +80,7 @@ impl Cards {
                 .child(
                     img(self.pictures[idx].as_ref().unwrap().clone())
                         .w_full()
-                        .h(px(if idx == 0 { 76. } else { 112. }))
+                        .h(px(if idx == 0 { 46. } else { 72. }))
                         .object_fit(ObjectFit::Contain),
                 )
                 .child(label(format!("{width} × {height}   ·   {bytes} B"))),
