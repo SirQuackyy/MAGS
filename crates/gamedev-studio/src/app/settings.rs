@@ -317,6 +317,14 @@ impl StudioApp {
         });
     }
 
+    pub(super) fn editor_checkpoint_label(&self) -> String {
+        let unknown = "Checkpoint    Unknown".to_string();
+        let Some(studio)=self.backend.studio() else { return unknown };
+        let Ok(map)=self.settings.connections.lock() else { return unknown };
+        let Some(view)=map.get(&studio.paths.root).filter(|v|!v.head.is_empty()) else {return unknown};
+        format!("Last report   ·   {}",view.head)
+    }
+
     pub(super) fn sync_label(&self) -> String {
         let Some(studio) = self.backend.studio() else { return "Sync".into() };
         let map = self.settings.connections.lock().unwrap();

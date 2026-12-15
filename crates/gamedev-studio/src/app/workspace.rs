@@ -156,6 +156,8 @@ impl StudioApp {
     pub(super) fn workspace_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.refresh_workspace(false, cx);
+        let local=self.editor_visible().then(|| self.repository_panel(cx));
+        let services=self.editor_visible().then(|| self.cloud_panel(cx));
         let ui = &self.workspace_ui;
         let cfg = self.backend.config();
         let now = studio_core::db::now_ms();
@@ -164,6 +166,10 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
+            .children(local)
+            .when(services.is_some(),|d|d.child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Checkpoint storage uses a separate snapshot archive. Checking this page does not fetch, push or start a sync.")))
+            .children(services)
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "All your game projects in one studio. Each open project keeps its own agents, review queue and budget; switching applies the background policy to the project you leave. Toasts and warnings from background projects show up with the project's name.",
             ))

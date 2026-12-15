@@ -58,6 +58,77 @@ fn pane(title: &'static str) -> Div {
 }
 
 impl StudioApp {
+    pub(in crate::app) fn repository_panel(&self, cx: &mut Context<Self>) -> Div {
+        let e = &self.editor;
+        let mut panel = col().gap_2().p_3().rounded_md().child(
+            row()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Local repository"),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("refresh-git")
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT))
+                        .child(if e.repo_pending {
+                            "Checking…"
+                        } else {
+                            "Check again"
+                        })
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.editor.repo_checked = None;
+                            cx.notify();
+                        })),
+                ),
+        );
+        let root = e
+            .lab
+            .clone()
+            .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()));
+        if e.repo_checked.is_none() || e.link.as_ref().map(|v| &v.root) != root.as_ref() {
+            return panel.child(label("Checking the active folder…"));
+        }
+        let Some(repo) = &e.repo else {
+            return panel.child(label(
+                "No readable repository at this project root. Git LFS status unavailable.",
+            ));
+        };
+        panel = panel
+            .child(row().gap_2().child(label("Branch")).child(e.branch.clone()))
+            .child(
+                row().gap_2().child(label("HEAD")).child(
+                    repo.head
+                        .clone()
+                        .unwrap_or_else(|| "No commit resolved".into()),
+                ),
+            )
+            .child(label(match repo.upstream {
+                Some((a, b)) => format!("Cached upstream   ·   {a} ahead   ·   {b} behind"),
+                None => "Upstream comparison unavailable".into(),
+            }))
+            .child(label(
+                repo.conflicts
+                    .map_or("Index conflicts unknown".into(), |n| {
+                        format!("{n} unresolved index conflicts")
+                    }),
+            ))
+            .child(label(repo.pointers.map_or(
+                "LFS pointer inspection unavailable".into(),
+                |n| {
+                    format!(
+                        "Git LFS   ·   {n} pointers in {} of {} index entries",
+                        repo.inspected, repo.total
+                    )
+                },
+            )))
+            .child(label(
+                "Local refs only. Remote availability and downloaded LFS objects are unchecked.",
+            ));
+        panel
+    }
     pub(in crate::app) fn editor_visible(&self) -> bool {
         self.editor.enabled
             && !self.editor.legacy
@@ -65,6 +136,7 @@ impl StudioApp {
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let page = (self.tab != Tab::Home).then(|| self.workspace_content(cx).into_any_element());
+        let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
         if page.is_some()
             || !w.is_window_active()
@@ -109,7 +181,7 @@ impl StudioApp {
             )
             .child(control(cx, "editor-home", name, Command::Legacy, false))
             .when(width > 1040., |d| {
-                d.child(label(format!("⑂  {}", e.branch)))
+                d.child(label(format!("⑂  {}", e.branch)).max_w(px(155.)).truncate())
             })
             .child(control(cx, "save", "Save", Command::Save, false))
             .child(control(cx, "undo", "↶ Undo", Command::Undo, false))
@@ -199,7 +271,7 @@ impl StudioApp {
                     .gap_2()
                     .p_3()
                     .child(format!("⑂   {}", e.branch))
-                    .child(label("Checkpoint    Unknown"))
+                    .child(label(checkpoint))
                     .child(label(if e.connected {
                         format!("Unity    {}", e.version)
                     } else {

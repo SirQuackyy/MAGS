@@ -1,7 +1,7 @@
 """Protocol 1 diagnostic for an explicitly marked disposable lab. No batch fallback."""
 import argparse, json, pathlib, time, uuid
 
-def call(root, command, args, timeout=40):
+def call(root, command, args, timeout=40, *, lose_reply=False):
     root = root.resolve(strict=True)
     if not (root / '.mags-disposable').is_file():
         raise RuntimeError('needs a marked lab')
@@ -31,6 +31,12 @@ def call(root, command, args, timeout=40):
             raise TimeoutError('unknown outcome, reconcile before another action')
         time.sleep(.004)
     trace['outbox'] = out.stat().st_mtime_ns // 1_000_000
+    if lose_reply:
+        # Remove only the response bearing this probe's random correlation ID.
+        # Simulate a consumer crash before parsing the acknowledgement.
+        out.unlink()
+        print(json.dumps(dict(trace, dropped=True)),flush=True)
+        raise TimeoutError('lost reply, outcome unknown')
     reply = json.loads(out.read_text())
     assert reply['id'] == uid and reply['protocol'] == 1
     trace.update(received=now(), ok=reply['ok'], duration=reply.get('durationMs'))

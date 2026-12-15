@@ -71,7 +71,7 @@ enum Operation {
 }
 
 enum Reply {
-    Connected(String, String, Vec<String>),
+    Connected(String, Vec<String>),
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
@@ -97,15 +97,6 @@ async fn work(
     keys: Arc<AtomicU8>,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
-    let branch = std::process::Command::new("git")
-        .args(["-C"])
-        .arg(&root)
-        .args(["symbolic-ref", "--short", "HEAD"])
-        .output()
-        .ok()
-        .filter(|r| r.status.success())
-        .map(|r| String::from_utf8_lossy(&r.stdout).trim().to_owned())
-        .unwrap_or_else(|| "No branch".into());
     let mut files = std::fs::read_dir(root.join("Assets"))?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
@@ -113,7 +104,7 @@ async fn work(
         .take(500)
         .collect::<Vec<_>>();
     files.sort();
-    tx.send(Reply::Connected(editor.version.clone(), branch, files))
+    tx.send(Reply::Connected(editor.version.clone(), files))
         .await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
@@ -242,6 +233,9 @@ pub(super) struct Editor {
     state: Value,
     version: String,
     branch: String,
+    repo: Option<studio_core::gitops::inspection::RepositoryStatus>,
+    repo_checked: Option<Instant>,
+    repo_pending: bool,
     files: Vec<String>,
     message: String,
     console: Vec<String>,
@@ -319,6 +313,7 @@ impl Editor {
             mode: layouts.active,
             layouts,
             tool: 2,
+            branch: "Checking Git…".into(),
             ..Default::default()
         }
     }
@@ -362,9 +357,8 @@ impl Editor {
     }
     fn received(&mut self, update: Reply) {
         match update {
-            Reply::Connected(version, branch, files) => {
+            Reply::Connected(version, files) => {
                 self.version = version;
-                self.branch = branch;
                 self.files = files;
                 self.message = "Loading hierarchy…".into();
             }
@@ -592,6 +586,36 @@ impl StudioApp {
                 }
             });
             cx.notify();
+        }
+        if !e.repo_pending
+            && e.repo_checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+        {
+            let root = e.link.as_ref().unwrap().root.clone();
+            let ticket = e.keys.clone();
+            e.repo_pending = true;
+            cx.spawn(async move |this, cx| {
+                let status = cx
+                    .background_executor()
+                    .spawn(async move { studio_core::gitops::inspection::inspect(&root) })
+                    .await;
+                let _ = this.update(cx, move |app, cx| {
+                    let e = &mut app.editor;
+                    if !Arc::ptr_eq(&e.keys, &ticket) {
+                        return;
+                    }
+                    e.repo_pending = false;
+                    e.repo_checked = Some(Instant::now());
+                    e.branch = match status.as_ref() {
+                        None => "Git unavailable".into(),
+                        Some(repo) if repo.detached => "Detached HEAD".into(),
+                        Some(repo) => repo.branch.clone().unwrap_or_else(|| "No branch".into()),
+                    };
+                    e.repo = status;
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
             e.received(update);
