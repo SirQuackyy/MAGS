@@ -219,6 +219,7 @@ pub(super) struct Editor {
     modern: bool,
     busy: bool,
     rows: Vec<Value>,
+    tree_revision: Value,
     state: Value,
     version: String,
     branch: String,
@@ -350,6 +351,7 @@ impl Editor {
             }
             Reply::Snapshot(v) => {
                 self.rows = v["rows"].as_array().cloned().unwrap_or_default();
+                self.tree_revision = v["treeRevision"].clone();
                 self.state = v;
                 self.modern = true;
                 self.connected = true;
@@ -359,11 +361,15 @@ impl Editor {
                 self.state = json!({"playing":mode["isPlaying"],"paused":mode["isPaused"]});
                 self.rows = v["roots"].as_array().cloned().unwrap_or_default();
                 self.connected = true;
-                self.message = "Legacy bridge · read only".into();
+                self.message = "Legacy bridge · read-only hierarchy".into();
             }
             Reply::Poll(v) => {
                 if self.drag.is_none() && !self.busy {
+                    let stale = self.modern && self.tree_revision != v["treeRevision"];
                     self.state = v;
+                    if stale {
+                        self.object("snapshot", json!({}));
+                    }
                 }
             }
             Reply::Warning(s) => self.message = s,
@@ -412,6 +418,7 @@ impl Editor {
                     Operation::Objects(args) => {
                         if args["action"] == "snapshot" {
                             self.rows = v["rows"].as_array().cloned().unwrap_or_default();
+                            self.tree_revision = v["treeRevision"].clone();
                         }
                         self.state = v;
                         if args["action"] == "begin" {
@@ -422,7 +429,10 @@ impl Editor {
                                 }
                             }
                         }
-                        if args["action"] == "save" || args["action"] == "saveAs" {
+                        if matches!(
+                            args["action"].as_str(),
+                            Some("save" | "saveAs" | "duplicate" | "undo" | "redo")
+                        ) {
                             self.object("snapshot", json!({}));
                         }
                     }

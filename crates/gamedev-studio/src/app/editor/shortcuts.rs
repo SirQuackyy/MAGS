@@ -13,6 +13,10 @@ pub enum Command {
     Panel(Panel),
     Page(Tab),
     Refresh,
+    Frame,
+    Duplicate,
+    FocusGame,
+    Row(bool),
     Still,
     Console,
     Tests,
@@ -52,6 +56,11 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Tool(4), "Rect", "t"),
     (Tool(5), "Transform", "y"),
     (Command::Refresh, "Refresh hierarchy", ""),
+    (Command::Frame, "Frame selection", "f"),
+    (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
+    (Command::Row(false), "Next hierarchy row", "down"),
+    (Command::Row(true), "Previous hierarchy row", "up"),
+    (Command::FocusGame, "Focus Unity Game", ""),
     (Command::Still, "Camera still", ""),
     (Command::Tests, "Run EditMode tests", ""),
     (Command::Retry, "Reconnect Unity", ""),
@@ -193,7 +202,14 @@ impl StudioApp {
         if self.tab != Tab::Home
             && matches!(
                 cmd,
-                Tool(_) | Command::Save | Command::SaveAs | Command::Undo | Command::Redo
+                Tool(_)
+                    | Command::Save
+                    | Command::SaveAs
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Duplicate
+                    | Command::Row(_)
+                    | Command::Frame
             )
         {
             return;
@@ -291,6 +307,36 @@ impl StudioApp {
             Command::Cancel => e.finish(false),
             Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
             Command::Refresh => e.object("snapshot", json!({})),
+            Command::FocusGame if playing => e.object("focusGame", json!({})),
+            Command::Row(previous)
+                if self.tab == Tab::Home && e.panel == Panel::Hierarchy && !e.rows.is_empty() =>
+            {
+                let i = e
+                    .rows
+                    .iter()
+                    .position(|r| r["id"] == e.state["selection"]["id"])
+                    .map_or(0, |i| {
+                        if previous {
+                            i.saturating_sub(1)
+                        } else {
+                            (i + 1).min(e.rows.len() - 1)
+                        }
+                    });
+                e.object("select", json!({"id":e.rows[i]["id"]}));
+            }
+            Command::Frame | Command::Duplicate
+                if !playing
+                    && self.tab == Tab::Home
+                    && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector)
+                    && e.state["selection"]["id"].is_string() =>
+            {
+                if cmd == Command::Frame {
+                    e.still = None;
+                    e.object("frame", json!({}))
+                } else {
+                    e.object("duplicate", json!({}))
+                }
+            }
             Command::Still => {
                 if e.still.is_some() {
                     e.still = None
@@ -317,7 +363,10 @@ impl StudioApp {
                 .into();
             }
             Command::Undo | Command::Redo | Command::Save | Command::SaveAs
-                if !playing && e.modern =>
+                if !playing
+                    && e.modern
+                    && self.tab == Tab::Home
+                    && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector) =>
             {
                 e.object(
                     match cmd {

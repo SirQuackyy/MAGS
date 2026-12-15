@@ -56,6 +56,23 @@ namespace Studio.AgentBridge
             return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=2, ["input"]=EditorKeys.Available };
         }
 
+        // Move only the hidden preview camera. Include every descendant
+        // renderer so framing also works without colliders and on prefab roots.
+        internal static void Frame(GameObject go,string owner)
+        {
+            if (active==null || active.owner!=owner || !active.camera)
+                throw new CliException("Connect the camera preview first");
+            var cam=active.camera;
+            var parts=go.GetComponentsInChildren<Renderer>(true);
+            var bounds=parts.Length>0 ? parts[0].bounds : new Bounds(go.transform.position,Vector3.one);
+            foreach (var part in parts) bounds.Encapsulate(part.bounds);
+            float radius=Mathf.Max(.1f,bounds.extents.magnitude);
+            float distance=radius/Mathf.Sin(Mathf.Clamp(cam.fieldOfView,1f,175f)*Mathf.Deg2Rad*.5f);
+            if (cam.orthographic) cam.orthographicSize=radius*1.2f;
+            cam.transform.position=bounds.center-cam.transform.forward*(distance*1.2f+cam.nearClipPlane);
+            active.next=0;
+        }
+
         [CliCommand("viewport_close", AllowWhilePlaying = true)]
         public static object Close(JObject args)
         {

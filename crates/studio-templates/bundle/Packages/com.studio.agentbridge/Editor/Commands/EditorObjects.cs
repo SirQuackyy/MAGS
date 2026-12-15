@@ -15,9 +15,9 @@ namespace Studio.AgentBridge
     {
         static readonly Dictionary<GameObject,string> transient = new Dictionary<GameObject,string>();
         static readonly Dictionary<string,GameObject> objects = new Dictionary<string,GameObject>();
-        static long revision = 1;
+        static long revision = 1, treeRevision = 1;
         static string previous, generation;
-        static GameObject target;
+        static GameObject target, lastSelection;
         static string gesture;
         static double expires;
 
@@ -25,7 +25,11 @@ namespace Studio.AgentBridge
         {
             Undo.undoRedoPerformed += () => { revision++; target=null; };
             Undo.postprocessModifications += changes => { revision++; return changes; };
-            EditorApplication.hierarchyChanged += () => revision++;
+            // Unity posts hierarchyChanged asynchronously, including after
+            // our own prefab commit. Refresh the tree independently. The
+            // actual selected object, ancestry, transform and edit history
+            // determine the optimistic write precondition in State().
+            EditorApplication.hierarchyChanged += () => treeRevision++;
         }
 
         internal static string Id(GameObject go)
@@ -69,9 +73,16 @@ namespace Studio.AgentBridge
             var selected=SelectionState(Selection.activeGameObject);
             var active=SceneManager.GetActiveScene();
             string key=active.path+"|"+active.isDirty+"|"+selected?.ToString(Newtonsoft.Json.Formatting.None);
-            if (key!=previous) { previous=key; revision++; }
+            if (Selection.activeGameObject && Selection.activeGameObject.scene.isLoaded)
+            {
+                var t=Selection.activeGameObject.transform;
+                key+="|"+t.localToWorldMatrix.ToString("R");
+            }
+            if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             return new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
+                ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
+                ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
             };
@@ -97,6 +108,12 @@ namespace Studio.AgentBridge
             var state=State();
             var op=CliArgs.RequireStr(args,"action");
             if (op=="status") return state;
+            if (op=="focusGame" && EditorApplication.isPlaying)
+            {
+                if (!EditorApplication.ExecuteMenuItem("Window/General/Game"))
+                    throw new CliException("Open the Game tab in Unity");
+                return State();
+            }
             if (op=="snapshot")
             {
                 foreach (var old in transient.Keys.Where(o=>!o).ToList()) transient.Remove(old);
@@ -150,6 +167,29 @@ namespace Studio.AgentBridge
             if (!selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
                 (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
                 throw new CliException("Selection changed or read-only");
+#if UNITY_6000_5_OR_NEWER
+            if (op=="duplicate")
+            {
+                if (PrefabUtility.IsPartOfPrefabInstance(selected) &&
+                    PrefabUtility.GetOutermostPrefabInstanceRoot(selected)!=selected)
+                    throw new CliException("Duplicate the prefab root or open the prefab in Unity");
+                Undo.IncrementCurrentGroup();
+                var copy=GameObjectUtility.DuplicateGameObject(selected, true);
+                Undo.IncrementCurrentGroup();
+                if (!copy) throw new CliException("Unity could not duplicate the selection");
+                Selection.activeGameObject=copy;
+                revision++;
+                treeRevision++;
+                return State();
+            }
+#endif
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (op=="frame")
+            {
+                ViewportCommand.Frame(selected,(string)args["owner"]);
+                return State();
+            }
+#endif
             if (op=="begin")
             {
                 target=selected;

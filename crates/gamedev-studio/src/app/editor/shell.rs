@@ -430,7 +430,15 @@ impl StudioApp {
                 false,
             ))
             .child(control(cx, "retry", "Retry", Command::Retry, false));
-        if e.lab.is_none() {
+        if playing && e.mode == Mode::Playtest {
+            bar = bar.child(control(
+                cx,
+                "focus-game",
+                "Focus Unity Game",
+                Command::FocusGame,
+                false,
+            ));
+        } else if e.lab.is_none() {
             bar = bar.child(
                 div()
                     .id("open-unity")
@@ -465,7 +473,30 @@ impl StudioApp {
                 ][e.tool],
             ))
             .child(div().flex_1())
-            .child(label("Local"));
+            .when(width > 1040., |d| {
+                d.child(control(
+                    cx,
+                    "frame-selection",
+                    "Frame",
+                    Command::Frame,
+                    false,
+                ))
+            })
+            .child(label(match e.tool {
+                2 => format!(
+                    "Local  ·  {}°",
+                    e.state["rotationSnap"].as_f64().unwrap_or(15.)
+                ),
+                1 => format!(
+                    "Local  ·  {} m",
+                    e.state["moveSnap"][0].as_f64().unwrap_or(0.5)
+                ),
+                3 => format!(
+                    "Local  ·  {}×",
+                    e.state["scaleSnap"].as_f64().unwrap_or(0.5)
+                ),
+                _ => "Local".to_string(),
+            }));
         let mut viewport = col()
             .relative()
             .flex_1()
@@ -774,7 +805,15 @@ impl StudioApp {
                                 + f64::from(f32::from(ev.position.x) - d.origin)
                                     * if rotate { 0.5 } else { 0.02 };
                             if ev.modifiers.control || ev.modifiers.platform {
-                                let snap = if rotate { 15. } else { 0.5 };
+                                let increment = match d.field {
+                                    "rotation" => &e.state["rotationSnap"],
+                                    "scale" => &e.state["scaleSnap"],
+                                    _ => &e.state["moveSnap"][d.axis],
+                                };
+                                let snap = increment
+                                    .as_f64()
+                                    .filter(|s| s.is_finite() && *s > 0.)
+                                    .unwrap_or(if rotate { 15. } else { 0.5 });
                                 d.value = (d.value / snap).round() * snap;
                             }
                         } else {

@@ -16,6 +16,7 @@ pub struct EditorSession {
     pub epoch: Option<String>,
     pub version: String,
     commands: BTreeSet<String>,
+    stream_owner: String,
 }
 
 fn check(root: &Path, h: &Heartbeat, now: i64) -> Result<()> {
@@ -69,6 +70,7 @@ impl EditorSession {
             pid: h.pid,
             epoch: ping["epoch"].as_str().map(str::to_owned),
             version: h.unity_version,
+            stream_owner: uuid::Uuid::new_v4().simple().to_string(),
             commands: serde_json::from_value(ping["commands"].clone())?,
         };
         session.validate()?;
@@ -96,6 +98,9 @@ impl EditorSession {
             "scene_graph" | "console" | "screenshot" | "play_mode" | "run_tests" | "ping"
         ) {
             bail!("Editor upgrade required")
+        }
+        if name == "editor_objects" && args["action"] == "frame" {
+            args["owner"] = json!(self.stream_owner);
         }
         let opts = CallOptions {
             timeout: Duration::from_secs(match name {
@@ -192,7 +197,7 @@ impl EditorSession {
             }
         }
 
-        let owner = uuid::Uuid::new_v4().simple().to_string();
+        let owner = self.stream_owner.clone();
         let path = std::path::PathBuf::from(format!("/tmp/mags-{owner}"));
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         let endpoint = Endpoint(path);

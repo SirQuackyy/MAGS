@@ -19,6 +19,7 @@ def player():
     return state
 
 def probe():
+    run = evaluate('return GameObject.Find("Player").GetComponent<PierWalk>().RunId;')
     owner = uuid.uuid4().hex
     address = Path("/tmp/mags-" + owner)
     address.mkdir(mode=0o700)
@@ -42,6 +43,8 @@ def probe():
                     break
                 frames[kind].append((seq, time.time_ns() // 1000000 - t, drops))
                 last[kind] = pixels
+        except (OSError, ValueError) as error:
+            if not stopped.is_set(): print("reader stopped",error)
         finally:
             stopped.set()
     def send(value, seconds):
@@ -101,9 +104,10 @@ def probe():
                 print("Game restored, frames in three seconds", [n-m for n,m in zip(counts(),start)])
                 assert counts()[1] > start[1]
             console = call(project, "console", {"limit": 180})["entries"]
-            records = [row["message"].splitlines()[0] for row in console if "MAGS_LAB_" in row["message"]]
+            records = [row["message"].splitlines()[0] for row in console if "MAGS_LAB_" in row["message"] and run in row["message"]]
             print("lab messages", records)
-            assert records.count("MAGS_LAB_TRIGGER 1") == 1
+            assert records.count("MAGS_LAB_TRIGGER 1 " + run) == 1
+            print("nonzero listener samples", "MAGS_LAB_AUDIO nonzero " + run in records)
             for index, values in enumerate(frames):
                 print("surface", index, "frames", len(values), "p95 age ms",
                       sorted(age for _,age,_ in values)[math.ceil(.95*len(values))-1],
