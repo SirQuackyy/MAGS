@@ -77,10 +77,15 @@ pub mod agent_review;
 /// Localization visual QA (screens × locales capture, issues → review items / quick tasks).
 pub mod l10n_qa;
 
+mod ownership;
+pub use ownership::ProjectLease;
+
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
 
 pub struct Studio {
+    _project_lease: ProjectLease,
+    shutting_down: std::sync::atomic::AtomicBool,
     pub paths: ProjectPaths,
     cfg: RwLock<StudioConfig>,
     pub db: Db,
@@ -169,11 +174,24 @@ impl Studio {
     /// Open a managed project. Starts the health/review/progress pollers;
     /// the Codex app-server is spawned lazily on first use.
     pub async fn open(root: &Path, cfg: StudioConfig, events: EventTx) -> Result<Arc<Self>> {
-        let paths = ProjectPaths::new(root);
+        let lease = ProjectLease::try_acquire(root)?
+            .context("Another MAGS engine owns this project")?;
+        Self::open_owned(lease, cfg, events).await
+    }
+
+    pub async fn open_owned(
+        lease: ProjectLease,
+        cfg: StudioConfig,
+        events: EventTx,
+    ) -> Result<Arc<Self>> {
+        let paths = ProjectPaths::new(&lease.paths.root);
+        let root = lease.paths.root.clone();
         let db = Db::open(&paths.db_path())?;
         let parallel = cfg.harness.max_parallel_agents.max(1);
         let (cancel_tx, _) = watch::channel(false);
         let studio = Arc::new(Self {
+            _project_lease: lease,
+            shutting_down: Default::default(),
             worktrees: WorktreeManager::new(&paths.root),
             paths,
             cfg: RwLock::new(cfg),
@@ -190,7 +208,7 @@ impl Studio {
             running: Default::default(),
             pause_signals: Default::default(),
             executing: Default::default(),
-            tool_requests: Arc::new(Mutex::new(Approvals::load(root, crate::config::studio_config_dir()))),
+            tool_requests: Arc::new(Mutex::new(Approvals::load(&root, crate::config::studio_config_dir()))),
             secret_env: Default::default(),
             tool_paths: Default::default(),
             skill_store: parking_lot::RwLock::new(crate::capabilities::skill_store()),
@@ -1702,6 +1720,10 @@ impl Studio {
         }
         let mut warned_deadlock = false;
         loop {
+            if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+                self.executing.lock().remove(&idea);
+                return;
+            }
             let dag = match self.load_dag(&idea) {
                 Ok(d) => d,
                 Err(e) => {
@@ -1749,6 +1771,9 @@ impl Studio {
                 }
             }
             for t in ready {
+                if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
                 warned_deadlock = false;
                 let Ok(permit) = self.parallel.clone().try_acquire_owned() else { break };
                 if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
@@ -2602,6 +2627,8 @@ impl Studio {
     }
 
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, std::sync::atomic::Ordering::Release);
+        self.wake.notify_waiters();
         for h in self.background.lock().drain(..) {
             h.abort();
         }
