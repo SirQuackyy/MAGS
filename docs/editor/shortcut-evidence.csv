@@ -1,0 +1,75 @@
+ID,Context,Action,Windows and Linux,macOS,GPUI Mac lab,Evidence
+K01,Edit,Undo,Ctrl+Z,Cmd+Z,partial,input-c.log and text1.log
+K02,Edit,Redo,Ctrl+Shift+Z,Cmd+Shift+Z,partial,input-c.log and text1.log
+K03,Edit,Redo alias,Ctrl+Y,—,untested,
+K04,Edit,Cut,Ctrl+X,Cmd+X,untested,
+K05,Edit,Copy,Ctrl+C,Cmd+C,untested,
+K06,Edit,Paste,Ctrl+V,Cmd+V,untested,
+K07,Edit,Duplicate,Ctrl+D,Cmd+D,untested,
+K08,Edit,Select all,Ctrl+A,Cmd+A,partial,text1.log field selection
+K09,Edit,Find,Ctrl+F,Cmd+F,untested,
+K10,Document,Save,Ctrl+S,Cmd+S,untested,
+K11,Document,Save As,Ctrl+Shift+S,Cmd+Shift+S,untested,
+K12,Document,New scene,Ctrl+N,Cmd+N,untested,
+K13,Document,Open scene,Ctrl+O,Cmd+O,untested,
+K14,Hierarchy / Project,Rename selection,F2,Return / F2,untested,
+K15,Hierarchy / Project,Delete selection,Delete,Cmd+Delete,untested,
+K16,Hierarchy / Project,Create empty GameObject,Ctrl+Shift+N,Cmd+Shift+N,untested,
+K17,Hierarchy / Project,Select or extend range,Shift+Click,Shift+Click,untested,
+K18,Hierarchy / Project,Toggle selection,Ctrl+Click,Cmd+Click,untested,
+K19,Hierarchy / Project,Navigate rows / branches,Arrow keys,Arrow keys,untested,
+K20,Hierarchy / Project,Reveal / open selection,Double-click,Double-click,untested,
+K21,Scene,View tool,Q,Q,partial,input-c.log tool state
+K22,Scene,Move tool,W,W,partial,input-c.log tool state
+K23,Scene,Rotate tool,E,E,partial,input-c.log tool state and Inspector drag
+K24,Scene,Scale tool,R,R,partial,input-c.log tool state
+K25,Scene,Rect tool,T,T,partial,input-c.log Unity fallback only
+K26,Scene,Combined transform tool,Y,Y,partial,input-c.log tool state
+K27,Scene,Frame selection,F,F,untested,
+K28,Scene,Lock view to selection,Shift+F,Shift+F,untested,
+K29,Scene,Center / pivot,Z,Z,untested,
+K30,Scene,Global / local,X,X,untested,
+K31,Scene,Align selected to view,Ctrl+Shift+F,Cmd+Shift+F,untested,
+K32,Scene,Pan,MMB drag,MMB drag,untested,
+K33,Scene,Pan alternate,Alt+Ctrl+LMB drag,Option+Cmd+LMB drag,untested,
+K34,Scene,Orbit,Alt+LMB drag,Option+LMB drag,untested,
+K35,Scene,Zoom / dolly,Wheel,Wheel,untested,
+K36,Scene,Dolly alternate,Alt+RMB drag,Option+RMB drag,untested,
+K37,Scene,Look / fly,RMB drag,RMB drag,untested,
+K38,Scene fly,Move forward / left / back / right,RMB+W/A/S/D,RMB+W/A/S/D,untested,
+K39,Scene fly,Descend / ascend,RMB+Q/E,RMB+Q/E,untested,
+K40,Scene fly,Boost movement,RMB+Shift,RMB+Shift,untested,
+K41,Scene drag,Increment snap,Hold Ctrl,Hold Cmd,untested,
+K42,Scene drag,Vertex snap,Hold V,Hold V,untested,
+K43,Scene drag,Toggle vertex snap,Shift+V,Shift+V,untested,
+K44,Scene drag,Surface snap,Ctrl+Shift+drag,Cmd+Shift+drag,untested,
+K45,Context,Cancel / release,Escape,Escape,partial,input-c.log and input-play3.log
+K46,Editor,Enter / stop Play Mode,Ctrl+P,Cmd+P,partial,input-play3.log
+K47,Editor,Pause / resume,Ctrl+Shift+P,Cmd+Shift+P,partial,input-play3.log
+K48,Editor,Step one frame,Ctrl+Alt+P,Cmd+Option+P,partial,input-play3.log
+K49,Panel,Toggle maximize,Shift+Space,Shift+Space,untested,
+K50,Panel,Focus Scene,Ctrl+1,Cmd+1,partial,input-c.log
+K51,Panel,Focus Game,Ctrl+2,Cmd+2,partial,input-play3.log
+K52,Panel,Focus Inspector,Ctrl+3,Cmd+3,untested,
+K53,Panel,Focus Hierarchy,Ctrl+4,Cmd+4,untested,
+K54,Panel,Focus Project,Ctrl+5,Cmd+5,untested,
+K55,Panel,Focus Animation / Timeline,Ctrl+6,Cmd+6,untested,
+K56,Panel,Focus Performance,Ctrl+7,Cmd+7,untested,
+K57,Panel,Focus Workspace,Ctrl+0,Cmd+0,untested,
+K58,Panel,Focus Console,Ctrl+Shift+C,Cmd+Shift+C,partial,input-c.log
+K59,Panel,Cycle tabs,Ctrl+Tab,Ctrl+Tab,untested,
+K60,Panel,Traverse controls,Tab,Tab,untested,
+K61,Timeline,Play / pause preview,Space,Space,untested,
+K62,Timeline,Previous / next frame,Left / Right,Left / Right,untested,
+K63,Music,Mute / solo layer,M / S,M / S,untested,
+K64,Music,Adjust intensity,Arrow keys,Arrow keys,untested,
+K65,Build,Build Profiles,Ctrl+Shift+B,Cmd+Shift+B,untested,
+K66,Build,Build and Run,Ctrl+B,Cmd+B,untested,
+K67,MAGS,Find tool / command palette,Ctrl+K,Cmd+K,untested,
+K68,MAGS,Open in Unity,Ctrl+Shift+U,Cmd+Shift+U,untested,
+K69,MAGS,Run last build,F5,F5,untested,
+K70,Codex composer,Send prompt,Enter,Enter,untested,
+K71,Codex composer,Insert line break,Shift+Enter,Shift+Enter,partial,text1.log
+K72,Codex composer,Quick Edit,Ctrl+Shift+Enter,Cmd+Shift+Enter,untested,
+K73,MAGS,Commit save point,Unbound,Unbound,untested,
+K74,MAGS,Toggle autopilot,Unbound,Unbound,untested,
