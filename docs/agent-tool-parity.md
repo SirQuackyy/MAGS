@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine methods: 244 — added 37, covered 72, human-only 83, n/a 52. Tabs/surfaces: 56.
+Engine action rows total 279, including 37 added, 92 covered, 98 human-only and 52 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -105,7 +105,9 @@ Engine methods: 244 — added 37, covered 72, human-only 83, n/a 52. Tabs/surfac
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_retry` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | Build (desktop) | `build_player` (engine.rs) | `studio_job` | added | job build |
 | commit studio bundle / update bridge | `commit_bundle` (engine.rs) | — | human-only | setup commits |
-| Paired Companion feature brief or Tier-1 approval | `companion_request` (engine.rs) | — | human-only | Paired requests use a durable ticket. Approvals require the reviewed revision. |
+| Paired project reports | `companion_reports` (companion_reports.rs) | — | human-only | Scoped usage, performance, crash and release views for the paired device |
+| Paired requests and decisions | `companion_request` (engine.rs) | — | human-only | A durable ticket identifies each request. Decisions require the reviewed revision. |
+| Paired merge preview | `phone_merges` (phone_merge.rs) | — | human-only | Check the target, reviewed commit and current gate before offering a local merge. |
 | engine plumbing (startup, config, sessions, reports) | `config` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
