@@ -88,7 +88,8 @@ pub fn check_cached_pointer(root: &Path, pointer: &Pointer) -> CacheCheck {
     if !current(&root, pointer) {
         return CacheCheck::Stale;
     }
-    if read != pointer.bytes || format!("{:x}", hash.finalize()) != *oid {
+    let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if read != pointer.bytes || actual != *oid {
         return CacheCheck::Different;
     }
     CacheCheck::Matched
@@ -100,7 +101,7 @@ fn only_the_exact_local_object_earns_a_match() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let repo = git2::Repository::init(root).unwrap();
-    let oid = format!("{:x}", Sha256::digest(b"test"));
+    let oid = crate::golden::sha256_hex(b"test");
     let pointer = Pointer {
         path: "Asset.pointer".into(),
         sha256: oid.clone(),

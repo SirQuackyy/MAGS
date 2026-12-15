@@ -266,6 +266,18 @@ namespace Studio.AgentBridge
                 var edit=new byte[54];
                 socket.ReceiveTimeout=500;
                 socket.SendTimeout=1500;
+#if UNITY_EDITOR_OSX
+                // The default 8 KiB Unix socket can need hundreds of reads
+                // per 720p image. Cap the sender below one sixth of a frame.
+                // A rejected advisory option must not disable the old path.
+                if (navigation && Environment.GetEnvironmentVariable("MAGS_DEFAULT_SCENE_BUFFER")!="1")
+                {
+                    try { socket.SendBufferSize=512*1024; }
+                    catch (SocketException) { }
+                    catch (NotSupportedException) { }
+                    catch (ArgumentException) { }
+                }
+#endif
                 socket.Connect(new UnixDomainSocketEndPoint("/tmp/mags-"+owner+"/frames"));
                 using var output=new NetworkStream(socket,false);
                 output.Write(Encoding.ASCII.GetBytes(owner),0,32);

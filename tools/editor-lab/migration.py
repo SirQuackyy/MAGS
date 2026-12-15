@@ -41,7 +41,8 @@ for rel in files:
     old=subprocess.run(['git','show','7906c3e4836877825139a6e9ae7ec1f1401a303d:'+str(source/rel)],capture_output=True)
     previous=old.stdout if not old.returncode else None
     prior=subprocess.check_output(['git','show','9e2049ada5bd8facacf9dd636bb91da8b5c4d3fd:'+str(source/rel)])
-    if current not in (original,preview,known_preview,previous,prior):
+    paced=subprocess.check_output(['git','show','621d6616fa92f51a7d222d0dcf273c3153715db4:'+str(source/rel)])
+    if current not in (original,preview,known_preview,previous,prior,paced):
         raise RuntimeError('Unrecognised file, stopping before writes: '+rel)
     new=original if args.version=='original' else preview
     if new!=current:
