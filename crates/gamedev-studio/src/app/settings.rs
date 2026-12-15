@@ -20,6 +20,7 @@ struct Connection {
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
     connected: bool,
+    pending_pair: Option<(&'static str, String)>,
 }
 type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
 
@@ -44,6 +45,8 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
         "MAGS_UNPAIRED" => warn("Enter a pairing name to connect this folder."),
         "MAGS_ACTIVE" => info("Session already active. Disconnect to retest or switch mode."),
+        "MAGS_FIRST_PAIR" => warn("Pairing stopped before file transfer. Open a new empty project folder for this cloud workspace, or pair this folder with a new workspace of its own."),
+        "MAGS_LOCKED" => warn("The project’s pairing file belongs to a different workspace or could not be verified. Open the folder linked to the intended workspace."),
         "MAGS_MISMATCH" => warn("This folder already has a different pairing. Use its original name."),
         "MAGS_NO_REMOTE" => warn("Cloud project missing. Check the name or pair local first."),
         _ => {
@@ -286,8 +289,14 @@ impl StudioApp {
                         cx.notify();
                         return;
                     }
+                    if verb.starts_with("pair-") {
+                        this.settings.connections.lock().unwrap().entry(path.clone()).or_default().pending_pair = Some((verb, name));
+                        cx.notify();
+                        return;
+                    }
                     Some(name.into())
                 } else { None };
+                this.settings.connections.lock().unwrap().entry(path.clone()).or_default().pending_pair = None;
                 this.project_session(&path, verb, arg);
             }))
         };
@@ -310,13 +319,34 @@ impl StudioApp {
                 })))
                 .child(div().flex_1().child(self.settings.workspace.clone()))
                 .child(action("sync-test","Test connection","verify",cx)))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Local first tries desktop tools before hosted alternatives. Cloud projects require an existing checkpoint and only run supported adapter tools remotely. Disconnect before changing modes."))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Local first uses desktop tools when available. Cloud pairing opens an existing workspace. For a first download, choose an empty folder or an exact copy of its files. Use a new workspace to upload an existing game."))
             .child(div().flex().flex_wrap().gap_2()
                 .child(action("sync-local","Pair local first","pair-local",cx))
                 .child(action("sync-cloud","Pair cloud project","pair-cloud",cx))
                 .child(action("sync-start","Reconnect","watch",cx))
                 .child(action("sync-once","Sync once","sync",cx))
                 .child(action("sync-stop","Disconnect","stop",cx)))
+            .when_some(view.pending_pair.clone(), |panel, (verb, name)| {
+                let folder = root.clone();
+                let cancel_folder = root.clone();
+                let label = if verb == "pair-cloud" { "cloud first" } else { "local first" };
+                panel.child(div().flex().flex_col().gap_1()
+                    .child(format!("Pair {} with {} ({label})?", root.display(), name))
+                    .child("This links the folder to that workspace and starts two-way file sync.")
+                    .child(div().flex().gap_2()
+                        .child(button("confirm-project-pair", "Confirm pairing", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                            let pending = this.settings.connections.lock().unwrap().entry(folder.clone()).or_default().pending_pair.take();
+                            if pending.as_ref().is_some_and(|(v, n)| *v == verb && n == &name)
+                                && this.settings.workspace.read(cx).text.trim() == name {
+                                this.project_session(&folder, verb, Some(name.clone().into()));
+                            }
+                            cx.notify();
+                        })))
+                        .child(button("cancel-project-pair", "Cancel", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.connections.lock().unwrap().entry(cancel_folder.clone()).or_default().pending_pair = None;
+                            cx.notify();
+                        })))))
+            })
             .child(div().flex().gap_2().flex_wrap()
                 .child(button("sync-phone-profile", "Export iPhone profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
                     let folder = export_root.clone();

@@ -184,6 +184,34 @@ import SwiftUI
             monitor(true)
         } catch { note=error.localizedDescription }
     }
+    // The journal belongs to the signed-in account and service project.
+    private var recentKey:String? { journal.map { "MAGS.recentWorkspaces."+$0.file.lastPathComponent } }
+    var recentWorkspaces:[String] {
+        guard let recentKey else { return [] }
+        return (UserDefaults.standard.stringArray(forKey:recentKey) ?? []).filter { $0 != workspaceName }
+    }
+
+    func switchWorkspace(to name:String,create:Bool=false) async throws {
+        guard paired,let profile,let journal,let recentKey else { throw Issue.account }
+        guard !busy,!syncing else { throw Issue.busy }
+        _ = try Workspace.scope(for:name)
+        guard name != workspaceName else { return }
+        busy=true
+        defer { busy=false }
+
+        let api=try await client()
+        let destination=try await api.checkConnection(name,create:create)
+        let history=[name,workspaceName]+recentWorkspaces.filter { $0 != name }
+        UserDefaults.standard.set(Array(history.prefix(12)),forKey:recentKey)
+        UserDefaults.standard.set(name,forKey:profile.namespace)
+        workspaceName=name
+        space=destination
+        openNotes(journal)
+        last=nil
+        note=nil
+        connectionCheck="Workspace verified at checkpoint \(destination.head.revision)."
+    }
+
     func signOut() {
         guard !busy,!syncing,let p=profile else { return }
         do { try KeyStore.delete(p.namespace) } catch { note=error.localizedDescription;return }

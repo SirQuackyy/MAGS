@@ -18,7 +18,7 @@ extension Color {
                         CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }
                         Files().tabItem { Label("Files",systemImage:"folder.fill") }
                         Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }
-                    }
+                    }.id(studio.workspaceName)
                 } else { Welcome() }
             }
             .environmentObject(studio).preferredColorScheme(.dark).tint(.signal)
@@ -107,6 +107,76 @@ struct Welcome:View {
         }
     }
 }
+struct WorkspaceSwitcherButton:View {
+    @State private var showing=false
+    var body:some View {
+        Button { showing=true } label: {
+            Label("Switch workspace",systemImage:"folder.badge.gearshape")
+        }
+        .buttonStyle(.borderless)
+        .sheet(isPresented:$showing) { WorkspaceSwitcher() }
+    }
+}
+
+private struct WorkspaceSwitcher:View {
+    @EnvironmentObject var studio:Studio
+    @Environment(\.dismiss) var dismiss
+    @State private var input=""
+    @State private var opening=false
+    @State private var confirmCreate=false
+    @State private var message:String?
+    private var name:String { input.trimmingCharacters(in:.whitespacesAndNewlines) }
+    private var transferring:Bool { opening || studio.busy || studio.syncing }
+    private var valid:Bool { name != studio.workspaceName && (try? Workspace.scope(for:name)) != nil }
+    var body:some View {
+        NavigationStack {
+            Form {
+                LabeledContent("Current workspace",value:studio.workspaceName)
+                Section {
+                    TextField("Workspace name",text:$input)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .onChange(of:input) { _,_ in message=nil }
+                    Button("Open workspace") { open(name) }.disabled(!valid || transferring)
+                } footer: {
+                    Text("Enter the exact name used on desktop. Names are case-sensitive and use 3–80 letters, numbers, hyphens or underscores.")
+                }
+                if !studio.recentWorkspaces.isEmpty {
+                    Section("Recently opened on this iPhone") {
+                        ForEach(studio.recentWorkspaces,id:\.self) { recent in
+                            Button(recent) { open(recent) }.disabled(transferring)
+                        }
+                    }
+                }
+                Button("Create new workspace") { confirmCreate=true }.disabled(!valid || transferring)
+                    .confirmationDialog("Create \(name) on this service?",isPresented:$confirmCreate,titleVisibility:.visible) {
+                        Button("Create workspace") { open(name,create:true) }
+                    }
+                if opening { ProgressView("Checking workspace…") }
+                if let message { Text(message).foregroundStyle(.orange) }
+            }
+            .disabled(opening)
+            .navigationTitle("Switch workspace")
+            .toolbar { Button("Close") { dismiss() }.disabled(opening) }
+        }.interactiveDismissDisabled(opening)
+    }
+    private func open(_ destination:String,create:Bool=false) {
+        guard !opening else { return }
+        opening=true
+        message=nil
+        Task {
+            defer { opening=false }
+            do {
+                try await studio.switchWorkspace(to:destination,create:create)
+                dismiss()
+            } catch Issue.noCheckpoint {
+                message="Couldn’t find a checkpoint for “\(destination)”. Check the spelling or create a workspace."
+            } catch Issue.conflict where create {
+                message="“\(destination)” already exists or changed during creation. Try Open workspace."
+            } catch { message=error.localizedDescription }
+        }
+    }
+}
+
 struct Board:View {
     @EnvironmentObject var s:Studio
     @State private var creating=false
@@ -123,6 +193,7 @@ struct Board:View {
                             if s.syncing { ProgressView() }
                             else if let last=s.last { Text(last,style:.relative).font(.caption).foregroundStyle(.secondary) }
                         }
+                        WorkspaceSwitcherButton()
                         HStack(spacing:24){
                             Metric(number:s.ready.count,title:"To review",accent:.signal)
                             Metric(number:s.jobs.filter{$0.state=="running"}.count,title:"Running",accent:.orange)
@@ -139,7 +210,7 @@ struct Board:View {
                 } label: {
                     Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
                 }
-                Section("Project jobs") {
+                Section("Service project jobs") {
                     Picker("Filter",selection:$filter) {
                         Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3)
                     }.pickerStyle(.segmented)
@@ -268,6 +339,7 @@ struct Account:View {
             List {
                 Section("Connection"){
                     LabeledContent("Workspace",value:s.workspaceName)
+                    WorkspaceSwitcherButton()
                     LabeledContent("Execution",value:"Always cloud")
                     Text(s.profile?.api ?? "").font(.caption.monospaced()).textSelection(.enabled)
                     LabeledContent("Service project",value:s.profile?.projectID ?? "")
@@ -276,7 +348,7 @@ struct Account:View {
                     if let space=s.space { LabeledContent("Checkpoint",value:String(space.head.revision)) }
                     Button("Test connection"){ Task { await s.verify() } }.disabled(s.syncing || s.busy)
                     if let status=s.connectionCheck { Text(status).font(.footnote) }
-                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Sign out to change the profile or pairing name.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Sign out to change the service profile.").font(.footnote).foregroundStyle(.secondary)
                     Button("Sync now"){ Task { await s.sync() } }.disabled(s.syncing)
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
                 }

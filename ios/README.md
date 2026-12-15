@@ -23,6 +23,7 @@ You can also play verified layouts from Files or a preview's Level layout artifa
 1. Register the exact callback `mags-companion://auth/callback` for a dedicated mobile Cognito public client. Enable its client ID on the service alongside the desktop client. Keep the desktop callback. Enable authorization code flow with PKCE and the scopes `openid` and `mags/sync`. Confirm the service grants your account access to the project.
 2. Import the operator-provided JSON profile in Files. It contains an HTTPS Worker origin in `api`, Cognito hosted login origin in `origin`, a mobile `clientId` (or `mobileClientId` in a shared desktop profile), a 40-character lowercase Git SHA in `commit`, optional service `project` and optional `mesh` and `extraLayouts` flags. The default service project is staging. Never include a password, private key or token.
 3. Check the displayed addresses and pairing name. A profile exported from desktop supplies the name. Select an existing checkpoint or choose **Create a new cloud workspace** to start without a computer. The app verifies cloud access before it saves the pairing.
+   After sign-in, choose **Studio → Switch workspace** to open another workspace on the same service. Enter the exact name or choose a recent workspace.
 4. In Sync, choose **Test connection** for a read-only check. To test writes in a separate workspace, choose **Test iPhone** on desktop and enter the temporary code under **Test both directions** on the phone. Check desktop for the final receipt.
 
 ## Cloud tasks

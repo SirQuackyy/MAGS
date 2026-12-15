@@ -19,6 +19,7 @@ struct SignIn {
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        try await workspaceSwitching(p,dir)
         try await cloudTools(p)
         try await foreground(p,dir)
         try await offlineReview(p,dir)
@@ -97,6 +98,66 @@ struct SignIn {
 }
 
 extension Reconnect {
+    @MainActor static func workspaceSwitching(_ profile:Profile,_ dir:URL) async throws {
+        let journal=Journal(file:dir.appendingPathComponent(UUID().uuidString))
+        let a="first", b="second"
+        let scopeA=try Workspace.scope(for:a), scopeB=try Workspace.scope(for:b)
+        let manifest=try JSONEncoder().encode(Manifest(v:1,revision:1,parent:"",files:[]))
+        let head=Pointer(revision:1,digest:manifest.digest)
+        let original=Workspace(scope:scopeA,head:head,manifest:try JSONDecoder().decode(Manifest.self,from:manifest))
+        let item=try ProjectTool(role:"studio",tool:"codex").draft(input:"Check files",space:original,commit:profile.commit)
+        try journal.save(Snapshot().enqueue(item))
+        let app=try Studio(journal:journal,workspaceName:a)
+        app.profile=profile
+        app.paired=true
+        app.space=original
+        let draft=try WorkspaceNote(path:"Docs/Plan.md",original:manifest.digest,text:"First workspace",queued:true)
+        try app.keep(draft,replacing:nil)
+        let recentKey="MAGS.recentWorkspaces."+journal.file.lastPathComponent
+        let defaults=UserDefaults.standard
+        let saved=defaults.object(forKey:profile.namespace)
+        defer {
+            defaults.removeObject(forKey:recentKey)
+            defaults.set(saved,forKey:profile.namespace)
+        }
+        var offline=false
+        app.testTransport=Transport(profile:profile,token:"fixture") { req in
+            if offline { throw URLError(.notConnectedToInternet) }
+            let url=req.url!
+            precondition(req.httpMethod=="GET")
+            let data:Data
+            if url.path.hasSuffix("/events") { data=Data("[]".utf8) }
+            else if url.path.contains("/files/") {
+                let exists=[scopeA,scopeB].contains(url.lastPathComponent)
+                data=try JSONEncoder().encode(exists ? head : Pointer(revision:0,digest:""))
+            } else {
+                precondition(url.lastPathComponent==manifest.digest)
+                data=manifest
+            }
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        do { try await app.switchWorkspace(to:"missing"); fatalError() } catch Issue.noCheckpoint {}
+        offline=true
+        do { try await app.switchWorkspace(to:b); fatalError() } catch {}
+        precondition(app.workspaceName==a && app.space?.scope==scopeA && app.notes==[draft])
+        offline=false
+        try await app.switchWorkspace(to:b)
+        precondition(app.paired && app.workspaceName==b && app.space?.scope==scopeB && app.notes.isEmpty)
+        precondition(app.recentWorkspaces==[a] && defaults.string(forKey:profile.namespace)==b)
+        let pending=try journal.load().outbox
+        precondition(pending.count==1 && pending[0].id==item.id && pending[0].payload==item.payload)
+        let payload=try JSONSerialization.jsonObject(with:pending[0].payload!) as! [String:Any]
+        precondition(payload["scope"] as? String==scopeA)
+        do { _ = try await app.write(in:original) { _ in fatalError() }; fatalError() } catch Issue.account {}
+        let otherDraft=try WorkspaceNote(path:draft.path,original:draft.original,text:"Second workspace",queued:false)
+        try app.keep(otherDraft,replacing:nil)
+        try await app.switchWorkspace(to:a)
+        precondition(app.notes==[draft] && app.recentWorkspaces==[b])
+        try await app.switchWorkspace(to:b)
+        precondition(app.notes==[otherDraft] && app.recentWorkspaces==[a])
+        print("PASS • signed-in switching, failed lookup, offline recovery, remembered selection, isolated drafts and queued task target")
+    }
+
     @MainActor static func foreground(_ p:Profile,_ dir:URL) async throws {
         let app=try Studio(journal:Journal(file:dir.appendingPathComponent("resume")),workspaceName:"resume")
         app.paired=true
