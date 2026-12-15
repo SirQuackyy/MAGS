@@ -10,6 +10,7 @@ use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
 mod comparison;
 mod receipts;
+mod versions;
 use studio_core::review::{ImportReceipt, Recovery};
 #[cfg(target_os = "macos")]
 mod movie;
@@ -453,6 +454,7 @@ pub(super) struct Browser {
     receipts: std::collections::HashMap<i64, ImportReceipt>,
     latest_import: Option<i64>,
     decision_notice: Option<String>,
+    media_current: bool,
     scan: bool,
     reference: Option<Photo>,
     zoom: f32,
@@ -518,6 +520,7 @@ impl Browser {
             }
         }
         self.advance_at = None;
+        self.media_current = false;
         self.frame = 0;
         self.request = None;
         self.error = None;
@@ -774,8 +777,10 @@ impl StudioApp {
                             let viewer = cx.new(|_| AssetPreview::new());
                             let previews = review.map(|r| r.previews.clone()).unwrap_or_default();
                             let report = review.map(|r| r.auto_report.clone()).unwrap_or_default();
+                            let path = data.comparison.as_ref().and_then(|c| c.pair.as_ref())
+                                .map(|pair| pair.path(false).to_owned()).unwrap_or_else(|| data.path.clone());
                             viewer.update(cx, |p, cx| {
-                                p.load(data.path.clone(), kind, previews, report, cx)
+                                p.load(path, kind, previews, report, cx)
                             });
                             b.viewer = Some(viewer);
                         }
@@ -1075,7 +1080,7 @@ impl StudioApp {
         let Some(it) = b.chosen.as_ref().and_then(Item::decision_target) else {
             return;
         };
-        if it.status != ReviewStatus::Pending || b.pending.is_some() {
+        if it.status != ReviewStatus::Pending || b.pending.is_some() || b.media_current {
             return;
         }
         let Some(studio) = self.backend.studio() else {
@@ -1421,26 +1426,25 @@ impl StudioApp {
                     }
                 }
             }
+            let shown = b.loaded.as_ref().and_then(|l|l.comparison.as_ref())
+                .filter(|c|b.media_current && c.pair.is_some()).map(|c|c.selected());
+            let before = shown.and_then(|c|c.current.as_ref());
             info = info
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title.clone()),
-                )
-                .child(label(item.rel.to_string_lossy().to_string()));
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
+                .child(label(shown.map(|c|c.destination.clone()).unwrap_or_else(||item.rel.to_string_lossy().to_string())));
             if let Some(l) = &b.loaded {
                 info = info
                     .child(
                         row()
                             .child(label("File size"))
                             .child(div().flex_1())
-                            .child(format!("{:.1} KiB", l.bytes as f64 / 1024.)),
+                            .child(format!("{:.1} KiB", before.map_or(l.bytes, |v|v.bytes) as f64 / 1024.)),
                     )
                     .child(
                         row()
                             .child(label("SHA-256"))
                             .child(div().flex_1())
-                            .child(l.sha[..12].to_owned()),
+                            .child(before.map_or(l.sha.as_str(),|v|v.sha256.as_str()).chars().take(12).collect::<String>()),
                     );
                 if let Some(p) = photo {
                     info = info
@@ -1649,6 +1653,8 @@ impl StudioApp {
                 }
                 if self.editor.lab.is_some() {
                     info = info.child(label("Disposable review fixture · Decisions disabled"));
+                } else if b.media_current {
+                    info = info.child(label("Switch to Proposed to make a review decision."));
                 } else if let Some(state) = comparison.and_then(|c| c.plan.recovery.as_ref()) {
                     info = info.child(section("INTERRUPTED IMPORT"));
                     info = match state {
@@ -1833,6 +1839,15 @@ impl StudioApp {
             photographic(b, p, w, h, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
             let model = entry.is_some_and(|it| it.category() == "3D");
+            let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.pair.as_ref());
+            if pair.is_some() {
+                controls = controls.gap_1()
+                    .child(tool("media-current","Current",b.media_current)
+                        .on_click(cx.listener(|s,_,_,cx|s.compare_media(true,cx))))
+                    .child(tool("media-proposed","Proposed",!b.media_current)
+                        .on_click(cx.listener(|s,_,_,cx|s.compare_media(false,cx))))
+                    .when(w>390.,|d|d.child(label(if model { "Drag to orbit  ·  Scroll to zoom" } else { "Switching stops playback" })));
+            } else {
             controls = controls.child(label(if model {
                 "Geometry preview   ·   Drag to orbit   ·   Scroll to zoom"
             } else if entry.is_some_and(|it| it.category() == "Audio") {
@@ -1840,6 +1855,7 @@ impl StudioApp {
             } else {
                 "Reference renders   ·   Verify in Unity"
             }));
+            }
             div()
                 .id("media-scroll")
                 .flex_1()
@@ -2021,7 +2037,12 @@ impl StudioApp {
             let staged = std::env::var_os("MAGS_REVIEW_FIXTURE").is_some();
             let comparison=staged && std::env::var_os("MAGS_CHECK_COMPARE").is_some();
             let receipt = staged && std::env::var_os("MAGS_CHECK_RECEIPT").is_some();
-            let steps:&[(&str,f32,f32,f32)] = if receipt { &[
+            let variants = staged && std::env::var_os("MAGS_CHECK_VARIANTS").is_some();
+            let steps:&[(&str,f32,f32,f32)] = if variants { &[
+                ("open",0.,0.,0.),("orbit",485.,341.,84.),("zoom",485.,341.,0.),("current",255.,130.,0.),
+                ("proposed",337.,130.,0.),("sound",993.,365.,0.),("oldwave",255.,130.,0.),
+                ("newwave",337.,130.,0.),("return",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else if receipt { &[
                 ("open",0.,0.,0.),("receipt",74.,690.,0.),("included",998.,581.,0.),
                 ("back",1000.,207.,0.),("pending",74.,119.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
@@ -2047,8 +2068,14 @@ impl StudioApp {
             ] };
             for &(step,x,y,dx) in steps {
                 cx.background_executor().timer(Duration::from_millis(1500)).await;
-                let handle=this.update(cx,|s,_|{
+                let handle=this.update(cx,|s,app|{
                     let b=&s.editor.outputs;
+                    if variants {
+                        let (kind,value,setting) = b.viewer.as_ref().map(|v|v.read(app).review_sample()).unwrap_or(("none",0.,0.));
+                        let size = b.viewer.as_ref().and_then(|v|v.read(app).review_size()).unwrap_or_default();
+                        println!("MAGS_SIZE before={step} x={:.4} y={:.4} z={:.4}", size[0],size[1],size[2]);
+                        println!("MAGS_VARIANT before={step} pair={} current={} kind={kind} value={value:.2} setting={setting:.2} offline={}", b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).is_some_and(|c|c.pair.is_some()), b.media_current,s.editor.lab.is_some());
+                    }
                     if video {
                         let times=b.loaded.as_ref().map(|l|l.times.as_slice()).unwrap_or_default();
                         println!("MAGS_MOVIE before={step} samples={} frame={} time={:?} playing={} blocked={}",times.len(),b.frame,times.get(b.frame),b.advance_at.is_some(),b.error.is_some());
@@ -2073,7 +2100,13 @@ impl StudioApp {
                 }).unwrap();
                 if step=="finish" {cx.update(|app|app.quit());return}
                 cx.update_window(handle,|_,w,cx|{
-                    if matches!(step,"left"|"right"|"space"){
+                    if step=="zoom" {
+                        w.dispatch_event(PlatformInput::Scroll(ScrollEvent{
+                            position:point(px(x),px(y)),
+                            delta:gpui::ScrollDelta::Pixels(point(px(0.),px(75.))),
+                            ..Default::default()
+                        }),cx);
+                    }else if matches!(step,"left"|"right"|"space"){
                         w.dispatch_keystroke(Keystroke::parse(step).unwrap(),cx);
                     }else if matches!(step,"open"|"return"){
                         w.dispatch_keystroke(Keystroke::parse(if step=="open"{"ctrl-shift-i"}else{"ctrl-1"}).unwrap(),cx);

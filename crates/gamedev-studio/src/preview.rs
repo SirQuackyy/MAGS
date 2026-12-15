@@ -27,6 +27,7 @@ pub struct MeshState {
     last_tick: Option<Instant>,
     drag_from: Option<gpui::Point<Pixels>>,
     render_ms: f32,
+    rest_size_m: Option<[f32;3]>,
 }
 
 pub struct AudioState {
@@ -55,6 +56,8 @@ pub struct AssetPreview {
     pub previews: Vec<PathBuf>,
     pub report: Value,
     content: Content,
+    generation: u64,
+    review_view: Option<RenderParams>,
 }
 
 fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
@@ -67,10 +70,12 @@ fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
 
 impl AssetPreview {
     pub fn new() -> Self {
-        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty }
+        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None }
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.review_view = None;
         self.stop_audio();
         if let Content::Mesh(mesh)=&mut self.content {
             if let Some(image)=mesh.image.take(){cx.drop_image(image,None);}
@@ -89,11 +94,38 @@ impl AssetPreview {
         }
     }
 
+    /// Carry only camera and display settings between compared versions.
+    /// Animation tracks, time, playback and decoder state belong to one file.
+    pub(crate) fn switch_version(&mut self, path: PathBuf, kind: AssetKind, cx: &mut Context<Self>) {
+        let view = match &self.content {
+            Content::Mesh(m) => Some(m.params.clone()),
+            _ => self.review_view.clone(),
+        };
+        self.load(path, kind, vec![], Value::Null, cx);
+        self.review_view = view;
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn review_size(&self) -> Option<[f32;3]> {
+        if let Content::Mesh(m) = &self.content { m.rest_size_m } else { None }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn review_sample(&self) -> (&'static str, f32, f32) {
+        match &self.content {
+            Content::Mesh(m) if m.image.is_some() => ("mesh", m.params.yaw_deg, m.params.zoom),
+            Content::Audio(a) => ("audio", a.duration, if a.started.is_some() { 1. } else { 0. }),
+            Content::Error(_) => ("error", 0., 0.),
+            _ => ("waiting", 0., 0.),
+        }
+    }
+
     pub fn load(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, cx: &mut Context<Self>) {
         if self.path.as_ref() == Some(&path) {
             return;
         }
         self.clear(cx);
+        let generation = self.generation;
         self.path = Some(path.clone());
         self.kind = Some(kind);
         self.previews = previews.clone();
@@ -103,14 +135,32 @@ impl AssetPreview {
                 self.content = Content::Loading;
                 cx.spawn(async move |this, cx| {
                     let p = path.clone();
-                    let loaded = cx.background_executor().spawn(async move { studio_mesh::scene::load_scene(&p) }).await;
+                    let loaded = cx.background_executor().spawn(async move {
+                        let scene = studio_mesh::scene::load_scene(&p)?;
+                        // GLB uses metres. Do not infer Unity import settings or
+                        // report the renderer's fallback box as real geometry.
+                        let size = if p.extension().is_some_and(|v|v.eq_ignore_ascii_case("glb")) {
+                            studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene))
+                                .map(|(lo,hi)| (hi-lo).to_array())
+                                .filter(|v| v.iter().all(|n| n.is_finite() && *n >= 0.0))
+                        } else { None };
+                        anyhow::Ok((scene, size))
+                    }).await;
                     let _ = this.update(cx, |this, cx| {
-                        if this.path.as_ref() != Some(&path) {
+                        if this.generation != generation || this.path.as_ref() != Some(&path) {
                             return;
                         }
                         this.content = match loaded {
-                            Ok(scene) => {
+                            Ok((scene, rest_size_m)) => {
                                 let mut params = RenderParams { width: 512, height: 400, ..Default::default() };
+                                if let Some(view) = &this.review_view {
+                                    params.yaw_deg = view.yaw_deg;
+                                    params.pitch_deg = view.pitch_deg;
+                                    params.zoom = view.zoom;
+                                    params.wireframe = view.wireframe;
+                                    params.show_skeleton = view.show_skeleton;
+                                    params.show_grid = view.show_grid;
+                                }
                                 if !scene.clips.is_empty() {
                                     params.clip = Some(0);
                                 }
@@ -125,6 +175,7 @@ impl AssetPreview {
                                     last_tick: None,
                                     drag_from: None,
                                     render_ms: 0.0,
+                                    rest_size_m,
                                 }))
                             }
                             Err(e) => Content::Error(format!("{e:#}")),
@@ -147,7 +198,7 @@ impl AssetPreview {
                         })
                         .await;
                     let _ = this.update(cx, |this, cx| {
-                        if this.path.as_ref() != Some(&path) {
+                        if this.generation != generation || this.path.as_ref() != Some(&path) {
                             return;
                         }
                         this.content = match data {
@@ -259,6 +310,11 @@ impl AssetPreview {
                     )
                     .child(scrub)
             })
+            .when_some(m.rest_size_m, |d,[x,y,z]| d.child(
+                div().text_xs().text_color(rgb(TEXT)).child(format!(
+                    "Source size  ·  X {x:.3} m    Y {y:.3} m    Z {z:.3} m  ·  Rest pose"
+                ))
+            ))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{} · {:.1} ms/frame · drag to orbit, wheel to zoom",
                 m.previewer.backend_name(),

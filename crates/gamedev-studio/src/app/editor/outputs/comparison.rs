@@ -7,6 +7,8 @@ pub(super) struct Comparison {
     pub(super) plan: ImportPlan,
     selected: usize,
     pub(super) current: Option<Photo>,
+    pub(super) pair: Option<versions::Pair>,
+    pair_unavailable: bool,
 }
 
 impl Comparison {
@@ -35,6 +37,11 @@ impl Comparison {
             .context("Submission changed. Refresh Review.")?;
         let change = &plan.files[selected];
         let mut current = None;
+        let (pair, pair_unavailable) = match versions::Pair::prepare(item, change, &active) {
+            Ok(v) => (v, false),
+            Err(_) => (None, true),
+        };
+        ensure!(active(), "Selection changed");
         if let Some(before) = &change.current {
             // Do not feed imported movies, models or animations to a second
             // decoder. Their file comparison is still available below.
@@ -61,6 +68,8 @@ impl Comparison {
             plan,
             selected,
             current,
+            pair,
+            pair_unavailable,
         }))
     }
 
@@ -109,6 +118,11 @@ impl Comparison {
             .child(current)
             .child(label("Proposed"))
             .child(display(&entry.proposed));
+        if self.pair_unavailable {
+            panel = panel.child(div().text_color(rgb(WARN)).child(
+                "File details only for Current. A/B needs two local, self-contained versions under 128 MiB combined.",
+            ));
+        }
         if self.selected == 0 {
             let mut added = 0;
             let mut replaced = 0;

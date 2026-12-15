@@ -1,0 +1,211 @@
+//! Media decoders reopen paths and audio can start much later. Give them a
+//! bounded, private copy of the two reviewed versions. Removing the selection
+//! releases both. Approval still checks the actual worktree and staging files.
+use super::*;
+use std::io::Write;
+use studio_core::review::{ImportChange, IncludedFile};
+
+const LIMIT: u64 = 128 * 1024 * 1024;
+pub(super) struct Pair {
+    _dir: tempfile::TempDir,
+    current: PathBuf,
+    proposed: PathBuf,
+    pub kind: AssetKind,
+}
+impl Pair {
+    pub fn path(&self, current: bool) -> &Path {
+        if current {
+            &self.current
+        } else {
+            &self.proposed
+        }
+    }
+    pub fn prepare(
+        item: &Item,
+        change: &ImportChange,
+        active: impl Fn() -> bool,
+    ) -> Result<Option<Self>> {
+        let Some(before) = change.current.as_ref().filter(|v| *v != &change.proposed) else {
+            return Ok(None);
+        };
+        let kind = match item.extension().as_str() {
+            "glb" => AssetKind::Model,
+            "wav" | "mp3" | "ogg" | "flac" => AssetKind::Audio,
+            _ => return Ok(None),
+        };
+        ensure!(
+            before.bytes.saturating_add(change.proposed.bytes) <= LIMIT,
+            "Media pair exceeds 128 MiB"
+        );
+        let old = Item {
+            root: item.root.clone(),
+            rel: change.destination.clone().into(),
+            source: "Current",
+            review: None,
+        };
+        let dir = tempfile::Builder::new().prefix("mags-review-").tempdir()?;
+        let copy = |it: &Item, expected: &IncludedFile, side: &str| -> Result<PathBuf> {
+            ensure!(active(), "Selection changed");
+            let path = it.file()?;
+            let mut input = std::fs::File::open(path)?;
+            ensure!(input.metadata()?.len() == expected.bytes, "Media changed");
+            let folder = dir.path().join(side);
+            std::fs::create_dir(&folder)?;
+            let target = folder.join(it.name());
+            let mut output = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&target)?;
+            let mut digest = Sha256::new();
+            let mut seen = 0u64;
+            let mut buf = [0u8; 65536];
+            loop {
+                ensure!(active(), "Selection changed");
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                seen += n as u64;
+                ensure!(seen <= expected.bytes, "Media changed");
+                digest.update(&buf[..n]);
+                output.write_all(&buf[..n])?;
+            }
+            output.flush()?;
+            drop(output);
+            ensure!(
+                seen == expected.bytes
+                    && digest
+                        .finalize()
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                        == expected.sha256,
+                "Media changed"
+            );
+            if seen <= 4096 {
+                ensure!(
+                    studio_core::gitops::inspection::lfs_pointer(&std::fs::read(&target)?)
+                        .is_none(),
+                    "Git LFS object unavailable"
+                );
+            }
+            if kind == AssetKind::Model {
+                embedded_glb(&target)?;
+            }
+            Ok(target)
+        };
+        let current = copy(&old, before, "current")?;
+        let proposed = copy(item, &change.proposed, "proposed")?;
+        Ok(Some(Self {
+            _dir: dir,
+            current,
+            proposed,
+            kind,
+        }))
+    }
+}
+
+// The pair has no access to sibling dependencies. Keep external-buffer or
+// texture-based documents on the existing file-inspection path.
+fn embedded_glb(path: &Path) -> Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header)?;
+    ensure!(
+        &header[..4] == b"glTF" && &header[16..] == b"JSON",
+        "Unsupported GLB"
+    );
+    let size = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
+    ensure!(size <= 8 * 1024 * 1024, "GLB manifest too large");
+    let mut json = vec![0; size];
+    file.read_exact(&mut json)?;
+    let value: serde_json::Value = serde_json::from_slice(&json)?;
+    for key in ["buffers", "images"] {
+        for entry in value[key].as_array().into_iter().flatten() {
+            ensure!(
+                entry.get("uri").is_none(),
+                "Linked resources require the original folder"
+            );
+        }
+    }
+    Ok(())
+}
+
+impl StudioApp {
+    pub(super) fn compare_media(&mut self, current: bool, cx: &mut Context<Self>) {
+        let b = &mut self.editor.outputs;
+        if b.pending.is_some() || b.media_current == current {
+            return;
+        }
+        let Some(pair) = b
+            .loaded
+            .as_ref()
+            .and_then(|l| l.comparison.as_ref())
+            .and_then(|c| c.pair.as_ref())
+        else {
+            return;
+        };
+        let Some(viewer) = &b.viewer else {
+            return;
+        };
+        let path = pair.path(current).to_owned();
+        viewer.update(cx, |v, cx| v.switch_version(path, pair.kind, cx));
+        b.confirm = false;
+        b.media_current = current;
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> (tempfile::TempDir, Item, ImportChange) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let item = Item {
+            root: root.clone(),
+            rel: "Staged/chime.wav".into(),
+            source: "Review",
+            review: None,
+        };
+        let make = |name: &str, body: &[u8]| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            IncludedFile {
+                name: "chime.wav".into(),
+                bytes: body.len() as u64,
+                sha256: studio_core::review::sha256_file(&path).unwrap(),
+            }
+        };
+        let change = ImportChange {
+            destination: "Assets/chime.wav".into(),
+            current: Some(make("Assets/chime.wav", b"old")),
+            proposed: make("Staged/chime.wav", b"new"),
+        };
+        (d, item, change)
+    }
+    #[test]
+    fn switching_versions_uses_the_exact_review_and_releases_the_files() {
+        let (_d, item, c) = sample();
+        let pair = Pair::prepare(&item, &c, || true).unwrap().unwrap();
+        let saved = pair.path(false).to_owned();
+        std::fs::write(item.file().unwrap(), b"bad").unwrap();
+        assert_eq!(std::fs::read(pair.path(true)).unwrap(), b"old");
+        assert_eq!(std::fs::read(&saved).unwrap(), b"new");
+        assert!(Pair::prepare(&item, &c, || true).is_err());
+        drop(pair);
+        assert!(!saved.exists());
+    }
+    #[test]
+    fn cancelled_missing_identical_and_over_limit_media_do_not_start_two_decoders() {
+        let (_d, item, mut c) = sample();
+        assert!(Pair::prepare(&item, &c, || false).is_err());
+        c.current.as_mut().unwrap().bytes = LIMIT;
+        assert!(Pair::prepare(&item, &c, || true).is_err());
+        c.current = Some(c.proposed.clone());
+        assert!(Pair::prepare(&item, &c, || true).unwrap().is_none());
+        c.current = None;
+        assert!(Pair::prepare(&item, &c, || true).unwrap().is_none());
+    }
+}
