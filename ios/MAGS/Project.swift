@@ -104,6 +104,69 @@ struct JobTarget: Codable, Equatable {
     }
 }
 
+// A copy is a temporary editable draft. It never carries a command ID,
+// uploads, provider permission, approval, or an old submission checkpoint.
+struct PreviousTask {
+    let job:Job
+    let source:JobTarget
+    let current:Pointer
+    let args:[String:Any]
+    let differences:[[String:String]]
+    static func decision(_ prompt:String) -> Bool {
+        prompt.range(of:#"(?i)^\s*(?:(?:approve|revise|reject)\s+feature|(?:apply|discard|retry)\s+workflow|review\s+asset|plan\s+backlog)\b"#,options:.regularExpression) != nil
+    }
+    init(job:Job,raw:Data,original:Manifest,space:Workspace) throws {
+        let label=try JobTarget.verified(raw,for:job)
+        guard job.mayCopy,space.scope==label.scope,space.head.digest.isDigest,
+              label.revision<=space.head.revision,original.v==1,original.revision==label.revision,
+              (label.revision != space.head.revision || label.digest==space.head.digest),
+              original.files.count<=24000,Set(original.files.map(\.path)).count==original.files.count,
+              space.manifest.revision==space.head.revision,
+              let value=try JSONSerialization.jsonObject(with:raw) as? [String:Any],
+              var input=value["args"] as? [String:Any] else {throw Issue.stale}
+        if label.tool=="codex" {
+            guard let text=input["prompt"] as? String,input.count==1,!Self.decision(text) else {throw Issue.stale}
+        }
+        input.removeValue(forKey:"rightsConfirmed")
+        var referenced=Set<String>(),nodes=0
+        func collect(_ value:Any,_ depth:Int=0) throws {
+            nodes+=1
+            guard nodes<=8000,depth<=20 else {throw Issue.oversized}
+            if let v=value as? String {
+                if v.utf8.count<=2048 {referenced.insert(v)}
+                if v.contains("\n") {
+                    for line in v.components(separatedBy:"\n") where line.hasPrefix("- ") {
+                        referenced.insert(String(line.dropFirst(2)))
+                    }
+                }
+            } else if let items=value as? [Any] {
+                for sub in items {try collect(sub,depth+1)}
+            } else if let object=value as? [String:Any] {
+                for (key,sub) in object {
+                    guard !["prototype","constructor","__proto__"].contains(key) else {throw Issue.invalid}
+                    try collect(sub,depth+1)
+                }
+            }
+        }
+        try collect(input)
+        func hashes(_ files:[Entry]) -> [String:String] {
+            var result=[String:String]()
+            for entry in files where referenced.contains(entry.path) {result[entry.path]=entry.blob?.h}
+            return result
+        }
+        let before=hashes(original.files),now=hashes(space.manifest.files)
+        self.differences=referenced.sorted().compactMap { path in
+            guard before[path] != now[path] else {return nil}
+            return ["path":path,"state":now[path]==nil ? "removed" : before[path]==nil ? "created":"changed"]
+        }
+        self.job=job;self.source=label;self.current=space.head;self.args=input
+    }
+    var preset:[String:Any] {
+        ["id":job.id,"state":job.state,"role":source.role,"tool":source.tool,"revision":source.revision,
+         "checkpoint":current.revision,"args":args,"differences":differences]
+    }
+    func matches(_ space:Workspace) -> Bool { source.scope==space.scope && current==space.head }
+}
 struct Job: Codable, Identifiable, Equatable {
     let id, state, commit, input: String
     let revision, index: Int
@@ -124,6 +187,9 @@ struct Job: Codable, Identifiable, Equatable {
     func matchesSearch(_ text:String) -> Bool {
         let haystack=[id,title,target?.tool ?? "",target?.discipline ?? "",target?.role ?? "",statusLabel,reason ?? ""].joined(separator:" ")
         return text.split(whereSeparator:\.isWhitespace).allSatisfy{haystack.localizedCaseInsensitiveContains(String($0))}
+    }
+    var mayCopy:Bool {
+        plan==["project.run"] && ["done","failed","uncertain","cancelled"].contains(state) && recovery==nil
     }
     var needsAttention:Bool { (state=="failed" || state=="uncertain") && recovery==nil }
     var statusLabel:String {

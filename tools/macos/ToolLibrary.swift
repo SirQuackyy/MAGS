@@ -14,6 +14,7 @@ private final class LibraryWindow: NSObject, NSApplicationDelegate, WKNavigation
     var workspace = ""
     var session = ""
     var busy = false
+    var copy:[String:Any]?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         if CommandLine.arguments.last=="repository" { openRepository();return }
@@ -82,6 +83,25 @@ private final class LibraryWindow: NSObject, NSApplicationDelegate, WKNavigation
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, browser.url?.standardizedFileURL == file,
               let body=message.body as? [String:Any], !busy else { return }
+        if let id=body["copyTask"] as? String,!session.isEmpty {
+            guard id.utf8.count<=96 else {return}
+            busy=true;copy=nil
+            Task { @MainActor in
+                defer { busy=false }
+                do {
+                    let input=try JSONSerialization.data(withJSONObject:["id":id,"session":session,"workspace":workspace])
+                    let data=try await call("copy-task",input:input)
+                    guard let draft=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                          draft["id"] as? String==id,let head=draft["head"] as? String,let rev=draft["checkpoint"] as? Int,
+                          let role=draft["role"] as? String,let tool=draft["tool"] as? String else {throw LaunchError.unavailable}
+                    copy=["id":id,"head":head,"checkpoint":rev,"role":role,"tool":tool]
+                    browser.callAsyncJavaScript("window.magsCopy(draft)",arguments:["draft":draft],in:nil,in:.page,completionHandler:nil)
+                } catch {
+                    show("Couldn’t verify these inputs. Use the current workflow or asset review for decisions. For other tasks, check your workspace and refresh.")
+                }
+            }
+            return
+        }
         if body["ready"] as? Bool == true || body["refreshJobs"] as? Bool == true {
             busy=true
             Task { @MainActor in
@@ -103,7 +123,12 @@ private final class LibraryWindow: NSObject, NSApplicationDelegate, WKNavigation
         guard !workspace.isEmpty, let role=body["role"] as? String, let tool=body["tool"] as? String, let args=body["args"] as? [String:Any] else { return }
         let alert=NSAlert()
         alert.messageText="Queue "+tool+" in "+workspace+"?"
-        alert.informativeText="This can change project files and use credits."
+        var requestCopy:[String:Any]?
+        if let id=body["copyID"] as? String {
+            guard let copy,copy["id"] as? String==id,copy["role"] as? String==role,copy["tool"] as? String==tool else {show("Open the previous job again.");return}
+            requestCopy=copy
+        }
+        alert.informativeText=requestCopy==nil ? "This can change project files and use credits." : "This creates a separate task. Check for existing output first. A paid provider can charge again."
         alert.addButton(withTitle:"Queue cloud task");alert.addButton(withTitle:"Cancel")
         busy=true
         alert.beginSheetModal(for:window) { reply in
@@ -113,7 +138,9 @@ private final class LibraryWindow: NSObject, NSApplicationDelegate, WKNavigation
                 do {
                     let input=tool=="codex" ? args["prompt"] as? String : String(decoding:try JSONSerialization.data(withJSONObject:args),as:UTF8.self)
                     guard let input else { throw LaunchError.unavailable }
-                    let data=try JSONSerialization.data(withJSONObject:["action":role+"/"+tool,"input":input,"session":self.session,"workspace":self.workspace])
+                    var payload:[String:Any]=["action":role+"/"+tool,"input":input,"session":self.session,"workspace":self.workspace]
+                    if let requestCopy {payload["copy"]=requestCopy}
+                    let data=try JSONSerialization.data(withJSONObject:payload)
                     let result=try await self.call("submit",input:data)
                     guard String(decoding:result,as:UTF8.self).hasPrefix("MAGS_QUEUED ") else { throw LaunchError.unavailable }
                     self.show("Submitted. Follow the task in Studio.")

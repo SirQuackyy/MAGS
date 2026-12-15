@@ -71,10 +71,47 @@ private final class ToolFiles {
     }
 }
 
+struct ReopenTask:View {
+    let job:Job
+    @EnvironmentObject private var studio:Studio
+    @State private var draft:PreviousTask?
+    @State private var message:String?
+    @State private var attempt=0
+    var body:some View {
+        Group {
+            if let draft {
+                WorkerToolLibrary(initial:draft.source.tool,previous:draft)
+            } else if let message {
+                ContentUnavailableView {
+                    Label("Can’t reopen this task",systemImage:"doc.badge.ellipsis")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("Try again"){attempt+=1}
+                    NavigationLink("Go to Review"){ReviewCenter()}
+                }
+            } else { ProgressView("Checking the previous request and files…") }
+        }.task(id:attempt) {
+            message=nil
+            do {
+                guard let base=studio.space,studio.snapshot.jobs[job.id]?.input==job.input else {throw Issue.stale}
+                let api=try await studio.client()
+                let result=try await api.previousTask(job,in:base)
+                try Task.checkCancellation()
+                guard let current=studio.space,result.matches(current),studio.snapshot.jobs[job.id]?.input==job.input else {throw Issue.conflict}
+                draft=result
+            } catch Issue.stale {
+                message="The original workspace and checkpoint must be verifiable. Decisions, imports that need review and workflow retries must be opened from their current review."
+            } catch { if !Task.isCancelled {message=error.localizedDescription} }
+        }
+    }
+}
+
 struct WorkerToolLibrary:View {
     var initial=""
     var selection:StagedReviewInput?=nil
     var scene:SceneTaskInput?=nil
+    var previous:PreviousTask?=nil
     @EnvironmentObject var studio:Studio
     @State private var directory:Data?
     @State private var proposal:ToolRequest?
@@ -86,15 +123,22 @@ struct WorkerToolLibrary:View {
 
     var body:some View {
         VStack(spacing:0) {
-            if let scene,studio.space.map({scene.matches($0)}) != true {
+            if let previous,studio.space.map({previous.matches($0)}) != true || studio.snapshot.jobs[previous.job.id]?.input != previous.job.input {
+                ContentUnavailableView("The workspace changed",systemImage:"arrow.triangle.2.circlepath",description:Text("Reopen the previous task to compare its inputs with the latest files."))
+            } else if let scene,studio.space.map({scene.matches($0)}) != true {
                 ContentUnavailableView("Scene changed",systemImage:"arrow.triangle.2.circlepath",description:Text("Return to the current workspace and reopen the latest version of the scene."))
             } else if let selection,studio.space.map({selection.matches($0)}) != true {
                 ContentUnavailableView("File changed",systemImage:"arrow.triangle.2.circlepath",description:Text("This project no longer has the reviewed version of the file. Open its current version to continue."))
             } else if let directory,let space=studio.space {
-                ToolLibraryPage(directory:directory,space:space,initial:initial,selection:selection,scene:scene) { role,tool,args,files,buffer in
+                ToolLibraryPage(directory:directory,space:space,initial:initial,selection:selection,scene:scene,previous:previous) { role,tool,args,files,buffer in
                     guard !submitting,let profile=studio.profile,studio.space?.scope==space.scope,
                           let rows=try JSONSerialization.jsonObject(with:directory) as? [[String:Any]],
                           rows.contains(where:{$0["role"] as? String==role && $0["tool"] as? String==tool && $0["available"] as? Bool==true}) else {throw Issue.stale}
+                    if let previous {
+                        guard previous.matches(space),previous.source.tool==tool,previous.source.role==role,
+                              studio.snapshot.jobs[previous.job.id]?.input==previous.job.input,
+                              tool != "codex" || !PreviousTask.decision(args["prompt"] as? String ?? "") else {throw Issue.stale}
+                    }
                     let item=ProjectTool(role:role,tool:tool)
                     let input:String
                     if item.codex {
@@ -112,7 +156,7 @@ struct WorkerToolLibrary:View {
             if let message {Text(message).font(.callout).padding().textSelection(.enabled)}
             if submitted {NavigationLink("Live workflows and agent output"){LiveWorkflows()}.padding(.bottom,8)}
         }
-        .navigationTitle(initial=="codex" ? "Codex orchestrator":"Tool library")
+        .navigationTitle(previous != nil ? "Edit a copy" : initial=="codex" ? "Codex orchestrator":"Tool library")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {Button("Refresh"){loading+=1}.disabled(submitting)}
         .task(id:loading) {
@@ -160,6 +204,7 @@ private struct ToolLibraryPage:UIViewRepresentable {
     let initial:String
     let selection:StagedReviewInput?
     let scene:SceneTaskInput?
+    let previous:PreviousTask?
     let select:(String,String,[String:Any],[String:URL],ToolFiles)throws->Void
     @MainActor final class Coordinator:NSObject,WKScriptMessageHandlerWithReply,WKNavigationDelegate,WKUIDelegate {
         var page:ToolLibraryPage
@@ -173,9 +218,11 @@ private struct ToolLibraryPage:UIViewRepresentable {
             guard ready else {return}
             if displayed != page.directory,let rows=try? JSONSerialization.jsonObject(with:page.directory) {
                 displayed=page.directory
-                var preset=page.selection.map{["role":$0.role,"kind":$0.kind,"path":$0.entry.path]} ?? [:]
+                head=page.space.head
+                var preset:[String:Any]=page.selection.map{["role":$0.role,"kind":$0.kind,"path":$0.entry.path]} ?? [:]
                 if let scene=page.scene {preset=["path":scene.entry.path,"focus":scene.focus,"prompt":scene.prompt ?? ""]}
-                view.callAsyncJavaScript("window.magsLoad(rows, initial, true, preset)",arguments:["rows":rows,"initial":page.initial,"preset":preset],in:nil,in:.page,completionHandler:nil)
+                if let previous=page.previous {preset=["copy":previous.preset]}
+                view.callAsyncJavaScript("window.magsFiles(paths); window.magsLoad(rows, initial, true, preset)",arguments:["rows":rows,"initial":page.initial,"preset":preset,"paths":page.space.visible.map(\.path)],in:nil,in:.page,completionHandler:nil)
             }
             if head != page.space.head {
                 head=page.space.head

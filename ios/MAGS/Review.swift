@@ -52,6 +52,15 @@ struct Detail:View {
                         }
                     }
                 }
+                if j.mayCopy && j.belongs(to:s.space?.scope) {
+                    Section {
+                        NavigationLink { ReopenTask(job:j) } label: {
+                            Label("Edit a copy",systemImage:"square.and.pencil")
+                        }
+                    } footer: {
+                        Text("Start a new draft using these settings. Check existing files and provider charges before sending another task. Use Review for workflow decisions.")
+                    }
+                }
                 Section("Steps"){
                     ForEach(Array(j.plan.enumerated()),id:\.offset){ n,step in
                         Label(step.replacingOccurrences(of:".",with:" ").capitalized,systemImage:n<j.index ? "checkmark.circle.fill" : n==j.index ? "arrow.right.circle" : "circle")

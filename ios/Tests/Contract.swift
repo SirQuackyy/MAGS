@@ -66,6 +66,43 @@ func rejects(_ block:() throws -> Void) {
             check(alone.conflicts[0].locked && alone.suffix([alone.choiceKey(paths[0]):true])==nil)
             print("PASS • conflict grouping and pinned choices match the Mac and worker for an edited Unity sidecar")
         }
+        do {
+            let scope=try Workspace.scope(for:"orchard")
+            let old=Entry.Blob(h:savedHash,size:10,parts:[savedHash])
+            let source=Manifest(v:1,revision:7,parent:savedHash,files:[Entry(path:"Art/lantern.glb",blob:old),Entry(path:"Art/old.png",blob:old)])
+            let encoded=try JSONEncoder().encode(source)
+            let newer=Manifest(v:1,revision:8,parent:encoded.digest,files:[Entry(path:"Art/lantern.glb",blob:.init(h:Data("model".utf8).digest,size:5,parts:[savedHash])),Entry(path:"Art/new.png",blob:old)])
+            let head=Pointer(revision:8,digest:try JSONEncoder().encode(newer).digest)
+            let space=Workspace(scope:scope,head:head,manifest:newer)
+            func previous(_ args:[String:Any],tool:String="extmodels_import",state:String="failed") throws -> (Data,Job) {
+                let raw=try JSONSerialization.data(withJSONObject:["scope":scope,"digest":encoded.digest,"revision":7,
+                    "tool":tool,"role":tool=="codex" ? "studio":"3d-modeling","args":args])
+                let job=Job(id:"previous",state:state,commit:commit,input:raw.digest,revision:3,index:0,plan:["project.run"],outputs:[])
+                return (raw,job)
+            }
+            let (raw,job)=try previous(["rightsConfirmed":true,"path":"Art/lantern.glb","extra":["file":"Art/old.png"],"list":["Art/new.png"]])
+            let api=Transport(profile:profile,token:"fixture") { req in
+                let url=req.url!
+                let bytes=url.lastPathComponent==encoded.digest ? encoded : raw
+                return (bytes, HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            let prior=try await api.previousTask(job,in:space)
+            check(prior.differences.compactMap{$0["state"]}==["changed","created","removed"])
+            check(prior.args["rightsConfirmed"]==nil && prior.matches(space))
+            check(!prior.matches(Workspace(scope:scope,head:Pointer(revision:9,digest:savedHash),manifest:newer)))
+            rejects { _=try PreviousTask(job:job,raw:raw,original:source,space:Workspace(scope:commit,head:head,manifest:newer)) }
+            for command in ["approve feature"," revise Feature","reject FEATURE","apply workflow","discard workflow","review asset","Retry Workflow","plan backlog"] {
+                let (cmd,j)=try previous(["prompt":command+" cloud-123 abc"],tool:"codex")
+                rejects { _=try PreviousTask(job:j,raw:cmd,original:source,space:space) }
+            }
+            let (cmd,j)=try previous(["prompt":"feature: Light the orchard\n\nProject references\n- Art/old.png"],tool:"codex",state:"done")
+            let copy=try PreviousTask(job:j,raw:cmd,original:source,space:space)
+            check(copy.differences.first?["state"]=="removed")
+            let (active,running)=try previous(["prompt":"hello"],tool:"codex",state:"running")
+            rejects { _=try PreviousTask(job:running,raw:active,original:source,space:space) }
+            check(!late.mayCopy)
+            print("PASS • verified editable drafts exclude approvals and attestations, pin scope and compare changed, new and missing files")
+        }
         var enabled=profile
         enabled.extraLayouts=true
         let mesh=try Draft.block(commit:commit,width:1,depth:2,height:3)
