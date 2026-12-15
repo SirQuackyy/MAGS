@@ -104,6 +104,24 @@ impl StudioApp {
                 this.update(cx, |s, _| clean(&s.editor)).unwrap_or(false),
                 "invalid fixture"
             );
+            // Request focus once when the test window is ready. Never steal
+            // it back after a gesture has started, or commit a background drag.
+            cx.update_window(window, |_, w, cx| {
+                cx.activate(true);
+                w.activate_window();
+            })
+            .unwrap();
+            let mut foreground = false;
+            for _ in 0..24 {
+                wait!(100);
+                foreground = cx
+                    .update_window(window, |_, w, _| w.is_window_active())
+                    .unwrap_or(false);
+                if foreground {
+                    break;
+                }
+            }
+            guard!(foreground, "window inactive before input");
             cx.update_window(window, |_, w, cx| key("ctrl-1", true, w, cx))
                 .unwrap();
             wait!(600);
@@ -238,6 +256,11 @@ impl StudioApp {
                     })
                     .unwrap_or(false);
                 guard!(clean_start, "dirty or stale before press");
+                guard!(
+                    cx.update_window(window, |_, w, _| w.is_window_active())
+                        .unwrap_or(false),
+                    "window inactive before press"
+                );
                 let press = now();
                 cx.update_window(window, |_, w, cx| {
                     pointer(x, y, button, "hover", alt, w, cx);
@@ -306,23 +329,34 @@ impl StudioApp {
                         };
                     last = x + offset * dir[0];
                     last_y = y + offset * dir[1];
-                    cx.update_window(window, |_, w, cx| {
-                        if phase == "fly" {
-                            let k = if (t * 2.) as i32 % 2 == 0 { "w" } else { "s" };
-                            if held != Some(k) {
-                                if let Some(old) = held {
-                                    key(old, false, w, cx);
-                                }
-                                key(k, true, w, cx);
-                                held = Some(k);
+                    let active = cx
+                        .update_window(window, |_, w, cx| {
+                            if !w.is_window_active() {
+                                return false;
                             }
-                        } else {
-                            pointer(last, last_y, button, "move", alt, w, cx);
-                        }
-                    })
-                    .unwrap();
+                            if phase == "fly" {
+                                let k = if (t * 2.) as i32 % 2 == 0 { "w" } else { "s" };
+                                if held != Some(k) {
+                                    if let Some(old) = held {
+                                        key(old, false, w, cx);
+                                    }
+                                    key(k, true, w, cx);
+                                    held = Some(k);
+                                }
+                            } else {
+                                pointer(last, last_y, button, "move", alt, w, cx);
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    guard!(active, "window lost focus during motion");
                 }
                 println!("MAGS_SWEEP_END {phase} {}", now());
+                guard!(
+                    cx.update_window(window, |_, w, _| w.is_window_active())
+                        .unwrap_or(false),
+                    "window inactive before release"
+                );
                 let proposed = this
                     .update(cx, |s, _| s.editor.drag.as_ref().map(|d| d.value))
                     .unwrap();
