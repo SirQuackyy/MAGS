@@ -53,6 +53,15 @@ class MotionChecks(unittest.TestCase):
         frozen = exact.replace(' 1\n', ' 0\n')
         self.assertEqual(measure(frozen+self.lines)['phases']['orbit']['changed'], 0)
 
+    def test_dock_cannot_borrow_a_single_unrelated_paint(self):
+        other = self.lines.replace('MAGS_DOCK lighting', 'MAGS_DOCK review')
+        result = measure('MAGS_DOCK lighting 1 356 200\n' + other)
+        self.assertFalse(result['pass'])
+        self.assertEqual(result['phases']['docked']['changed'], 0)
+
+    def test_immediate_gate_needs_full_frame_evidence(self):
+        self.assertFalse(measure('MAGS_SWEEP_IMMEDIATE\n' + self.lines)['pass'])
+
     def test_stall_across_second_boundary(self):
         times = [t for t in range(0, 2000, 25) if not 800 <= t < 1200]
         self.assertEqual(rolling_floor(times, 0, 2000), 24)

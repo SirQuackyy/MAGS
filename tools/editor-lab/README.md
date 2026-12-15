@@ -150,3 +150,12 @@ python3 -m unittest discover -s tools/editor-lab -p 'test_motion.py'
 With handles enabled the check dispatches W, E and R and presses the projected X arrow, Y ring and X square. Without that variable it scrubs Inspector position and rotation. Both modes exercise Alt-drag orbit, middle-button pan, right-button look, alternating held W and S and an orbit with Lighting docked. Immediate mode includes mouse-down in timing. Without that flag it waits for the gesture handshake. Record the mode alongside every result.
 
 The rolling floor tests **every** one-second window at millisecond resolution, including startup and direction reversals. Count only the first GPUI paint of a sequence with a fresh matching input receipt, valid timestamps and changed Unity image bytes. The comparison precedes GPUI overlays, so a moving handle alone cannot pass. A partial capture, unexpected receipt, failed restore or any rolling second below 30 fails. Older logs may use a sparse fingerprint. Require `exact_pixels`, `from_press` and `handles` for current direct input evidence. These timestamps measure GPUI paint callbacks, without a monitor scan-out or physical input latency measurement. Screen recording is a separate run. Keep negative results with the successful evidence.
+
+For a longer run, use a new evidence directory. This command starts two disposable desktop sessions against the **same** already-open lab Editor. Each action lasts 82.5 seconds by default. Eight direct actions and seven Inspector and camera actions yield 1,237.5 seconds of input. The two sessions have separate timing reports and memory samples. The script exits with failure if a rolling window misses 30 or if cleanup cannot be verified. It never retries an uncertain edit.
+
+```sh
+python3 tools/editor-lab/endurance_motion.py "$P" target/debug/gamedev-studio "$E/endurance"
+python3 tools/editor-lab/drag_disconnect.py "$P"
+```
+
+Run the disconnect test separately when the Editor is idle and the preview desktop has closed. It deliberately breaks its own private socket after a visible, uncommitted proposal. A new begin must succeed before the 12-second timeout and leave the original selection and scene clean. The test never sends a commit.

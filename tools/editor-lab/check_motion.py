@@ -37,6 +37,8 @@ def measure(log):
     for s, t in records(r'FRAME (\d+) \d+ (\d+)'):
         frames.setdefault(int(s), int(t))
     exact = {int(seq): flag == '1' for seq, flag in records(r'DELTA 0 (\d+) ([01])')}
+    docked = {int(s) for s, w, h in records(r'DOCK lighting (\d+) ([.\d]+) ([.\d]+)')
+              if float(w) > 0 and float(h) > 0}
     changed = []
     prev = None
     last_ack = 0
@@ -45,14 +47,16 @@ def measure(log):
         if (seq in rx and last_ack < ack <= rx[seq][0] <= painted
                 and (seq, ack, painted) in views and prev is not None
                 and fingerprint and (exact.get(seq, False) if exact else fingerprint != prev)):
-            changed.append((painted, ack))
+            changed.append((painted, ack, seq))
         prev = fingerprint
         last_ack = max(last_ack, ack)
 
     specs = PHASES.copy()
     handles = 'MAGS_SWEEP_HANDLES' in log
     if handles:
-        specs = dict(list(PHASES.items())[:2]+[('scale','MAGS_PROPOSAL 3 0')]+list(PHASES.items())[2:])
+        items = list(PHASES.items())
+        items.insert(2, ('scale', 'MAGS_PROPOSAL 3 0'))
+        specs = dict(items)
     phases = {}
     for phase, prefix in specs.items():
         starts = records(r'SWEEP_BEGIN ' + phase + r' (\d+)')
@@ -64,17 +68,22 @@ def measure(log):
             continue
         events = {int(t) for t in re.findall('^' + prefix + r' (\d+)$', log, re.M)
                   if begin <= int(t) < end}
-        matched = [(t, a) for t, a in changed if a in events and t < end]
+        matched = [(t, a) for t, a, seq in changed if a in events and t < end
+                   and (phase != 'docked' or seq in docked)]
         times = [t for t, _ in matched]
         span = [begin, *times, end]
         transport = [d for t, d in rx.values() if begin <= t < end]
+        gaps = [y-x for x, y in zip(span, span[1:])]
         phases[phase] = {
             'seconds': (end-begin)/1000, 'inputs': len(events), 'received': len(transport),
             'first_paints': sum(begin <= t < end for t in frames.values()),
             'changed': len(matched), 'fps': round(1000*len(times)/(end-begin), 2),
             'min_rolling_1s': rolling_floor(times, begin, end),
             'first_ms': times[0]-begin if times else None,
-            'max_gap_ms': max(y-x for x, y in zip(span, span[1:])),
+            'max_gap_ms': max(gaps),
+            'p95_gap_ms': percentile(gaps, 95),
+            'gaps_over_50ms': sum(ms > 50 for ms in gaps),
+            'gaps_over_100ms': sum(ms > 100 for ms in gaps),
             'p95_input_ms': percentile([t-a for t, a in matched], 95),
             'producer_drops': max(transport)-min(transport) if transport else None,
         }
@@ -83,18 +92,26 @@ def measure(log):
     # Clicking an already-selected row deliberately sends no selection command.
     if writes and writes[0] == 'select':
         writes.pop(0)
+    expected = ['begin', 'commit', 'undo', 'begin', 'cancel']
+    if handles:
+        expected.extend(['begin', 'cancel'])
+    from_press = 'MAGS_SWEEP_IMMEDIATE' in log
     restored = (not (exact and set(exact) != set(frames))
                 and records(r'SWEEP_RESTORED (\w+)') == list(specs)
                 and records(r'SWEEP_COMPLETE') == ['MAGS_SWEEP_COMPLETE']
                 and 'MAGS_SWEEP_ABORT' not in log and 'interruption=' not in log
                 and len(records(r'CAMERA stream=0 connected')) == 1
                 and all(ok == 'true' for _, ok in receipts)
-                and writes == ['begin', 'commit', 'undo', 'begin', 'cancel'] + (['begin','cancel'] if handles else [])
+                and writes == expected
                 and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(specs)
-                and records(r'DOCK lighting \d+ \d+ \d+') != [])
-    return {'phases': phases, 'restored': restored, 'handles': handles, 'exact_pixels': bool(exact), 'from_press': 'MAGS_SWEEP_IMMEDIATE' in log,
-            'pass': restored and len(phases) == len(specs)
-            and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values())}
+                and bool(docked))
+    return {
+        'phases': phases, 'restored': restored, 'handles': handles,
+        'exact_pixels': bool(exact), 'from_press': from_press,
+        'pass': restored and len(phases) == len(specs)
+                and (not from_press or bool(exact))
+                and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values()),
+    }
 
 
 if __name__ == '__main__':
