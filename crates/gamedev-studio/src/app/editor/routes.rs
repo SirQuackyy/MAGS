@@ -5,6 +5,13 @@ use crate::app::{nav, search};
 use gpui::Div;
 use std::sync::LazyLock;
 
+pub(in crate::app) fn title(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Ship => "Build Profiles",
+        _ => nav::meta(tab).label,
+    }
+}
+
 pub(in crate::app) struct Route {
     pub tab: Tab,
     pub group: &'static str,
@@ -64,7 +71,7 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
                 {
                     return None;
                 }
-                let title = nav::meta(r.tab).label;
+                let title = title(r.tab);
                 Some(search::Item {
                     kind: search::Kind::Tab,
                     label: id.into(),
@@ -142,7 +149,7 @@ pub(super) fn rail(
                         r.group, r.selection, r.canvas, r.inspector
                     )))
                     .child(icon.draw(tint, 15.))
-                    .child(div().min_w_0().truncate().child(nav::meta(target).label))
+                    .child(div().min_w_0().truncate().child(title(target)))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.pane_focus(w), cx);
                         s.editor.open_family = None;

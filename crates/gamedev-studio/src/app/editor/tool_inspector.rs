@@ -175,7 +175,7 @@ impl StudioApp {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(nav::meta(tab).label),
+                            .child(routes::title(tab)),
                     )
                     .child(div().flex_1())
                     .child(label(route.group)),

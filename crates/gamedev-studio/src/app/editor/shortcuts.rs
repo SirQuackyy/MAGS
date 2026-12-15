@@ -530,7 +530,7 @@ impl StudioApp {
             Command::Palette => {}
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
-            Command::BuildPreview => self.go_tab(Tab::Ship),
+            Command::BuildPreview => self.editor_command(Page(Tab::Ship), cx),
             Command::Locate(t, id) => {
                 if routes::route(t)
                     .is_some_and(|r| r.tools.split_ascii_whitespace().any(|name| name == id))

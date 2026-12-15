@@ -1354,7 +1354,7 @@ impl StudioApp {
                 }
                 ContextTab::Inspector => inspection,
             });
-            let title = nav::meta(self.tab).label;
+            let title = routes::title(self.tab);
             let mut header = strip().child(
                 div()
                     .px_2()
@@ -1369,7 +1369,7 @@ impl StudioApp {
                 .skip(1)
                 .take(if geometry.tool_width > 630. { 2 } else { 1 })
             {
-                let title = nav::meta(tab).label;
+                let title = routes::title(tab);
                 header = header.child(
                     div()
                         .id(SharedString::from(format!(

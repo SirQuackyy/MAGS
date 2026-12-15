@@ -300,6 +300,9 @@ impl StudioApp {
         let desk = self.nav.sections.clone();
         self.ship_load(cx);
         if self.backend.studio().is_none() {
+            if self.editor_visible() {
+                return self.build_profile_card(BuildTarget::host(), cx);
+            }
             return div().flex().flex_col().gap_2()
                 .child(div().text_sm().text_color(rgb(MUTED)).child("Open a Unity project to build, preview or publish it."))
                 .child(button("ship-open-project", "Open setup", ACCENT).on_click(cx.listener(|this, _, _, cx| {
@@ -612,6 +615,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
+            .when(self.editor_visible(), |d| d.child(self.build_profile_card(selected, cx)))
             .child(build_box).child(publish_box).child(github_box).child(steam_box)
     }
 }

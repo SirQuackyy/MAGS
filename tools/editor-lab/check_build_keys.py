@@ -17,6 +17,10 @@ def check(trace):
     dispatches = re.findall(r"^MAGS_BUILD_KEY_DISPATCH (\w+)$", trace, re.M)
     if dispatches != ["BuildPreview", "BuildPreview", "OpenUnity", "OpenUnity", "RunBuild"]:
         raise ValueError("missing, duplicate or text-focused command")
+    profiles = re.findall(r"^MAGS_PROFILE target-(\S+) (\S+)$", trace, re.M)
+    targets = "windows64 android ios webgl linux64 macos".split()
+    if profiles != [(target, target) for target in targets]:
+        raise ValueError("target clicks did not select all six requested profiles")
     if any(key in trace for key in ("MAGS_INPUT_GUARD", "MAGS_INPUT_TIMEOUT", "panicked at")):
         raise ValueError("guard, timeout or panic")
     return "Both Build Profiles routes, disabled launch actions and composer focus passed"

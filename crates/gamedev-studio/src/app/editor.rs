@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, PreviewSize, HEIGHT, WIDTH};
 mod activity;
+mod build_profile;
 mod camera;
 mod floating;
 mod gizmo;
@@ -428,6 +429,9 @@ pub(super) struct Editor {
     enabled: bool,
     legacy: bool,
     lab: Option<PathBuf>,
+    lab_target: Option<studio_core::build_targets::BuildTarget>,
+    #[cfg(debug_assertions)]
+    lab_targets: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     link: Option<Connection>,
     connected: bool,
     modern: bool,

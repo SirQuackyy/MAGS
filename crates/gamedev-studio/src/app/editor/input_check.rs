@@ -57,7 +57,8 @@ impl StudioApp {
             let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
             let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
             let steps:&[&str]=if build_keys {
-                &["ctrl-1","ctrl-b","ctrl-1","cmd-b","cmd-1","ctrl-shift-u","cmd-shift-u","f5",
+                &["ctrl-1","ctrl-b","target-windows64","target-android","target-ios","target-webgl",
+                    "target-linux64","target-macos","ctrl-1","cmd-b","cmd-1","ctrl-shift-u","cmd-shift-u","f5",
                     "prompt","cmd-b","ctrl-b","cmd-shift-u","f5","finish"]
             }else if fly {
                 &["ctrl-1","alt-pan-view","dolly-view","fly-down","w","shift-d","up","release-d",
@@ -116,7 +117,7 @@ impl StudioApp {
                 let info=this.update(cx,|app,cx|{
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
-                    if build_keys {
+                    if build_keys && !step.starts_with("target-") {
                         println!("MAGS_BUILD_KEYS before={step} tab={:?} clean={} blocked={}",
                             app.tab,e.state["dirty"]==false,e.message=="Unavailable in this context");
                     }
@@ -173,6 +174,9 @@ impl StudioApp {
                     }).unwrap_or(false);
                     if !safe {println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
+                let profile=step.strip_prefix("target-").and_then(|id|{
+                    this.update(cx,|app,_|app.editor.lab_targets.borrow().get(id).copied()).ok().flatten()
+                });
                 let track=if play && step=="event-row" {
                     this.update(cx,|app,_|app.editor.journal.track.get()).unwrap_or(None)
                 } else {None};
@@ -307,6 +311,15 @@ impl StudioApp {
                         "activate"=>{cx.activate(true);w.activate_window();},
                         "down"=>{w.dispatch_keystroke(Keystroke::parse("w").unwrap(),cx);},
                         "up"=>{w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:Keystroke::parse("w").unwrap()}),cx);},
+                        target if target.starts_with("target-")=>{
+                            if let Some(b)=profile {
+                                let x=f32::from(b.origin.x+b.size.width*0.5);
+                                let y=f32::from(b.origin.y+b.size.height*0.5);
+                                w.dispatch_event(mov(x,y,None),cx);
+                                w.dispatch_event(down(x,y),cx);
+                                w.dispatch_event(up(x,y),cx);
+                            }
+                        }
                         "event-row"=>{
                             if let Some(b)=track {
                                 let x=f32::from(b.origin.x)+2.;
@@ -336,6 +349,10 @@ impl StudioApp {
                         _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"|"undo-child"=>"ctrl-z",_=>step}).unwrap(),cx);}
                     }
                 }).unwrap();
+                if build_keys && step.starts_with("target-") {
+                    let actual=this.update(cx,|app,_|app.editor.lab_target.map(|t|t.id())).ok().flatten();
+                    println!("MAGS_PROFILE {step} {}",actual.unwrap_or("none"));
+                }
                 if play && step=="event-row" {
                     // Select the first event with a pointer, then inspect both
                     // directions with real GPUI keystrokes. Never replay a receipt.
