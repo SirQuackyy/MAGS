@@ -4,6 +4,8 @@ mod cache;
 mod compare;
 pub use compare::{compare_conflict, Comparison, CompareError, StagePreview};
 mod details;
+mod transfer;
+pub use transfer::{BranchPreview, TransferFile};
 pub use cache::{check_cached_pointer, CacheCheck};
 pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};
 use git2::{BranchType, Repository};
@@ -64,6 +66,7 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
         return None;
     }
     let mut result = RepositoryStatus::default();
+    let mut transfer = None;
     if let Ok(head) = repo.head() {
         result.detached = !head.is_branch();
         result.head = head.target().map(|id| id.to_string());
@@ -74,8 +77,13 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
                     .find_branch(result.branch.as_deref()?, BranchType::Local)
                     .ok()?;
                 let upstream = branch.upstream().ok()?;
-                repo.graph_ahead_behind(head.target()?, upstream.get().target()?)
-                    .ok()
+                let local = head.target()?;
+                let tracked = upstream.get().target()?;
+                let counts = repo.graph_ahead_behind(local, tracked).ok()?;
+                if browse && local != tracked {
+                    transfer = transfer::preview(&repo, local, tracked);
+                }
+                Some(counts)
             })();
         }
     } else {
@@ -87,7 +95,9 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
         });
     }
     if browse {
-        result.details = Some(Details::read(&repo, result.head.as_deref()));
+        let mut details = Details::read(&repo, result.head.as_deref());
+        details.transfer = transfer;
+        result.details = Some(details);
     }
     if let Ok(index) = repo.index() {
         result.total = index.len();

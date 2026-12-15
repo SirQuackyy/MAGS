@@ -1062,7 +1062,7 @@ impl StudioApp {
                         .and_then(|d| d.preview_since.zip(frame.camera_ack))
                         .is_some_and(|(first, ack)| ack >= first)
                 {
-                    "Mesh preview · release to apply"
+                    if tools_open { "Preview · release to apply" } else { "Mesh preview · release to apply" }
                 } else {
                     "Updates on release"
                 }
@@ -1073,7 +1073,7 @@ impl StudioApp {
             };
             let dropped = frame.drops + e.missed;
             if tools_open {
-                format!("{kind}{fps}   {age} ms   {dropped} dropped")
+                format!("{kind}{fps}  {age} ms  {dropped} drops")
             } else {
                 let help = if nav_active && !split && width > 1060. {
                     "   ·   Alt-drag orbits   ·   Right drag looks"

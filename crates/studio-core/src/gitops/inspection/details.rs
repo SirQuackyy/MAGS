@@ -7,6 +7,7 @@ const HISTORY_LIMIT: usize = 32;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Details {
+    pub transfer: Option<super::BranchPreview>,
     pub history: Option<Vec<Revision>>,
     pub changes: Option<(usize, Vec<Change>)>,
     pub conflicts: Option<Vec<Conflict>>,

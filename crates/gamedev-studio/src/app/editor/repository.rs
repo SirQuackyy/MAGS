@@ -7,7 +7,7 @@ use gpui::{Div, FontWeight};
 use studio_core::gitops::inspection::{CacheCheck, Details, Pointer, RepositoryStatus};
 
 const PAGE: usize = 5;
-const VIEWS: [&str; 4] = ["History", "Changes", "Conflicts", "LFS"];
+const VIEWS: [&str; 5] = ["History", "Changes", "Conflicts", "LFS", "Transfer"];
 const SELECTED: u32 = 0x24478a;
 
 #[derive(Default)]
@@ -24,6 +24,7 @@ fn count(d: &Details, view: usize) -> usize {
         0 => d.history.as_ref().map_or(0, Vec::len),
         1 => d.changes.as_ref().map_or(0, |(_, v)| v.len()),
         2 => d.conflicts.as_ref().map_or(0, Vec::len),
+        4 => d.transfer.as_ref().map_or(0, |v| v.files.len()),
         _ => d.pointers.len(),
     }
 }
@@ -112,6 +113,17 @@ fn summary(repo: &RepositoryStatus, d: &Details, view: usize) -> String {
             .map_or("Conflict status unavailable".into(), |n| {
                 format!("{} of {n} unresolved index entries", count(d, view))
             }),
+        4 => match (&d.transfer, repo.upstream) {
+            (Some(t), _) => format!(
+                "{} incoming   ·   {} outgoing   ·   {} shown",
+                t.incoming,
+                t.outgoing,
+                t.files.len()
+            ),
+            (None, Some((0, 0))) => "Same commit as cached upstream".into(),
+            (None, None) => "No cached upstream available for this branch".into(),
+            _ => "Cannot establish a shared base for these revisions".into(),
+        },
         _ => repo
             .pointers
             .map_or("LFS pointer inspection unavailable".into(), |n| {
@@ -155,6 +167,11 @@ fn item(d: &Details, view: usize, index: usize) -> Option<(&str, String)> {
                 "Compare"
             };
             (name.path.as_str(), kind.to_owned())
+        }
+        4 => {
+            let v = d.transfer.as_ref()?.files.get(index)?;
+            let direction = if v.incoming { "Incoming" } else { "Outgoing" };
+            (v.path.as_str(), format!("{direction}   ·   {}", v.change))
         }
         _ => {
             let pointer = d.pointers.get(index)?;
@@ -217,6 +234,19 @@ fn details(d: &Details, view: usize, index: usize) -> Option<Div> {
                 panel = panel.child(label(line));
             }
             panel.child(label("Index versions only  ·  No resolution applied"))
+        }
+        4 => {
+            let v = d.transfer.as_ref()?.files.get(index)?;
+            let before = v.before.as_deref().map_or("Absent", short);
+            let after = v.after.as_deref().map_or("Absent", short);
+            let side = if v.incoming {
+                "Upstream"
+            } else {
+                "Local commit"
+            };
+            panel.child(label(format!(
+                "Base   {before}      →      {side}   {after}"
+            )))
         }
         _ => {
             let v = d.pointers.get(index)?;
@@ -391,6 +421,44 @@ impl StudioApp {
             tabs = tabs.child(choice(cx, "repo-view", i, 0, *name, None, i == view));
         }
         panel = panel.child(tabs).child(label(summary(repo, data, view)));
+        if view == 4 {
+            panel = panel.child(label(
+                "Cached Git commits only   ·   No fetch or sync requested",
+            ));
+            if let Some(t) = &data.transfer {
+                panel = panel.child(label(format!(
+                    "Shared base   {}      Upstream   {}",
+                    short(&t.base),
+                    short(&t.upstream)
+                )));
+                let caution = match repo.upstream {
+                    Some((a, b)) if a > 0 && b > 0 => {
+                        "Branches diverged. Compare both sides before integrating."
+                    }
+                    Some((_, b)) if b > 0 => "Pull preview   ·   Includes incoming committed files",
+                    _ => "Push preview   ·   Excludes staged and working files",
+                };
+                panel = panel.child(label(caution));
+                if !matches!(data.changes, Some((0, _))) || repo.conflicts != Some(0) {
+                    panel = panel.child(
+                        label(
+                            "Working files, conflicts or unknown status block an incoming update.",
+                        )
+                        .text_color(rgb(0xffbe75)),
+                    );
+                }
+                if !e.connected
+                    || e.state["dirty"] != false
+                    || e.state["playing"] != false
+                    || e.busy
+                {
+                    panel = panel.child(
+                        label("A clean, idle Unity session has not been verified.")
+                            .text_color(rgb(0xffbe75)),
+                    );
+                }
+            }
+        }
         if view == 1 && n > 0 {
             panel = panel.child(
                 row()
@@ -524,7 +592,7 @@ fn browse_stays_bounded_and_handles_a_refresh_to_no_rows() {
     assert!(item(&data, ui.view, 0).is_none());
     ui.navigate(Command::Branch(false), &data);
     ui.navigate(Command::Branch(false), &data);
-    assert_eq!(ui.view, 3);
+    assert_eq!(ui.view, 4);
 }
 
 #[cfg(debug_assertions)]
@@ -533,7 +601,7 @@ impl StudioApp {
         use gpui::{AppContext, Keystroke};
         self._tasks.push(cx.spawn(async move |this,cx| {
             let window=cx.update(|cx|cx.windows()[0]);
-            for key in ["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up","right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","left","ctrl-1","ctrl-alt-i"] {
+            for key in ["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up","right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","right","down","left","left","ctrl-1","ctrl-alt-i"] {
                 cx.background_executor().timer(Duration::from_millis(260)).await;
                 cx.update_window(window,|_,w,cx| {
                     w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);

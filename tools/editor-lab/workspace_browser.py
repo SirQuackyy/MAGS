@@ -75,6 +75,10 @@ def run(desktop, destination):
     texture.write_bytes(swatch((245, 187, 104)))
     note.write_text('Pier lighting\nTime of day = Noon')
     git('commit', '-am', 'Try midday light')
+    # Only a cached tracking reference. No live remote or network access.
+    git('remote', 'add', 'origin', str(destination/'absent.git'))
+    git('update-ref', 'refs/remotes/origin/pier', git('rev-parse','evening').decode().strip())
+    git('branch', '--set-upstream-to=origin/pier', 'pier')
     git('merge', '--no-edit', 'evening', expected=1)
     require(len(git('ls-files', '-u').splitlines()) == 6, 'need both three-way conflicts')
     for i in range(6):
@@ -105,7 +109,8 @@ def run(desktop, destination):
     expected = [('History', 0, 2), ('History', 0, 2), ('History', 1, 2), ('Changes', 0, 8),
                 *[('Changes', i, 8) for i in [1,2,3,4,5,4]],
                 *[('Conflicts', i, 2) for i in [0,0,1,1]],
-                ('LFS', 0, 1), ('LFS', 0, 1), ('Conflicts', 0, 2)]
+                ('LFS', 0, 1), ('LFS', 0, 1), ('Transfer', 0, 4), ('Transfer', 1, 4),
+                ('LFS', 0, 1), ('Conflicts', 0, 2)]
     require([(v,int(i),int(n)) for _,tab,v,i,n in rows if tab=='Workspace']==expected,
             'unexpected view, count, selection or double dispatch')
     require(len(rows)==len(expected)+2 and all(row[1]=='Home' for row in rows[-2:]), 'Scene return failed')
