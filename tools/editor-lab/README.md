@@ -120,3 +120,15 @@ For automated keyboard checks, install the same fixture in the clean interactive
 - Use `MAGS_CHECK_INPUT=outputs` with `MAGS_CHECK_MOVIE=1` on macOS for the six-item media fixture including a local MP4. It exercises the sampled preview.
 
 Run `python3 tools/editor-lab/check_preview_input.py --timing "$timing" --music "$music" --child "$child" --movie "$movie"` on the four corresponding logs. Keep the Project and Console run separate. Review the captures and confirm the selected object, actual Unity receipt and dirty state independently before accepting edits.
+
+### Verify the Scene and tool dock
+
+In the disposable North Pier lab, collect at least 60 seconds using `soak.py` with the visibility observer and `--interval 10`. Add `--tool lighting`, `--tool review`, `--tool materials` or `--tool storyboard` for a panel run. Repeat with no panel. Test the background desktop, sleeping display and minimized window separately. The foreground check requires MAGS in front and Unity behind it.
+
+```sh
+python3 tools/editor-lab/frame_report.py "$run/frames.log" --samples "$run/samples.log" --require-scene-30
+python3 tools/editor-lab/check_dock.py "$run/dock-input.log"
+python3 tools/editor-lab/check_camera.py "$run/camera-input.log"
+```
+
+Use separate clean preference directories, a 1180 × 740 content area, `MAGS_EDITOR=1`, `MAGS_EDITOR_LAB` pointing at the marked lab and `MAGS_TRACE_STREAM=1`. Set `MAGS_CHECK_INPUT=dock` or `MAGS_CHECK_INPUT=camera` for the two desktop input runs. The dock check verifies distinct picks, Frame, tool focus, divider movement, expanded Scene and both placements. The camera check pairs pointer timestamps with actual pixel changes, camera acknowledgements and first GPUI paints. The 100 ms response target is independent of frame age, throughput and object mutation latency. GPUI paint timestamps do not measure physical panel scan-out.

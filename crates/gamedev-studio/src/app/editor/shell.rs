@@ -308,6 +308,14 @@ impl StudioApp {
             } else if e.mode == Mode::Playtest {
                 e.keys.fetch_or(64, Ordering::AcqRel);
             }
+            if !w.is_window_active()
+                || !self.focus.is_focused(w)
+                || self.palette_open
+                || e.still.is_some()
+                || e.state["playing"] != false
+            {
+                e.cancel_camera();
+            }
             if !w.is_window_active() {
                 if !e.detached(Group::Inspector) {
                     e.finish(false);
@@ -860,6 +868,7 @@ impl StudioApp {
             });
             return Self::editor_pointer(right.size_full(), width, height, cx);
         }
+        let nav_active = e.picture.as_ref().is_some_and(|p| e.navigable(p.stream));
         let mut bar = strip()
             .child(control(
                 cx,
@@ -875,6 +884,11 @@ impl StudioApp {
                 Command::Panel(Panel::Game),
                 self.tab == Tab::Home && e.mode == Mode::Playtest,
             ))
+            .when(nav_active && !split, |d| {
+                d.child(dock_button(cx, "home-camera", "Reset view", false, |s| {
+                    s.editor.reset_camera()
+                }))
+            })
             .child(div().flex_1())
             .child(control(
                 cx,
@@ -978,6 +992,8 @@ impl StudioApp {
             let lab = e.lab.is_some();
             let camera_bounds = e.camera_bounds.clone();
             let paint_rate = e.paint_rate.clone();
+            let ack = frame.camera_ack.unwrap_or_default();
+            let last_ack = e.last_camera_ack.clone();
             let fps = paint_rate
                 .borrow()
                 .read(stream, Instant::now())
@@ -997,6 +1013,7 @@ impl StudioApp {
             };
             let activity = e.activity.clone();
             viewport = viewport
+                .when(nav_active, |d|camera::surface(d,stream,cx))
                 .when(live && !playing && e.modern, |d| {
                     d.cursor_pointer().on_mouse_down(
                         MouseButton::Left,
@@ -1023,6 +1040,7 @@ impl StudioApp {
                             e.release();
                             e.dock.select_scene();
                             e.panel = Panel::Scene;
+                            if e.start_camera(stream,event,(x,y)) {cx.notify();return;}
                             e.object(
                                 "pick",
                                 json!({"x":x,"y":y,"sequence":seq,"stream":stream,"treeRevision":e.tree_revision}),
@@ -1049,6 +1067,9 @@ impl StudioApp {
                                     return;
                                 }
                                 let stamp = now();
+                                if ack>0 && last_ack.replace(ack)!=ack {
+                                    println!("MAGS_VIEW {stream} {seq} {ack} {stamp}");
+                                }
                                 println!(
                                     "MAGS_FRAME {seq} {} {stamp}",
                                     stamp.saturating_sub(capture)
@@ -1070,7 +1091,12 @@ impl StudioApp {
             if tools_open {
                 format!("{kind}{fps}   {age} ms   {dropped} dropped")
             } else {
-                format!("{kind}{fps}   #{seq}   {age} ms   {dropped} dropped")
+                let help = if nav_active && !split && width > 1060. {
+                    "   ·   Alt-drag orbits   ·   Right drag looks"
+                } else {
+                    ""
+                };
+                format!("{kind}{fps}   #{seq}   {age} ms   {dropped} dropped{help}")
             }
         } else {
             "No frames · choose Still or Retry".into()
@@ -1439,6 +1465,11 @@ impl StudioApp {
                     ))
                 })
                 .child(div().flex_1())
+                .when(nav_active && geometry.scene_width >= 340., |d| {
+                    d.child(dock_button(cx, "reset-dock", "Reset", false, |s| {
+                        s.editor.reset_camera()
+                    }))
+                })
                 .child(control(cx, "frame-dock", "Frame", Command::Frame, false))
                 .child(control(
                     cx,

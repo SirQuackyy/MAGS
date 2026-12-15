@@ -290,6 +290,13 @@ impl StudioApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .editor
+            .fly_key(&ev.keystroke.key, false, ev.keystroke.modifiers.shift)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if !self.editor.capture {
             return;
         }
@@ -358,6 +365,23 @@ impl StudioApp {
                 && (ev.keystroke.modifiers.alt || ev.keystroke.modifiers.control)
         {
             return;
+        }
+        if self.editor.camera_drag.is_some() {
+            if ev.keystroke.key == "escape" {
+                self.editor.cancel_camera();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            let mods = ev.keystroke.modifiers;
+            if !mods.control
+                && !mods.platform
+                && !mods.alt
+                && self.editor.fly_key(&ev.keystroke.key, true, mods.shift)
+            {
+                cx.stop_propagation();
+                return;
+            }
         }
         if self.editor.capture {
             if ev.keystroke.key == "escape" {
@@ -441,6 +465,21 @@ impl StudioApp {
         let e = &mut self.editor;
         if !e.enabled {
             return;
+        }
+        if e.camera_drag.is_some()
+            || matches!(
+                cmd,
+                Command::Frame
+                    | Command::Still
+                    | Command::Play
+                    | Command::Retry
+                    | Command::Legacy
+                    | Command::Cancel
+                    | Command::Panel(_)
+                    | Page(_)
+            )
+        {
+            e.cancel_camera();
         }
         if e.drag.is_some() && cmd != Command::Cancel {
             return;

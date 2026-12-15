@@ -150,12 +150,68 @@ mod tests {
     }
 }
 
+/// Deltas are normalized to the visible image, not the containing pane.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraGesture {
+    Orbit = 1,
+    Pan = 2,
+    Zoom = 3,
+    Reset = 4,
+    Look = 5,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraDelta {
+    pub gesture: CameraGesture,
+    pub x: f32,
+    pub y: f32,
+    pub sent_ms: u64,
+    pub fly: u8,
+    pub speed: u8,
+}
+
+#[cfg(unix)]
+impl CameraDelta {
+    fn packet(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[0] = 16;
+        bytes[1] = self.gesture as u8;
+        for (slot, n) in bytes[2..6].chunks_exact_mut(2).zip([self.x, self.y]) {
+            slot.copy_from_slice(&((n.clamp(-1., 1.) * 16384.).round() as i16).to_le_bytes());
+        }
+        bytes[6..14].copy_from_slice(&self.sent_ms.to_le_bytes());
+        if self.gesture == CameraGesture::Look {
+            bytes[14] = self.fly & 127;
+            bytes[15] = self.speed;
+        }
+        bytes
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn camera_controls_are_compact_bounded_and_distinct_from_game_input() {
+    let b = CameraDelta {
+        gesture: CameraGesture::Pan,
+        x: -2.,
+        y: 0.5,
+        sent_ms: 513,
+        fly: 1,
+        speed: 100,
+    }
+    .packet();
+    assert_eq!(b, [16, 2, 0, 192, 0, 32, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+}
+
 /// Wire format v2 is fixed-size, little-endian BGRA8. On Metal the camera is bottom-up and Game is top-down.
 /// Never allocate from dimensions reported by the peer.
 #[derive(Debug)]
 pub struct Frame {
     pub game: bool,
     pub input: bool,
+    /// Some only on a negotiated navigation stream. Zero means no motion yet.
+    pub camera_ack: Option<u64>,
     pub sequence: u64,
     pub captured_ms: u64,
     pub dropped: u64,
@@ -264,6 +320,18 @@ impl EditorSession {
         packet: impl Fn(bool) -> u8,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<PreviewEnd> {
+        self.camera_stream(packet, None::<fn() -> Option<CameraDelta>>, sink)
+            .await
+    }
+
+    /// An old peer continues to receive exactly one state byte per interval.
+    /// V3 appends a camera input receipt after the source field on each frame.
+    pub async fn camera_stream(
+        &self,
+        packet: impl Fn(bool) -> u8,
+        navigation: Option<impl Fn() -> Option<CameraDelta>>,
+        sink: impl Fn(Frame) -> bool,
+    ) -> Result<PreviewEnd> {
         use std::os::unix::fs::DirBuilderExt;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -283,13 +351,17 @@ impl EditorSession {
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         let endpoint = Endpoint(path);
         let listener = UnixListener::bind(endpoint.0.join("frames"))?;
-        let handshake = self
-            .request("viewport_open", json!({"owner":owner}))
-            .await?;
+        let mut open = json!({"owner":owner});
+        if navigation.is_some() {
+            open["cameraNavigation"] = json!(1);
+        }
+        let handshake = self.request("viewport_open", open).await?;
+        let v3 =
+            navigation.is_some() && handshake["wire"] == 3 && handshake["cameraNavigation"] == 1;
         let mut delivered = false;
         let outcome = async {
             ensure!(
-                handshake["wire"] == 2
+                (handshake["wire"] == 2 || v3)
                     && handshake["format"] == "BGRA8"
                     && handshake["width"] == WIDTH
                     && handshake["height"] == HEIGHT,
@@ -306,8 +378,17 @@ impl EditorSession {
             let supports_idle = handshake["idleThrottle"] == true;
             let send = async {
                 loop {
-                    control.write_all(&[packet(supports_idle)]).await?;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let state = packet(supports_idle);
+                    if v3 && state == 0 {
+                        if let Some(delta) = navigation.as_ref().and_then(|take| take()) {
+                            control.write_all(&delta.packet()).await?;
+                        } else {
+                            control.write_all(&[state]).await?;
+                        }
+                    } else {
+                        control.write_all(&[state]).await?;
+                    }
+                    tokio::time::sleep(Duration::from_millis(if v3 { 10 } else { 20 })).await;
                 }
                 #[allow(unreachable_code)]
                 Ok::<(), anyhow::Error>(())
@@ -320,12 +401,18 @@ impl EditorSession {
                     let (sequence, captured_ms, dropped) = header(&meta, last)?;
                     let source = timeout(wait, stream.read_u64_le()).await??;
                     ensure!(source <= 1, "Invalid frame source");
+                    let camera_ack = if v3 {
+                        Some(timeout(wait, stream.read_u64_le()).await??)
+                    } else {
+                        None
+                    };
                     let mut pixels = vec![0; SIZE];
                     timeout(wait, stream.read_exact(&mut pixels)).await??;
                     last = sequence;
                     delivered = true;
                     if !sink(Frame {
                         game: source == 1,
+                        camera_ack,
                         input: handshake["input"] == true,
                         sequence,
                         captured_ms,

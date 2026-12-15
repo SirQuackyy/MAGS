@@ -10,6 +10,7 @@ const INPUT_LEASE_MS: u64 = 450;
 const HIDDEN_MS: u64 = 1_200;
 
 pub(super) struct Activity {
+    pub(super) motion: super::camera::MotionQueue,
     start: Instant,
     painted: AtomicU64,
     game_time: AtomicU64,
@@ -18,6 +19,7 @@ pub(super) struct Activity {
 impl Default for Activity {
     fn default() -> Self {
         Self {
+            motion: Default::default(),
             start: Instant::now(),
             painted: AtomicU64::new(0),
             game_time: AtomicU64::new(0),

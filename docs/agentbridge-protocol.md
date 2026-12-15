@@ -775,3 +775,22 @@ Wire 2 frames have seven little-endian 64-bit fields followed by exactly 3,686,4
 | 7 | Explicit keyboard capture. Requires Game and an available input backend |
 
 A fresh Game paint is required to renew keyboard capture. After 450 ms without a fresh Game frame the desktop clears direction and capture bits. The Editor separately removes the virtual device on release, pause, expired control packets and disposal. A resumed view requires a new click to capture input. The desktop requests reduced cadence after 1.2 seconds without a viewport paint. This is a power and safety fallback. It is separate from the measured foreground presentation target.
+
+### Camera timing and controls
+
+On macOS an Edit Mode viewer can schedule work on Unity's main run loop while another application has focus. The session holds a user-initiated activity that allows idle sleep. Its timer runs in default mode, checks thread identity, avoids nested rendering, and polls only the two owned readbacks. Unity's editor update remains responsible for control and cleanup. Idle, Play transitions, assembly reload and disposal stop the timer. Set `MAGS_DISABLE_PREVIEW_CLOCK=1` in the Editor process to use the original update loop. No system or Editor preference changes are needed.
+
+The desktop can request `cameraNavigation: 1` when opening the viewport. Only a reply containing both `wire: 3` and `cameraNavigation: 1` enables extended controls. A wire 2 peer keeps the seven-field frame header and ordinary one-byte control packets. Play Mode uses wire 2. Wire 3 inserts an eighth little-endian u64 after source, containing the most recent camera event timestamp applied before rendering, or zero. Payload length and BGRA order are unchanged.
+
+A wire 3 camera event replaces a neutral control byte with a fixed 16-byte message. The origin is the displayed image after removing the letterbox. A new stream starts with a fresh camera and never replays a previous stream's input.
+
+| Offset | Encoding | Meaning |
+|---|---|---|
+| 0 | u8 | 16, reserved for navigation |
+| 1 | u8 | 1 orbit, 2 pan, 3 zoom, 4 reset, 5 look |
+| 2, 4 | i16 LE | Horizontal and vertical deltas. A full image span equals 16,384 units. |
+| 6 | u64 LE | UTC milliseconds of the last coalesced event |
+| 14 | u8 | Look only. Bits 0–5 represent W, A, S, D, Q and E. Bit 6 boosts movement. |
+| 15 | u8 | Fly speed in units of 0.04 metres per second, clamped to 10–240 |
+
+The socket worker validates and coalesces motion. The main thread rejects stale timestamps, motion predating a Frame operation, and input during Play. Each look packet moves the hidden camera for at most 50 ms. Input silence produces no further movement. Picking rejects frames rendered before the latest camera change. A camera receipt carries no authority to modify objects, change selection or add an Undo entry.

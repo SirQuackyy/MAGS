@@ -22,6 +22,16 @@ namespace Studio.AgentBridge
         static ViewportCommand active;
         readonly string owner;
         readonly Camera camera;
+        readonly bool navigation;
+        readonly int payloadOffset;
+        readonly Vector3 homePosition;
+        readonly Quaternion homeRotation;
+        readonly float homeSize;
+        float distance=8f;
+        long acknowledged, ignoreBefore;
+        readonly object motionLock=new object();
+        struct Motion { public int kind, x, y, fly, speed; public long stamp; }
+        Motion motion;
         readonly RenderTexture target;
         // Reconnect must not allocate another 11 MB before Mono collects
         // the previous session. Each buffer belongs to exactly one readback,
@@ -67,8 +77,9 @@ namespace Studio.AgentBridge
             var source = Camera.main;
             if (!source && SceneView.lastActiveSceneView) source = SceneView.lastActiveSceneView.camera;
             if (!source) throw new CliException("No camera available");
-            active = new ViewportCommand(id,source);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=2, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
+            bool navigation=(int?)args["cameraNavigation"]==1 && !EditorApplication.isPlayingOrWillChangePlaymode;
+            active = new ViewportCommand(id,source,navigation);
+            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
         // Move only the hidden preview camera. Include every descendant
@@ -85,6 +96,8 @@ namespace Studio.AgentBridge
             float distance=radius/Mathf.Sin(Mathf.Clamp(cam.fieldOfView,1f,175f)*Mathf.Deg2Rad*.5f);
             if (cam.orthographic) cam.orthographicSize=radius*1.2f;
             cam.transform.position=bounds.center-cam.transform.forward*(distance*1.2f+cam.nearClipPlane);
+            active.distance=Vector3.Distance(bounds.center,cam.transform.position);
+            active.ignoreBefore=Bridge.UtcNowMs();
             active.cameraMovedAt=active.sequence;
             active.next=0;
         }
@@ -170,9 +183,14 @@ namespace Studio.AgentBridge
             return new JObject { ["closed"]=active==null };
         }
 
-        ViewportCommand(string id, Camera seed)
+        ViewportCommand(string id, Camera seed, bool navigation)
         {
             owner=id;
+            this.navigation=navigation;
+            payloadOffset=navigation ? 64 : 56;
+            homePosition=seed.transform.position;
+            homeRotation=seed.transform.rotation;
+            homeSize=seed.orthographicSize;
             var go = new GameObject("MAGS preview") { hideFlags=HideFlags.HideAndDontSave };
             camera=go.AddComponent<Camera>();
             camera.CopyFrom(seed);
@@ -190,7 +208,7 @@ namespace Studio.AgentBridge
                     throw new CliException("URP rejected camera request");
                 if (!allocated)
                 {
-                    for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+56]);
+                    for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+64]);
                     allocated=true;
                 }
                 if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
@@ -215,6 +233,8 @@ namespace Studio.AgentBridge
             // bounded pending queue and no retry of a disconnected session.
             try
             {
+                var delta=new byte[15];
+                socket.ReceiveTimeout=500;
                 socket.SendTimeout=1500;
                 socket.Connect(new UnixDomainSocketEndPoint("/tmp/mags-"+owner+"/frames"));
                 using var output=new NetworkStream(socket,false);
@@ -225,16 +245,103 @@ namespace Studio.AgentBridge
                     {
                         int state=output.ReadByte();
                         if (state<0) { lost=true; return; }
+                        if (state==16 && navigation)
+                        {
+                            int offset=0;
+                            while (offset<delta.Length)
+                            {
+                                int n=output.Read(delta,offset,delta.Length-offset);
+                                if (n==0) { lost=true; return; }
+                                offset+=n;
+                            }
+                            QueueMotion(delta);
+                            continue;
+                        }
                         idle=(state&32)!=0;
                         wantGame=!idle && (state&64)!=0;
                         Interlocked.Exchange(ref packet,wantGame ? state&143 : 0);
                     }
-                    if (!pending.TryTake(out var bytes,15)) continue;
-                    try { output.Write(bytes,0,bytes.Length); }
+                    if (!pending.TryTake(out var bytes,navigation && !idle ? 4 : 15)) continue;
+                    try { output.Write(bytes,0,Bytes+payloadOffset); }
                     finally { pool.Enqueue(bytes); }
                 }
             }
             catch (Exception) { lost=true; }
+        }
+
+        // Worker only. A single coalesced delta belongs to this authenticated
+        // connection. No editor work or Unity types are used on the socket.
+        void QueueMotion(byte[] bytes)
+        {
+            int kind=bytes[0];
+            if (kind<1 || kind>5) { lost=true; return; }
+            int x=BitConverter.ToInt16(bytes,1), y=BitConverter.ToInt16(bytes,3);
+            long stamp=BitConverter.ToInt64(bytes,5);
+            if (stamp<=0 || Math.Abs(x)>16384 || Math.Abs(y)>16384) return;
+            lock (motionLock)
+            {
+                if (motion.stamp>=stamp) return;
+                bool combine=kind==motion.kind && stamp-motion.stamp<200;
+                motion=new Motion {kind=kind,stamp=stamp,fly=bytes[13]&127,speed=bytes[14],
+                    x=Math.Clamp(x+(combine ? motion.x : 0),-16384,16384),
+                    y=Math.Clamp(y+(combine ? motion.y : 0),-16384,16384)};
+            }
+        }
+
+        // Only the HideAndDontSave camera changes. The gameplay camera,
+        // Selection, Undo and the scene's dirty state are untouched.
+        void Navigate()
+        {
+            Motion move;
+            lock (motionLock) { move=motion; motion=default; }
+            if (move.kind==0 || move.stamp<=acknowledged || move.stamp<=ignoreBefore ||
+                idle || wantGame || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            long age=Bridge.UtcNowMs()-move.stamp;
+            if (age<0 || age>250) return;
+            var tr=camera.transform;
+            float x=move.x/16384f, y=move.y/16384f;
+            Vector3 pivot=tr.position+tr.forward*distance;
+            switch (move.kind)
+            {
+                case 1:
+                    var angles=tr.eulerAngles;
+                    float pitch=Mathf.Clamp(Mathf.DeltaAngle(0f,angles.x)-y*140f,-89f,89f);
+                    var rotation=Quaternion.Euler(pitch,angles.y+x*240f,0f);
+                    tr.SetPositionAndRotation(pivot-rotation*Vector3.forward*distance,rotation);
+                    break;
+                case 2:
+                    float span=2f*(camera.orthographic ? camera.orthographicSize :
+                        distance*Mathf.Tan(camera.fieldOfView*Mathf.Deg2Rad*.5f));
+                    tr.position+=span*(tr.up*y-tr.right*(x*camera.aspect));
+                    break;
+                case 3:
+                    float factor=Mathf.Exp(-y*2f);
+                    if (camera.orthographic) camera.orthographicSize=Mathf.Clamp(camera.orthographicSize*factor,.01f,10000f);
+                    else
+                    {
+                        distance=Mathf.Clamp(distance*factor,Mathf.Max(.02f,camera.nearClipPlane*1.05f),100000f);
+                        tr.position=pivot-tr.forward*distance;
+                    }
+                    break;
+                case 5:
+                    if (camera.orthographic) goto case 1;
+                    var view=tr.eulerAngles;
+                    float tilt=Mathf.Clamp(Mathf.DeltaAngle(0f,view.x)-y*140f,-89f,89f);
+                    tr.rotation=Quaternion.Euler(tilt,view.y+x*240f,0f);
+                    int Bit(int mask) => (move.fly&mask)!=0 ? 1 : 0;
+                    var direction=tr.forward*(Bit(1)-Bit(4))+tr.right*(Bit(8)-Bit(2))+Vector3.up*(Bit(32)-Bit(16));
+                    // Apply only this packet. A missing packet cannot keep flying.
+                    float elapsed=Mathf.Clamp((move.stamp-acknowledged)*.001f,0f,.05f);
+                    tr.position+=direction.normalized*(elapsed*Mathf.Clamp(move.speed,10,240)*.04f*(Bit(64)==1 ? 3f : 1f));
+                    break;
+                case 4:
+                    tr.SetPositionAndRotation(homePosition,homeRotation);
+                    if (camera.orthographic) camera.orthographicSize=homeSize;
+                    distance=8f;
+                    break;
+            }
+            acknowledged=move.stamp;
+            cameraMovedAt=sequence;
         }
 
         static void Field(byte[] bytes,int offset,long value) =>
@@ -297,10 +404,19 @@ namespace Studio.AgentBridge
 #endif
                 double now=(double)System.Diagnostics.Stopwatch.GetTimestamp()/System.Diagnostics.Stopwatch.Frequency;
                 if (wasIdle!=slow) { next=0; wasIdle=slow; }
-                if (now<next) return;
+                if (now<next)
+                {
+                    if (!navigation || slow) return;
+                    // First motion after a pause can start a new cadence. A
+                    // held key or a continuous drag keeps the normal frame cap.
+                    lock (motionLock)
+                        if (motion.kind==0 || motion.stamp-acknowledged<100) return;
+                    next=now;
+                }
                 // Preserve phase across jitter, never replay a backlog after a stall.
                 double period=1.0/rate;
                 next=(next<now-period ? now : next)+period;
+                if (navigation) Navigate();
                 Capture(false);
             }
             finally { pumping=false; }
@@ -344,6 +460,7 @@ namespace Studio.AgentBridge
                 Field(buffer,32,Height);
                 Field(buffer,40,Bytes);
                 Field(buffer,48,game ? 1 : 0);
+                if (navigation) Field(buffer,56,acknowledged);
                 if (game)
                 {
                     int width=Screen.width, height=Screen.height;
@@ -374,7 +491,7 @@ namespace Studio.AgentBridge
                     if (game) pendingGame--;
                     if (disposed) { pool.Enqueue(buffer); ReleaseIfIdle(); return; }
                     if (r.hasError || r.GetData<byte>().Length != Bytes) { pool.Enqueue(buffer); lost=true; return; }
-                    Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,56,Bytes);
+                    Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,payloadOffset,Bytes);
                     if (!pending.TryAdd(buffer)) { drops++; pool.Enqueue(buffer); }
                 });
 #if UNITY_EDITOR_OSX

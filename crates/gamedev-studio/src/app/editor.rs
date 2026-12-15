@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
 mod activity;
+mod camera;
 mod floating;
 mod hierarchy;
 #[cfg(debug_assertions)]
@@ -36,6 +37,7 @@ pub(crate) fn lab() -> Option<PathBuf> {
 struct Picture {
     image: Arc<RenderImage>,
     input: bool,
+    camera_ack: Option<u64>,
     stream: u64,
     seq: u64,
     capture: u64,
@@ -65,6 +67,7 @@ fn convert(frame: Frame, stream: u64) -> Picture {
         image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels).expect("validated frame");
     Picture {
         input: frame.input,
+        camera_ack: frame.camera_ack,
         stream,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
         seq: frame.sequence,
@@ -153,8 +156,9 @@ async fn work(
                 let (stream, camera) = camera_tx.borrow().clone();
                 let first = std::sync::atomic::AtomicBool::new(true);
                 let outcome = camera
-                    .monitored_frames(
+                    .camera_stream(
                         |supports_idle| activity.packet(&keys, supports_idle),
+                        Some(|| activity.motion.take(stream, now())),
                         |frame| {
                             if first.swap(false, Ordering::Relaxed) {
                                 if trace {
@@ -170,6 +174,19 @@ async fn work(
                             let sink = if frame.game { &game } else { &pixels };
                             let received = trace.then(now);
                             let start = Instant::now();
+                            if trace && frame.camera_ack.is_some() && !frame.game {
+                                // A small fingerprint of the received BGRA data for the
+                                // disposable navigation test, never a saved project image.
+                                let sample = frame.pixels.chunks_exact(4096).fold(0u64, |v, p| {
+                                    v.wrapping_mul(31)
+                                        ^ u32::from_le_bytes(p[0..4].try_into().unwrap()) as u64
+                                });
+                                println!(
+                                    "MAGS_PIXELS {stream} {} {} {sample}",
+                                    frame.sequence,
+                                    frame.camera_ack.unwrap()
+                                );
+                            }
                             let picture = convert(frame, stream);
                             if let Some(at) = received {
                                 println!(
@@ -358,6 +375,8 @@ pub(super) struct Editor {
     console: Vec<String>,
     picture: Option<Picture>,
     paint_rate: std::rc::Rc<std::cell::RefCell<activity::PaintRate>>,
+    camera_drag: Option<camera::Drag>,
+    last_camera_ack: std::rc::Rc<std::cell::Cell<u64>>,
     camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,
@@ -769,8 +788,10 @@ impl StudioApp {
         }
         e.reconcile(visible, cx);
         if !visible {
+            e.cancel_camera();
             return;
         }
+        e.fly_tick();
         if e.link.is_none() {
             let root = root.unwrap();
             let (send, rx) = async_channel::bounded(1);

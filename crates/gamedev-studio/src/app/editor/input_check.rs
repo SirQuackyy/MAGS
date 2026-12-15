@@ -39,13 +39,28 @@ impl StudioApp {
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
             let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
             let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
+            let fly=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("fly");
+            let camera=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("camera");
             let dock=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("dock");
             let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
             let hierarchy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
             let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
             let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
             let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
-            let steps:&[&str]=if dock {
+            let steps:&[&str]=if fly {
+                &["ctrl-1","alt-pan-view","dolly-view","fly-down","w","shift-d","up","release-d",
+                  "a","release-a","s","release-s","q","release-q","e","release-e","zoom-view",
+                  "w","fly-up","wait","up","fly-down","w","escape","fly-up","up",
+                  "fly-down","w","prompt","fly-up","up","ctrl-1","finish"]
+            }else if camera {
+                &["ctrl-1","orbit-view","pan-view","zoom-view","home-view",
+                  "orbit-view","pan-view","zoom-view","home-view",
+                  "orbit-view","pan-view","zoom-view","home-view",
+                  "orbit-view","pan-view","zoom-view","home-view",
+                  "orbit-view","pan-view","zoom-view","home-view",
+                  "orbit-view","pan-view","zoom-view","home-view",
+                  "browse-tools","world","lighting","orbit-view","pan-view","zoom-view","ctrl-1","home-view","finish"]
+            }else if dock {
                 &["ctrl-1","browse-tools","world","lighting","wait","pick-left","pick-right","e","f","wait","dock-tree","dock-tools","dock-resize","dock-below","wait","dock-beside","dock-expand","wait","dock-restore","ctrl-1","finish"]
             }else if child {
                 &["ctrl-1","select","ctrl-shift-n","undo-child","select","cmd-shift-n","undo-child","select","ctrl-5","cmd-shift-n","ctrl-1","finish"]
@@ -98,6 +113,12 @@ impl StudioApp {
                             e.panel,e.tree.search.is_some(),e.state["dirty"]==false,
                             e.tree.search.as_ref().map_or(0,|q|q.read(cx).text.len()));
                     }
+                    if fly {
+                        println!("MAGS_FLY_TEST before={step} tab={:?} drag={} tool={} dirty={} game={} ack={}",app.tab,e.camera_drag.is_some(),e.tool,e.state["dirty"],e.state["playing"],e.picture.as_ref().and_then(|p|p.camera_ack).unwrap_or_default());
+                    }
+                    if camera {
+                        println!("MAGS_CAMERA_TEST before={step} tab={:?} dirty={} game={} selection={} enabled={}",app.tab,e.state["dirty"],e.state["playing"],e.state["selection"]["id"]==e.rows[3]["id"],e.picture.as_ref().is_some_and(|p|e.navigable(p.stream)));
+                    }
                     if dock {
                         let r=e.layouts.tools[e.mode as usize];
                         let b=e.camera_bounds.get();
@@ -137,7 +158,7 @@ impl StudioApp {
                     if !safe {println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
                 let bounds=this.update(cx,|app,_|app.editor.camera_bounds.get()).unwrap_or(None);
-                if step.starts_with("pick-") && bounds.is_none(){continue}
+                if (step.starts_with("pick-") || step.ends_with("-view") || step.starts_with("fly-")) && bounds.is_none(){continue}
                 if picking && matches!(step,"rotate"|"ctrl-z") {
                     let valid=this.update(cx,|app,_|{
                         let e=&app.editor;
@@ -169,6 +190,51 @@ impl StudioApp {
                             w.dispatch_event(down(x,190.),cx);
                             w.dispatch_event(mov(x+85.,190.,Some(MouseButton::Left)),cx);
                             w.dispatch_event(up(x+85.,190.),cx);
+                        }
+                        "fly-up"|"fly-down"|"alt-pan-view"|"dolly-view"=>{
+                            let b=bounds.unwrap();
+                            let x=f32::from(b.origin.x+b.size.width*0.5);
+                            let y=f32::from(b.origin.y+b.size.height*0.5);
+                            let button=if step=="alt-pan-view"{MouseButton::Left}else{MouseButton::Right};
+                            let mut press=down(x,y);
+                            let mut release=up(x+18.,y-4.);
+                            if let PlatformInput::MouseDown(e)=&mut press{
+                                e.button=button;
+                                e.modifiers.alt=matches!(step,"alt-pan-view"|"dolly-view");
+                                e.modifiers.platform=step=="alt-pan-view";
+                            }
+                            if let PlatformInput::MouseUp(e)=&mut release{e.button=button;}
+                            if step!="fly-up" {
+                                w.dispatch_event(mov(x,y,None),cx);
+                                w.dispatch_event(press,cx);
+                                w.dispatch_event(mov(x+18.,y-4.,Some(button)),cx);
+                            }
+                            if step!="fly-down"{w.dispatch_event(release,cx);}
+                        }
+                        "release-d"|"release-s"|"release-a"|"release-e"|"release-q"=>{
+                            w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:Keystroke::parse(&step[8..]).unwrap()}),cx);
+                        }
+                        "orbit-view"|"pan-view"|"zoom-view"|"home-view"=>{
+                            let b=bounds.unwrap();
+                            let x=f32::from(b.origin.x+b.size.width*0.5);
+                            let y=f32::from(b.origin.y+b.size.height*0.5);
+                            if step=="zoom-view" {
+                                w.dispatch_event(PlatformInput::Scroll(gpui::ScrollEvent{position:at(x,y),delta:gpui::ScrollDelta::Pixels(at(0.,38.)),..Default::default()}),cx);
+                            }else if step=="home-view"{
+                                w.dispatch_event(mov(402.,51.,None),cx);
+                                w.dispatch_event(down(402.,51.),cx);
+                                w.dispatch_event(up(402.,51.),cx);
+                            }else{
+                                let button=if step=="orbit-view"{MouseButton::Left}else{MouseButton::Middle};
+                                let mut press=down(x,y);
+                                let mut release=up(x+36.,y-12.);
+                                if let PlatformInput::MouseDown(e)=&mut press{e.button=button;e.modifiers.alt=step=="orbit-view";}
+                                if let PlatformInput::MouseUp(e)=&mut release{e.button=button;}
+                                w.dispatch_event(mov(x,y,None),cx);
+                                w.dispatch_event(press,cx);
+                                w.dispatch_event(mov(x+36.,y-12.,Some(button)),cx);
+                                w.dispatch_event(release,cx);
+                            }
                         }
                         "jump-shot"=>{
                             w.dispatch_event(mov(1100.,477.,None),cx);
