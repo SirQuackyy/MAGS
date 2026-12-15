@@ -233,3 +233,17 @@ python3 tools/editor-lab/check_import_preview.py "$run/input.log"
 ```
 
 The check covers two folder depths, return to All files, Refresh, the model and its two companions, Current, Proposed, Wipe, divider movement, an unavailable pointer and return to Scene. It must keep decisions disabled. Check the two file manifests independently. A pass cannot establish a successful import or audible playback.
+
+## Review version, playback and receipt inputs
+
+On macOS, use the marked, disconnected pier sample with the single-node Lantern GLB, a three-second sound, reference PNG and two project pictures. The lab requires a new output directory outside any Git checkout. Use the development desktop with debug assertions and the matching receipt helper.
+
+```sh
+cargo build --locked -p gamedev-studio --bin gamedev-studio
+cargo build --locked -p studio-core --example review_receipt_lab
+python3 tools/editor-lab/review_inputs.py "$PIER_SAMPLE" "$NEW_RUN"
+```
+
+The runner makes three disposable folders. It generates silent five- and ten-second WAVs for Space and arrow-key tests. It compares two GLBs at the same orbit and zoom, checks the source dimensions and switches two waveform views. The receipt helper makes an actual Git commit in a new repository, reopens SQLite and exports the matched review for the disconnected desktop. The desktop does not run an agent or offer approvals in this mode. Each checker reads the native input trace and compares before and after hashes. The audio test requires a usable output device and verifies the decoder clock. It cannot establish audible sound quality.
+
+For a build outside the default output directory, supply `--binary` and `--receipt`. The runner sends events through GPUI only. Preserve the asset folder, trace, checksum lists and commit receipt together when reporting results.

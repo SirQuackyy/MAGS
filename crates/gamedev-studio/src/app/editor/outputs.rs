@@ -2038,7 +2038,12 @@ impl StudioApp {
             let comparison=staged && std::env::var_os("MAGS_CHECK_COMPARE").is_some();
             let receipt = staged && std::env::var_os("MAGS_CHECK_RECEIPT").is_some();
             let variants = staged && std::env::var_os("MAGS_CHECK_VARIANTS").is_some();
-            let steps:&[(&str,f32,f32,f32)] = if variants { &[
+            let audio_keys = variants && std::env::var_os("MAGS_CHECK_AUDIO_KEYS").is_some();
+            let steps:&[(&str,f32,f32,f32)] = if audio_keys { &[
+                ("open",0.,0.,0.),("first-left",0.,0.,0.),("first-right",0.,0.,0.),("sound",993.,365.,0.),
+                ("play-key",0.,0.,0.),("pause-key",0.,0.,0.),("hold",0.,0.,0.),("resume-key",0.,0.,0.),
+                ("swap-left",0.,0.,0.),("swap-right",0.,0.,0.),("return",0.,0.,0.),("outside",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else if variants { &[
                 ("open",0.,0.,0.),("orbit",485.,341.,84.),("zoom",485.,341.,0.),("current",255.,130.,0.),
                 ("proposed",337.,130.,0.),("sound",993.,365.,0.),("oldwave",255.,130.,0.),
                 ("newwave",337.,130.,0.),("return",0.,0.,0.),("finish",0.,0.,0.)
@@ -2072,6 +2077,10 @@ impl StudioApp {
                     let b=&s.editor.outputs;
                     if variants {
                         let (kind,value,setting) = b.viewer.as_ref().map(|v|v.read(app).review_sample()).unwrap_or(("none",0.,0.));
+                        if audio_keys {
+                            let time=b.viewer.as_ref().map_or(0.,|v|v.read(app).review_playhead());
+                            println!("MAGS_PLAYHEAD before={step} position={time:.4}");
+                        }
                         let size = b.viewer.as_ref().and_then(|v|v.read(app).review_size()).unwrap_or_default();
                         println!("MAGS_SIZE before={step} x={:.4} y={:.4} z={:.4}", size[0],size[1],size[2]);
                         println!("MAGS_VARIANT before={step} pair={} current={} kind={kind} value={value:.2} setting={setting:.2} offline={}", b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).is_some_and(|c|c.pair.is_some()), b.media_current,s.editor.lab.is_some());
@@ -2100,7 +2109,12 @@ impl StudioApp {
                 }).unwrap();
                 if step=="finish" {cx.update(|app|app.quit());return}
                 cx.update_window(handle,|_,w,cx|{
-                    if step=="zoom" {
+                    if audio_keys && matches!(step,"first-left"|"first-right"|"play-key"|"pause-key"|"resume-key"|"swap-left"|"swap-right"|"outside") {
+                        let key=if step.ends_with("left"){"left"}else if step.ends_with("right"){"right"}else{"space"};
+                        w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                    } else if step=="hold" {
+                        // Observe the same paused decoder on the next sample.
+                    } else if step=="zoom" {
                         w.dispatch_event(PlatformInput::Scroll(ScrollEvent{
                             position:point(px(x),px(y)),
                             delta:gpui::ScrollDelta::Pixels(point(px(0.),px(75.))),

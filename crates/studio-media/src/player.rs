@@ -54,7 +54,17 @@ mod imp {
         }
 
         pub fn is_playing(&self) -> bool {
-            self.player.as_ref().is_some_and(|p| !p.empty())
+            self.player.as_ref().is_some_and(|p| !p.empty() && !p.is_paused())
+        }
+
+        pub fn is_paused(&self) -> bool {
+            self.player.as_ref().is_some_and(|p| !p.empty() && p.is_paused())
+        }
+
+        pub fn set_paused(&self, paused: bool) {
+            if let Some(p) = &self.player {
+                if paused { p.pause() } else { p.play() }
+            }
         }
 
         pub fn position_s(&self) -> f64 {
@@ -80,6 +90,10 @@ mod imp {
         pub fn play(&mut self, _path: &Path, _looped: bool) -> Result<()> {
             bail!("audio playback is only available on Windows and macOS builds")
         }
+        pub fn is_paused(&self) -> bool {
+            false
+        }
+        pub fn set_paused(&self, _paused: bool) {}
         pub fn stop(&mut self) {}
         pub fn is_playing(&self) -> bool {
             false
@@ -302,6 +316,13 @@ impl AudioPlayer {
     }
     pub fn is_playing(&self) -> bool {
         self.0.is_playing()
+    }
+    pub fn is_paused(&self) -> bool {
+        self.0.is_paused()
+    }
+    /// Pause or resume the existing decoder without reopening the file.
+    pub fn set_paused(&self, paused: bool) {
+        self.0.set_paused(paused);
     }
     /// Playback position of the current clip in seconds.
     pub fn position_s(&self) -> f64 {

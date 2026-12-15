@@ -111,12 +111,12 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::FindBelow, "Find in Project or Console", ""),
     (
         Command::Branch(false),
-        "Collapse, select parent, previous frame or event",
+        "Collapse, select parent, current version, previous frame or event",
         "left",
     ),
     (
         Command::Branch(true),
-        "Expand, select child, next frame or event",
+        "Expand, select child, proposed version, next frame or event",
         "right",
     ),
     (Command::Row(false), "Next hierarchy row", "down"),
@@ -712,7 +712,7 @@ impl StudioApp {
             Command::PreviewPlayback | Command::Branch(_)
                 if self.tab == Tab::Review && !e.legacy && !e.dock.scene_focus =>
             {
-                e.outputs.playback(cmd);
+                self.review_preview_command(cmd, cx);
             }
             Command::CompareConflict
                 if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>

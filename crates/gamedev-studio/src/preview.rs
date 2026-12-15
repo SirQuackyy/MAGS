@@ -35,7 +35,6 @@ pub struct AudioState {
     waveform: Vec<(f32, f32)>,
     duration: f32,
     looped: bool,
-    started: Option<Instant>,
     player: Option<studio_media::player::AudioPlayer>,
     player_err: Option<String>,
 }
@@ -114,10 +113,42 @@ impl AssetPreview {
     pub(crate) fn review_sample(&self) -> (&'static str, f32, f32) {
         match &self.content {
             Content::Mesh(m) if m.image.is_some() => ("mesh", m.params.yaw_deg, m.params.zoom),
-            Content::Audio(a) => ("audio", a.duration, if a.started.is_some() { 1. } else { 0. }),
+            Content::Audio(a) => ("audio", a.duration, a.player.as_ref().map_or(0., |p| {
+                if p.is_paused() { 2. } else if p.is_playing() { 1. } else { 0. }
+            })),
             Content::Error(_) => ("error", 0., 0.),
             _ => ("waiting", 0., 0.),
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn review_playhead(&self) -> f64 {
+        match &self.content {
+            Content::Audio(a) => a.player.as_ref().map_or(0., |p| p.position_s()),
+            _ => 0.,
+        }
+    }
+
+    /// The toolbar and focused Review shortcut share one transport.
+    pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        match &mut self.content {
+            Content::Mesh(m) if m.params.clip.is_some() => {
+                m.playing = !m.playing;
+                m.last_tick = None;
+            }
+            Content::Audio(a) => {
+                let (Some(player), Some(path)) = (&mut a.player, self.path.as_ref()) else { return };
+                if player.is_paused() {
+                    player.set_paused(false);
+                } else if player.is_playing() {
+                    player.set_paused(true);
+                } else {
+                    a.player_err = player.play(path, a.looped).err().map(|e| format!("{e:#}"));
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
     }
 
     pub fn load(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, cx: &mut Context<Self>) {
@@ -207,7 +238,7 @@ impl AssetPreview {
                                     Ok(p) => (Some(p), None),
                                     Err(e) => (None, Some(format!("{e:#}"))),
                                 };
-                                Content::Audio(Box::new(AudioState { stats, waveform, duration, looped: false, started: None, player, player_err }))
+                                Content::Audio(Box::new(AudioState { stats, waveform, duration, looped: false, player, player_err }))
                             }
                             Err(e) => Content::Error(format!("{e:#}")),
                         };
@@ -276,11 +307,7 @@ impl AssetPreview {
             )));
         }
         let mut transport = vec![button("play", if m.playing { "❚❚ Pause" } else { "▶ Play" }, OK).on_click(cx.listener(|this, _, _, cx| {
-            if let Content::Mesh(m) = &mut this.content {
-                m.playing = !m.playing;
-                m.last_tick = None;
-                cx.notify();
-            }
+            this.toggle_playback(cx);
         }))];
         for (i, f) in [0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
             transport.push(button(("key", i as u64), format!("{:.0}%", f * 100.0), MUTED).on_click(cx.listener(move |this, _, _, cx| {
@@ -477,24 +504,17 @@ impl Render for AssetPreview {
                     .child(controls)
             }
             Content::Audio(a) => {
-                let progress = match (a.started, a.duration > 0.0) {
-                    (Some(s), true) => {
-                        let mut f = s.elapsed().as_secs_f32() / a.duration;
-                        if a.looped {
-                            f %= 1.0;
-                        } else if f >= 1.0 {
-                            a.started = None;
-                            f = 0.0;
-                        }
-                        window.request_animation_frame();
-                        f
-                    }
-                    _ => 0.0,
-                };
+                let playing = a.player.as_ref().is_some_and(|p| p.is_playing());
+                let paused = a.player.as_ref().is_some_and(|p| p.is_paused());
+                if playing { window.request_animation_frame(); }
+                let progress = if (playing || paused) && a.duration > 0. {
+                    let seconds = a.player.as_ref().map_or(0., |p| p.position_s()) as f32;
+                    let fraction = seconds / a.duration;
+                    if a.looped { fraction.fract() } else { fraction.min(1.) }
+                } else { 0. };
                 let lufs = a.stats.get("integratedLufs").and_then(Value::as_f64);
                 let tp = a.stats.get("truePeakDbtp").and_then(Value::as_f64);
                 let seam = a.stats.get("loopSeamDb").and_then(Value::as_f64);
-                let path = self.path.clone();
                 div()
                     .flex()
                     .flex_col()
@@ -506,27 +526,13 @@ impl Render for AssetPreview {
                         div()
                             .flex()
                             .gap_1()
-                            .child({
-                                let p = path.clone();
-                                button("aplay", "▶ Play", OK).on_click(cx.listener(move |this, _, _, cx| {
-                                    if let (Content::Audio(a), Some(p)) = (&mut this.content, p.clone()) {
-                                        let looped = a.looped;
-                                        if let Some(pl) = &mut a.player {
-                                            match pl.play(&p, looped) {
-                                                Ok(_) => a.started = Some(Instant::now()),
-                                                Err(e) => a.player_err = Some(format!("{e:#}")),
-                                            }
-                                        }
-                                        cx.notify();
-                                    }
-                                }))
-                            })
+                            .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else { "▶ Play" }, OK)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
                             .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(|this, _, _, cx| {
                                 if let Content::Audio(a) = &mut this.content {
                                     if let Some(pl) = &mut a.player {
                                         pl.stop();
                                     }
-                                    a.started = None;
                                     cx.notify();
                                 }
                             })))

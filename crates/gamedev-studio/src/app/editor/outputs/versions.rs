@@ -132,6 +132,33 @@ fn embedded_glb(path: &Path) -> Result<()> {
 }
 
 impl StudioApp {
+    pub(in crate::app::editor) fn review_preview_command(
+        &mut self,
+        cmd: Command,
+        cx: &mut Context<Self>,
+    ) {
+        let b = &mut self.editor.outputs;
+        if b.pending.is_some() || b.loading || b.confirm {
+            return;
+        }
+        let change = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
+        match cmd {
+            Command::Branch(next) if change.is_some_and(|c| c.pair.is_some()) => {
+                self.compare_media(!next, cx)
+            }
+            Command::Branch(next) if change.is_some_and(|c| c.current.is_some()) => {
+                b.split = if next { 0. } else { 1. };
+                cx.notify();
+            }
+            Command::PreviewPlayback if b.viewer.is_some() => {
+                if let Some(viewer) = &b.viewer {
+                    viewer.update(cx, |v, cx| v.toggle_playback(cx));
+                }
+            }
+            _ => b.playback(cmd),
+        }
+    }
+
     pub(super) fn compare_media(&mut self, current: bool, cx: &mut Context<Self>) {
         let b = &mut self.editor.outputs;
         if b.pending.is_some() || b.media_current == current {
