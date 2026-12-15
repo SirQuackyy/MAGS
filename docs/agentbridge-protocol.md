@@ -756,3 +756,22 @@ A stopped Editor can leave a stale heartbeat. MAGS checks for continued activity
 ### Desktop test timeouts
 
 Bridge 0.10.1 records each test run as `waiting-for-start` after dispatch, `running` after Unity's start callback and `waiting-for-editor` after results arrive. Runner setup errors return the failure to the caller even when Unity never delivers a finish callback. Check the phase in the job file or timeout response before investigating packages. A stalled run never starts a second suite automatically. Refresh the embedded bridge in an isolated checkout before testing a new package version.
+
+## Optional live desktop session
+
+Protocol 1 remains the control and recovery path. The opt-in interactive desktop verifies a fresh heartbeat, canonical project, PID, Unity version, advertised commands and the Editor epoch from ping. Its requests use the live mailbox only. An old package without the epoch can still return the read-only scene graph, Console, Play status and a camera still. The desktop never starts a batch Editor to replay a gesture.
+
+The editor_objects command returns a bounded hierarchy snapshot, active scene, dirty state and authoritative selection. Use the supplied object ID, revision and epoch. GlobalObjectId identifies a saved object. A temporary handle expires with its Editor session. Select by ID. Pick additionally requires the snapshot tree revision, owner and a recent preview sequence. Begin, commit and cancel identify a single gesture. The Editor applies and records a committed change on the main thread. A timeout leaves the outcome unknown. Reconcile against a fresh snapshot and Unity Undo before further writes.
+
+On a supported local Unix host, viewport_open negotiates a separate private Unix domain socket. The one-time name comes from the random owner ID. The desktop binds inside a mode 0700 directory, accepts one peer, verifies its 32 ASCII owner bytes and removes the endpoint. Never log that owner. viewport_close is scoped to the session. The Editor holds at most two readbacks and three reusable byte buffers. Unity objects, render requests, capture and device updates run on the main thread. The writer only exchanges packets and bytes.
+
+Wire 2 frames have seven little-endian 64-bit fields followed by exactly 3,686,400 BGRA8 bytes. The fields are sequence, UTC capture milliseconds, cumulative producer drops, width (1280), height (720), payload length and source (0 camera, 1 Game). Sequence numbers increase across both sources. Reject unknown dimensions, sources and out-of-order frames before display. A final Game frame may include screen-space UI. A camera preview does not imply a complete Game view. Use Still, Retry or Open in Unity if the stream is unavailable.
+
+| Desktop control bit | Effect |
+|---|---|
+| 0 through 3 | W, A, S and D while input is captured |
+| 5 | Reduced camera cadence and no Game capture. Only valid with idleThrottle in the handshake |
+| 6 | Request Game alongside Scene |
+| 7 | Explicit keyboard capture. Requires Game and an available input backend |
+
+A fresh Game paint is required to renew keyboard capture. After 450 ms without a fresh Game frame the desktop clears direction and capture bits. The Editor separately removes the virtual device on release, pause, expired control packets and disposal. A resumed view requires a new click to capture input. The desktop requests reduced cadence after 1.2 seconds without a viewport paint. This is a power and safety fallback. It is separate from the measured foreground presentation target.

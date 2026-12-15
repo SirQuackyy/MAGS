@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
+mod activity;
 mod floating;
 mod hierarchy;
 #[cfg(debug_assertions)]
@@ -101,6 +102,7 @@ async fn work(
     pixels: async_channel::Sender<Picture>,
     game: async_channel::Sender<Picture>,
     keys: Arc<AtomicU8>,
+    activity: Arc<activity::Activity>,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
     let mut files = std::fs::read_dir(root.join("Assets"))?
@@ -140,25 +142,28 @@ async fn work(
         let tx = tx.clone();
         tokio::spawn(async move {
             if editor
-                .frames(keys, |frame| {
-                    let surface = if frame.game { "game" } else { "scene" };
-                    let sink = if frame.game { &game } else { &pixels };
-                    let received = trace.then(now);
-                    let start = Instant::now();
-                    let picture = convert(frame);
-                    if let Some(at) = received {
-                        // Only the marked lab can opt into per-frame diagnostics.
-                        // No project paths, object names or pixel data in the trace.
-                        println!(
-                            "MAGS_RX {surface} {} {} {at} {} {}",
-                            picture.seq,
-                            picture.capture,
-                            start.elapsed().as_micros(),
-                            picture.drops
-                        );
-                    }
-                    sink.force_send(picture).is_ok()
-                })
+                .frames_with_control(
+                    move |supports_idle| activity.packet(&keys, supports_idle),
+                    |frame| {
+                        let surface = if frame.game { "game" } else { "scene" };
+                        let sink = if frame.game { &game } else { &pixels };
+                        let received = trace.then(now);
+                        let start = Instant::now();
+                        let picture = convert(frame);
+                        if let Some(at) = received {
+                            // Only the marked lab can opt into per-frame diagnostics.
+                            // No project paths, object names or pixel data in the trace.
+                            println!(
+                                "MAGS_RX {surface} {} {} {at} {} {}",
+                                picture.seq,
+                                picture.capture,
+                                start.elapsed().as_micros(),
+                                picture.drops
+                            );
+                        }
+                        sink.force_send(picture).is_ok()
+                    },
+                )
                 .await
                 .is_err()
             {
@@ -265,6 +270,7 @@ pub(super) struct Editor {
     camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,
     keys: Arc<AtomicU8>,
+    activity: Arc<activity::Activity>,
     capture: bool,
     still: Option<PathBuf>,
     drag: Option<Drag>,
@@ -634,6 +640,7 @@ impl StudioApp {
             let (pixels, frames) = async_channel::bounded(1);
             let (game_tx, game) = async_channel::bounded(1);
             let keys = e.keys.clone();
+            let activity = e.activity.clone();
             e.link = Some(Connection {
                 root: root.clone(),
                 send,
@@ -643,10 +650,17 @@ impl StudioApp {
             });
             e.message = "Connecting to Unity…".into();
             self.backend.rt.spawn(async move {
-                if let Err(error) = work(root, rx, tx.clone(), pixels, game_tx, keys).await {
+                if let Err(error) =
+                    work(root, rx, tx.clone(), pixels, game_tx, keys, activity).await
+                {
                     let _ = tx.send(Reply::Lost(error.to_string())).await;
                 }
             });
+            cx.notify();
+        }
+        if e.capture && e.keys.load(Ordering::Acquire) & 128 == 0 {
+            e.release();
+            e.message = "Game input released · click a fresh Game frame to resume".into();
             cx.notify();
         }
         if !e.repo_pending

@@ -776,6 +776,7 @@ impl StudioApp {
             let capture = frame.capture;
             let lab = e.lab.is_some();
             let camera_bounds = e.camera_bounds.clone();
+            let activity = e.activity.clone();
             viewport = viewport
                 .when(live && !playing && e.modern, |d| {
                     d.cursor_pointer().on_mouse_down(
@@ -820,7 +821,11 @@ impl StudioApp {
                         |_, _, _| {},
                         move |bounds: Bounds<Pixels>, _, _, _| {
                             camera_bounds.set(Some(bounds));
-                            if lab && bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                                activity.mark(None);
+                                if !lab {
+                                    return;
+                                }
                                 let stamp = now();
                                 println!(
                                     "MAGS_FRAME {seq} {} {stamp}",
@@ -860,6 +865,7 @@ impl StudioApp {
                     let seq = frame.seq;
                     let capture = frame.capture;
                     let trace = e.lab.is_some();
+                    let activity = e.activity.clone();
                     game = game
                         .child(pane(if paused {
                             "Game · paused"
@@ -880,26 +886,28 @@ impl StudioApp {
                                         .size_full()
                                         .object_fit(gpui::ObjectFit::Contain),
                                 )
-                                .when(trace, |game| {
-                                    game.child(
-                                        canvas(
-                                            |_, _, _| {},
-                                            move |bounds: Bounds<Pixels>, _, _, _| {
-                                                if bounds.size.width > px(0.)
-                                                    && bounds.size.height > px(0.)
-                                                {
-                                                    let stamp = now();
-                                                    println!(
-                                                        "MAGS_GAME_FRAME {seq} {} {stamp}",
-                                                        stamp.saturating_sub(capture)
-                                                    );
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds: Bounds<Pixels>, _, w, _| {
+                                            if bounds.size.width > px(0.)
+                                                && bounds.size.height > px(0.)
+                                            {
+                                                let stamp = now();
+                                                let age = stamp.saturating_sub(capture);
+                                                activity.mark(
+                                                    (w.is_window_active() && age < 1000)
+                                                        .then_some(seq),
+                                                );
+                                                if trace {
+                                                    println!("MAGS_GAME_FRAME {seq} {age} {stamp}");
                                                 }
-                                            },
-                                        )
-                                        .absolute()
-                                        .size_full(),
+                                            }
+                                        },
                                     )
-                                })
+                                    .absolute()
+                                    .size_full(),
+                                )
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     if s.editor.game_ready() {
                                         w.focus(&s.pane_focus(w), cx);

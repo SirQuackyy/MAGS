@@ -39,7 +39,8 @@ namespace Studio.AgentBridge
         RenderTexture screen;
         readonly EditorKeys keys = new EditorKeys();
         int packet = -1;
-        volatile bool wantGame;
+        volatile bool wantGame, idle;
+        bool wasIdle;
         int pendingGame;
 
         readonly UniversalRenderPipeline.SingleCameraRequest request;
@@ -58,7 +59,7 @@ namespace Studio.AgentBridge
             if (!source && SceneView.lastActiveSceneView) source = SceneView.lastActiveSceneView.camera;
             if (!source) throw new CliException("No camera available");
             active = new ViewportCommand(id,source);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=2, ["input"]=EditorKeys.Available };
+            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=2, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
         // Move only the hidden preview camera. Include every descendant
@@ -211,8 +212,9 @@ namespace Studio.AgentBridge
                     {
                         int state=output.ReadByte();
                         if (state<0) { lost=true; return; }
-                        wantGame=(state&64)!=0;
-                        Interlocked.Exchange(ref packet,state&191);
+                        idle=(state&32)!=0;
+                        wantGame=!idle && (state&64)!=0;
+                        Interlocked.Exchange(ref packet,wantGame ? state&143 : 0);
                     }
                     if (!pending.TryTake(out var bytes,15)) continue;
                     try { output.Write(bytes,0,bytes.Length); }
@@ -230,9 +232,13 @@ namespace Studio.AgentBridge
             if (lost || !camera) { Dispose(); return; }
             keys.Pump(Interlocked.Exchange(ref packet,-1));
             double now=EditorApplication.timeSinceStartup;
+            // Keep a low-rate camera heartbeat so the binary stream stays
+            // recoverable. Resume immediately when painting becomes visible.
+            bool slow=idle;
+            if (wasIdle!=slow) { next=0; wasIdle=slow; }
             if (now<next || EditorApplication.isCompiling || EditorApplication.isUpdating ||
                 JobStore.ExclusiveJob != null) return;
-            next=now+1.0/(wantGame ? 15 : 30);
+            next=now+1.0/(slow ? 1 : wantGame ? 15 : 30);
             Capture(false);
         }
 

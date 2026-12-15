@@ -183,6 +183,19 @@ impl EditorSession {
         keys: std::sync::Arc<std::sync::atomic::AtomicU8>,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<()> {
+        self.frames_with_control(
+            move |_| keys.load(std::sync::atomic::Ordering::Acquire),
+            sink,
+        )
+        .await
+    }
+    /// The control producer runs on the socket task even when GPUI cannot
+    /// paint. Only an explicitly capable peer may receive the idle bit.
+    pub async fn frames_with_control(
+        &self,
+        packet: impl Fn(bool) -> u8,
+        sink: impl Fn(Frame) -> bool,
+    ) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -221,11 +234,10 @@ impl EditorSession {
             timeout(wait, stream.read_exact(&mut token)).await??;
             ensure!(token == owner.as_bytes(), "Invalid preview owner");
             let (mut stream, mut control) = stream.split();
+            let supports_idle = handshake["idleThrottle"] == true;
             let send = async {
                 loop {
-                    control
-                        .write_all(&[keys.load(std::sync::atomic::Ordering::Acquire)])
-                        .await?;
+                    control.write_all(&[packet(supports_idle)]).await?;
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 #[allow(unreachable_code)]
