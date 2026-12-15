@@ -473,14 +473,30 @@ impl StudioApp {
                 }))
                 .child(div().h(px(1.)).bg(rgb(BORDER)))
                 .child("⌖   Transform");
-            for (index, field) in ["position", "rotation", "scale"].into_iter().enumerate() {
+            for (index, field) in ["position", "rotation", "scale", "light"]
+                .into_iter()
+                .enumerate()
+            {
+                let light = field == "light";
+                if light && (!selected["light"].is_number() || e.state["propertyEditing"] != true) {
+                    continue;
+                }
                 let mut line = row().child(
                     div()
                         .w(px(55.))
-                        .child(["Position", "Rotation", "Scale"][index]),
+                        .child(["Position", "Rotation", "Scale", "Light"][index]),
                 );
                 for (axis, letter) in ["X", "Y", "Z"].into_iter().enumerate() {
-                    let value = selected[field][axis].as_f64().unwrap_or_default();
+                    if light && axis != 0 {
+                        continue;
+                    }
+                    let letter = if light { "Intensity" } else { letter };
+                    let value = if light {
+                        selected["light"].as_f64()
+                    } else {
+                        selected[field][axis].as_f64()
+                    }
+                    .unwrap_or_default();
                     let shown = e
                         .drag
                         .as_ref()
@@ -530,7 +546,10 @@ impl StudioApp {
                 inspector = inspector.child(line);
             }
             inspector = inspector.child(label("Drag a value   ·   Esc cancels"));
-            if let Some(light) = selected["light"].as_f64() {
+            if let Some(light) = selected["light"]
+                .as_f64()
+                .filter(|_| e.state["propertyEditing"] != true)
+            {
                 inspector = inspector
                     .child(div().h(px(1.)).bg(rgb(BORDER)))
                     .child(format!("☀   Light        Intensity  {light:.2}"));

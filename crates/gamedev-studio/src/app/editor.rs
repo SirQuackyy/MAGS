@@ -233,6 +233,7 @@ pub(super) struct Editor {
     busy: bool,
     rows: Vec<Value>,
     tree_revision: Value,
+    reference: Option<Value>,
     state: Value,
     version: String,
     branch: String,
@@ -463,7 +464,15 @@ impl Editor {
                         }
                         if matches!(
                             args["action"].as_str(),
-                            Some("save" | "saveAs" | "duplicate" | "undo" | "redo")
+                            Some(
+                                "save"
+                                    | "saveAs"
+                                    | "duplicate"
+                                    | "paste"
+                                    | "createChild"
+                                    | "undo"
+                                    | "redo"
+                            )
                         ) {
                             self.object("snapshot", json!({}));
                         }

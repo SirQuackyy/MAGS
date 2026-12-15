@@ -19,6 +19,9 @@ pub enum Command {
     Refresh,
     Frame,
     Duplicate,
+    Copy,
+    Paste,
+    CreateChild,
     FocusGame,
     Row(bool),
     Still,
@@ -76,6 +79,9 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Tool(5), "Transform", "y"),
     (Command::Refresh, "Refresh hierarchy", ""),
     (Command::Frame, "Frame selection", "f"),
+    (Command::Copy, "Copy object reference", "ctrl-c"),
+    (Command::Paste, "Paste beside original", "ctrl-v"),
+    (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
     (Command::Row(false), "Next hierarchy row", "down"),
     (Command::Row(true), "Previous hierarchy row", "up"),
@@ -143,6 +149,9 @@ pub fn install(cx: &mut gpui::App) {
             | Command::SaveAs
             | Command::Undo
             | Command::Redo
+            | Command::Copy
+            | Command::Paste
+            | Command::CreateChild
             | Command::Duplicate => 1,
             Command::Play
             | Command::Pause
@@ -348,6 +357,9 @@ impl StudioApp {
                     | Command::SaveAs
                     | Command::Undo
                     | Command::Redo
+                    | Command::Copy
+                    | Command::Paste
+                    | Command::CreateChild
                     | Command::Duplicate
                     | Command::Row(_)
                     | Command::Frame
@@ -502,7 +514,11 @@ impl StudioApp {
                     });
                 e.object("select", json!({"id":e.rows[i]["id"]}));
             }
-            Command::Frame | Command::Duplicate
+            Command::Frame
+            | Command::Duplicate
+            | Command::Copy
+            | Command::Paste
+            | Command::CreateChild
                 if !playing
                     && self.tab == Tab::Home
                     && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector)
@@ -511,8 +527,25 @@ impl StudioApp {
                 if cmd == Command::Frame {
                     e.still = None;
                     e.object("frame", json!({}))
-                } else {
+                } else if cmd == Command::Duplicate {
                     e.object("duplicate", json!({}))
+                } else if !e.modern || e.busy || !e.connected || e.state["propertyEditing"] != true
+                {
+                    e.message = "Requires ready Editor with property editing".into();
+                } else if cmd == Command::Copy {
+                    let selected = &e.state["selection"];
+                    e.reference = Some(
+                        json!({"source":selected["id"],"parent":selected["parent"],"scene":selected["scene"]}),
+                    );
+                    e.message = "Copied Unity reference · paste beside original".into();
+                } else if cmd == Command::Paste {
+                    if let Some(clip) = e.reference.clone() {
+                        e.object("paste", clip)
+                    } else {
+                        e.message = "Copy a Unity reference first".into();
+                    }
+                } else {
+                    e.object("createChild", json!({}))
                 }
             }
             Command::Still => {

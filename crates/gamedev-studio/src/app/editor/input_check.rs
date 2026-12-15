@@ -24,7 +24,10 @@ impl StudioApp {
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
             let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
-            let steps:&[&str]=if picking {
+            let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
+            let steps:&[&str]=if clipboard {
+                &["ctrl-1","select","ctrl-c","ctrl-v","undo-duplicate","select","cmd-c","cmd-v","undo-duplicate","ctrl-5","ctrl-v","ctrl-1","finish"]
+            } else if picking {
                 &["ctrl-1","pick-left","pick-right","rotate","ctrl-z","ctrl-0","wait","ctrl-1","finish"]
             } else if legacy {
                 &["ctrl-1","select","ctrl-z","ctrl-s","still-click","wait","ctrl-shift-c","finish"]
@@ -55,20 +58,20 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
-                    if panels {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
+                    if panels || clipboard {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
                     (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
                 }).unwrap();
                 if step=="finish" || !info.1 || info.0!=Some(3) {cx.update(|app|app.quit());break}
-                if panels && matches!(step,"select"|"ctrl-s"|"snap") && !this.update(cx,|app,_|{
+                if (panels || clipboard) && matches!(step,"select"|"ctrl-s"|"snap") && !this.update(cx,|app,_|{
                     let e=&app.editor;
                     e.rows.len()==47 && e.state["dirty"]==false
                 }).unwrap_or(false) {
                     println!("MAGS_INPUT_GUARD unexpected scene state before {step}");
                     cx.update(|app|app.quit());break
                 }
-                if panels && step.starts_with("undo-") {
+                if (panels || clipboard) && step.starts_with("undo-") {
                     let safe=this.update(cx, |app,_|{
                         let e=&app.editor;
                         e.state["dirty"]==true && (if step=="undo-duplicate" {

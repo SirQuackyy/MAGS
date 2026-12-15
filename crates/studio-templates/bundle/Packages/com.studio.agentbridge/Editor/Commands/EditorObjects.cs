@@ -81,7 +81,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             return new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
-                ["assetThumbnails"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
+                ["assetThumbnails"]=true, ["propertyEditing"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
@@ -228,8 +228,37 @@ namespace Studio.AgentBridge
                 (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
                 throw new CliException("Selection changed or read-only");
 #if UNITY_6000_5_OR_NEWER
-            if (op=="duplicate")
+            if (op=="createChild")
             {
+                if (PrefabUtility.IsPartOfImmutablePrefab(selected))
+                    throw new CliException("Immutable prefab");
+                Undo.IncrementCurrentGroup();
+                var group=Undo.GetCurrentGroup();
+                var child=new GameObject(GameObjectUtility.GetUniqueNameForSibling(selected.transform,"GameObject"));
+                if (child.scene!=selected.scene) SceneManager.MoveGameObjectToScene(child,selected.scene);
+                child.transform.SetParent(selected.transform,false);
+                Undo.RegisterCreatedObjectUndo(child,"MAGS Create Child");
+                Selection.activeGameObject=child;
+                Undo.FlushUndoRecordObjects();
+                Undo.CollapseUndoOperations(group);
+                Undo.IncrementCurrentGroup();
+                revision++; treeRevision++;
+                return State();
+            }
+            if (op=="duplicate" || op=="paste")
+            {
+                if (op=="paste")
+                {
+                    var source=CliArgs.RequireStr(args,"source");
+                    if (!objects.TryGetValue(source,out var original) || !original ||
+                        original.scene!=selected.scene || !original.scene.isLoaded || Id(original)!=source ||
+                        original.transform.parent!=selected.transform.parent ||
+                        (original.transform.parent ? Id(original.transform.parent.gameObject) : "")!=(string)args["parent"] ||
+                        original.scene.path!=(string)args["scene"] ||
+                        (original.hideFlags & HideFlags.NotEditable)!=0 || (original.transform.hideFlags & HideFlags.NotEditable)!=0)
+                        throw new CliException("Copy reference changed or target is not a sibling");
+                    selected=original;
+                }
                 if (PrefabUtility.IsPartOfPrefabInstance(selected) &&
                     PrefabUtility.GetOutermostPrefabInstanceRoot(selected)!=selected)
                     throw new CliException("Duplicate the prefab root or open the prefab in Unity");
@@ -268,8 +297,22 @@ namespace Studio.AgentBridge
             var value=CliArgs.Float(args,"value",float.NaN);
             var field=CliArgs.RequireStr(args,"field");
             if (axis<0 || axis>2 || float.IsNaN(value) || float.IsInfinity(value) || Math.Abs(value)>100000 ||
-                (field!="rotation" && field!="position" && field!="scale"))
+                (field!="rotation" && field!="position" && field!="scale" && field!="light"))
                 throw new CliException("Unsupported transform");
+            if (field=="light")
+            {
+                var light=selected.GetComponent<Light>();
+                if (!light || axis!=0 || value<0 || (light.hideFlags & HideFlags.NotEditable)!=0)
+                    throw new CliException("Invalid or read-only light");
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(light,"MAGS Light Intensity");
+                light.intensity=value;
+                if (PrefabUtility.IsPartOfPrefabInstance(light)) PrefabUtility.RecordPrefabInstancePropertyModifications(light);
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                revision++;
+                return State();
+            }
             var t=selected.transform;
             var v=field=="rotation"?t.localEulerAngles:field=="position"?t.localPosition:t.localScale;
             v[axis]=value;
