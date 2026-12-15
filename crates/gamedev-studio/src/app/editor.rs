@@ -21,6 +21,7 @@ mod profile;
 pub(in crate::app) mod routes;
 mod shell;
 pub mod shortcuts;
+mod tool_dock;
 mod tool_inspector;
 use shortcuts::Command;
 
@@ -356,6 +357,7 @@ pub(super) struct Editor {
     message: String,
     console: Vec<String>,
     picture: Option<Picture>,
+    paint_rate: std::rc::Rc<std::cell::RefCell<activity::PaintRate>>,
     camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,
@@ -374,6 +376,7 @@ pub(super) struct Editor {
     windows: floating::Windows,
     lower: Panel,
     outputs: outputs::Browser,
+    dock: tool_dock::Dock,
     open_family: Option<(Tab, &'static str)>,
     tool_detail: Option<(Tab, &'static str)>,
     maximized: bool,
@@ -666,6 +669,7 @@ impl StudioApp {
         self.check_inputs(cx);
         if self.editor.lab.is_some() {
             match std::env::var("MAGS_EDITOR_START").as_deref() {
+                Ok("lighting") => self.tab = Tab::Lighting,
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
                 Ok("storyboard") => self.tab = Tab::Cutscenes,

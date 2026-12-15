@@ -399,7 +399,8 @@ pub(super) struct Browser {
     offset: (f32, f32),
     split: f32,
     drag: Option<(f32, f32, bool)>,
-    origin: f32,
+    origin: std::rc::Rc<std::cell::Cell<f32>>,
+    show_details: bool,
     background: usize,
     filter: usize,
     request: Option<Arc<()>>,
@@ -823,6 +824,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
             .truncate()
             .child(s)
     };
+    let origin = b.origin.clone();
     let mut stage = div()
         .id("output-canvas")
         .relative()
@@ -831,7 +833,15 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
         .flex_none()
         .overflow_hidden()
         .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
-        .cursor_grab();
+        .cursor_grab()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds: Bounds<Pixels>, _, _, _| origin.set(f32::from(bounds.origin.x)),
+            )
+            .absolute()
+            .size_full(),
+        );
     if b.background == 2 {
         stage = stage.child(
             canvas(
@@ -913,7 +923,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                         b.drag = Some((
                             x,
                             f32::from(ev.position.y),
-                            comparing && (x - b.origin - split).abs() < 22.,
+                            comparing && (x - b.origin.get() - split).abs() < 22.,
                         ));
                     }
                     cx.notify()
@@ -1046,9 +1056,22 @@ impl StudioApp {
         let b = &mut self.editor.outputs;
         let left = if width < 970. { 166. } else { 216. };
         let right = if width < 970. { 210. } else { 267. };
-        let w = (width - left - right - 2.).max(225.);
-        let h = (height - 37. - 31. - 44. - 36. - 33.).max(120.);
-        b.origin = left + 1.;
+        // In a side dock the file list and metadata share one slot. Use
+        // the real canvas origin for the wipe after moving or resizing it.
+        let compact = width < 790.;
+        let show_details = compact && (b.show_details || b.confirm);
+        let w = (width
+            - if compact {
+                if show_details {
+                    right + 1.
+                } else {
+                    left + 1.
+                }
+            } else {
+                left + right + 2.
+            })
+        .max(128.);
+        let h = (height - 37. - 31. - 44. - 36. - 33.).max(64.);
         let entry = b.chosen.as_ref();
         let filtered = b
             .files
@@ -1653,6 +1676,27 @@ impl StudioApp {
                 )));
             }
         }
+        if compact && !b.confirm {
+            heading = heading.child(
+                tool(
+                    "asset-details",
+                    if b.show_details {
+                        "Files"
+                    } else if entry.is_some_and(|i| i.review.is_some()) {
+                        "Review"
+                    } else {
+                        "Details"
+                    },
+                    b.show_details,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    let b = &mut s.editor.outputs;
+                    b.show_details = !b.show_details;
+                    b.drag = None;
+                    cx.notify();
+                })),
+            );
+        }
         let hint = if photo.is_some() {
             if b.reference.is_some() {
                 "A pinned   ·   Select another image to compare   ·   Drag the divider"
@@ -1665,17 +1709,30 @@ impl StudioApp {
         let center = col()
             .flex_1()
             .child(heading)
-            .child(controls)
+            .child(
+                div()
+                    .id("asset-controls")
+                    .h(px(36.))
+                    .flex_none()
+                    .overflow_x_scroll()
+                    .child(controls.min_w(px(292.))),
+            )
             .child(body)
-            .child(row().px_3().h(px(33.)).child(label(hint)));
+            .child(
+                row()
+                    .px_3()
+                    .h(px(33.))
+                    .flex_none()
+                    .child(label(hint).truncate()),
+            );
         row()
             .flex_1()
             .min_h_0()
             .items_stretch()
             .gap(px(1.))
-            .child(list)
+            .when(!show_details, |d| d.child(list))
             .child(center)
-            .child(detail)
+            .when(!compact || show_details, |d| d.child(detail))
     }
 }
 // Local, read-only teaching fixture. It uses an in-memory review database and never

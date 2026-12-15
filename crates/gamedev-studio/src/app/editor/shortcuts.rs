@@ -409,6 +409,7 @@ impl StudioApp {
             return;
         }
         if self.tab != Tab::Home
+            && !self.editor.dock.scene_focus
             && !(preview && matches!(cmd, Command::Branch(_)))
             && !(music && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && matches!(
@@ -462,6 +463,9 @@ impl StudioApp {
                 }
             }
             Page(t) => {
+                e.dock.scene_focus = false;
+                e.dock.tree = false;
+                e.dock.context = tool_dock::ContextTab::Inputs;
                 e.tool_detail = None;
                 if t == Tab::Review && self.tab != Tab::Review {
                     e.outputs.previous = Some(self.tab);
@@ -605,9 +609,11 @@ impl StudioApp {
                 e.find_below(cx);
             }
             Command::Find
-                if self.tab == Tab::Home && matches!(e.panel, Panel::Scene | Panel::Hierarchy) =>
+                if (self.tab == Tab::Home || e.dock.scene_focus)
+                    && matches!(e.panel, Panel::Scene | Panel::Hierarchy) =>
             {
                 e.maximized = false;
+                e.dock.tree = true;
                 e.find_object(cx);
             }
             Command::PreviewPlayback
@@ -615,22 +621,22 @@ impl StudioApp {
             | Command::Row(_)
             | Command::MusicMute
             | Command::MusicSolo
-                if self.tab == Tab::Music && !e.legacy =>
+                if self.tab == Tab::Music && !e.legacy && !e.dock.scene_focus =>
             {
                 self.music_preview_command(cmd, cx)
             }
             Command::PreviewPlayback | Command::Branch(_)
-                if self.tab == Tab::Cutscenes && !e.legacy =>
+                if self.tab == Tab::Cutscenes && !e.legacy && !e.dock.scene_focus =>
             {
                 self.storyboard_command(cmd);
             }
             Command::PreviewPlayback | Command::Branch(_)
-                if self.tab == Tab::Review && !e.legacy =>
+                if self.tab == Tab::Review && !e.legacy && !e.dock.scene_focus =>
             {
                 e.outputs.playback(cmd);
             }
             Command::Row(_) | Command::Branch(_)
-                if self.tab == Tab::Home && e.panel == Panel::Hierarchy =>
+                if (self.tab == Tab::Home || e.dock.scene_focus) && e.panel == Panel::Hierarchy =>
             {
                 e.tree_nav(cmd, cx);
             }
@@ -640,7 +646,7 @@ impl StudioApp {
             | Command::Paste
             | Command::CreateChild
                 if !playing
-                    && self.tab == Tab::Home
+                    && (self.tab == Tab::Home || e.dock.scene_focus)
                     && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector)
                     && e.state["selection"]["id"].is_string() =>
             {
@@ -696,7 +702,7 @@ impl StudioApp {
             Command::Undo | Command::Redo | Command::Save | Command::SaveAs
                 if !playing
                     && e.modern
-                    && self.tab == Tab::Home
+                    && (self.tab == Tab::Home || e.dock.scene_focus)
                     && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector) =>
             {
                 e.object(

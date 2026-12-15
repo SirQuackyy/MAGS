@@ -9,6 +9,8 @@ parser.add_argument('--trace', type=pathlib.Path, help="Exclusive, new frame log
 parser.add_argument('--observer', type=pathlib.Path, help="Compiled visibility.swift helper")
 parser.add_argument('--interval', type=float, default=15)
 parser.add_argument('--limit-mib',type=int,default=768, help="Stop an unexpectedly growing desktop")
+parser.add_argument("--tool",choices=["materials","storyboard","lighting","review"],
+                    help="Open the observed camera beside a specific panel in this marked lab")
 args=parser.parse_args()
 if args.seconds<1 or args.interval<1 or args.limit_mib<1: parser.error("positive durations and memory cap required")
 lab=args.project.resolve(strict=True)
@@ -24,6 +26,8 @@ home.mkdir(mode=0o700,exist_ok=True)
 env=dict(os.environ,HOME=str(home),XDG_CONFIG_HOME=str(home/'config'),MAGS_EDITOR='1',MAGS_EDITOR_LAB=str(lab),MAGS_TRACE_STREAM='1')
 for k in ['MAGS_CHECK_INPUT','MAGS_DISABLE_STREAM','MAGS_CHECK_MODULES','MAGS_CHECK_DRAW','MAGS_EDITOR_START','MAGS_REVIEW_FIXTURE']:
     env.pop(k,None)
+if args.tool:
+    env['MAGS_EDITOR_START']=args.tool
 def rss(pid):
     return int(subprocess.check_output(['ps','-o','rss=','-p',str(pid)]))
 def stats(samples):
@@ -82,6 +86,9 @@ with path.open('x') as log:
                           trailing_gap_ms=end-(all_frames[-1][2] if all_frames else pre_paint),
                           peak_desktop_kib=peak,**stats(all_frames))),flush=True)
     assert elapsed>=args.seconds and all_frames
+    if args.tool:
+        with path.open() as trace:
+            assert any(line.startswith("MAGS_DOCK "+args.tool+" ") for line in trace), "requested tool never painted"
     assert call(lab,'ping',{})['epoch']==epoch
     after=call(lab,'editor_objects',dict(action='status',editorEpoch=epoch))
     assert all(after[k]==state[k] for k in ['playing','dirty','selection','activeScene'])

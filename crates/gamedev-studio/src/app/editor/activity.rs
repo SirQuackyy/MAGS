@@ -95,3 +95,62 @@ mod tests {
         assert_eq!(a.packet_at(&keys, true, 2102), 0);
     }
 }
+
+/// Counts unique canvas paints. Packet receipt and repainting the same texture
+/// after an unrelated UI change are not evidence of a new camera frame.
+#[derive(Default)]
+pub(super) struct PaintRate {
+    last: Option<(u64, u64)>,
+    since: Option<Instant>,
+    last_paint: Option<Instant>,
+    count: u32,
+    fps: Option<f32>,
+}
+impl PaintRate {
+    pub(super) fn mark(&mut self, stream: u64, seq: u64, at: Instant) {
+        if self.last == Some((stream, seq)) {
+            return;
+        }
+        if self.last.is_some_and(|(s, _)| s != stream)
+            || self
+                .last_paint
+                .is_some_and(|p| at.duration_since(p) >= std::time::Duration::from_secs(1))
+        {
+            *self = Self::default();
+        }
+        self.last = Some((stream, seq));
+        self.last_paint = Some(at);
+        let Some(since) = self.since else {
+            self.since = Some(at);
+            return;
+        };
+        self.count += 1;
+        let elapsed = at.duration_since(since).as_secs_f32();
+        if elapsed >= 1. {
+            self.fps = Some(self.count as f32 / elapsed);
+            self.count = 0;
+            self.since = Some(at);
+        }
+    }
+    pub(super) fn read(&self, stream: u64, at: Instant) -> Option<f32> {
+        self.last.filter(|(s, _)| *s == stream)?;
+        self.last_paint
+            .filter(|p| at.duration_since(*p) < std::time::Duration::from_secs(1))?;
+        self.fps
+    }
+}
+#[test]
+fn count_distinct_paints_and_clear_on_stall_or_reconnect() {
+    let mut rate = PaintRate::default();
+    let t = Instant::now();
+    let at = |i| t + std::time::Duration::from_millis(i);
+    for seq in 0..=40 {
+        rate.mark(0, seq, at(seq * 25));
+        rate.mark(0, seq, at(seq * 25 + 10));
+    }
+    assert_eq!(rate.read(0, at(1010)), Some(40.));
+    assert_eq!(rate.read(1, at(1010)), None);
+    assert_eq!(rate.read(0, at(2010)), None);
+    rate.mark(1, 1, at(2010));
+    assert_eq!(rate.read(1, at(2011)), None);
+}

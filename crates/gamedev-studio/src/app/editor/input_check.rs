@@ -39,12 +39,15 @@ impl StudioApp {
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
             let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
             let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
+            let dock=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("dock");
             let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
             let hierarchy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
             let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
             let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
             let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
-            let steps:&[&str]=if child {
+            let steps:&[&str]=if dock {
+                &["ctrl-1","browse-tools","world","lighting","wait","pick-left","pick-right","e","f","wait","dock-tree","dock-tools","dock-resize","dock-below","wait","dock-beside","dock-expand","wait","dock-restore","ctrl-1","finish"]
+            }else if child {
                 &["ctrl-1","select","ctrl-shift-n","undo-child","select","cmd-shift-n","undo-child","select","ctrl-5","cmd-shift-n","ctrl-1","finish"]
             }else if timing {
                 &["ctrl-1","ctrl-6","left","right","right","left","space","wait","space","right","jump-shot","left","ctrl-k","space","escape","ctrl-1","space","finish"]
@@ -94,6 +97,11 @@ impl StudioApp {
                         println!("MAGS_HIERARCHY before={step} selected={selected:?} panel={:?} filtering={} clean={} query_len={}",
                             e.panel,e.tree.search.is_some(),e.state["dirty"]==false,
                             e.tree.search.as_ref().map_or(0,|q|q.read(cx).text.len()));
+                    }
+                    if dock {
+                        let r=e.layouts.tools[e.mode as usize];
+                        let b=e.camera_bounds.get();
+                        println!("MAGS_DOCK_TEST before={step} tab={:?} panel={:?} scene_focus={} tree={} selected={} dirty={} tool={} width={} below={} expanded={} seq={}",app.tab,e.panel,e.dock.scene_focus,e.dock.tree,e.state["selection"]["id"]==e.rows[3]["id"],e.state["dirty"],e.tool,b.map(|v|f32::from(v.size.width)).unwrap_or_default(),r.below,e.dock.expanded,e.picture.as_ref().map(|p|p.seq).unwrap_or_default());
                     }
                     if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={} detail={:?}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"],e.tool_detail);}
                     if panels || clipboard || child {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
@@ -148,10 +156,24 @@ impl StudioApp {
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
                         "wait"=>{},
+                        "dock-tree"|"dock-tools"|"dock-below"|"dock-beside"|"dock-expand"|"dock-restore"=>{
+                            let (x,y)=match step {"dock-tree"=>(42.,52.),"dock-tools"=>(103.,52.),"dock-expand"=>(334.,52.),"dock-restore"=>(100.,52.),"dock-beside"=>(805.,376.),_=>(1082.,52.)};
+                            w.dispatch_event(mov(x,y,None),cx);
+                            w.dispatch_event(down(x,y),cx);
+                            w.dispatch_event(up(x,y),cx);
+                        }
+                        "dock-resize"=>{
+                            let b=bounds.unwrap();
+                            let x=f32::from(b.origin.x+b.size.width)+2.;
+                            w.dispatch_event(mov(x,190.,None),cx);
+                            w.dispatch_event(down(x,190.),cx);
+                            w.dispatch_event(mov(x+85.,190.,Some(MouseButton::Left)),cx);
+                            w.dispatch_event(up(x+85.,190.),cx);
+                        }
                         "jump-shot"=>{
-                            w.dispatch_event(mov(770.,484.,None),cx);
-                            w.dispatch_event(down(770.,484.),cx);
-                            w.dispatch_event(up(770.,484.),cx);
+                            w.dispatch_event(mov(1100.,477.,None),cx);
+                            w.dispatch_event(down(1100.,477.),cx);
+                            w.dispatch_event(up(1100.,477.),cx);
                         }
                         "double-click"=>{
                             let mut press=down(74.,183.);let mut release=up(74.,183.);

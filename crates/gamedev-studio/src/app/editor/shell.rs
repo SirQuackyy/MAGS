@@ -1,4 +1,6 @@
+use super::tool_dock::ContextTab;
 use super::*;
+use crate::app::nav;
 use gpui::{Div, FontWeight, MouseDownEvent, MouseMoveEvent};
 const COBALT: u32 = 0x2858c9;
 const SURFACE: u32 = 0x202329;
@@ -89,7 +91,40 @@ fn control(
         .child(name.into())
         .on_click(cx.listener(move |app, _, w, cx| {
             w.focus(&app.pane_focus(w), cx);
+            if app.tab != Tab::Home && matches!(cmd, Command::Frame | Command::Tool(_)) {
+                app.editor.dock.select_scene();
+                app.editor.panel = Panel::Scene;
+            }
             app.editor_command(cmd, cx);
+        }))
+}
+fn dock_button(
+    cx: &mut Context<StudioApp>,
+    id: &'static str,
+    title: &'static str,
+    active: bool,
+    action: impl Fn(&mut StudioApp) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px_2()
+        .flex_none()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .rounded_sm()
+        .child(title)
+        .when(active, |d| d.bg(rgb(COBALT)))
+        .hover(|d| d.bg(rgb(0x404858)))
+        .on_click(cx.listener(move |s, _, w, cx| {
+            if s.editor.drag.is_some() {
+                return;
+            }
+            w.focus(&s.pane_focus(w), cx);
+            s.editor.release();
+            action(s);
+            cx.notify();
         }))
 }
 fn divider(cx: &mut Context<StudioApp>, index: usize) -> impl IntoElement {
@@ -97,8 +132,8 @@ fn divider(cx: &mut Context<StudioApp>, index: usize) -> impl IntoElement {
         .id(("editor-split", index))
         .flex_none()
         .bg(rgb(SEAM))
-        .when(index == 1, |d| d.h(px(5.)).cursor_ns_resize())
-        .when(index != 1, |d| d.w(px(5.)).cursor_ew_resize())
+        .when(matches!(index, 1 | 4), |d| d.h(px(5.)).cursor_ns_resize())
+        .when(!matches!(index, 1 | 4), |d| d.w(px(5.)).cursor_ew_resize())
         .hover(|d| d.bg(rgb(COBALT)))
         .on_mouse_down(
             MouseButton::Left,
@@ -198,19 +233,62 @@ impl StudioApp {
     ) -> Div {
         let main = floating.is_none();
         let pane_focus = self.pane_focus(w);
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height);
         let reviewing = main && self.tab == Tab::Review;
+        let live_review = reviewing
+            && (self.editor.connected
+                || self.editor.picture.is_some()
+                || self.editor.still.is_some());
+        let docked = main && self.tab != Tab::Home && (!reviewing || live_review);
+        let rail = if live_review
+            || (docked && self.editor.dock.expanded)
+            || self.editor.detached(Group::Hierarchy)
+        {
+            0.
+        } else {
+            (width * self.editor.split).clamp(155., 390.) + 5.
+        };
+        let placement = self.editor.layouts.tools[self.editor.mode as usize];
+        let geometry = placement.measure(width, height, rail);
+        if docked {
+            self.editor.dock.visit(self.tab);
+            if reviewing && std::mem::take(&mut self.editor.search.to_review) {
+                w.focus(&pane_focus, cx);
+            }
+        }
         let marker = if main && (self.tab == Tab::Home || reviewing) {
             self.paint_marker().map(|m| m.into_any_element())
         } else {
             None
         };
-        let page = (main && !reviewing && self.tab != Tab::Home)
-            .then(|| self.workspace_content(cx).into_any_element());
+        let page = docked.then(|| {
+            let outer = self.nav.window_width;
+            self.nav.window_width = geometry.tool_width;
+            let page = if reviewing {
+                self.output_page(
+                    geometry.tool_width,
+                    if geometry.below {
+                        geometry.tool_height + 37.
+                    } else {
+                        height - 25.
+                    },
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                self.workspace_content(cx).into_any_element()
+            };
+            self.nav.window_width = outer;
+            page
+        });
         let tree = self.hierarchy_tree(
             w,
             cx,
             floating == Some(Group::Hierarchy)
-                || (main && self.tab == Tab::Home && !self.editor.detached(Group::Hierarchy)),
+                || (main
+                    && (self.tab == Tab::Home || self.editor.dock.tree)
+                    && !self.editor.detached(Group::Hierarchy)),
         );
         let tool_inspector = self.tool_inspector(cx);
         let checkpoint = self.editor_checkpoint_label();
@@ -225,7 +303,9 @@ impl StudioApp {
             {
                 e.release();
             }
-            if e.mode == Mode::Playtest {
+            if self.tab != Tab::Home {
+                e.keys.store(0, Ordering::Release);
+            } else if e.mode == Mode::Playtest {
                 e.keys.fetch_or(64, Ordering::AcqRel);
             }
             if !w.is_window_active() {
@@ -235,8 +315,6 @@ impl StudioApp {
                 e.resizing = None;
             }
         }
-        let width = f32::from(w.viewport_size().width);
-        let height = f32::from(w.viewport_size().height);
         let name = e
             .link
             .as_ref()
@@ -316,7 +394,7 @@ impl StudioApp {
                 Command::Page(Tab::Settings),
                 false,
             ));
-        if reviewing {
+        if reviewing && !live_review {
             if std::mem::take(&mut e.search.to_review) {
                 w.focus(&pane_focus, cx);
             }
@@ -416,6 +494,7 @@ impl StudioApp {
             e.maximized && matches!(e.panel, Panel::Project | Panel::Console) && page.is_none();
         let solo_view = e.maximized && !solo_left && !solo_right && !solo_bottom;
         let tools_open = main && page.is_some();
+        let show_rail = tools_open && !e.dock.tree;
         let left = col()
             .when(split, |d| d.flex_1())
             .when(!split, |d| {
@@ -428,20 +507,39 @@ impl StudioApp {
             })
             .child(
                 strip()
-                    .child(control(
-                        cx,
-                        "hierarchy",
-                        "Hierarchy",
-                        Command::Panel(Panel::Hierarchy),
-                        !tools_open && e.panel == Panel::Hierarchy,
-                    ))
-                    .child(control(
-                        cx,
-                        "tools",
-                        "Tools",
-                        Command::Page(Tab::Tools),
-                        tools_open,
-                    ))
+                    .when(tools_open, |d| {
+                        d.child(dock_button(cx, "dock-tree", "Hierarchy", !show_rail, |s| {
+                            s.editor.dock.tree = true;
+                            s.editor.dock.select_scene();
+                            s.editor.panel = Panel::Hierarchy;
+                        }))
+                        .child(dock_button(
+                            cx,
+                            "dock-tools",
+                            "Tools",
+                            show_rail,
+                            |s| {
+                                s.editor.dock.tree = false;
+                                s.editor.dock.scene_focus = false;
+                            },
+                        ))
+                    })
+                    .when(!tools_open, |d| {
+                        d.child(control(
+                            cx,
+                            "hierarchy",
+                            "Hierarchy",
+                            Command::Panel(Panel::Hierarchy),
+                            e.panel == Panel::Hierarchy,
+                        ))
+                        .child(control(
+                            cx,
+                            "tools",
+                            "Tools",
+                            Command::Page(Tab::Tools),
+                            false,
+                        ))
+                    })
                     .child(div().flex_1())
                     .child(control(
                         cx,
@@ -451,10 +549,10 @@ impl StudioApp {
                         false,
                     )),
             )
-            .when(tools_open, |d| {
+            .when(show_rail, |d| {
                 d.child(routes::rail(self.tab, e.open_family, cx))
             })
-            .when(!tools_open, |d| {
+            .when(!show_rail, |d| {
                 d.child(
                     strip()
                         .when_some(e.tree.search.clone(), |d, input| {
@@ -574,6 +672,7 @@ impl StudioApp {
                                     {
                                         return;
                                     }
+                                    e.dock.select_scene();
                                     e.panel = Panel::Inspector;
                                     e.drag = Some(Drag {
                                         field,
@@ -604,7 +703,7 @@ impl StudioApp {
                     .child(format!("☀   Light        Intensity  {light:.2}"));
             }
         }
-        let inspector = tool_inspector.unwrap_or_else(|| {
+        let inspector = {
             col().flex_1().child(
                 div()
                     .id("inspector-scroll")
@@ -613,7 +712,7 @@ impl StudioApp {
                     .overflow_y_scroll()
                     .child(inspector),
             )
-        });
+        };
         let inspection = col()
             .flex_1()
             .child(
@@ -878,6 +977,24 @@ impl StudioApp {
             let capture = frame.capture;
             let lab = e.lab.is_some();
             let camera_bounds = e.camera_bounds.clone();
+            let paint_rate = e.paint_rate.clone();
+            let fps = paint_rate
+                .borrow()
+                .read(stream, Instant::now())
+                .filter(|_| live)
+                .map(|f| format!("   {f:.1} fps"))
+                .unwrap_or_default();
+            let dock_trace = if lab && tools_open {
+                match self.tab {
+                    Tab::Lighting => Some("lighting"),
+                    Tab::Materials => Some("materials"),
+                    Tab::Review => Some("review"),
+                    Tab::Cutscenes => Some("storyboard"),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let activity = e.activity.clone();
             viewport = viewport
                 .when(live && !playing && e.modern, |d| {
@@ -904,6 +1021,7 @@ impl StudioApp {
                             };
                             w.focus(&focus, cx);
                             e.release();
+                            e.dock.select_scene();
                             e.panel = Panel::Scene;
                             e.object(
                                 "pick",
@@ -925,6 +1043,8 @@ impl StudioApp {
                             camera_bounds.set(Some(bounds));
                             if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                                 activity.mark(None);
+                                paint_rate.borrow_mut().mark(stream,seq,Instant::now());
+                                if let Some(name)=dock_trace {println!("MAGS_DOCK {name} {seq} {} {}",f32::from(bounds.size.width),f32::from(bounds.size.height));}
                                 if !lab {
                                     return;
                                 }
@@ -939,19 +1059,19 @@ impl StudioApp {
                     .absolute()
                     .size_full(),
                 );
-            format!(
-                "{}   #{seq}   {age} ms   {} dropped",
-                if live {
-                    if playing {
-                        "Camera preview"
-                    } else {
-                        "Camera preview  ·  Mesh / bounds"
-                    }
-                } else {
-                    "Stale camera"
-                },
-                frame.drops + e.missed
-            )
+            let kind = if !live {
+                "Stale camera"
+            } else if playing || tools_open {
+                "Camera preview"
+            } else {
+                "Camera preview · Mesh / bounds"
+            };
+            let dropped = frame.drops + e.missed;
+            if tools_open {
+                format!("{kind}{fps}   {age} ms   {dropped} dropped")
+            } else {
+                format!("{kind}{fps}   #{seq}   {age} ms   {dropped} dropped")
+            }
         } else {
             "No frames · choose Still or Retry".into()
         };
@@ -972,7 +1092,7 @@ impl StudioApp {
             viewport
         };
         let views = row().flex_1().min_h_0().items_stretch().child(scene).when(
-            e.mode == Mode::Playtest,
+            self.tab==Tab::Home && e.mode == Mode::Playtest,
             |d| {
                 let mut game = col()
                     .flex_1()
@@ -1170,7 +1290,239 @@ impl StudioApp {
         if floating == Some(Group::Assets) {
             return lower.size_full();
         }
-        let body = if split {
+        let body = if let Some(page) = page {
+            let has_inputs = tool_inspector.is_some();
+            let context = match e.dock.context {
+                ContextTab::Inputs if !has_inputs => ContextTab::Inspector,
+                t => t,
+            };
+            let tabs = strip()
+                .when(has_inputs, |d| {
+                    d.child(dock_button(
+                        cx,
+                        "dock-inputs",
+                        "Inputs",
+                        context == ContextTab::Inputs,
+                        |s| {
+                            s.editor.dock.context = ContextTab::Inputs;
+                            s.editor.dock.scene_focus = false;
+                        },
+                    ))
+                })
+                .child(dock_button(
+                    cx,
+                    "dock-inspector",
+                    "Inspector",
+                    context == ContextTab::Inspector,
+                    |s| {
+                        s.editor.dock.select_scene();
+                        s.editor.panel = Panel::Inspector;
+                    },
+                ))
+                .child(dock_button(
+                    cx,
+                    "dock-agent",
+                    "Codex",
+                    context == ContextTab::Agent,
+                    |s| {
+                        s.editor.dock.context = ContextTab::Agent;
+                        s.editor.dock.scene_focus = false;
+                    },
+                ));
+            let details = col().flex_1().child(tabs).child(match context {
+                ContextTab::Inputs => tool_inspector.unwrap(),
+                ContextTab::Agent => agent.flex_1(),
+                ContextTab::Inspector if e.detached(Group::Inspector) => {
+                    col().p_2().child(control(
+                        cx,
+                        "bring-back",
+                        "Dock Inspector",
+                        Command::Float(Group::Inspector),
+                        false,
+                    ))
+                }
+                ContextTab::Inspector => inspection,
+            });
+            let title = nav::meta(self.tab).label;
+            let mut header = strip().child(
+                div()
+                    .px_2()
+                    .text_color(rgb(0x91b5ff))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+            for &tab in e
+                .dock
+                .history
+                .iter()
+                .skip(1)
+                .take(if geometry.tool_width > 630. { 2 } else { 1 })
+            {
+                let title = nav::meta(tab).label;
+                header = header.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "tool-recent-{}",
+                            nav::meta(tab).id
+                        )))
+                        .min_w_0()
+                        .truncate()
+                        .cursor_pointer()
+                        .px_2()
+                        .text_color(rgb(MUTED))
+                        .hover(|d| d.text_color(rgb(TEXT)))
+                        .child(title)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            w.focus(&s.pane_focus(w), cx);
+                            s.editor_command(Command::Page(tab), cx);
+                        })),
+                );
+            }
+            header = header
+                .child(div().flex_1())
+                .when(width - rail >= 730., |d| {
+                    d.child(dock_button(
+                        cx,
+                        "tool-alignment",
+                        if geometry.below { "Beside" } else { "Below" },
+                        false,
+                        |s| {
+                            let e = &mut s.editor;
+                            let p = &mut e.layouts.tools[e.mode as usize];
+                            p.below = !p.below;
+                            e.save_layout();
+                        },
+                    ))
+                })
+                .child(control(
+                    cx,
+                    "close-tool",
+                    "Close  ×",
+                    if reviewing {
+                        Command::Cancel
+                    } else {
+                        Command::Panel(Panel::Scene)
+                    },
+                    false,
+                ));
+            let tool = col().child(header).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, _| s.editor.dock.scene_focus = false),
+                    )
+                    .child(page),
+            );
+            let camera_bar = strip()
+                .child(dock_button(
+                    cx,
+                    "focus-scene",
+                    "◇  Scene",
+                    e.dock.scene_focus,
+                    |s| {
+                        s.editor.dock.select_scene();
+                        s.editor.panel = Panel::Scene;
+                    },
+                ))
+                .when(!reviewing && !e.detached(Group::Hierarchy), |d| {
+                    d.child(dock_button(
+                        cx,
+                        "scene-solo",
+                        if e.dock.expanded { "Restore" } else { "Expand" },
+                        e.dock.expanded,
+                        |s| s.editor.dock.expanded = !s.editor.dock.expanded,
+                    ))
+                })
+                .child(div().flex_1())
+                .child(control(cx, "frame-dock", "Frame", Command::Frame, false))
+                .child(control(
+                    cx,
+                    "camera-dock",
+                    if e.still.is_some() { "Stream" } else { "Still" },
+                    Command::Still,
+                    false,
+                ))
+                .when(!e.connected, |d| {
+                    d.child(control(cx, "dock-retry", "Retry", Command::Retry, false))
+                });
+            let camera = col()
+                .child(camera_bar)
+                .when(
+                    geometry.scene_width >= 425.
+                        && (!geometry.below || (geometry.context > 0. && height > 720.)),
+                    |d| d.child(tools),
+                )
+                .child(views)
+                .child(
+                    row()
+                        .h(px(23.))
+                        .flex_none()
+                        .px_2()
+                        .child(label(single).truncate()),
+                );
+            let mut panes = row()
+                .flex_1()
+                .min_h_0()
+                .gap_0()
+                .items_stretch()
+                .when(rail > 0., |d| d.child(left).child(divider(cx, 0)));
+            if geometry.below && geometry.context == 0. {
+                let context_width = (geometry.scene_width * 0.4).clamp(212., 285.);
+                let upper = row()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_0()
+                    .items_stretch()
+                    .child(camera.flex_1())
+                    .child(div().w(px(5.)).flex_none().bg(rgb(SEAM)))
+                    .child(col().w(px(context_width)).flex_none().child(details));
+                panes = panes.child(
+                    col()
+                        .flex_1()
+                        .child(upper)
+                        .child(divider(cx, 4))
+                        .child(tool.h(px(geometry.tool_height)).flex_none()),
+                );
+            } else if geometry.below {
+                panes = panes.child(
+                    col()
+                        .flex_1()
+                        .child(camera.flex_1())
+                        .child(divider(cx, 4))
+                        .child(tool.h(px(geometry.tool_height)).flex_none()),
+                );
+                if geometry.context > 0. {
+                    panes = panes
+                        .child(div().w(px(5.)).bg(rgb(SEAM)))
+                        .child(col().flex_none().w(px(geometry.context)).child(details));
+                }
+            } else {
+                let scene = col()
+                    .flex_1()
+                    .child(
+                        camera
+                            .h(px((geometry.scene_width * 0.5625
+                                + if geometry.scene_width >= 425. {
+                                    85.
+                                } else {
+                                    54.
+                                })
+                            .min((height - 255.).max(190.))))
+                            .flex_none(),
+                    )
+                    .child(details);
+                panes = panes
+                    .child(scene)
+                    .child(divider(cx, 3))
+                    .child(tool.flex_none().w(px(geometry.tool_width)));
+            }
+            panes
+        } else if split {
             let dock_tree = !e.detached(Group::Hierarchy);
             let dock_inspector = !e.detached(Group::Inspector);
             let upper = row()
@@ -1219,7 +1571,6 @@ impl StudioApp {
             let center = col()
                 .flex_1()
                 .children(bar)
-                .when_some(page, |d, p| d.child(p))
                 .when(self.tab == Tab::Home, |d| {
                     d.when(!solo_bottom, |d| {
                         d.child(tools)
@@ -1298,6 +1649,14 @@ impl StudioApp {
                 return;
             }
             match e.resizing {
+                Some(3) => {
+                    e.layouts.tools[e.mode as usize].side_fraction =
+                        (1. - f32::from(ev.position.x) / width).clamp(0.30, 0.72)
+                }
+                Some(4) => {
+                    e.layouts.tools[e.mode as usize].lower_fraction =
+                        ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.28, 0.68)
+                }
                 Some(0) => {
                     e.split =
                         (f32::from(ev.position.x) / width).clamp(0.12, 0.34_f32.min(0.68 - e.right))

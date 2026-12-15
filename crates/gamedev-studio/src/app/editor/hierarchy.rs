@@ -230,7 +230,9 @@ impl Editor {
         })
         .detach();
         cx.subscribe(&input, |app, field, ev: &InputEvent, cx| {
-            if app.tab != Tab::Home || app.editor.tree.search.as_ref() != Some(&field) {
+            if (app.tab != Tab::Home && !app.editor.dock.tree)
+                || app.editor.tree.search.as_ref() != Some(&field)
+            {
                 return;
             }
             let editor = &mut app.editor;
@@ -340,6 +342,7 @@ impl StudioApp {
                                 .child(if folded { "›" } else { "⌄" })
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     w.focus(&s.pane_focus(w), cx);
+                                    s.editor.dock.select_scene();
                                     s.editor.panel = Panel::Hierarchy;
                                     s.editor.tree.toggle(&second);
                                     cx.stop_propagation();
@@ -364,6 +367,7 @@ impl StudioApp {
                         .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
                             w.focus(&s.pane_focus(w), cx);
                             let e = &mut s.editor;
+                            e.dock.select_scene();
                             e.panel = Panel::Hierarchy;
                             if e.tree.search.is_some() {
                                 e.tree.close_search();

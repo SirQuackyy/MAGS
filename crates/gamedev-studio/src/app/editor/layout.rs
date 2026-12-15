@@ -25,6 +25,8 @@ pub(super) struct Layouts {
     pub active: Mode,
     ratios: [Ratios; 3],
     #[serde(default)]
+    pub(super) tools: [tool_dock::Placement; 3],
+    #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
 }
 
@@ -33,6 +35,7 @@ impl Default for Layouts {
         Self {
             version: 1,
             windows: Default::default(),
+            tools: Default::default(),
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -66,6 +69,11 @@ impl Layouts {
         let mut file: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         if file.version != 1 || !file.ratios.iter().all(Ratios::valid) {
             return None;
+        }
+        for setting in &mut file.tools {
+            if !setting.valid() {
+                *setting = Default::default();
+            }
         }
         // Only the original, untouched Playtest preset reserved a right Inspector.
         // Keep custom pane sizes and placements, including offscreen recovery data.
@@ -122,6 +130,7 @@ impl Editor {
     pub(super) fn switch_layout(&mut self, mode: Mode, reset: bool) {
         if reset {
             self.layouts.windows[mode as usize] = Default::default();
+            self.layouts.tools[mode as usize] = Default::default();
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }
         self.mode = mode;
