@@ -64,10 +64,10 @@ K62,Timeline,Previous / next frame,Left / Right,Left / Right,partial,"final9-tim
 K63,Music,Mute / solo layer,M / S,M / S,partial,"final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture."
 K64,Music,Adjust intensity,Arrow keys,Arrow keys,partial,final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture.
 K65,Build,Build Profiles,Ctrl+Shift+B,Cmd+Shift+B,partial,panels-final.log · Ship destination only
-K66,Build,Build and Run,Ctrl+B,Cmd+B,untested,
+K66,Build,Build and Run,Ctrl+B,Cmd+B,partial,scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys.
 K67,MAGS,Find tool / command palette,Ctrl+K,Cmd+K,partial,panels-final.log · Ctrl and Cmd palette
-K68,MAGS,Open in Unity,Ctrl+Shift+U,Cmd+Shift+U,untested,
-K69,MAGS,Run last build,F5,F5,untested,
+K68,MAGS,Open in Unity,Ctrl+Shift+U,Cmd+Shift+U,partial,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
+K69,MAGS,Run last build,F5,F5,partial,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
 K70,Codex composer,Send prompt,Enter,Enter,untested,
 K71,Codex composer,Insert line break,Shift+Enter,Shift+Enter,partial,text1.log
 K72,Codex composer,Quick Edit,Ctrl+Shift+Enter,Cmd+Shift+Enter,untested,

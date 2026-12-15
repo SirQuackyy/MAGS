@@ -370,3 +370,131 @@ Next run the existing `tools/editor-lab/endurance_motion.py` on the packaged rev
 The interactive motion viewer was exercised against 14 Edit Mode traces and 14 split Play Mode traces. Both video chapters, slowest-window selection, gap navigation, arrow keys and 400-pixel reflow were tested. A first chapter test tried to select Rotate from an interrupted run with only Move. The corrected test picks a complete Lighting run containing Rotate. The checklist browser covered 16 screens, 66 routes, 191 IDs, 74 keyboard rows, 15 output profiles, 28 milestones and 12 disciplines. See `scene30/last-motion-browser.log` and `scene30/last-checklist-browser.log`.
 
 The initial delayed quit callback did not close Unity. A fresh query verified the same marked lab PID, both clean scenes, 47 rows, no pending Play transition and no prefab stage. A bounded main-thread callback checked the same conditions at an idle Editor update. `scene30/close-verified17.log` confirms process exit. The saved desktop and MCP executables matched their SHA-256 files before and after Cargo removed 5,650 disposable build files, 3.4 GiB. The local previews, project fixture and evidence remain. No unrelated cache, project or peer output was deleted.
+
+## 15 December 2026 · foreground recovery, Companion and Workspace
+
+### Recheck and integration
+
+The redesign worktree was clean at `8835d9d18479e05ea0c0b301e512816455f188a4`. At the remote check only main was advertised among the three requested branches, at `5aa0403e60f6de47a86b1b1f68b065643dc7c09f`. The private sibling remained at `c87aad475b10bf6a85d6aece66ade5f047cb95b7` with its pre-existing metadata entry. No release, push, infrastructure change, hosted Editor or cloud job was performed.
+
+- Integrated local Companion `5a961638b43190bee1294b3556e214c8879c63bc` in `63df50f7c57a8594c3332f23f57258b7820559d5`. MAGS preserves the exact integration and target revision check. A single SQLite statement saves the pair with the completion timestamp before the successful event is emitted. An aborting trigger on the second update verified that neither half changes on failure. Manual rechecking retains task attempts and skips automation. The first parity test flagged the new human action. The inventory entry was added in `b4493c5266fb682d7091048458baa9ddec32e80d`.
+- Integrated the committed five-tab mobile editor `bd2146f32c5890134ddbc50ce8fc83871a1a7537` in `0112184c7b7418b43ca9631fe1f8e2cf56c28fee`. Uncommitted changes in the peer checkout were left in place. See `scene30/companion20/contracts.log` for 25 Swift contract and sync cases, the scoped agent request suite and six Node tests. The local unsigned arm64 simulator build succeeded in `scene30/companion20/build.log`. This gives no evidence about physical device delivery or live service access.
+- The executable at `b678e0b873d93fce17232f5349aa995629ab3104` flipped the existing 720p Scene image with a single scanline of scratch storage. It retained the final Game frame orientation, metadata and pixel dimensions. The locked workspace suite in `rows21-workspace.log` reported 1,473 passed, 0 failed and 16 ignored, including byte comparison for every row. The earlier integrated build passed 1,472 in `integration20-workspace.log`. The rebuild after the first merge replaced an inconsistent in-progress build. Its partial compile log is not a test result.
+- All 25 Python lab tests passed in `scene30/python20.log`. In `scene30/matrix20.log` the integrated desktop and legacy shell each painted eight base views and 66 destinations in each of two modes. The recorded role inventory has 191 unique tools across eight roles. Inventory and paint coverage alone do not establish every workflow.
+
+### Foreground Scene with Lighting open
+
+Only the marked lab was used. The signed arm64 Unity 6000.5.10f1 installation, project root and process identity were checked before input. URP 17.5 and Input System 1.20 were retained. The camera is a hidden preview. A changed paint requires a new sequence, changed image bytes and an acknowledgement tied to actual input within the measured phase. Each valid one-second window starts one millisecond later than the previous one. This measures GPUI paints, not monitor scan-out.
+
+The two early launch attempts stayed inactive. Both aborted before an edit. A single window activation targeted the new disposable process at startup. Focus loss during a gesture still cancels it. In `scene30/active18`, Move held a floor of 33, but the final assertion ran on a 523 ms old frame. One commit and one native Undo were confirmed and a later query found all rows restored and clean. The lab now waits at most three seconds for a fresh image and the original selection. It never retries Undo. Scene transaction commands also renew the existing bounded 350 ms precision request.
+
+| Evidence | Code | Result | Lowest changed paints in one second | Longest gap |
+|---|---|---|---:|---:|
+| scene30/active19 | b08c499 | Interrupted during Fly after six completed phases | 37 | 182 ms |
+| scene30/steady19 | b08c499 | Passed eight phases, 4,069 changes over 89.647 s | 39 | 125 ms |
+| scene30/steady20 | 0112184 | Failed during Move, lost focus during Orbit | 19 | 280 ms |
+
+On `b08c499c507649b891efd2e227571a89f2164c58`, the complete run recorded 81,655 rolling windows and no windows below 30. Move, Rotate, Scale, Orbit, Pan, Look, Fly and the final docked orbit reached floors of 43, 39, 44, 40, 41, 43, 40 and 39 respectively. Phase p95 input-to-paint times were 48–56 ms, p95 frame ages were 32–37 ms, and seven Unity frames were dropped. Peak sampled MAGS RSS was 164,224 KiB. Commit took 33 ms, one native Undo took 70 ms, and the two other edits cancelled. The 47-row scene was clean afterwards.
+
+The failed follow-up had 844 overlapping windows below 30. A single desktop conversion interval reached 213 ms including scheduling and trace work. Other compilers were observed after the test. No causal claim is made. In `scene30/rows20.log`, 500 byte-equal 720p flips per profile compared row swapping and the scanline copy. Development median time fell from 1,613 to 209 microseconds. The optimized medians were 204 and 198 microseconds and the latter p95 was higher. A passing average cannot erase a missed second.
+
+### Separate Editor checks
+
+`scene30/unity20/compile.json` reports a successful interactive compile with zero errors and zero warnings. EditMode passed 5/5 and PlayMode passed 2/2. The Console returned 169 then 175 entries. Four older destruction errors from evaluation scripts were identical by timestamp, stack and message before and after. There were no new Console errors in that interval. History was preserved. These are separate from the earlier two-case batch run. No real game project was opened.
+
+### Workspace, local Git and cloud boundaries
+
+- `e9c9e722db77bcdc74a950c740bfaef94640a2b9` adds on-demand comparison of unmerged Git entries. Exact Git IDs, modes, names, branch and HEAD are checked before and after loading data. There is a 4 MiB per-blob display limit. The text excerpts are bounded to 1,024 rows and labeled when sanitized. Binary and LFS pointer identities have distinct labels. Regular paired asset and metadata conflicts link to each other. Renamed or ambiguous entries stay in Git. This is a read-only comparison.
+- `10afff023575f74b864ae67b5540fdbe4c38f38a` previews both sides of the shared base against cached tracking refs. The panel shows at most 100 files per direction. It does not contact a remote. The split history, two conflicts, note, PNG and local LFS object in `scene30/workspace20` are a disposable Git fixture. Keyboard, paging, disabled contexts and return to Scene passed. The test compared working bytes, index bytes, HEAD, pending merge, status and cache before and after.
+- Local SQLite fixtures cover simultaneous matching requests, canonicalized tool arguments, missing acknowledgement after restart, stale resubmission, malformed ID, pre-spawn failure and a late reply. Persisted data contains fingerprints and receipts only. A known receipt can authorize a separate explicit request tied to that ID. An uncertain request remains blocked. No denial or uncertain execution is replayed. A new independent service client requires a real idempotency and lookup contract across devices. Desktop-only fingerprints cannot establish cross-device execution or billing.
+- The redesigned branch-transfer view does not implement remote writes. Desktop conflict resolution, backup and recovery journals, service compare-and-set, verified checkpoint digest, agent permissions across all endpoints, complete keyboard and platform validation and end-to-end production parity are still open. Keep the old shell and feature flag.
+
+### Bulk-copy verification on b678e0b
+
+The timing windows start at the first mouse press. A full pass also requires matching fresh changed image bytes, a single camera connection, successful receipts in order, exact restoration for each section and an explicit completed sequence. The table includes failed or interrupted sessions in the earlier comparison. Any later partial run below counts only finished movements.
+
+| Run | Action | Changed fps | Min 1 s | Windows below 30 | p95 input ms | p95 image age ms | Worst gap ms | Producer drops |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| lighting21 | translate | 47.23 | 44 | 0 | 46 | 28 | 62 | 0 |
+| lighting21 | rotate | 47.35 | 43 | 0 | 46 | 28 | 81 | 0 |
+| lighting21 | scale | 46.88 | 36 | 0 | 46 | 31 | 83 | 3 |
+| lighting21 | orbit | 47.42 | 45 | 0 | 45 | 28 | 54 | 0 |
+| lighting21 | pan | 47.53 | 45 | 0 | 45 | 28 | 48 | 0 |
+| lighting21 | look | 47.6 | 46 | 0 | 46 | 31 | 46 | 0 |
+| lighting21 | fly | 44.97 | 41 | 0 | 47 | 28 | 61 | 0 |
+| lighting21 | docked | 45.24 | 35 | 0 | 50 | 33 | 209 | 14 |
+| inspector21 | translate | 44.52 | 40 | 0 | 56 | 37 | 95 | 12 |
+| inspector21 | rotate | 45.14 | 41 | 0 | 56 | 40 | 122 | 2 |
+| inspector21 | orbit | 44.24 | 33 | 0 | 57 | 37 | 141 | 14 |
+| inspector21 | pan | 45.33 | 40 | 0 | 55 | 37 | 92 | 4 |
+| inspector21 | look | 43.61 | 38 | 0 | 57 | 41 | 126 | 17 |
+| inspector21 | fly | 39.34 | 33 | 0 | 74 | 52 | 101 | 16 |
+| inspector21 | docked | 41.06 | 24 | 666 | 74 | 53 | 225 | 31 |
+
+- **Passed** · `scene30/lighting21/report.json` recorded 8 completed phases and 4,119 changed paints in 88.053 seconds. 0 of 80,061 overlapping windows fell below 30. Peak sampled RSS was 165,840 KiB in MAGS and 1,363,120 KiB in Unity. The median, p95 and maximum desktop conversion intervals were 403, 1781, 31256 microseconds.
+- **Missed** · `scene30/inspector21/report.json` recorded 7 completed phases and 3,338 changed paints in 77.054 seconds. 666 of 70,061 overlapping windows fell below 30. Peak sampled RSS was 155,056 KiB in MAGS and 1,385,440 KiB in Unity. The median, p95 and maximum desktop conversion intervals were 954, 3814, 38832 microseconds.
+
+During the 209 ms final orbit gap with Lighting open, the longest pauses in input, camera capture, local receipt and painting were 11, 167, 188 and 209 ms. A lower median conversion time does not prevent a Unity stall. Keep the native and fallback paths. No claim of constant 33 ms spacing or cross-platform acceptance is made.
+
+### 720p scheduling and compact transport
+
+The pre-change split crossing on `b678e0b` reached 30.69 new Scene paints per second during W, with a floor of 29. Game reached 27.90 with a floor of 27. There was one confirmation per control. The interval from activation through the first pause included a 14-frame Scene second. See `scene30/split21.json`. These are distinct frames matched to the transport. The split test does not compare successive image contents.
+
+A lab-only change to the macOS main-thread readback clock, preserved as `scene30/manual22.cs`, disabled redundant player-loop requests for the attached navigation camera. This trial used the b678e0b desktop with a modified lab package. All eight 720p phases passed, with a minimum of 37. The one commit took 122 ms and Undo took 371 ms. The separate default wire-2 capture probe measured 35.76 fps active, 1.15 idle and 35.85 after resume. The no-navigation probe checks compatibility only.
+
+`272923fafa31526ef97cbca9d644adb622b799d6` kept automatic scheduling during Play, fallback and idle. It limits extra player-loop requests to at most 20 per second while the active navigation clock polls at most two GPU requests. Its first desktop build lacked a height import for shared hit testing. `ec4c3bfbc503f4db60604f140845b9c1a1fda19f` fixed the import. The corrected locked workspace suite passed 1,474 tests, with 16 ignored. The private Unix socket accepts only a negotiated BGRA payload at 1280 × 720 or an explicitly requested 960 × 540. Old viewers retain 720p. A compact request can receive 720p from an old bridge. Lower-resolution and mixed trials cannot pass the full-resolution check.
+
+Both lab variants compiled with zero warnings and errors. Each interactive run passed five EditMode and two PlayMode tests. The Console before and after counts were 179 to 185 for `scene30/unity22` and 185 to 191 for `scene30/unity23`. The four pre-existing errors were identical throughout. No batch test was rerun for these edits.
+
+| Motion run | Size | Completed actions | Seconds | Changed paints | Min 1 s | Windows below 30 | Max gap ms | Worst phase p95 input / age ms | Producer drops | Peak MAGS / Unity KiB | Commit / Undo ms | Restored |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| profile28light | 1280x720 | 8 | 88.043 | 5,170 | 39 | 0 / 80,051 | 88 | 41 / 26 | 3 | 158,960 / 780,000 | 116 / 206 | True |
+| profile28inspect | 1280x720 | 3 | 33.021 | 1,955 | 48 | 0 / 30,024 | 80 | 40 / 23 | 0 | 147,600 / 788,128 | 23 / 199 | False |
+| ruler24light | 1280x720 | 1 | 11.001 | 453 | 36 | 0 / 10,002 | 134 | 79 / 48 | 27 | 163,664 / 1,353,648 | 159 / 260 | False |
+| light23 | 1280x720 | 8 | 88.065 | 3,981 | 20 | 1,420 / 80,073 | 158 | 73 / 45 | 46 | 165,344 / 1,235,536 | 194 / 676 | True |
+| inspect23 | 1280x720 | 7 | 77.038 | 3,498 | 36 | 0 / 70,045 | 116 | 63 / 41 | 17 | 161,568 / 1,251,888 | 119 / 67 | True |
+| compact23 | 960x540 | 8 | 88.063 | 3,909 | 29 | 90 / 80,071 | 264 | 75 / 49 | 53 | 161,312 / 1,270,976 | 157 / 73 | True |
+
+`scene30/light23/report.json` missed during Move. In the worst gap the longest pauses inside the interval were 15 ms for input, 100 ms for capture, 133 ms for receipt and 142 ms for paint. Sampled compiler activity overlapped the beginning of this run. Its contribution cannot be isolated from the available measurements. `scene30/inspect23/report.json` cleared all seven phases. Frame motion, command latency and time between adjacent paints remain separate checks.
+
+The interrupted `scene30/ruler24light` run at `44897fd1f20b001d91b9869aece661ce9cbb0fcb` recorded a 36-frame minimum for Move. It committed once, undid once and restored the original selection. The window became inactive before the next press. The run stopped. A separate status check verified 47 rows, the selected lantern and both scene and Play flags before further input. The interrupted run has no credit for Rotate or later actions.
+
+### Split Playtest comparisons
+
+| Capture | Size | Scene W fps / floor | Game W fps / floor | Scene activation fps / floor | Game activation fps / floor | Scene and Game p95 age during W |
+|---|---|---:|---:|---:|---:|---:|
+| final23-split | 1280x720 | 30.27 / 29 | 28.59 / 28 | 30.98 / 28 | 27.93 / 25 | 46 / 69 ms |
+| compact23-split | 960x540 | 31.39 / 29 | 29.19 / 27 | 32.21 / 27 | 28.44 / 25 | 97 / 58 ms |
+| ruler24 | 1280x720 | 32.05 / 31 | 27.7 / 26 | 31.54 / 28 | 27.13 / 23 | 95 / 66 ms |
+
+Each full record is under `scene30/<capture>-rate.json`. Movement covers W down to W up. The broader interval includes activation through the first Pause. A split camera frame is counted only once per matching capture and sequence on its own surface. A changed Edit Mode image has a stricter test. Neither is display scan-out. Keep Still, Open in Unity and the previous shell available. No hosted Editor, external service, physical device or non-macOS result is inferred.
+
+### Recovery and Playtest controls
+
+The final lab package matched the committed viewport source byte for byte. The signed local arm64 Editor was 6000.5.10f1, with URP 17.5 and Input System 1.20 in the disposable two-scene project. No hosted Unity activation was attempted. The original batch result remains separate from the interactive results above.
+
+- The mixed-size reconnect check (`scene30/sizes24.log`) used 12 graceful and abrupt disconnects with the default, compact and an unsupported oversized request. The session, selection and clean state stayed intact. Three controlled desktop stalls recovered on fresh streams (`scene30/interrupt24.result`). The idle test (`scene30/idle24.log`) covered active, idle and resumed capture on the compatibility path.
+- `44897fd1f20b001d91b9869aece661ce9cbb0fcb` added a bounded event ruler. A click and Right, Left, Right selected IDs 1, 2, 1 and 2. Selection did not issue game commands. The split trace contains ten events and one receipt for each of Enter, Pause, Step, Resume and Stop. See `ruler24.log` and `scene30/ruler24-rate.json`. The history does not rewind gameplay.
+- `afd090fdfab9b15ee733555ba8f946fbee48dde7` added the six platform output previews to Build Profiles. The first two input fixtures missed their target, including a press and release timing change in `b6137de427b592a4c68f26ad8f6178eb0a1d84a2`. Anchoring the debug probe to the target button in `cf0612672a83c43821ca0c6f871faa72c004361f` fixed the fixture. The native Mac checks in `scene30/key-test27` and `scene30/key-test28` opened the panel from Ctrl+B and Cmd+B and clicked all six targets. Focused text suppressed commands. Disabled launch actions did not run a player build.
+- Local Companion commit `b02b07c5f79094231a8fe86575ca43b83d51c322` was integrated in `bf17c6c35bdf76647d07d4c7f88368ede78a81ae`. The integration keeps explicit resume claims, pending submission counts and durable reservations when execution is uncertain. See `scene30/companion28/contracts.log` for 27 Swift checks, scoped agent requests and six JavaScript tests. The unsigned arm64 iOS Simulator build succeeded in `scene30/companion28/build.log`. Neither physical device delivery nor live cloud service behavior was exercised.
+- The first locked integration suite found the Companion recovery guide missing from search (`final28-workspace.log`). `f4cb3b9f1839b9551d3353e89fd17c5884b1fa8a` corrected that entry. The rerun passed 1,478, failed zero and ignored 16 (`review28-workspace.log`). The 28 Python checks passed (`scene30/python28.log`). Both GPUI shells painted all eight base cases, 66 solo and 66 workflow cases each, 280 in total (`scene30/matrix28.log`). Inventory regenerated from the built MCP executable matched the tracked 191 tools, 66 destinations and eight roles.
+- In `scene30/profile28light` every one of the eight 720p actions passed. The lowest second had 39 changed paints. The maximum gap of 88 ms still allows a visible hitch. In `scene30/profile28inspect`, Move, Rotate and Orbit completed. Display sleep and focus loss during Pan stopped the run. The saved trace contains one Commit and one Undo and a separate cancelled rotation. The subsequent snapshot matched the previous 47 rows and selection, outside Play with no dirty scene (`scene30/preflight-inspect28.log`). The incomplete run is excluded from acceptance. There was no blind retry.
+- Final Console readback at that pin reported 197 entries and the same four existing errors (`scene30/final28-console.log`). A guarded exit checked the owned Editor PID, lab marker, two clean scenes, idle state and no active prefab stage. The process exited (`scene30/close-verified28.log`). The motion viewer was checked against saved data for 27 traces and 19 split sessions. This did not start another performance run.
+
+### Component pass
+
+Andrew moved repeat Scene performance work to the final combined verification. Preserve every earlier failure, the interrupted Inspector run and the compact experiment. No result on a previous executable certifies an updated one.
+
+- `af7c0d43c37428d761400dd90174669ee3f5ffa6` compares the staged primary and companions against the exact role worktree destinations. The review shows Add, Replace or Identical, both sizes and hash prefixes, the set totals and an automatic current/proposed wipe for decodable static images. Confirmation checks the full destination plan inside the serialized decision before moving the set. A changed, newly created or removed destination invalidates the plan. External file edits during the moves and partial Git failures still require recovery work. Phone and existing policy paths retain their own checks.
+- The focused core suite passed 29 checks. The first full suite caught the missing human-only method in the parity table. That entry was added. Tests cover unrelated equal filenames, cancellation, changed companion bytes, previously absent files, links and repeated decisions. See `scene30/review29-core.log`, `assets29.log` and `tools30.log`.
+- `a6e702d60f94ac09d00c8956d37d9388f89559f3` added local tool favorites, five recently inspected tools and vocabulary such as lightmaps, graybox, foley and stack trace. Only registered tool IDs are stored. No previous arguments or permissions are restored. The locked workspace passed 1,483 tests with 16 ignored. The next Project slice passed 1,485 with 16 ignored before disconnecting the local asset index from the Unity handshake (`project31.log`).
+
+### Project and Review at ed89413
+
+`ed89413919e529aa2683c9c7bc45f413f42491c5` is the source pin for the packaged Mac desktop and MCP service. It moves local Project indexing off the Unity connection path. An asset index contains at most 1,200 files. The Project panel loads one page of up to 80 tiles, eight at a time. The image worker uses an 8 MiB source limit, a 4,096-pixel edge limit, a 48 MiB decoder budget and 160 × 84 preview bounds. A refreshed or replaced page invalidates the worker. Missing thumbnails fall back to extension labels. The local LFS pointer check does not consult a server.
+
+- The first Inspector layout in `scene30/browser32` collapsed included-file rows. The corrected version scrolls a single column, keeps the files ahead of the comparison and returned from model to image to audio and back in `scene30/browser33`.
+- In `scene30/browser34` the first LFS click hit the neighboring image. The checker rejects that trace. In `scene30/browser35` a fresh offline fixture passed 16 GPUI steps including two folder levels, refresh, Current, Proposed, Wipe, drag from 50% to 33%, sound, model, LFS and return to Scene. The full manifests of 11 files matched. Check with `python3 tools/editor-lab/check_import_preview.py "$E/scene30/browser35/input.log"`. The sample never enables decisions. An independent test blocks a submission containing an unopened LFS placeholder.
+- The locked Rust workspace passed 1,486 tests with zero failures and 16 ignored (`components34-workspace.log`). The Python suite passed 28 (`scene30/python34.log`). The regenerated 66-destination, 191-tool and eight-role inventory matched the tracked files. Both shells painted 280 cases in total (`scene30/matrix34.log`). This is distinct from the tested input paths. The cumulative shortcut inventory remains 53 partial and 21 untested.
+- Source and packaged binaries were compared byte for byte. Their SHA-256 checks passed again after cleaning 4.0 GiB of generated Cargo files in the isolated worktree. Two owned simulator build directories were cleaned separately. Build logs, the fixture, launchers, checksums and screenshots are retained outside the repository.
+- Next component check is a complete proposed change across a tool, the review queue and the receiving workflow. Keep the exact role, revision, files and decision receipt through a successful handoff, a stale attempt and an interrupted Git operation. Extend direct results, release controls, layouts, shortcuts, device checks and workspace conflict recovery per the checklist. Leave the combined Scene performance and platform acceptance run until those components are integrated. Approval for default rollout remains open.

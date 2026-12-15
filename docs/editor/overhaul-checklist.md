@@ -2,21 +2,21 @@
 
 **14–15 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. 25 have partial evidence and 3 await the redesigned implementation. **0 have full acceptance.** A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have partial evidence. **0 have full acceptance.** The 28 milestone sections below contain 66 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
 ## What to do first
 
-Keep the 720p Scene responsive while moving objects, navigating the camera and working in tool panels. Preserve one Unity Undo per committed drag. The next complete demonstration starts with one selected lantern, opens the relevant tool, compares the result in context, verifies everything included, auditions the sound, tests one crossing and returns to the same selection. A local merge is a separate decision.
+Complete the editor components and check each changed workflow. Reserve sustained Scene measurements and the combined end-to-end pass for the integrated build. Keep the legacy shell and all existing review and budget gates available throughout.
 
-1. **P0 · Keep movement above 30 fps with tools open** (M01–M04 · M07–M09). Trace the first input, every rolling second and the worst gap. Scrub the Inspector, drag the Scene handles, orbit, fly and change tool layouts. Test split Game separately. Keep stale or uncertain edits from being replayed.
-2. **P0 · Make every proposed change inspectable** (M12 · M14–M16). Open the exact artifact from a tool, task, console or review. Preserve the source, recipe, role, destination, current revision, selected variant and verified files. Separate preview, staging, approval and applying the result.
-3. **P1 · Restore the reference layouts** (M05–M09 · M05K · M08K). Match the compact Studio proportions, reflow Playtest and provide a wide Review canvas. Stop moving controls under the pointer. Test keyboard-only and mouse-only operation at laptop and external-display sizes.
-4. **P1 · Finish one feature from request to revert** (M10–M13). Track one target from Home through a critiqued Blueprint, worktrees, reviewed variants, final QA, tested candidate and reversible local merge. Keep Quick Edit as the separate one-task path.
-5. **P1 · Expose specialist workflows without extra modes** (M14–M16 · M22). Offer task-based workspace presets and contextual tools. Keep the same selection and history when moving between modeling, audio, code and testing. Resolve capabilities before showing actions as available.
-6. **P1 · Protect work across devices** (M17–M21). Use one Workspace. Separate Git, archive, checkpoint, device and job receipts. Preview each write and provide conflict recovery. Preserve scope, budget and exactly-once handling across offline transitions.
-7. **P2 · Prove platform and migration parity** (M09K · M22–M24). Test every shortcut context, 66 destinations, 191 tool contracts, eight roles, physical displays, native platforms and a signed device. Rehearse install and rollback before switching defaults.
+1. **P0 · Make every proposed change inspectable** (M12 · M14–M16). Open the exact artifact from a tool, task, console or review. Preserve the source, recipe, role, destination, current revision, selected variant and verified files. Separate preview, staging, approval and applying the result.
+2. **P1 · Restore the reference layouts** (M05–M09 · M05K · M08K). Match the compact Studio proportions, reflow Playtest and provide a wide Review canvas. Stop moving controls under the pointer. Test keyboard-only and mouse-only operation at laptop and external-display sizes.
+3. **P1 · Finish one feature from request to revert** (M10–M13). Track one target from Home through a critiqued Blueprint, worktrees, reviewed variants, final QA, tested candidate and reversible local merge. Keep Quick Edit as the separate one-task path.
+4. **P1 · Expose specialist workflows without extra modes** (M14–M16 · M22). Offer task-based workspace presets and contextual tools. Keep the same selection and history when moving between modeling, audio, code and testing. Resolve capabilities before showing actions as available.
+5. **P1 · Protect work across devices** (M17–M21). Use one Workspace. Separate Git, archive, checkpoint, device and job receipts. Preview each write and provide conflict recovery. Preserve scope, budget and exactly-once handling across offline transitions.
+6. **P2 · Prove platform and migration parity** (M09K · M22–M24). Test every shortcut context, 66 destinations, 191 tool contracts, eight roles, physical displays, native platforms and a signed device. Rehearse install and rollback before switching defaults.
+7. **Final · Verify sustained 30 fps with the complete editor** (M01–M04 · M07–M09). Trace the first input, every rolling second and the worst gap. Scrub the Inspector, drag the Scene handles, orbit, fly and change tool layouts. Test split Game separately. Keep stale or uncertain edits from being replayed.
 
 ## Checks already supported by evidence
 
@@ -27,7 +27,7 @@ Keep the 720p Scene responsive while moving objects, navigating the camera and w
 - [x] Image comparison, GLB geometry, WAV waveform, text, GIF frames, macOS video samples and imported Unity thumbnails were tested at different layers.
 - [x] A disposable review test kept an unrelated Git edit separate, rejected changed inputs and imported the corrected set once under competing decisions.
 - [x] All 66 stable destinations and eight roles are present in the inventory. The last full paint matrix exercised both shells. All 191 tool IDs were listed from the local MCP executable.
-- [x] The locked Rust workspace at 1a43875d5e4b342709544a276461b92104abb87e ran 1,462 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
+- [x] The locked Rust workspace at ed89413919e529aa2683c9c7bc45f413f42491c5 ran 1,486 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
 - [x] Project Find opened the requested prefab and its Unity thumbnail. Escape restored the search. Console Find opened an existing stack trace and left the scene clean.
 - [x] The merge fixture rejected invalidated review evidence and verified the resulting merge commit against its two expected parents.
 - [x] Native keyboard and pointer events played a saved storyboard, stepped over a cut and returned from a missing shot. Music mute, solo and all four intensity arrows were exercised with unlinked stems. The controls did not exercise physical audio playback.
@@ -35,14 +35,19 @@ Keep the 720p Scene responsive while moving objects, navigating the camera and w
 - [x] The 05b768b build kept every rolling second at or above 30 changed paints in both long sessions. The extra renderer test passed all eight docked actions and restored the starting camera image.
 - [x] The tool dock moved beside and below the current Scene. A selected lantern stayed available while the tool expanded and collapsed.
 - [x] Local Workspace navigation, conflict stages and a verified LFS object passed in an isolated Git fixture.
+- [x] Both directions were previewed on divergent cached Git refs. The native fixture also compared three text versions and three textures without modifying the index, working files or LFS object.
+- [x] The desktop submission journal held back a duplicate when the acknowledgement was lost across restart and ignored a late receipt for an earlier request. This was a local SQLite test.
+- [x] New Companion request, sync and repository tests passed on the Mac. The unsigned arm64 simulator build succeeded. Physical delivery remains open.
+- [x] In the offline Mac fixture, Project showed thumbnails and a local Git LFS pointer. Review opened the staged model, its replacement image and a new sound, then returned to the submission with all source hashes unchanged.
+- [x] The core rejected an edited destination, a new file appearing after comparison, a missing companion and a repeated approval. Registered tool favorites and recent IDs passed local persistence checks.
 
 ## Stop conditions for rollout
 
-On a9f95e8, the two split Playtest crossings averaged 35.35 and 33.96 new Scene fps during W movement. Scene minima from activation to Pause were 32 and 30. Game reached minima of 26 and 28. Split counts new Unity frames without testing changed pixels. The final 1a43875 lab driver stopped before input when the window remained in the background. Its foreground Edit Mode retest is open.
+The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 39 changed frames per rolling second across eight movements. The longest gap was 88 ms. Display sleep interrupted the Inspector run during Pan. It did not pass. In an earlier full-size test series the Lighting run fell to 20 during Move and the Inspector run held at least 36. The earlier long sessions on 05b768b cleared all 15 actions, with a floor of 37. Every compact run is evaluated separately. Local GPUI paints do not prove physical display timing.
 
-On 05b768b, 15/15 sustained 720p actions met 30 fps in every rolling second over 1,237.578 seconds of active input. The lowest counts were 38 with direct Scene controls and 37 in the Inspector and camera session. The longest gap was 175 ms. With Lighting open for all eight shorter actions the minimum was 41. With an additional 768 temporary mesh renderers and Lighting open the minimum was 40. The previous build dipped to 27 during an Inspector drag. In the new long sessions, 39 intervals exceeded 50 ms and three exceeded 100 ms. A rolling rate can hide individual frame delays. See the evidence ledger for interval counts, failed runs, reversals and motion during tool use. The earlier two-hour static run reached 4.24 fps on a previous implementation. Sustained split Game, production-scale scenes, screen recording and physical display timing remain open.
+Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 50 have some Mac input evidence and 24 remain untested. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 53 have some Mac input evidence and 21 remain untested. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -78,7 +83,7 @@ Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reache
 
 **Partial** · Depends on M01 · Reference pages 02,06
 
-On a9f95e8, the two split Playtest crossings averaged 35.35 and 33.96 new Scene fps during W movement. Scene minima from activation to Pause were 32 and 30. Game reached minima of 26 and 28. Split counts new Unity frames without testing changed pixels. The final 1a43875 lab driver stopped before input when the window remained in the background. Its foreground Edit Mode retest is open. A hidden URP camera streams local 720p binary frames to GPUI. The old two-hour run sustained 4.24 fps. The new main-thread clock and latest-frame notifications reached 35.28 fps over ten minutes, with a 1,158 ms worst gap. Eight 15.2-second input phases then held at least 34 changed frames in every rolling second after the handshake. On 05b768b, 15/15 sustained 720p actions met 30 fps in every rolling second over 1,237.578 seconds of active input. The lowest counts were 38 with direct Scene controls and 37 in the Inspector and camera session. The longest gap was 175 ms. With Lighting open for all eight shorter actions the minimum was 41. With an additional 768 temporary mesh renderers and Lighting open the minimum was 40. The previous build dipped to 27 during an Inspector drag. In the new long sessions, 39 intervals exceeded 50 ms and three exceeded 100 ms.
+The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 39 changed frames per rolling second across eight movements. The longest gap was 88 ms. Display sleep interrupted the Inspector run during Pan. It did not pass. In an earlier full-size test series the Lighting run fell to 20 during Move and the Inspector run held at least 36. The earlier long sessions on 05b768b cleared all 15 actions, with a floor of 37. Every compact run is evaluated separately. Local GPUI paints do not prove physical display timing.
 
 - [ ] Investigate the 175 ms Pan pause and the 384 ms Inspector commit. Repeat on an extended, asset-heavy lab with a large hierarchy, materials and animation. Record thermal state and monitor timing separately.
 - [ ] Verify mixed DPI, minimization, occlusion, color, orientation and project switching. Measure physical input to display latency.
@@ -86,7 +91,7 @@ On a9f95e8, the two split Playtest crossings averaged 35.35 and 33.96 new Scene 
 
 **Acceptance**  Record 720p timing, memory, color and orientation. Cover Unity, resize and switch tabs. Demonstrate a labeled fallback.
 
-**Evidence**  stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json · overnight/extended-dock/target.json · scene30/handles2/report.json · scene30/press1/report.json · scene30/final-motion/report.json · scene30/motion12/report.json · scene30/endurance/handles/report.json · scene30/endurance13/summary.json · scene30/endurance15/summary.json · scene30/docked15/report.json · scene30/load15/report.json · scene30/docked17/report.json · scene30/docked16-inactive/visibility.log
+**Evidence**  stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json · overnight/extended-dock/target.json · scene30/handles2/report.json · scene30/press1/report.json · scene30/final-motion/report.json · scene30/motion12/report.json · scene30/endurance/handles/report.json · scene30/endurance13/summary.json · scene30/endurance15/summary.json · scene30/docked15/report.json · scene30/load15/report.json · scene30/docked17/report.json · scene30/docked16-inactive/visibility.log · scene30/measurements23.json
 
 ### M03 · One reversible edit
 
@@ -105,14 +110,14 @@ Two identically named non-collider prefabs were picked separately. Fifty pointer
 
 **Partial** · Depends on M02 M03 · Reference pages 06
 
-A trigger fired once. Final Game frames included HUD and nonzero listener samples. W release, Escape, pause, step, resume and stop worked. Hidden Game severely reduced capture. Retain the measured local stream for supported Edit Mode. Keep the split Playtest path experimental. On a9f95e8, the two split Playtest crossings averaged 35.35 and 33.96 new Scene fps during W movement. Scene minima from activation to Pause were 32 and 30. Game reached minima of 26 and 28. Split counts new Unity frames without testing changed pixels. The final 1a43875 lab driver stopped before input when the window remained in the background. Its foreground Edit Mode retest is open.
+Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
 - [ ] Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
 - [ ] Test physical sound, gamepad, mouse, blur, hidden Game, reattachment mid-play and unsupported input. Decide whether to promote the transport.
 
 **Acceptance**  Video, timings and play trace show one trigger and no input leaks. Set tested capability flags and revise estimates.
 
-**Evidence**  visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result · dock3-split.log · scene30/split-comparison.json · final16-split.log · final16-replay.log
+**Evidence**  visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result · dock3-split.log · scene30/split-comparison.json · final16-split.log · final16-replay.log · scene30/ruler24-rate.json
 
 ### M05 · Editor state and commands
 
@@ -198,15 +203,15 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 
 **Partial** · Depends on M08 · Reference pages 06
 
-In Playtest the two views share the full width to the right of Hierarchy and Inspector. Below them are workflow context and a bounded event history. The trigger HUD, input boundary, release, pause, step, resume, stop and event selection have live evidence. On a9f95e8, the two split Playtest crossings averaged 35.35 and 33.96 new Scene fps during W movement. Scene minima from activation to Pause were 32 and 30. Game reached minima of 26 and 28. Split counts new Unity frames without testing changed pixels. The final 1a43875 lab driver stopped before input when the window remained in the background. Its foreground Edit Mode retest is open.
+The split views stay visible over a bounded, selectable event ruler. A pointer click and Right, Left, Right selected event IDs 1, 2, 1 and 2. The selection survived Stop. Confirmed Unity replies, unconfirmed requests and local inputs have separate markers. Inspecting an event sends no Unity control. This is an observation history. It does not rewind the simulation or store a video.
 
-- [ ] Add a replay ruler and failure markers.
+- [ ] Attach recorded frames and QA failures to their exact event and candidate. Verify inspection during capture loss and after a reload.
 - [ ] Pair virtual devices, release on every exit path and distinguish camera fallback from final HUD.
 - [ ] Diff eligible temporary tweaks after Stop and apply chosen values through a fresh Undo group. Bind QA to the exact candidate.
 
 **Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
 
-**Evidence**  split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log
+**Evidence**  split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
 
 ### M10 · Home, project switching and Codex
 
@@ -238,15 +243,15 @@ Current project engine, routing, eight lanes, tiered gates and existing workflow
 
 **Partial** · Depends on M11 · Reference pages 05
 
-Image comparison, mesh orbit, waveform, text, GIF, sampled macOS video and imported Unity thumbnails have local evidence. A disposable SQLite and Git test sent a revision back, rejected stale content and imported its correction exactly once.
+Review compares the complete submitted set to its exact role worktree destinations. Static images can show Current, Proposed or a draggable divider. The Inspector lists additions, replacements, byte differences and hashes. Confirmation rechecks the destination set before the first move. The disposable UI sample disables decisions. Separate core fixtures exercised stale replacements and import.
 
-- [ ] Bind automatic Current and Proposed views to actual revisions. Show visual property changes, budgets, destination, affected instances and next item.
+- [ ] Extend comparison to models, audio, properties and linked instances. Show budgets, navigate to the next item and prove the accepted bytes on a real role branch.
 - [ ] Verify all companion files, archived decisions and cloud revisions through the live review UI. Confirm the dependent task actually starts once.
 - [ ] Exercise real role worktree recovery after a failed Git operation. Keep automated policy and explicit human decisions distinct.
 
 **Acceptance**  Send back one variant. Reject stale approval. Accept the corrected asset once and verify downstream work unblocks.
 
-**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log
+**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log
 
 ### M13 · Merge and Quick Edit
 
@@ -266,27 +271,27 @@ Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and que
 
 **Partial** · Depends on M05 M06 · Reference pages 02,10,16
 
-Compiled tool listings match 191 unique IDs, eight role-specific grants and 66 stable destinations. Seven generator surfaces have direct links to inspect their output. The palette links tool identifiers to their owner and shows arguments and role access. The main Tools list is grouped by workflow. Tool context includes Inputs, Inspector and Codex alongside the live Scene. Tools can move below the viewport for wide work.
+The palette resolves 191 registered tool IDs and common terms such as graybox, lightmaps and foley. Favorite and recent tools reopen their original panels without dispatch. Only tool IDs persist. Tool-specific controls, manual actions and result handoffs still vary by destination.
 
-- [ ] Build searchable aliases, favorites, recent tools, validated forms and disabled reasons. Keep every tool individually callable under its original grants.
+- [ ] Test favorites through native input. Complete validated forms and disabled reasons. Keep every tool individually callable under its original grants.
 - [ ] Attach a preview or a clear read-only report to every result and run every eligible direct action with Codex offline.
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
-**Evidence**  descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log
+**Evidence**  descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
 
 ### M15 · Project browser and Asset Forge
 
 **Partial** · Depends on M08 M12 M14 · Reference pages 05,10
 
-Project Find indexes up to 1,200 nested files. Enter opens the exact imported asset and requests a digest-checked Unity thumbnail when supported. Escape returns to the same filter. Manual sets and staged submissions have separate review controls.
+Project indexes up to 1,200 local files independently of the Unity heartbeat. All files and folder breadcrumbs share the search and preview flow. A worker reads small local images and distinguishes LFS pointers from present content. Refresh discards the old page. Supported imported assets can request a separate Unity thumbnail when connected.
 
-- [ ] Replace generic tiles with a searchable thumbnail tree/grid, breadcrumbs, favorites and missing-LFS state.
+- [ ] Complete Project favorites, flexible grids, large-folder navigation, missing-object recovery and thumbnail invalidation after external edits.
 - [ ] Move and rename through AssetDatabase. Test reference preservation, drag and drop, pivot, topology, textures, LOD, variant history, stage and approve.
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -317,9 +322,9 @@ The docked Workspace shows first-parent commits, staged and working changes, con
 
 ### M18 · Workspace operations
 
-**Pending** · Depends on M07 M17 · Reference pages 08
+**Partial** · Depends on M07 M17 · Reference pages 08
 
-Redesigned writes are pending.
+Transfer compares incoming and outgoing committed files against a shared Git base. It distinguishes divergence, missing upstream, dirty files and unknown Unity state. No fetch, pull, push, sync or restore was executed by this preview.
 
 - [ ] Preview each Fetch, Pull, Push, Sync and Restore operation with project, branch, changed files and data loss risk.
 - [ ] Guard dirty Unity state, branch head, binding and accepted digest. Keep ordinary Git and LFS history separate from the snapshot archive.
@@ -327,13 +332,13 @@ Redesigned writes are pending.
 
 **Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
 
-**Evidence**  No live writes
+**Evidence**  integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
-**Pending** · Depends on M18 · Reference pages 09
+**Partial** · Depends on M18 · Reference pages 09
 
-The local browser shows base, local and incoming index versions including absent stages. The Swift conflict fixtures remain separate. Recovery copies, resolution and conditional writes are pending.
+Workspace compares the base, local and incoming Git stages. The desktop fixture covered text and PNG versions. Core fixtures covered absent versions, LFS pointers, binary hashes, asset and metadata pairing, size limits and stale inputs. Recovery copies, a merged draft, conditional writes and crash recovery remain open.
 
 - [ ] Keep conflicts inside Workspace. Compare base, local and incoming hashes with text, binary and asset/meta previews.
 - [ ] Offer keep, merge and preserve-both choices where safe. Record recovery copies and journal stages before replacement.
@@ -341,13 +346,13 @@ The local browser shows base, local and incoming index versions including absent
 
 **Acceptance**  Resolve text and binary races without data loss. Recover after a lost reply and crash. Stale base reopens the conflict.
 
-**Evidence**  sync2.log covers Companion only · scene30/workspace15/input.log
+**Evidence**  scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
 
 ### M20 · Service controls and cloud jobs
 
-**Pending** · Depends on M14 M17 · Reference pages 08,16
+**Partial** · Depends on M14 M17 · Reference pages 08,16
 
-Redesigned desktop service actions and live cloud validation are pending.
+A local SQLite record reserves each desktop request before dispatch. Tests covered duplicate clicks, canonical tool arguments, lost replies across restart, invalid job IDs and late receipts. Workspace displays the age of checkpoint and job reports separately. The adapter still lacks receipt lookup by request fingerprint. Account, lease, cost, cancellation and live offline routing remain open.
 
 - [ ] Show account and project scope, runtime, capability, lease, cost, budget, job identity, logs, cancel and review receipts.
 - [ ] Test desktop local-first and Companion cloud-first. Only eligible unavailability allows fallback. Query the original receipt after uncertainty.
@@ -355,39 +360,39 @@ Redesigned desktop service actions and live cloud validation are pending.
 
 **Acceptance**  Verified independent job, cancelled task, unavailable runtime and uncertain completion display accurately. No double billing or leaked credentials.
 
-**Evidence**  Live cloud untested
+**Evidence**  integration20-workspace.log · cloud_submission tests · no paid or live cloud actions
 
 ### M21 · Companion compatibility
 
 **Partial** · Depends on M12 M19 M20 · Reference pages 04,05,08,09
 
-Local Companion through d5656af includes scene inspection, version-bound investigation, history and repository previews. Twelve contract, eleven sync, three artifact and four repository editing checks passed. Unsigned arm64 simulator and device targets built. Local 112a27c adds Companion push routing and verified workspace links. The simulator build and local checks passed. Actual push delivery remains unverified.
+Companion 42 and the desktop reconnect and resume changes are integrated from b02b07c. Local Swift transport, scoped request, repository and tool-routing tests ran in isolation. The signed-device and live service cases remain unverified.
 
 - [ ] Pair a signed device in a disposable workspace. Verify browsing, attachment hashes, approvals, retries, disconnect and matching checkpoint after reconnect.
 - [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  overnight/ios-integration8 · integration8-repository.log · scene30/companion/contracts.log · scene30/companion/build.log
+**Evidence**  scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log
 
 ### M22 · Build Profiles, permissions and parity
 
 **Partial** · Depends on M10 M14 M17 · Reference pages 14,15,16
 
-The original destinations and roles remain discoverable. The Build Profiles chord reaches the existing shipping destination. Tool lookup shows actual advertised roles and input names. Material generation search opened the matching reference without starting a job.
+The dock keeps Scene visible while selecting a build destination. The six-target preview uses the engine’s output naming rules, labels examples in a disconnected workspace and distinguishes the active scene from inclusion in the build. The card labels the local or configured runner policy. All six target clicks passed in the Mac lab. Ctrl+B and Cmd+B opened the profile. Neither executed a build. The inventory still covers 66 destinations and eight roles.
 
 - [ ] Build platform profiles with ordered scenes, modules, output, runner, signing diagnostics, logs and release evidence. Test Build and Run separately from Publish.
 - [ ] Complete setup, update, keys, local trust, budgets, per-role execution, model, tools, gates and autopilot. Audit every destination.
 
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
-**Evidence**  matrix5.log · panels-final.log · describe.log · routes2.log
+**Evidence**  matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
 
 ### M09K · Keyboard acceptance
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-50 Mac rows have partial input evidence and 24 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+53 Mac rows have partial input evidence and 21 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
@@ -400,14 +405,14 @@ The original destinations and roles remain discoverable. The Build Profiles chor
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-The locked workspace passed 1,462 tests with 16 ignored. Both GPUI shells have separate paint checks. Input, interactive Unity, migration and phone fixtures have their own evidence. Short motion tests now pass on the Mac lab. The 11-minute direct manipulation test passed. The Inspector replay and split Game have separate results.
+The locked workspace passed 1,486 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log
+**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log
 
 ### M24 · Reversible rollout
 
@@ -493,7 +498,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Branches and devices, history and checkpoints, services and cloud jobs.
 
-**Current evidence**  Local history, file status, three-stage conflict IDs and one selected LFS cache digest have desktop evidence. Remote LFS, accepted service revision, device progress and job execution need independent proof.
+**Current evidence**  Workspace previews both sides of a divergent Git history, labels uncommitted changes separately and verifies local LFS bytes. Remote LFS, checkpoint acceptance, device status and job execution still require separate evidence.
 
 - [ ] Use one Workspace tab. Select a change once to trace its Git commit, archive, checkpoint digest, device acknowledgements and job receipts. Show last observation and pending operations separately.
 - [ ] Disconnect a phone while a branch is current. Keep each status truthful. Test fetch without sync and sync without mutating the normal branch.
@@ -502,7 +507,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  The same Workspace with base, local, remote and a proposed result.
 
-**Current evidence**  The local Git fixture exposes all three index versions in the same Workspace. The Swift recovery test covers a separate fixture. Desktop resolution remains open.
+**Current evidence**  The disconnected desktop fixture compares base, local and incoming versions of a lighting note and texture. The Swift recovery fixtures remain separate. Desktop resolution, journaling and conditional service writes are open.
 
 - [ ] Keep project and service context while changing only the center pane. Let users compare both originals, preview the result and inspect the recovery copy. Keep assets and metadata together.
 - [ ] Resolve text and binary examples by keyboard, simulate a crash and lost acknowledgement, and reject publication after the accepted digest changes.

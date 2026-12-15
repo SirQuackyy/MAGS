@@ -207,3 +207,29 @@ python3 tools/editor-lab/check_split.py "$run/input.log"
 The report includes the whole session, activation through the first pause, the focused interval from the letterbox check, and the brief W press through release. Phase boundaries use the last GPUI paint timestamp before each scripted event. Each surface needs its own matched receipt, sequence and capture time. Duplicate paints receive no credit. Preserve the activation delay and the duration of the movement when presenting these numbers. Wire 2 has no camera motion acknowledgement. This rate measures new painted frames only. Use the separate Edit Mode test to measure changed pixels tied to individual gestures.
 
 On macOS the navigation-capable client uses a 36 Hz Scene target in split Play Mode. Two pending images can share one bounded publication queue. One GPU slot stays available to Game. Both streams share three image buffers. The final-frame Game capture target remains 30 Hz. The Editor process can set `MAGS_LEGACY_SPLIT_RATE=1` for the earlier 15 Hz split Scene path. Normal Edit Mode and the protocol 1 mailbox remain independent.
+
+### Comparing the two negotiated frame sizes
+
+The normal Scene and Game stream remains 1280 × 720. For a controlled comparison, launch a marked disposable lab with `MAGS_PREVIEW_SIZE=960x540` and `MAGS_TRACE_STREAM=1` in the desktop environment. Leave the existing input steps and durations unchanged. Each new connection logs `MAGS_RESOLUTION`, the local stream number and the dimensions of its first validated frame. The label in the viewport shows 540p when that size is received. An older package can ignore the request. Check the trace for the actual size.
+
+Report the 540p experiment separately. The motion checker still reports all timings, changes, receipts and restoration, and deliberately exits nonzero for the 720p gate. A trace with mixed sizes also fails the full-resolution target. Earlier logs predate resolution markers and are identified as legacy by the motion checker. Camera stills remain full size.
+
+### Inspecting Playtest events and launch shortcuts
+
+With a clean marked lab and an attached interactive Editor, the debug `play` input sequence selects an event on the ruler after Game capture is released. It presses Right, Left and Right. The expected selected event IDs are 1, 2, 1 and 2. The sequence continues through Pause, Step, Resume and Stop. Run `check_split.py` on the log. Require the four IDs in the `ruler` field for this version. An older log without marker observations can show only row selection.
+
+The `build-keys` sequence checks both Build Profiles chords, disabled launch commands and composer focus. Run `check_build_keys.py` on the log. A pass shows routing and suppression in the marked project. It gives no evidence of a successful player build or external launch.
+
+Use `reconnect.py "$LAB" --cycles 12 --sizes` on a clean marked North Pier lab to cover each requested size with both normal shutdown and an interrupted socket. The unknown size should fall back to 720p. No additional Unity instance is needed.
+
+### Offline Project and staged import review
+
+Use an isolated copy of the marked three-file review lab with no Unity project settings and no connected backend. The 1180-point Mac input check expects eight files under Assets, seven at the root and one current image for the submitted model under `Assets/_Project/Art/Models/pier/Lantern_reference.png`. The three staged files are `Lantern.glb`, `Lantern_reference.png` and `Lantern_sound.wav` under `_Staging/pier/models`. The third project row is a valid LFS pointer sorted between the two example images and the model. Run in a fresh preferences directory. Record SHA-256 for every file under Assets and staging before and after the run.
+
+```sh
+MAGS_EDITOR=1 MAGS_EDITOR_LAB="$lab" MAGS_DISABLE_STREAM=1 MAGS_REVIEW_FIXTURE=1 \
+MAGS_CHECK_INPUT=outputs MAGS_CHECK_COMPARE=1 target/debug/gamedev-studio > "$run/input.log" 2>&1
+python3 tools/editor-lab/check_import_preview.py "$run/input.log"
+```
+
+The check covers two folder depths, return to All files, Refresh, the model and its two companions, Current, Proposed, Wipe, divider movement, an unavailable pointer and return to Scene. It must keep decisions disabled. Check the two file manifests independently. A pass cannot establish a successful import or audible playback.
