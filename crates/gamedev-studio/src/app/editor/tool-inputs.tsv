@@ -33,7 +33,7 @@ coverage_gaps	orchestrator qa-telemetry unity-systems	-	paths top
 coverage_map	orchestrator qa-telemetry unity-systems	-	depth maxTypes paths
 crash_list	qa-telemetry unity-systems	-	limit signature status
 cutscene_build	animation-rigging	name	save scenePath
-cutscene_preview	animation-rigging	name	count height width
+cutscene_preview	animation-rigging	name	count height scenePath width
 cutscene_script	animation-rigging ideation-generalist	action	name script toml
 data_table	ideation-generalist unity-systems	action	dryRun folder path type
 destructible_build	3d-modeling unity-systems	fractured intact	chunkLifetime explosionForce explosionRadius health impactSpeed material name pool sidecar
