@@ -102,7 +102,11 @@ impl StudioApp {
                                         hit.borrow_mut().insert(t.id(), bounds);
                                     },
                                 )
+                                // A full-sized absolute child without an origin
+                                // follows the label's static layout position.
                                 .absolute()
+                                .top_0()
+                                .left_0()
                                 .size_full()
                                 .into_any_element(),
                             );
