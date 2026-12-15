@@ -18,7 +18,8 @@ struct WorkflowBoard: View {
         List {
             if let message { Text(message).font(.callout).textSelection(.enabled) }
             if !current { ProgressView("Syncing workflows…") }
-            Section("Workflows") {
+            DesktopControlSection()
+            Section("Cloud workflows") {
                 if flows.isEmpty && current { Text("No feature plans yet.").foregroundStyle(.secondary) }
                 ForEach(flows) { flow in
                     NavigationLink {
@@ -31,53 +32,24 @@ struct WorkflowBoard: View {
                     }
                 }
             }
-            ForEach(desktop) { feed in
-                if !feed.items.isEmpty {
-                    Section("Desktop workflows") {
-                        ForEach(feed.items.sorted { $0.failed != $1.failed ? $0.failed : $0.updated > $1.updated }) { run in
-                            NavigationLink {
-                                List {
-                                    Text(run.stateLabel)
-                                    if run.tasks.contains(where: { $0.deps != nil }) {
-                                        StoredTaskGraph(nodes: run.tasks.map { task in
-                                            LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
-                                                     deps: task.deps ?? [], summary: task.summary)
-                                        })
-                                    }
-                                    if run.canRetry {
-                                        Button("Retry failed tasks on paired Mac") { desktopRetry=feed.id+"/"+run.id }
-                                            .disabled(working || !current)
-                                            .confirmationDialog("Queue this retry for the paired desktop?",isPresented:Binding(get:{desktopRetry==feed.id+"/"+run.id},set:{if !$0 {desktopRetry=nil}}),titleVisibility:.visible) {
-                                                Button("Queue retry") { Task { await retryDesktop(run,feed:feed.id) } }
-                                            }
-                                    }
-                                    if let message { Text(message).font(.callout) }
-                                    ForEach(run.tasks) { task in
-                                        VStack(alignment:.leading,spacing:4) {
-                                            Text(task.title)
-                                            Text(task.role+" · "+task.status.capitalized).font(.caption)
-                                            Text("Attempts: \(task.attempts) · Retries: \(task.retries)").font(.caption)
-                                        }
-                                    }
-                                }.navigationTitle(run.title)
-                            } label: {
-                                VStack(alignment:.leading) { Text(run.title); Text(run.stateLabel).font(.caption) }
-                            }
-                        }
-                    }
-                }
-            }
+            desktopList
             Section("Backlog") {
                 ForEach(backlog.items) { item in
                     VStack(alignment:.leading,spacing:8) {
-                        Text(item.prompt)
+                        Text(item.jobSummary ?? item.prompt).textSelection(.enabled)
+                        if item.needsDesktop && item.status=="queued" {
+                            Label("Waiting in the Mac’s Studio backlog",systemImage:"desktopcomputer").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let labels=item.labels,!labels.isEmpty {
+                            Text(labels.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
+                        }
                         HStack {
                             Text("Priority \(item.priority) · \(item.status)").font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             if item.canRemove {
                                 Menu {
                                     if item.status=="queued" {
-                                        Button("Plan feature") { Task { await plan(item) } }
+                                        if !item.needsDesktop { Button("Plan feature") { Task { await plan(item) } } }
                                         Button("Move up") { Task { await move(item, by:-1) } }
                                         Button("Move down") { Task { await move(item, by:1) } }
                                     }
@@ -99,6 +71,60 @@ struct WorkflowBoard: View {
         } message: { item in Text(item.prompt) }
         .refreshable { await studio.sync(); await load() }
         .task(id:studio.space?.head.digest) { await load() }
+        .modifier(DesktopMonitor())
+    }
+    private func nameFor(_ feed:DesktopActivity) -> String {
+        studio.devices.first(where:{$0.id==feed.id})?.name ?? "Desktop · "+String(feed.id.prefix(4)).uppercased()
+    }
+    private var desktopList: some View {
+        ForEach(desktop) { feed in
+            if !feed.items.isEmpty {
+                Section(nameFor(feed)) {
+                    ForEach(feed.items.sorted { $0.failed != $1.failed ? $0.failed : $0.updated > $1.updated }) { run in
+                        NavigationLink {
+                            desktopDetail(run,feed:feed)
+                        } label: {
+                            VStack(alignment:.leading) { Text(run.title); Text(run.stateLabel).font(.caption) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private func desktopDetail(_ run:DesktopActivity.Run,feed:DesktopActivity) -> some View {
+        let key=feed.id+"/"+run.id
+        let showRetry=Binding<Bool>(get:{desktopRetry==key},set:{if !$0 {desktopRetry=nil}})
+        return List {
+            Text(run.stateLabel)
+            if run.gate=="awaiting-approval" {
+                if let scope=studio.space?.scope,let plan=run.plan {
+                    DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)
+                } else {
+                    Label("Open this plan on the Mac. A complete review copy isn’t available here.",systemImage:"macbook")
+                }
+            }
+            if run.tasks.contains(where: { $0.deps != nil }) {
+                StoredTaskGraph(nodes: run.tasks.map { task in
+                    LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
+                             deps: task.deps ?? [], summary: task.summary)
+                })
+            }
+            if run.canRetry {
+                Button("Retry failed tasks on paired Mac") { desktopRetry=key }
+                    .disabled(working || !current)
+                    .confirmationDialog("Queue this retry for the paired desktop?",isPresented:showRetry,titleVisibility:.visible) {
+                        Button("Queue retry") { Task { await retryDesktop(run,feed:feed.id) } }
+                    }
+            }
+            if let message { Text(message).font(.callout) }
+            ForEach(run.tasks) { task in
+                VStack(alignment:.leading,spacing:4) {
+                    Text(task.title)
+                    Text(task.role+" · "+task.status.capitalized).font(.caption)
+                    Text("Attempts: \(task.attempts) · Retries: \(task.retries)").font(.caption)
+                }
+            }
+        }.navigationTitle(run.title)
     }
     private func load() async {
         guard let base = studio.space else { checkpoint=nil; return }
@@ -207,6 +233,20 @@ struct WorkflowDetail: View {
                             if let summary=state.summary, !summary.isEmpty { Text(summary).textSelection(.enabled) }
                         }
                     }
+                }
+            }
+            if let pending=data.execution?.proposals,!pending.isEmpty {
+                Section {
+                    ForEach(Array(pending.enumerated()),id:\.offset) { _,proposal in
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(proposal.kind=="memory" ? "Role memory" : "Backlog item").bold()
+                            Text(proposal.role+(proposal.priority.map { " · Priority "+String($0) } ?? "")).font(.caption)
+                            if let heading=proposal.heading,!heading.isEmpty { Text(heading).font(.subheadline) }
+                            Text(proposal.text).textSelection(.enabled)
+                        }
+                    }
+                } header: { Text("Follow-ups") } footer: {
+                    Text(data.gate=="applied" ? "Included in the applied result." : data.gate=="discarded" ? "Discarded with the result." : "Applying this workflow also saves these follow-ups. Discarding it leaves them out.")
                 }
             }
             if data.canRetry {
@@ -322,5 +362,186 @@ struct WorkflowDetail: View {
             try await studio.submitTask(draft)
             sent=true; message="Decision queued. Return to Workflows for the synced result."
         } catch { message=error.localizedDescription }
+    }
+}
+
+struct DesktopMonitor: ViewModifier {
+    @EnvironmentObject private var studio: Studio
+    @Environment(\.scenePhase) private var phase
+    func body(content: Content) -> some View {
+        content.task(id:phase == .active ? studio.space?.scope : nil) {
+            guard phase == .active else { return }
+            await studio.monitorDesktops()
+        }
+    }
+}
+
+struct DesktopStatusLine:View {
+    @EnvironmentObject private var studio:Studio
+    var body:some View {
+        let active=studio.devices.filter(\.online)
+        let label=studio.deviceError ? "Status unavailable" : studio.deviceCheck == nil ? "Checking…" :
+            active.isEmpty ? "No Mac connected" : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
+        HStack {
+            Label("Desktop",systemImage:"desktopcomputer")
+            Spacer()
+            Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
+                .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
+        }
+    }
+}
+
+private struct DesktopControlSection: View {
+    @EnvironmentObject private var studio:Studio
+    var body:some View {
+        Section {
+            if studio.devices.isEmpty {
+                DesktopStatusLine()
+                Text("Open the same workspace in MAGS on your Mac and reconnect Project sync. Keep the Mac awake while it runs.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Check connection") { Task { await studio.pollDesktops() } }
+            }
+            ForEach(studio.devices) { device in
+                VStack(alignment:.leading,spacing:8) {
+                    Label(device.name,systemImage:"desktopcomputer").font(.headline)
+                    HStack(spacing:6) {
+                        Circle().fill(device.online ? Color.signal : Color.secondary).frame(width:8,height:8)
+                        Text(device.online ? "Connected" : "Offline")
+                        Text("· Last seen "+(Date().addingTimeInterval(-Double(device.age))).formatted(.relative(presentation:.numeric)))
+                            .foregroundStyle(.secondary)
+                    }.font(.caption)
+                    if let last=device.last { Text(last.message).font(.callout) }
+                }.padding(.vertical,4)
+                if let scope=studio.space?.scope {
+                    NavigationLink {
+                        DesktopBrief(feed:device.id,scope:scope,name:device.name)
+                    } label: { Label("Start workflow on Mac",systemImage:"play.circle") }
+                    .disabled(!device.ready)
+                }
+            }
+        } header: { Text("Paired desktops") } footer: {
+            Text("MAGS relays requests through your signed-in workspace. The selected Mac runs Codex with its own project and tools. Cloud tasks still run when the Mac is offline.")
+        }
+    }
+}
+
+private struct DesktopBrief:View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,name:String
+    @State private var prompt=""
+    @State private var confirm=false
+    @State private var sending=false
+    @State private var message:String?
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var ticket=UUID()
+    private var device:DesktopDevice? { studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed}):nil }
+    private var valid:Bool { !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && prompt.utf8.count<=8192 }
+    var body:some View {
+        Form {
+            Section("Run on") {
+                Label(name,systemImage:"desktopcomputer")
+                Text(studio.space?.scope==scope ? studio.workspaceName : "Workspace changed")
+                Text(device?.online==true ? "Connected through MAGS" : "Desktop unavailable").foregroundStyle(.secondary)
+            }
+            Section {
+                TextField("Describe a feature, desired behavior and checks…",text:$prompt,axis:.vertical)
+                    .lineLimit(5...14).disabled(sending || receipt != nil)
+                    .onChange(of:prompt) { _,_ in ticket=UUID();message=nil }
+                if prompt.utf8.count>8192 { Text("Shorten the brief to 8 KB.").foregroundStyle(.orange) }
+            } header: { Text("Feature brief") } footer: {
+                Text("The Mac drafts a blueprint and runs its review. You can approve it here before implementation starts.")
+            }
+            if let receipt {
+                Section {
+                    Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
+                    NavigationLink("Live workflows and agent output") { LiveWorkflows() }
+                }
+            } else {
+                Button("Start planning on Mac") { confirm=true }
+                    .disabled(!valid || sending || device?.ready != true)
+                    .confirmationDialog("Start planning on "+name+"?",isPresented:$confirm,titleVisibility:.visible) {
+                        Button("Send to Mac") { Task { await send() } }
+                    } message: { Text("Uses Codex on this Mac in "+studio.workspaceName+".") }
+            }
+            if let message { Text(message).foregroundStyle(.orange) }
+        }
+        .navigationTitle("New desktop workflow")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+    }
+    private func send() async {
+        guard !sending,receipt==nil,let selected=device,selected.ready,valid,let base=studio.space,base.scope==scope else { return }
+        sending=true
+        defer { sending=false }
+        do {
+            let api=try await studio.client()
+            guard studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
+            receipt=try await api.runOnDesktop(selected,in:base,id:ticket,prompt:prompt)
+            message=nil
+        } catch { message="Couldn’t confirm delivery. Check desktop status and retry this brief if needed." }
+        await studio.pollDesktops()
+    }
+}
+
+private struct DesktopReview: View {
+    @EnvironmentObject private var studio:Studio
+    let run:DesktopActivity.Run
+    let plan:DesktopCard
+    let feed,scope:String
+    @State private var confirm=false
+    @State private var sending=false
+    @State private var message:String?
+    @State private var ticket=UUID()
+    @State private var receipt:DesktopDevice.Receipt?
+    private var device:DesktopDevice? { studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed}):nil }
+    var body:some View {
+        Section("Review on iPhone") {
+            Text(plan.card.summary).textSelection(.enabled)
+            ForEach(Array(plan.card.tasks.enumerated()),id:\.offset) { _,step in
+                VStack(alignment:.leading,spacing:5) {
+                    Text(step.title).font(.headline)
+                    Text(step.role+" · "+step.id).font(.caption).foregroundStyle(.secondary)
+                    Text(step.detail).font(.callout).textSelection(.enabled)
+                    if !step.deps.isEmpty { Text("After "+step.deps.joined(separator:", ")).font(.caption) }
+                }.padding(.vertical,3)
+            }
+            ForEach(plan.card.constraints ?? [],id:\.self) { Text($0) }
+            ForEach(plan.card.risks ?? [],id:\.self) { Label($0,systemImage:"exclamationmark.triangle") }
+            if let review=run.review {
+                DisclosureGroup("Complete blueprint") {
+                    Text(pretty(review)).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                }
+            }
+        }
+        Section {
+            if let receipt {
+                Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
+            } else if let device, device.online {
+                Button("Approve and run on Mac") { confirm=true }
+                    .disabled(sending || !device.ready)
+                    .confirmationDialog("Approve this plan on "+device.name+"?",isPresented:$confirm,titleVisibility:.visible) {
+                        Button("Approve and run") { Task { await approve() } }
+                    } message: { Text("This starts work in the Mac’s project branches using its last local commit. Uncommitted edits aren’t included. Merge review stays separate.") }
+            } else { Text("Reconnect this Mac to approve the plan.").foregroundStyle(.secondary) }
+            if let message { Text(message).foregroundStyle(.orange) }
+        }
+        .modifier(DesktopMonitor())
+    }
+    private func pretty(_ text:String)->String {
+        guard let object=try? JSONSerialization.jsonObject(with:Data(text.utf8)),
+              let data=try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) else { return text }
+        return String(decoding:data,as:UTF8.self)
+    }
+    private func approve() async {
+        guard !sending,receipt==nil,let selected=device,selected.ready,let base=studio.space,base.scope==scope else { return }
+        sending=true
+        defer { sending=false }
+        do {
+            let api=try await studio.client()
+            guard studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
+            receipt=try await api.runOnDesktop(selected,in:base,id:ticket,approve:run)
+            message=nil
+        } catch { message="Couldn’t confirm approval. Check the latest plan and desktop status." }
+        await studio.pollDesktops()
     }
 }

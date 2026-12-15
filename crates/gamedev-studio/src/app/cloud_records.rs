@@ -45,6 +45,14 @@ pub(super) struct ReviewItem {
     pub asset: ReviewFile,
     pub previews: Vec<ReviewFile>,
 }
+#[derive(Clone, Deserialize)]
+pub(super) struct Proposal {
+    pub role: String,
+    pub kind: String,
+    pub text: String,
+    pub heading: Option<String>,
+    pub priority: Option<u32>,
+}
 #[derive(Clone, Default, Deserialize)]
 pub(super) struct Execution {
     pub tasks: Vec<TaskState>,
@@ -52,6 +60,8 @@ pub(super) struct Execution {
     pub changes: Vec<Change>,
     #[serde(default)]
     pub reviews: Vec<ReviewItem>,
+    #[serde(default)]
+    pub proposals: Vec<Proposal>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

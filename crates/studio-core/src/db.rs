@@ -312,17 +312,30 @@ impl Db {
 
     /// Allocate `idea-<seq>-<slug>`.
     pub fn create_idea(&self, title: &str, prompt: &str, kind: &str, source: Option<&str>) -> Result<String> {
+        self.create_idea_once(title, prompt, kind, source, None)?.context("missing new idea")
+    }
+
+    // The receipt and the idea commit together. A lost network acknowledgement
+    // must never launch a second orchestrator, including after an app restart.
+    pub(crate) fn create_idea_once(&self, title: &str, prompt: &str, kind: &str,
+                                  source: Option<&str>, ticket: Option<&str>) -> Result<Option<String>> {
         let slug = slugify(title, 32);
-        self.with(|c| {
-            let seq: i64 = c.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM ideas", [], |r| r.get(0))?;
-            let id = format!("idea-{seq:04}-{slug}");
-            let now = now_ms();
-            c.execute(
-                "INSERT INTO ideas(id,seq,title,prompt,kind,gate,source,created_ms,updated_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
-                params![id, seq, title, prompt, kind, enum_str(&GateState::Drafting), source, now],
-            )?;
-            Ok(id)
-        })
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(key) = ticket {
+            if tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')", [key])? == 0 {
+                return Ok(None);
+            }
+        }
+        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM ideas", [], |r| r.get(0))?;
+        let id = format!("idea-{seq:04}-{slug}");
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO ideas(id,seq,title,prompt,kind,gate,source,created_ms,updated_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+            params![id, seq, title, prompt, kind, enum_str(&GateState::Drafting), source, now],
+        )?;
+        tx.commit()?;
+        Ok(Some(id))
     }
 
     pub fn set_gate(&self, idea: &str, gate: GateState) -> Result<()> {
@@ -372,8 +385,22 @@ impl Db {
     // ---------------------------------------------------------------- tasks
 
     pub fn upsert_tasks(&self, idea: &str, nodes: &[TaskNode]) -> Result<()> {
+        self.save_tasks(idea, nodes, None)
+    }
+
+    // Approve exactly the blueprint reviewed on the phone. Gate, revision,
+    // idempotency receipt and new DAG all change in one write transaction.
+    pub(crate) fn save_tasks(&self, idea: &str, nodes: &[TaskNode], approval: Option<(&str,&str)>) -> Result<()> {
+        use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some((ticket, expected)) = approval {
+            let raw: String = tx.query_row("SELECT blueprint FROM ideas WHERE id=? AND gate='awaiting-approval'",
+                                         [idea], |r| r.get(0))?;
+            anyhow::ensure!(Sha256::digest(raw.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>() == expected, "The reviewed plan changed");
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')", [ticket])?;
+            tx.execute("UPDATE ideas SET gate='approved',updated_ms=?2 WHERE id=?1", params![idea, now_ms()])?;
+        }
         for n in nodes {
             tx.execute(
                 "INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,attempts,updated_ms)
@@ -960,6 +987,27 @@ pub fn slugify(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_desktop_starts_and_approves_only_once() {
+        use sha2::{Digest,Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("studio.db")).unwrap();
+        let start = || db.create_idea_once("Test","feature","Full-Feature",None,Some("phone1")).unwrap();
+        let id = start().unwrap();
+        assert!(start().is_none());
+        let blueprint = crate::blueprint::tests::sample();
+        db.set_blueprint(&id, &blueprint).unwrap();
+        let nodes: Vec<_> = blueprint.to_dag().unwrap().nodes().cloned().collect();
+        let hash = Sha256::digest(serde_json::to_vec(&blueprint).unwrap()).iter().map(|b|format!("{b:02x}")).collect::<String>();
+        assert!(db.save_tasks(&id,&nodes,Some(("phone2",&hash))).is_err());
+        db.set_gate(&id, GateState::AwaitingApproval).unwrap();
+        assert!(db.save_tasks(&id,&nodes,Some(("phone2","stale"))).is_err());
+        assert!(db.meta_get("phone2").unwrap().is_none());
+        db.save_tasks(&id,&nodes,Some(("phone2",&hash))).unwrap();
+        assert!(db.save_tasks(&id,&nodes,Some(("phone3",&hash))).is_err());
+        assert_eq!(db.idea(&id).unwrap().unwrap().gate, GateState::Approved);
+    }
 
     #[test]
     fn retry_restores_only_failed_chain_once() {

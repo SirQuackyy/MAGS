@@ -93,6 +93,22 @@ impl StudioApp {
                 }
             }
             if let Some(exec) = &flow.execution {
+                if !exec.proposals.is_empty() {
+                    let note = match flow.gate.as_str() {
+                        "applied" => "Follow-ups saved with the result",
+                        "discarded" => "Follow-ups discarded with the result",
+                        _ => "Applying this workflow also saves these follow-ups",
+                    };
+                    card = card.child(div().text_sm().child(note));
+                }
+                for proposal in &exec.proposals {
+                    let label = if proposal.kind=="memory" {
+                        format!("Role memory · {} · {}",proposal.role,proposal.heading.as_deref().unwrap_or_default())
+                    } else {
+                        format!("Backlog · {} · Priority {}",proposal.role,proposal.priority.unwrap_or(5))
+                    };
+                    card = card.child(div().text_xs().child(label)).child(div().text_xs().child(proposal.text.clone()));
+                }
                 for (n, review) in exec.reviews.iter().enumerate() {
                     card = card.child(div().text_sm().child(format!("{} · revision {}", review.asset_id, review.revision)));
                     if !review.notes.is_empty() {

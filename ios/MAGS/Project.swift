@@ -401,6 +401,30 @@ struct SharedBacklog: Codable, Equatable {
         var status: String
         var workflow: String?
         var retryOf: String?
+        var labels: [String]?
+        var needsDesktop: Bool {
+            let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            return ["studio-job:","tests-generate:","deps-update:","remember:","/remember","quick:","/quick"].contains { text.hasPrefix($0) }
+        }
+        var jobSummary: String? {
+            let lines=prompt.split(separator:"\n",maxSplits:1)
+            guard let first=lines.first,first.hasPrefix("studio-job: ") else { return nil }
+            let parts=first.dropFirst("studio-job: ".count).split(separator:" ",maxSplits:1)
+            guard let kind=parts.first else { return nil }
+            var info=[kind.replacingOccurrences(of:"-",with:" ").capitalized]
+            if parts.count==2 {
+                guard let args=try? JSONSerialization.jsonObject(with:Data(parts[1].utf8)) as? [String:Any] else { return nil }
+                for key in args.keys.sorted() {
+                    let value=args[key]!
+                    let str:String
+                    if let n=value as? NSNumber,CFGetTypeID(n)==CFBooleanGetTypeID() { str=n.boolValue ? "On" : "Off" }
+                    else { str=String(describing:value) }
+                    info.append(key.capitalized+" · "+str)
+                }
+            }
+            if lines.count==2 { info.append(String(lines[1])) }
+            return info.joined(separator:"\n")
+        }
         var canRetry: Bool { ["failed","skipped","rejected","discarded"].contains(status) }
         var canRemove: Bool { canRetry || ["queued","done","applied"].contains(status) }
     }
@@ -409,7 +433,7 @@ struct SharedBacklog: Codable, Equatable {
         guard item.canRetry, let index=items.firstIndex(of:item) else { throw Issue.stale }
         items.remove(at:index)
         items.append(Item(id:UUID().uuidString.lowercased(),prompt:item.prompt,priority:item.priority,
-                          status:"queued",retryOf:item.id))
+                          status:"queued",retryOf:item.id,labels:item.labels))
     }
 
     mutating func remove(_ item: Item) throws {
@@ -423,6 +447,9 @@ struct SharedBacklog: Codable, Equatable {
                   (1...5).contains(item.priority), !item.prompt.isEmpty, item.prompt.utf8.count <= 6000,
                   item.retryOf.map({ UUID(uuidString:$0)?.uuidString.lowercased() == $0 && $0 != item.id }) ?? true,
                   item.status.isLabel, item.workflow.map(WorkflowRecord.isJob) ?? true else { throw Issue.invalid }
+            if let labels=item.labels {
+                guard labels.count<=12,labels.allSatisfy({ !$0.isEmpty && $0.utf8.count<=150 }) else { throw Issue.invalid }
+            }
             try WorkspaceNote.validate(item.prompt)
         }
         return self
@@ -450,6 +477,12 @@ struct WorkflowRecord: Decodable {
         let tasks: [TaskState]
         let changes: [Change]?
         let reviews: [AssetReview]?
+        let proposals: [Proposal]?
+        struct Proposal: Decodable {
+            let role,kind,text:String
+            let priority:Int?
+            let heading:String?
+        }
         struct AssetReview: Decodable, Identifiable {
             let id, revision: Int
             let assetId, role, kind, notes: String
@@ -517,7 +550,14 @@ struct DesktopActivity: Decodable, Identifiable {
         let id, title, gate: String
         let updated: Int64
         let revision: String?
+        let review: String?
         let tasks: [Step]
+        var plan: DesktopCard? {
+            guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
+                  let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),
+                  record.idea==id,record.card.title==title,!record.card.tasks.isEmpty else { return nil }
+            return record
+        }
         var canRetry: Bool {
             gate=="approved" && revision?.isDigest==true && failed && tasks.allSatisfy { ["failed","done","cancelled"].contains($0.status) }
         }
@@ -548,4 +588,42 @@ struct WorkspaceWorkflow: Identifiable {
     let entry: Entry
     let value: WorkflowRecord
     var id: String { value.source ?? report }
+}
+
+struct DesktopDevice: Decodable, Identifiable {
+    struct Receipt: Decodable {
+        let id,op,state:String
+        var message:String {
+            switch state {
+            case "queued": return "Sent · waiting for the Mac to confirm"
+            case "started": return op=="approve" ? "Mac started the approved workflow" : "Mac started planning"
+            case "failed": return "Couldn’t start. Check Activity on the Mac."
+            case "expired": return "No confirmation received. Check workflows before resending."
+            default: return "The plan changed. Open the latest copy to review it."
+            }
+        }
+    }
+    let feed,label:String
+    let session:String?
+    let online:Bool
+    let age:Int
+    let last:Receipt?
+    var id:String { feed }
+    var ready:Bool { online && session != nil && last?.state != "queued" }
+    var name:String { label+" · "+String(feed.prefix(4)).uppercased() }
+}
+
+struct DesktopCard:Decodable {
+    let idea:String
+    let card:Card
+    struct Card:Decodable {
+        let title,summary:String
+        let tasks:[Step]
+        let risks:[String]?
+        let constraints:[String]?
+    }
+    struct Step:Decodable {
+        let id,title,role,detail:String
+        let deps:[String]
+    }
 }

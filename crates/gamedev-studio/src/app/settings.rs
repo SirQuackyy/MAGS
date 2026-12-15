@@ -221,7 +221,7 @@ impl StudioApp {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let mut child = studio_proc::tokio_command(&adapter)
-                    .env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
+                    .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
                     .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     .kill_on_drop(true).spawn()?;
                 if let Some(input) = input {
@@ -237,6 +237,19 @@ impl StudioApp {
                         if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
                             b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
                         }
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RUN ") {
+                        if raw.len() <= 52000 {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+                                let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+                                let id = field("id");
+                                let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-');
+                                if let Some(active) = b.studio().filter(|s| valid && s.paths.root == root && std::sync::Arc::ptr_eq(s,&studio)) {
+                                    b.spawn("phone workflow",active.companion_request(id,field("op"),field("prompt"),field("idea"),field("revision")));
+                                }
+                            }
+                        }
+                        continue;
                     }
                     if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RETRY ") {
                         let fields: Vec<_> = raw.split(' ').collect();

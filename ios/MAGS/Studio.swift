@@ -5,7 +5,37 @@ import SwiftUI
     @Published var profile:Profile?
     @Published var paired=false
     @Published var workspaceName=""
-    @Published var space:Workspace?
+    @Published var space:Workspace? {
+        didSet { if oldValue?.scope != space?.scope { devices=[]; deviceCheck=nil; deviceError=false } }
+    }
+    @Published var devices:[DesktopDevice]=[]
+    @Published var deviceCheck:Date?
+    @Published var deviceError=false
+    private var deviceProbe=UUID()
+    func pollDesktops() async {
+        guard let base=space else { return }
+        let stamp=UUID()
+        deviceProbe=stamp
+        do {
+            let rows=try await client().desktops(in:base)
+            guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
+            devices=rows
+            deviceCheck=Date()
+            deviceError=false
+        } catch {
+            guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
+            devices=[]
+            deviceCheck=nil
+            deviceError=true
+        }
+    }
+    func monitorDesktops() async {
+        while !Task.isCancelled && space != nil {
+            await pollDesktops()
+            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued"}) ? 3 : 12)) }
+            catch { return }
+        }
+    }
     @Published var snapshot=Snapshot()
     @Published var busy=false
     @Published var syncing=false
