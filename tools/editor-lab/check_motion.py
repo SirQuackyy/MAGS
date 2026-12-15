@@ -163,12 +163,16 @@ def measure(log, *, timeline=False):
                 and writes == expected
                 and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(specs)
                 and bool(docked))
+    sizes = records(r'RESOLUTION (.*)')
+    resolution = {"0 1280 720": "1280x720", "0 960 540": "960x540"}.get(
+        sizes[0] if len(sizes) == 1 else None)
     return {
+        'resolution': resolution or ('legacy' if not sizes else 'invalid'),
         'phases': phases, 'restored': restored, 'handles': handles, 'lighting': lighting,
         'exact_pixels': bool(exact), 'from_press': from_press,
         'edit_receipts': [dict(action=op, ok=ok == 'true', elapsed_ms=int(ms))
                           for op, ok, ms in timed_receipts if op not in ('select', 'snapshot')],
-        'pass': restored and len(phases) == len(specs)
+        'pass': restored and len(phases) == len(specs) and (not sizes or resolution == '1280x720')
                 and (not from_press or bool(exact))
                 and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values()),
     }

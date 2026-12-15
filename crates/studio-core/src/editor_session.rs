@@ -325,6 +325,7 @@ fn invalid_projection_does_not_attach_to_scene() {
 /// Never allocate from dimensions reported by the peer.
 #[derive(Debug)]
 pub struct Frame {
+    pub size: PreviewSize,
     pub game: bool,
     pub input: bool,
     /// Some only on a negotiated navigation stream. Zero means no motion yet.
@@ -339,12 +340,48 @@ pub struct Frame {
 
 pub const WIDTH: usize = 1280;
 pub const HEIGHT: usize = 720;
-const SIZE: usize = WIDTH * HEIGHT * 4;
+/// The receiver allocates only known, locally bounded frame sizes. Older
+/// bridges ignore the optional previewSize field and stay at full resolution.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum PreviewSize {
+    #[default]
+    Full,
+    Compact,
+}
 
-fn header(bytes: &[u8; 48], previous: u64) -> Result<(u64, u64, u64)> {
+impl PreviewSize {
+    pub fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::Full => (WIDTH, HEIGHT),
+            Self::Compact => (960, 540),
+        }
+    }
+
+    fn bytes(self) -> usize {
+        let (width, height) = self.dimensions();
+        width * height * 4
+    }
+
+    fn negotiate(self, peer: &Value) -> Result<Self> {
+        let matches = |size: Self| {
+            let (width, height) = size.dimensions();
+            peer["width"] == width && peer["height"] == height
+        };
+        if matches(Self::Full) {
+            Ok(Self::Full)
+        } else if self == Self::Compact && matches(self) {
+            Ok(self)
+        } else {
+            anyhow::bail!("Unsupported camera stream resolution")
+        }
+    }
+}
+
+fn header(bytes: &[u8; 48], previous: u64, size: PreviewSize) -> Result<(u64, u64, u64)> {
+    let (width, height) = size.dimensions();
     let field = |i: usize| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
     ensure!(
-        field(3) == WIDTH as u64 && field(4) == HEIGHT as u64 && field(5) == SIZE as u64,
+        field(3) == width as u64 && field(4) == height as u64 && field(5) == size.bytes() as u64,
         "Invalid frame format"
     );
     ensure!(field(0) > previous, "Out-of-order frame");
@@ -452,6 +489,18 @@ impl EditorSession {
         transform: impl Fn() -> Option<TransformSample>,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<PreviewEnd> {
+        self.camera_stream_at(PreviewSize::Full, packet, navigation, transform, sink)
+            .await
+    }
+
+    pub async fn camera_stream_at(
+        &self,
+        requested: PreviewSize,
+        packet: impl Fn(bool) -> u8,
+        navigation: Option<impl Fn() -> Option<CameraDelta>>,
+        transform: impl Fn() -> Option<TransformSample>,
+        sink: impl Fn(Frame) -> bool,
+    ) -> Result<PreviewEnd> {
         use std::os::unix::fs::DirBuilderExt;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -476,18 +525,19 @@ impl EditorSession {
             open["cameraNavigation"] = json!(1);
             open["selectionAxes"] = json!(1);
         }
+        if requested == PreviewSize::Compact {
+            open["previewSize"] = json!("960x540");
+        }
         let handshake = self.request("viewport_open", open).await?;
         let v3 =
             navigation.is_some() && handshake["wire"] == 3 && handshake["cameraNavigation"] == 1;
         let mut delivered = false;
         let outcome = async {
             ensure!(
-                (handshake["wire"] == 2 || v3)
-                    && handshake["format"] == "BGRA8"
-                    && handshake["width"] == WIDTH
-                    && handshake["height"] == HEIGHT,
+                (handshake["wire"] == 2 || v3) && handshake["format"] == "BGRA8",
                 "Unsupported camera stream format"
             );
+            let size = requested.negotiate(&handshake)?;
             let wait = Duration::from_secs(4);
             let (mut stream, _) = timeout(wait, listener.accept()).await??;
             drop(listener);
@@ -526,7 +576,7 @@ impl EditorSession {
                 loop {
                     let mut meta = [0; 48];
                     timeout(wait, stream.read_exact(&mut meta)).await??;
-                    let (sequence, captured_ms, dropped) = header(&meta, last)?;
+                    let (sequence, captured_ms, dropped) = header(&meta, last, size)?;
                     let source = timeout(wait, stream.read_u64_le()).await??;
                     ensure!(source <= 1, "Invalid frame source");
                     let camera_ack = if v3 {
@@ -541,11 +591,12 @@ impl EditorSession {
                     } else {
                         None
                     };
-                    let mut pixels = vec![0; SIZE];
+                    let mut pixels = vec![0; size.bytes()];
                     timeout(wait, stream.read_exact(&mut pixels)).await??;
                     last = sequence;
                     delivered = true;
                     if !sink(Frame {
+                        size,
                         game: source == 1,
                         camera_ack,
                         transform_preview,
@@ -574,15 +625,40 @@ impl EditorSession {
 
 #[test]
 fn frame_limits() {
-    let mut bytes = [0; 48];
-    for (i, n) in [2, 3, 0, WIDTH as u64, HEIGHT as u64, SIZE as u64]
-        .into_iter()
-        .enumerate()
-    {
-        bytes[i * 8..i * 8 + 8].copy_from_slice(&n.to_le_bytes());
+    for size in [PreviewSize::Full, PreviewSize::Compact] {
+        let (w, h) = size.dimensions();
+        let mut bytes = [0; 48];
+        for (i, n) in [2, 3, 0, w as u64, h as u64, size.bytes() as u64]
+            .into_iter()
+            .enumerate()
+        {
+            bytes[i * 8..i * 8 + 8].copy_from_slice(&n.to_le_bytes());
+        }
+        assert!(header(&bytes, 1, size).is_ok());
+        assert!(header(&bytes, 2, size).is_err());
+        for other in [PreviewSize::Full, PreviewSize::Compact] {
+            assert_eq!(header(&bytes, 1, other).is_ok(), other == size);
+        }
+        bytes[47] = 255;
+        assert!(header(&bytes, 1, size).is_err());
     }
-    assert!(header(&bytes, 1).is_ok());
-    assert!(header(&bytes, 2).is_err());
-    bytes[47] = 255;
-    assert!(header(&bytes, 1).is_err());
+}
+
+#[test]
+fn only_opted_in_peers_can_reduce_the_camera_resolution() {
+    use PreviewSize::*;
+    let legacy = json!({"width":1280, "height":720});
+    let compact = json!({"width":960, "height":540});
+    assert_eq!(Full.negotiate(&legacy).unwrap(), Full);
+    assert_eq!(Compact.negotiate(&legacy).unwrap(), Full);
+    assert_eq!(Compact.negotiate(&compact).unwrap(), Compact);
+    assert!(Full.negotiate(&compact).is_err());
+    for invalid in [
+        json!({}),
+        json!({"width":960,"height":720}),
+        json!({"width":-1,"height":540}),
+        json!({"width":8192,"height":8192}),
+    ] {
+        assert!(Compact.negotiate(&invalid).is_err());
+    }
 }

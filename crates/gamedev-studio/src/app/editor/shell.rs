@@ -1071,16 +1071,17 @@ impl StudioApp {
             } else {
                 "Camera preview · Mesh / bounds"
             };
+            let quality = if frame.size == PreviewSize::Compact { " · 540p" } else { "" };
             let dropped = frame.drops + e.missed;
             if tools_open {
-                format!("{kind}{fps}  {age} ms  {dropped} drops")
+                format!("{kind}{quality}{fps}  {age} ms  {dropped} drops")
             } else {
                 let help = if nav_active && !split && width > 1060. {
                     "   ·   Alt-drag orbits   ·   Right drag looks"
                 } else {
                     ""
                 };
-                format!("{kind}{fps}   #{seq}   {age} ms   {dropped} dropped{help}")
+                format!("{kind}{quality}{fps}   #{seq}   {age} ms   {dropped} dropped{help}")
             }
         } else {
             "No frames · choose Still or Retry".into()

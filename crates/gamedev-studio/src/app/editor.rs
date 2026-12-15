@@ -6,7 +6,7 @@ use gpui::{img, KeyDownEvent, MouseButton, RenderImage};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
+use studio_core::editor_session::{EditorSession, Frame, PreviewSize, WIDTH};
 mod activity;
 mod camera;
 mod floating;
@@ -41,6 +41,7 @@ pub(crate) fn lab() -> Option<PathBuf> {
 }
 
 struct Picture {
+    size: PreviewSize,
     image: Arc<RenderImage>,
     input: bool,
     camera_ack: Option<u64>,
@@ -59,26 +60,30 @@ fn now() -> u64 {
 }
 
 fn convert(frame: Frame, stream: u64) -> Picture {
+    let (width, height) = frame.size.dimensions();
+    let stride = width * 4;
     let mut pixels = frame.pixels;
     // Metal camera requests are bottom-up. The end-of-frame blit already
     // has the top-down order expected by GPUI.
     if !frame.game {
         // One scanline of scratch space keeps the socket worker on bulk
         // copies even in development builds. Never allocate a second frame.
-        let mut row = [0u8; WIDTH * 4];
-        let (upper, lower) = pixels.split_at_mut(WIDTH * HEIGHT * 2);
+        let mut scratch = [0u8; WIDTH * 4];
+        let row = &mut scratch[..stride];
+        let (upper, lower) = pixels.split_at_mut(stride * (height / 2));
         for (a, b) in upper
-            .chunks_exact_mut(WIDTH * 4)
-            .zip(lower.chunks_exact_mut(WIDTH * 4).rev())
+            .chunks_exact_mut(stride)
+            .zip(lower.chunks_exact_mut(stride).rev())
         {
             row.copy_from_slice(a);
             a.copy_from_slice(b);
-            b.copy_from_slice(&row);
+            b.copy_from_slice(row);
         }
     }
     let image =
-        image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels).expect("validated frame");
+        image::RgbaImage::from_raw(width as u32, height as u32, pixels).expect("validated frame");
     Picture {
+        size: frame.size,
         input: frame.input,
         camera_ack: frame.camera_ack,
         transform_preview: frame.transform_preview,
@@ -93,25 +98,29 @@ fn convert(frame: Frame, stream: u64) -> Picture {
 
 #[test]
 fn camera_rows_flip_once_and_final_game_rows_stay_top_down() {
-    const STRIDE: usize = WIDTH * 4;
-    let mut bytes = vec![0; STRIDE * HEIGHT];
-    for (y, row) in bytes.chunks_exact_mut(STRIDE).enumerate() {
-        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-            pixel.copy_from_slice(&[x as u8, y as u8, (y >> 8) as u8, 255]);
+    for size in [PreviewSize::Full, PreviewSize::Compact] {
+        let (width, height) = size.dimensions();
+        let stride = width * 4;
+        let mut bytes = vec![0; stride * height];
+        for (y, row) in bytes.chunks_exact_mut(stride).enumerate() {
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(&[x as u8, y as u8, (y >> 8) as u8, 255]);
+            }
         }
-    }
-    for game in [false, true] {
-        let picture = convert(Frame {
-            game, input: false, camera_ack: Some(97), transform_preview: true, axes: None,
-            sequence: 31, captured_ms: 42, dropped: 3, pixels: bytes.clone(),
-        }, 4);
-        assert_eq!((picture.stream, picture.seq, picture.capture, picture.drops), (4, 31, 42, 3));
-        assert_eq!(picture.camera_ack, Some(97));
-        let data = picture.image.as_bytes(0).unwrap();
-        assert_eq!(data.len(), bytes.len());
-        for (y, row) in data.chunks_exact(STRIDE).enumerate() {
-            let source = if game { y } else { HEIGHT - 1 - y };
-            assert_eq!(row, &bytes[source * STRIDE..(source + 1) * STRIDE]);
+        for game in [false, true] {
+            let picture = convert(Frame {
+                game, size, input: false, camera_ack: Some(97), transform_preview: true, axes: None,
+                sequence: 31, captured_ms: 42, dropped: 3, pixels: bytes.clone(),
+            }, 4);
+            assert_eq!((picture.stream, picture.seq, picture.capture, picture.drops), (4, 31, 42, 3));
+            assert_eq!(picture.size, size);
+            assert_eq!(picture.camera_ack, Some(97));
+            let data = picture.image.as_bytes(0).unwrap();
+            assert_eq!(data.len(), bytes.len());
+            for (y, row) in data.chunks_exact(stride).enumerate() {
+                let source = if game { y } else { height - 1 - y };
+                assert_eq!(row, &bytes[source * stride..(source + 1) * stride]);
+            }
         }
     }
 }
@@ -152,6 +161,7 @@ async fn work(
     ready: async_channel::Sender<()>,
     keys: Arc<AtomicU8>,
     activity: Arc<activity::Activity>,
+    preview_size: PreviewSize,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
     let project = root.clone();
@@ -196,7 +206,8 @@ async fn work(
                 let (stream, camera) = camera_tx.borrow().clone();
                 let first = std::sync::atomic::AtomicBool::new(true);
                 let outcome = camera
-                    .camera_stream(
+                    .camera_stream_at(
+                        preview_size,
                         |supports_idle| activity.packet(&keys, supports_idle),
                         Some(|| activity.motion.take(stream, now())),
                         || {
@@ -208,8 +219,14 @@ async fn work(
                             if first.swap(false, Ordering::Relaxed) {
                                 if trace {
                                     println!("MAGS_CAMERA stream={stream} connected");
+                                    let (width, height) = frame.size.dimensions();
+                                    println!("MAGS_RESOLUTION {stream} {width} {height}");
                                 }
-                                if stream > 0 {
+                                if frame.size != preview_size {
+                                    let _ = tx.try_send(Reply::Warning(
+                                        "Bridge uses 720p · compact preview unavailable".into(),
+                                    ));
+                                } else if stream > 0 {
                                     let _ = tx.try_send(Reply::Warning(
                                         "Camera reconnected · check framing".into(),
                                     ));
@@ -433,6 +450,7 @@ pub(super) struct Editor {
     message: String,
     console: Vec<String>,
     picture: Option<Picture>,
+    preview_size: PreviewSize,
     paint_rate: std::rc::Rc<std::cell::RefCell<activity::PaintRate>>,
     #[cfg(target_os = "macos")]
     motion_lease: motion_lease::MotionLease,
@@ -519,6 +537,11 @@ impl Editor {
         Self {
             enabled: enabled(),
             lab: lab(),
+            preview_size: if lab().is_some() && std::env::var("MAGS_PREVIEW_SIZE").as_deref() == Ok("960x540") {
+                PreviewSize::Compact
+            } else {
+                PreviewSize::Full
+            },
             split: ratios.left,
             bottom: ratios.bottom,
             right: ratios.right,
@@ -884,6 +907,7 @@ impl StudioApp {
                 .as_ref()
                 .is_some_and(|l| Some(&l.root) == root.as_ref())
             {
+                next.preview_size = e.preview_size;
                 next.last_tests = e.last_tests.take();
                 e.release();
                 next.journal = std::mem::take(&mut e.journal);
@@ -959,6 +983,7 @@ impl StudioApp {
             .detach();
             let keys = e.keys.clone();
             let activity = e.activity.clone();
+            let preview_size = e.preview_size;
             e.link = Some(Connection {
                 root: root.clone(),
                 send,
@@ -969,7 +994,7 @@ impl StudioApp {
             e.message = "Connecting to Unity…".into();
             self.backend.rt.spawn(async move {
                 if let Err(error) =
-                    work(root, rx, tx.clone(), pixels, game_tx, ready, keys, activity).await
+                    work(root, rx, tx.clone(), pixels, game_tx, ready, keys, activity, preview_size).await
                 {
                     let _ = tx.send(Reply::Lost(error.to_string())).await;
                 }

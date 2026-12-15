@@ -37,6 +37,15 @@ class MotionChecks(unittest.TestCase):
         self.assertTrue(measure(self.lines)['pass'])
         self.assertTrue(measure('MAGS_RECEIPT "select" ok=true ms=1\n' + self.lines)['pass'])
 
+    def test_compact_or_mixed_sizes_are_never_credited_as_full_resolution(self):
+        full, small = 'MAGS_RESOLUTION 0 1280 720\n', 'MAGS_RESOLUTION 0 960 540\n'
+        self.assertTrue(measure(full + self.lines)['pass'])
+        for sizes in [small, full + small, 'MAGS_RESOLUTION 0 1920 1080\n']:
+            result = measure(sizes + self.lines)
+            self.assertTrue(result['restored'])
+            self.assertFalse(result['pass'])
+            self.assertIn(result['resolution'], ('960x540', 'invalid'))
+
     def test_no_repaint_or_idle_credit(self):
         import re
         frozen = re.sub(r'(MAGS_PIXELS 0 \d+ \d+) \d+', r'\1 42', self.lines)

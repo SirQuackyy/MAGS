@@ -47,7 +47,8 @@ namespace Studio.AgentBridge
     // once, checks the handshake and destroys its endpoint after acceptance.
     internal sealed class ViewportCommand
     {
-        const int Width = 1280, Height = 720, Bytes = Width * Height * 4;
+        const int MaxBytes = 1280 * 720 * 4;
+        readonly int Width, Height, Bytes;
         static ViewportCommand active;
         readonly string owner;
         readonly Camera camera;
@@ -84,6 +85,7 @@ namespace Studio.AgentBridge
 #if UNITY_EDITOR_OSX
         // Poll at most the two owned requests. Unity may also complete either
         // callback during its player loop, which immediately clears the slot.
+        long nextPlayerUpdate;
         readonly AsyncGPUReadbackRequest[] reads = new AsyncGPUReadbackRequest[2];
         readonly bool[] inFlight = new bool[2];
         int rendering;
@@ -114,8 +116,9 @@ namespace Studio.AgentBridge
             bool navigation=(int?)args["cameraNavigation"]==1 && !EditorApplication.isPlayingOrWillChangePlaymode;
             bool axes=navigation && (int?)args["selectionAxes"]==1;
             active = new ViewportCommand(id,source,navigation,axes,
-                (int?)args["cameraNavigation"]==1 && EditorApplication.isPlaying);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
+                (int?)args["cameraNavigation"]==1 && EditorApplication.isPlaying,
+                (string)args["previewSize"]=="960x540");
+            return new JObject { ["width"]=active.Width, ["height"]=active.Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
         // Move only the hidden preview camera. Include every descendant
@@ -219,8 +222,13 @@ namespace Studio.AgentBridge
             return new JObject { ["closed"]=active==null };
         }
 
-        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient)
+        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient, bool compact)
         {
+            // The only optional size keeps the original camera aspect.
+            // A legacy viewer always receives its fixed 1280 x 720 stream.
+            Width=compact ? 960 : 1280;
+            Height=compact ? 540 : 720;
+            Bytes=Width*Height*4;
             owner=id;
             this.navigation=navigation;
             this.axes=axes;
@@ -253,7 +261,7 @@ namespace Studio.AgentBridge
                     throw new CliException("URP rejected camera request");
                 if (!allocated)
                 {
-                    for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+140]);
+                    for (int i=0;i<3;i++) pool.Enqueue(new byte[MaxBytes+140]);
                     allocated=true;
                 }
                 if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
@@ -284,7 +292,7 @@ namespace Studio.AgentBridge
                 socket.SendTimeout=1500;
 #if UNITY_EDITOR_OSX
                 // The default 8 KiB Unix socket can need hundreds of reads
-                // per 720p image. Cap the sender below one sixth of a frame.
+                // per 720p image. Keep the sender below a single frame.
                 // A rejected advisory option must not disable the old path.
                 if ((navigation || pacedPlay) && Environment.GetEnvironmentVariable("MAGS_DEFAULT_SCENE_BUFFER")!="1")
                 {
@@ -458,6 +466,7 @@ namespace Studio.AgentBridge
             {
                 clockFailed=true;
                 EditorPreviewClock.Stop();
+                if (reading>0) EditorApplication.QueuePlayerLoopUpdate();
             }
         }
 #endif
@@ -671,12 +680,25 @@ namespace Studio.AgentBridge
                     if (!queued) { drops++; pool.Enqueue(buffer); }
                 });
 #if UNITY_EDITOR_OSX
+                // The macOS clock is on Unity's main thread and polls both
+                // readbacks directly. Avoid waking every Editor view for each
+                // capture, but leave a regular opportunity for mailbox writes.
+                bool manual=navigation && !idle && EditorPreviewClock.Running;
+                if (manual) read.forcePlayerLoopUpdate=false;
                 reads[slot]=read;
                 inFlight[slot]=true;
 #endif
                 submitted=true;
                 reading++;
                 if (game) pendingGame++;
+#if UNITY_EDITOR_OSX
+                if (manual)
+                {
+                    long time=System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (time<nextPlayerUpdate) return;
+                    nextPlayerUpdate=time+System.Diagnostics.Stopwatch.Frequency/20;
+                }
+#endif
                 EditorApplication.QueuePlayerLoopUpdate();
             }
             catch (Exception e)
@@ -694,6 +716,7 @@ namespace Studio.AgentBridge
             active=null;
 #if UNITY_EDITOR_OSX
             EditorPreviewClock.Stop();
+            if (reading>0) EditorApplication.QueuePlayerLoopUpdate();
             RenderPipelineManager.beginContextRendering-=BeginRender;
             RenderPipelineManager.endContextRendering-=EndRender;
 #endif

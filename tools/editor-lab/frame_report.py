@@ -15,12 +15,18 @@ def summarize(trace, samples=()):
     arrivals = {}
     paints = {}
     invalid = 0
+    resolutions = set()
     for raw in trace:
         values = raw.split()
         if not values:
             continue
         try:
-            if values[0] == "MAGS_RX":
+            if values[0] == "MAGS_RESOLUTION":
+                _, stream, width, height = values
+                if not stream.isdecimal() or (width, height) not in {("1280", "720"), ("960", "540")}:
+                    raise ValueError()
+                resolutions.add(f"{width}x{height}")
+            elif values[0] == "MAGS_RX":
                 _, surface, seq, capture, received, conversion, dropped = values
                 if surface not in ("scene", "game"):
                     raise ValueError()
@@ -38,6 +44,8 @@ def summarize(trace, samples=()):
         except (TypeError, ValueError):
             invalid += 1
     result = {"invalid_timestamps_or_rows": invalid}
+    if resolutions:
+        result["resolutions"] = sorted(resolutions)
     for surface in ("scene", "game"):
         rx = [(k, v) for k, v in arrivals.items() if k[0] == surface]
         shown = [(k, v) for k, v in paints.items() if k[0] == surface]
@@ -125,6 +133,8 @@ def flow_errors(report, limit_ms=12000):
 def target_errors(report, fps=30):
     """Require real 720p Scene trace pairs and the whole observed interval."""
     errors = flow_errors(report)
+    if "resolutions" in report and report["resolutions"] != ["1280x720"]:
+        errors.append("requires 1280x720 throughout")
     scene = report.get("scene", {})
     total = report.get("overall", {})
     if not report.get("mags_front_unity_background") or "game" in report:
