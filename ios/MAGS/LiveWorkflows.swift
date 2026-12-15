@@ -73,7 +73,11 @@ struct LiveWorkflows:View {
         List {
             if let note { Text(note).foregroundStyle(.orange) }
             if loaded && runs.isEmpty { ContentUnavailableView("No activity yet",systemImage:"point.3.connected.trianglepath.dotted",description:Text("Start a Codex task or connect a desktop with workflows.")) }
-            ForEach(runs){ run in
+            ForEach(runs.filter { row in
+                !(studio.verifiedReviews?.desktop.contains(where:{ feed in
+                    feed.removed?.contains(where:{"mac-"+feed.feed+"/"+$0==row.id})==true
+                }) ?? false)
+            }){ run in
                 NavigationLink { LiveRunView(initial:run) } label:{
                     VStack(alignment:.leading){
                         Text(run.title)
@@ -99,6 +103,12 @@ struct LiveRunView:View {
     @EnvironmentObject var studio:Studio
     @Environment(\.scenePhase) private var phase
     let initial:LiveRun
+    private var checkpoint:(feed:String,workflow:DesktopActivity.Run)? {
+        guard initial.source.hasPrefix("mac-") else{return nil}
+        let feed=String(initial.source.dropFirst(4))
+        guard let saved=studio.verifiedReviews?.desktop.first(where:{$0.feed==feed})?.items.first(where:{initial.source+"/"+$0.id==initial.id}) else{return nil}
+        return (feed,saved)
+    }
     @State private var run:LiveRun?
     @State private var messages:[LiveMessage]=[]
     @State private var after:Int64=0
@@ -117,6 +127,9 @@ struct LiveRunView:View {
                     .onChange(of:mode) {_,value in if value==1 {selected=nil} }
                 if let note { Text(note).foregroundStyle(.orange) }
             }
+            if let saved=checkpoint {
+                Section {DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:nil)}
+            }
             if let nodes=run?.nodes ?? initial.nodes,!nodes.isEmpty,mode != 1 {
                 if mode==0 {
                     Section { TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets()) }
@@ -125,7 +138,13 @@ struct LiveRunView:View {
                     Section(node.title){
                         Text(node.role+" · "+node.status.capitalized)
                         if !node.deps.isEmpty { Text("Depends on "+node.deps.joined(separator:", ")) }
-                        if let text=node.summary,!text.isEmpty { Text(text).textSelection(.enabled) }
+                        if let saved=checkpoint,let step=saved.workflow.tasks.first(where:{$0.id==node.id}) {
+                            if let brief=step.brief,!brief.isEmpty {Text(brief).textSelection(.enabled)}
+                            Text("Attempts \(step.attempts) · Retries \(step.retries)").font(.caption)
+                            DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:step)
+                        }
+                        if let text=node.summary,!text.isEmpty {Text(node.status=="done" ? "Completion summary":"Latest result").font(.headline);Text(text).textSelection(.enabled)}
+                        else {Text("No result recorded yet.").foregroundStyle(.secondary)}
                         Button("Show all agent output"){selected=nil}
                     }
                 }

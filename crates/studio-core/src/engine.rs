@@ -41,6 +41,7 @@ pub mod ship;
 mod budget_enforce;
 mod recovery;
 mod parallel_tasks;
+mod pause;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
 pub mod chat;
 mod health_gate;
@@ -96,6 +97,7 @@ pub struct Studio {
     checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
+    pause_signals: Mutex<HashMap<(String, String), watch::Sender<bool>>>,
     executing: Mutex<HashSet<String>>,
     tool_requests: Arc<Mutex<Approvals>>,
     secret_env: Mutex<Vec<(String, String)>>,
@@ -188,6 +190,7 @@ impl Studio {
             checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
+            pause_signals: Default::default(),
             executing: Default::default(),
             tool_requests: Arc::new(Mutex::new(Approvals::load(root, crate::config::studio_config_dir()))),
             secret_env: Default::default(),
@@ -707,6 +710,7 @@ impl Studio {
             lease: Duration::from_secs(cfg.harness.lease_secs.max(30)),
             sink,
             cancel: self.cancel_tx.subscribe(),
+            manual_pause: None,
             auto_approve_commands: Arc::new(cfg.harness.auto_approve_commands.iter().filter_map(|r| Regex::new(r).ok()).collect()),
             compaction: cfg.harness.compaction,
             max_transient_retries: 3,
@@ -1502,7 +1506,19 @@ impl Studio {
         let ticket = format!("mags-desktop-run:{id}");
         if self.db.meta_get(&ticket)?.is_some() { return Ok(()); }
         let result = async {
-            if matches!(op.as_str(), "allow-tool" | "decline-tool") {
+            if matches!(op.as_str(),"cancel-workflow"|"delete-workflow") {
+                anyhow::ensure!(prompt.is_empty(),"Unexpected task");
+                self.end_checked(&idea,op=="delete-workflow",Some((&ticket,&revision)))?;
+            } else if matches!(op.as_str(), "pause-workflow" | "resume-workflow" | "pause-task" | "resume-task") {
+                let task = if op.ends_with("-task") {
+                    anyhow::ensure!(!prompt.is_empty() && prompt.len()<=128, "Invalid task");
+                    Some(prompt.as_str())
+                } else {
+                    anyhow::ensure!(prompt.is_empty(), "Unexpected task");
+                    None
+                };
+                self.pause_checked(&idea, task, op.starts_with("pause-"), Some((&ticket,&revision)))?;
+            } else if matches!(op.as_str(), "allow-tool" | "decline-tool") {
                 let accepted = self.pending_tool().is_some_and(|request|
                     request.answer_from_companion(&idea, &revision, op == "allow-tool"));
                 self.db.meta_set(&ticket, if accepted { "started" } else { "stale" })?;
@@ -1631,7 +1647,12 @@ impl Studio {
     // ------------------------------------------------------------ scheduler
 
     fn load_dag(&self, idea: &str) -> Result<Dag> {
-        let nodes = self.db.tasks(idea)?.into_iter().map(|(n, _, _)| n).collect();
+        let prefix=format!("mags-pause:{idea}/");
+        let holds=self.db.meta_prefixed(&prefix)?;
+        let nodes = self.db.tasks(idea)?.into_iter().map(|(mut n, _, _)| {
+            if matches!(n.status,TaskStatus::Pending|TaskStatus::Ready) && holds.iter().any(|(k,_)|k.strip_prefix(&prefix)==Some(n.id.as_str())) {n.status=TaskStatus::Paused;}
+            n
+        }).collect();
         Ok(Dag::from_nodes(nodes)?)
     }
 
@@ -1696,6 +1717,19 @@ impl Studio {
                 }
             };
             self.emit(StudioEvent::Dag { idea: idea.clone(), nodes: dag.nodes().cloned().collect() });
+            if self.db.meta_get(&format!("mags-cancelled:{idea}")).ok().flatten().is_some() {
+                self.executing.lock().remove(&idea);
+                self.wake.notify_waiters();
+                return;
+            }
+            // A workflow hold also fences a last-second automatic merge.
+            if self.db.manually_paused(&idea,None).unwrap_or(true) {
+                tokio::select! {
+                    _ = self.wake.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                }
+                continue;
+            }
             if dag.is_finished() {
                 if self.running.lock().iter().any(|(i,_)|i==&idea) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1725,10 +1759,15 @@ impl Studio {
                 warned_deadlock = false;
                 let Ok(permit) = self.parallel.clone().try_acquire_owned() else { break };
                 if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
-                let claimed = self.db.with(|c| c.execute(
-                    "UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')",
-                    rusqlite::params![&idea,&t,crate::db::now_ms()]));
-                if !matches!(claimed, Ok(1)) {
+                let claimed = {
+                    let mut signals = self.pause_signals.lock();
+                    let result = self.db.reserve_task(&idea, &t);
+                    if matches!(result,Ok(true)) {
+                        signals.insert((idea.clone(),t.clone()),watch::channel(false).0);
+                    }
+                    result
+                };
+                if !matches!(claimed, Ok(true)) {
                     self.running.lock().remove(&(idea.clone(), t.clone()));
                     if let Err(err)=claimed {self.log(Level::Error,"scheduler",format!("Could not reserve {t}: {err}"));}
                     continue;
@@ -1766,7 +1805,14 @@ impl Studio {
     }
 
     fn finish_worker(&self, idea: String, task: String, r: Result<()>) {
-        if let Err(e) = r {
+        let mut signals = self.pause_signals.lock();
+        let parked = self.db.settle_pause(&idea,&task,false);
+        signals.remove(&(idea.clone(),task.clone()));
+        drop(signals);
+        if let Err(e) = &parked {
+            self.log(Level::Error,"scheduler",format!("Failed to save {idea}/{task}: {e:#}"));
+        }
+        if let (Err(e),Ok(false)) = (r,parked) {
             self.log(Level::Error, "task", format!("{idea}/{task}: {e:#}"));
             let _ = self.db.set_task_summary(&idea, &task, &format!("harness error: {e:#}"));
             self.fail_or_retry(&idea, &task, &format!("{e:#}"));
@@ -1812,12 +1858,16 @@ impl Studio {
         let row = self.db.idea(idea)?.context("idea not found")?;
         let bp = row.blueprint.clone().context("idea has no blueprint")?;
         let tasks = self.db.tasks(idea)?;
-        let (node, _, _) = tasks.iter().find(|(n, _, _)| n.id == task_id).cloned().context("task not found")?;
+        let (node, previous_thread, _) = tasks.iter().find(|(n, _, _)| n.id == task_id).cloned().context("task not found")?;
         let role = node.role;
 
         // Lazy worktree only for the activated role.
         let wt: PathBuf = if role.needs_worktree() {
-            let isolated=self.load_dag(idea)?.parallel_role(role);
+            // A pre-upgrade interrupted worker may still have uncommitted
+            // files in its original role checkout. Only new siblings fork.
+            let legacy = previous_thread.is_some() &&
+                self.db.meta_get(&format!("task-tree:{idea}:{task_id}"))?.is_none();
+            let isolated = !legacy && self.load_dag(idea)?.parallel_role(role);
             let info = {
                 let _guard=self.checkout_lock.lock();
                 if isolated {
@@ -1943,7 +1993,11 @@ impl Studio {
             }
             base_sink(e)
         });
-        let ctl = self.ctl_for(sink, idea);
+        let mut ctl = self.ctl_for(sink, idea);
+        ctl.manual_pause = self.pause_signals.lock().get(&(idea.into(),task_id.into())).map(|tx|tx.subscribe());
+        if self.db.meta_get(&format!("mags-continue:{idea}/{task_id}"))?.is_some() || previous_thread.is_some() {
+            upstream.push("Continuation after an earlier attempt. Inspect the current checkout and saved results first. Keep completed changes, continue only unfinished work, and do not repeat paid operations or approvals.".into());
+        }
         if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
             upstream.push(self.team_instructions(idea,task_id,&wt)?);
         }
@@ -1982,7 +2036,9 @@ impl Studio {
             let cp2 = checkpoint::create(&self.db, &wt, idea, task_id, &format!("after {}", node.title), None, &json!({"status": format!("{:?}", outcome.status)}))?;
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp2.step, id: cp2.id, label: cp2.label.clone() });
         }
-        let final_summary = tail(&outcome.final_message, 2000);
+        let final_summary = if outcome.final_message.chars().count() > 3800 {
+            format!("{}\n… [excerpt] …\n{}",outcome.final_message.chars().take(2300).collect::<String>(),tail(&outcome.final_message,1500))
+        } else {outcome.final_message.clone()};
 
         let blocked = recovery::blocked_reason(&outcome.final_message);
         if outcome.status == TurnStatus::Completed && blocked.is_none() {
@@ -2002,6 +2058,10 @@ impl Studio {
                 tokens: None,
                 context_pct: None,
             });
+        } else if ctl.manual_pause.as_ref().is_some_and(|rx| *rx.borrow()) {
+            // finish_worker parks this attempt after the checkpoint. Pausing
+            // never spends a retry or cancels dependent tasks.
+            return Ok(());
         } else if self.budget.blocks_idea(idea) {
             // interrupted by a token budget pause: park it (no retry consumed), resumed later
             self.db.set_task_summary(idea, task_id, &final_summary)?;
@@ -2249,6 +2309,7 @@ impl Studio {
     }
 
     async fn merge_queue(self: Arc<Self>, idea: &str, run_automations: bool) {
+        if self.db.manually_paused(idea,None).unwrap_or(true) || self.db.meta_get(&format!("mags-cancelled:{idea}")).ok().flatten().is_some() {return;}
         let order: Vec<Role> = match self.load_dag(idea) {
             Ok(d) => {
                 let mut seen = vec![];
@@ -2547,9 +2608,7 @@ impl Studio {
             }
             for (t, _, _) in &tasks {
                 if t.status == TaskStatus::Running {
-                    self.db.with(|c| c.execute(
-                        "UPDATE tasks SET status='pending',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
-                        rusqlite::params![&idea.id,&t.id,crate::db::now_ms()]))?;
+                    self.db.settle_pause(&idea.id,&t.id,true)?;
                 }
             }
             tokio::spawn(self.clone().execute(idea.id.clone()));

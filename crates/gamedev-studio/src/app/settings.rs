@@ -326,6 +326,7 @@ impl StudioApp {
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
                 let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_HANDOFF_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_DESKTOP_REVIEW_V2", if reviews { "1" } else { "0" })
                     .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)

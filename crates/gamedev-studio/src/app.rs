@@ -632,11 +632,19 @@ impl StudioApp {
         if let Some(idea) = &self.model.selected_idea {
             self.checkpoints = s.db.checkpoints(idea).unwrap_or_default();
         }
+        for (key,_) in s.db.meta_prefixed("mags-deleted:").unwrap_or_default() {
+            if let Some(id)=key.strip_prefix("mags-deleted:") {
+                self.model.ideas.remove(id);
+                if self.model.selected_idea.as_deref()==Some(id) {self.model.selected_idea=None;}
+            }
+        }
         for idea in s.db.ideas().unwrap_or_default() {
             let v = self.model.ideas.entry(idea.id.clone()).or_default();
             if v.title.is_empty() {
                 v.title = idea.title.clone();
             }
+            v.planning_failed=s.db.meta_get(&format!("mags-plan-error:{}",idea.id)).ok().flatten().is_some();
+            v.cancelled = s.db.meta_get(&format!("mags-cancelled:{}", idea.id)).ok().flatten().is_some();
             v.gate = v.gate.or(Some(idea.gate));
             if v.blueprint.is_none() {
                 v.blueprint = idea.blueprint.clone();
@@ -925,6 +933,7 @@ impl StudioApp {
                     .children(nodes.iter().map(|n| {
                         let (x, y) = pos.get(&n.id).copied().unwrap_or((0.0, 0.0));
                         let role = n.role;
+                        let task = n.id.clone();
                         div()
                             .id(SharedString::from(format!("node-{}", n.id)))
                             .absolute()
@@ -941,7 +950,9 @@ impl StudioApp {
                             .child(div().flex().gap_1().items_center().child(chip(role.badge(), role.color())).child(div().text_xs().text_color(rgb(status_color(n.status))).child(format!("{:?}", n.status))))
                             .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(n.title.clone()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tab = Tab::Lane(role);
+                                if let Some(id)=this.model.selected_idea.clone() {
+                                    this.nav.task_detail=Some((id,task.clone()));
+                                }
                                 cx.notify();
                             }))
                     })),
