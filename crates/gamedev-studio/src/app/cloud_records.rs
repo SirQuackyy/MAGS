@@ -96,7 +96,7 @@ pub(super) struct CloudFlow {
     pub review: Option<MergeReview>,
 }
 
-fn valid_job(s: &str) -> bool {
+pub(super) fn valid_job(s: &str) -> bool {
     let Some(id) = s.strip_prefix("cloud-") else {
         return false;
     };

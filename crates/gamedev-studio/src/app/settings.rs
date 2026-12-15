@@ -2,6 +2,8 @@
 
 #[path = "shared_workflows.rs"]
 mod shared_workflows;
+#[path = "cloud_submission.rs"]
+mod cloud_submission;
 use super::StudioApp;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -16,6 +18,10 @@ struct Connection {
     route: String,
     jobs: String,
     receipt: String,
+    submitted: Option<(usize,usize)>,
+    repeat_job: Option<String>,
+    checkpoint_at: Option<std::time::Instant>,
+    jobs_at: Option<std::time::Instant>,
     tools: Vec<String>,
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
@@ -61,7 +67,7 @@ fn session_message(line: &str) -> Option<(Level, String)> {
             match tokens.as_slice() {
                 ["MAGS_PHONE", code] if code.len()==16 && code.bytes().all(|c| c.is_ascii_hexdigit()) =>
                     info(&format!("On iPhone, enter {code} in Sync → Test both directions.")),
-                ["MAGS_QUEUED", id] if id.starts_with("cloud-") && valid_workspace(id) =>
+                ["MAGS_QUEUED", id] if super::cloud_records::valid_job(id) =>
                     info(&format!("Submitted to cloud · {id}")),
                 ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", rev.parse::<u64>().ok()?)),
                 ["MAGS_JOBS", active, review] => info(&format!("{} active · {} to review",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
@@ -81,6 +87,27 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
     } else if !serde_json::from_str::<serde_json::Value>(input).ok()?.is_object() { return None; }
     let json = serde_json::json!({"action":action,"input":input}).to_string();
     (json.len() <= 65536).then_some(json)
+}
+
+fn service_facts(view: &Connection) -> gpui::Div {
+    fn fact(name: &str, value: &str, at: Option<std::time::Instant>) -> String {
+        match at.filter(|_| !value.is_empty()) {
+            Some(time) => format!("{name}   ·   {value}   ·   reported {}s ago", time.elapsed().as_secs()),
+            None => format!("{name}   ·   Unknown"),
+        }
+    }
+    let route = if view.route.is_empty() { "Unknown" } else { &view.route };
+    let session = if view.connected { "Session connected" } else { "No live session" };
+    let receipt = match view.submitted {
+        Some((known, unknown)) => format!("Local requests   ·   {known} with job IDs   ·   {unknown} awaiting confirmation"),
+        None => "Local receipt history unavailable".to_owned(),
+    };
+    div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181b20)).text_xs()
+        .child(div().text_color(rgb(TEXT)).child(format!("{session}   ·   Last route   ·   {route}")))
+        .child(fact("Checkpoint", &view.head, view.checkpoint_at))
+        .child(fact("Cloud jobs", &view.jobs, view.jobs_at))
+        .child(div().text_color(rgb(if view.submitted.is_some_and(|(_,n)|n>0) {WARN} else {MUTED})).child(receipt))
+        .child(div().text_color(rgb(MUTED)).child("Manifest digest and device acknowledgement unavailable from this adapter"))
 }
 
 pub struct SettingsForm {
@@ -169,20 +196,21 @@ impl StudioApp {
             let connection = connections.entry(root.clone()).or_default();
             if connection.resume_checked { return; }
             connection.resume_checked = true;
+            connection.submitted = cloud_submission::counts(&studio.db).ok();
         }
         let marker = root.join(".mags-workspace.json");
         if std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file() && m.len() <= 4096)
             && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref() != Some("yes"))
         {
-            self.start_project_session(root, "watch", None, true);
+            self.start_project_session(root, "watch", None, true, None);
         }
     }
 
     fn project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>) {
-        self.start_project_session(root,action,argument,false);
+        self.start_project_session(root,action,argument,false,None);
     }
 
-    fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool) {
+    fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool, repeat: Option<&str>) {
         let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
         if action == "stop" {
             if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
@@ -214,6 +242,34 @@ impl StudioApp {
             if let Err(e) = result { self.backend.log(Level::Error, "tools", format!("Could not open the tool library. {e}")); }
             return;
         }
+        let submission = if action == "submit" {
+            use cloud_submission::Decision;
+            let decision = argument.as_deref().and_then(|s|s.to_str())
+                .and_then(|body| cloud_submission::claim(&studio.db, body, repeat).ok());
+            let counts = cloud_submission::counts(&studio.db).ok();
+            let mut map = state.lock().unwrap();
+            let view = map.entry(root.to_owned()).or_default();
+            view.submitted = counts;
+            view.repeat_job = None;
+            view.receipt.clear();
+            match decision {
+                Some(Decision::Send(ticket)) => Some(ticket),
+                Some(Decision::Known(id)) => {
+                    view.message = "This task already has a receipt. No second job was sent.".into();
+                    view.receipt = format!("Existing job · {id}");
+                    view.repeat_job = Some(id);
+                    return;
+                }
+                Some(Decision::Uncertain) => {
+                    view.message = "This request is pending or its outcome is unknown. Check the original job feed. Resubmission blocked.".into();
+                    return;
+                }
+                None => {
+                    view.message = "Could not verify the local submission record. Nothing sent.".into();
+                    return;
+                }
+            }
+        } else {None};
         let root = root.to_owned();
         let b = self.backend.clone();
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
@@ -224,6 +280,8 @@ impl StudioApp {
             use std::process::Stdio;
             let mut reported_error = false;
             let mut watching = false;
+            let mut started = false;
+            let mut acknowledged = false;
             let result: anyhow::Result<()> = async {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
@@ -233,6 +291,7 @@ impl StudioApp {
                     .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
                     .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() || reviews { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     .kill_on_drop(true).spawn()?;
+                started = true;
                 if let Some(input) = input {
                     let mut stdin = child.stdin.take().unwrap();
                     stdin.write_all(input.as_bytes()).await?;
@@ -327,6 +386,12 @@ impl StudioApp {
                             let path=root.clone();
                             Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
                         } else {None};
+                        if let Some(id) = line.strip_prefix("MAGS_QUEUED ") {
+                            let Some(ticket) = submission.as_ref() else {continue};
+                            if acknowledged { continue; }
+                            ticket.acknowledge(&studio.db, id)?;
+                            acknowledged = true;
+                        }
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
                         if line=="MAGS_CONNECTED" {view.connected=true;}
@@ -343,6 +408,7 @@ impl StudioApp {
                                 continue;
                             }
                         } else if line.starts_with("MAGS_HEAD ") {
+                            view.checkpoint_at = Some(std::time::Instant::now());
                             view.head = text.clone();
                             if let Some(reports)=reports {
                                 view.flow_error=reports.is_err();
@@ -350,7 +416,10 @@ impl StudioApp {
                             }
 
                             view.message = "Project checked".into();
-                        } else if line.starts_with("MAGS_JOBS ") { view.jobs = text.clone(); }
+                        } else if line.starts_with("MAGS_JOBS ") {
+                            view.jobs_at = Some(std::time::Instant::now());
+                            view.jobs = text.clone();
+                        }
                         else if line.starts_with("MAGS_ROUTE ") { view.route = text.clone(); }
                         else { view.message = text.clone(); }
                         drop(map);
@@ -358,6 +427,7 @@ impl StudioApp {
                     }
                 }
                 anyhow::ensure!(child.wait().await?.success(), "Check pairing, browser sign-in, network and adapter version.");
+                anyhow::ensure!(submission.is_none() || acknowledged, "No submission receipt. Check the original job feed.");
                 let mut map = state.lock().unwrap();
                 let view = map.entry(root.clone()).or_default();
                 if action=="stop" || watching {view.connected=false;}
@@ -367,13 +437,25 @@ impl StudioApp {
                 }
                 Ok(())
             }.await;
+            if let Some(ticket) = submission {
+                let safe_failure = !started && ticket.never_started(&studio.db).is_ok();
+                let counts = cloud_submission::counts(&studio.db).ok();
+                let mut map = state.lock().unwrap();
+                let entry = map.entry(root.clone()).or_default();
+                entry.submitted = counts;
+                if safe_failure {
+                    entry.message = "The service adapter did not start. No request was sent.".into();
+                } else if !acknowledged {
+                    entry.message = "No verified job receipt. Check the original job feed. Resubmission blocked.".into();
+                }
+            }
             if result.is_err() {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
                 if action=="watch" || action=="stop" || watching {entry.connected=false;}
                 if !reported_error { match action {
                     "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
-                    "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),
+                    "submit" => {},
                     "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
                     _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
                 }}
@@ -447,7 +529,9 @@ impl StudioApp {
         };
         let import_root = root.clone();
         let export_root = root.clone();
+        let repeat_root = root.clone();
         let panel = panel
+            .when(self.editor_visible(), |d|d.child(service_facts(&view)))
             .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Reconnect uses the workspace saved for this folder. For a new pairing, import your service profile and choose the workspace once."))
             .child(div().flex().gap_2().items_center()
@@ -535,6 +619,17 @@ impl StudioApp {
                 }
             })))
             .when(!view.receipt.is_empty(), |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child(view.receipt)))
+            .when_some(view.repeat_job, |d,job| {
+                d.child(button("cloud-separate-job", "Submit the same task as a separate job", WARN)
+                    .on_click(cx.listener(move |this,_,_,cx| {
+                        let action = this.settings.cloud_action.read(cx).text.trim();
+                        let request = this.settings.cloud_request.read(cx).text.trim();
+                        if let Some(body) = cloud_payload(action, request) {
+                            this.start_project_session(&repeat_root, "submit", Some(body.into()), false, Some(&job));
+                            cx.notify();
+                        }
+                    })))
+            })
     }
 
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -733,7 +828,8 @@ mod project_session_tests {
         assert!(cloud_payload("../role/tool","{}").is_none());
         assert!(cloud_payload("studio/codex", &"x".repeat(8193)).is_none());
         assert!(cloud_payload("unity-systems/unity_compile", "untyped").is_none());
-        assert!(session_message("MAGS_QUEUED cloud-demo").is_some());
+        assert!(session_message("MAGS_QUEUED cloud-demo").is_none());
+        assert!(session_message("MAGS_QUEUED cloud-12aabbcc-1122-4433-9abc-deadbeef1234").is_some());
     }
     #[test]
     fn only_the_registered_user_adapter_is_a_session_target() {

@@ -1,0 +1,213 @@
+//! Project-local submission journal for the legacy stdin-only adapter.
+//! It returns a job ID after submission but cannot look up a request by
+//! idempotency key. Keep an uncertain submission blocked across app restarts.
+use super::super::cloud_records::valid_job;
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use studio_core::db::Db;
+
+const PREFIX: &str = "desktop-submit-v1:";
+
+pub(super) struct Claim {
+    key: String,
+    token: String,
+    prior: Option<String>,
+}
+
+pub(super) enum Decision {
+    Send(Claim),
+    Known(String),
+    Uncertain,
+}
+
+fn fingerprint(body: &str) -> Result<String> {
+    ensure!(body.len() <= 65536, "oversized request");
+    let value: Value = serde_json::from_str(body)?;
+    let action = value["action"].as_str().context("missing action")?;
+    let input = value["input"].as_str().context("missing input")?;
+    ensure!(
+        super::cloud_payload(action, input).is_some(),
+        "invalid request"
+    );
+    let mut normalized = if action == "studio/codex" {
+        Value::String(input.to_owned())
+    } else {
+        serde_json::from_str(input)?
+    };
+    normalized.sort_all_objects();
+    let encoded = serde_json::to_vec(&(action, normalized))?;
+    let digest: String = Sha256::digest(encoded)
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect();
+    Ok(format!("{PREFIX}{digest}"))
+}
+
+/// Only an explicit, new task may replace a known receipt. The exact prior
+/// receipt is compared in SQL so a stale confirmation cannot start a job.
+pub(super) fn claim(db: &Db, body: &str, repeat: Option<&str>) -> Result<Decision> {
+    let key = fingerprint(body)?;
+    let token: String = db.with(|c| {
+        c.query_row("SELECT 'pending-' || lower(hex(randomblob(16)))", [], |r| {
+            r.get(0)
+        })
+    })?;
+    let changed = if let Some(previous) = repeat {
+        ensure!(valid_job(previous), "invalid prior receipt");
+        db.with(|c| {
+            c.execute(
+                "UPDATE meta SET value=?2 WHERE key=?1 AND value=?3",
+                [key.as_str(), &token, previous],
+            )
+        })?
+    } else {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING",
+                [&key, &token],
+            )
+        })?
+    };
+    if changed == 1 {
+        return Ok(Decision::Send(Claim {
+            key,
+            token,
+            prior: repeat.map(str::to_owned),
+        }));
+    }
+    Ok(match db.meta_get(&key)? {
+        Some(job) if valid_job(&job) => Decision::Known(job),
+        _ => Decision::Uncertain,
+    })
+}
+
+impl Claim {
+    /// Called only when process creation failed, before stdin could be sent.
+    pub(super) fn never_started(self, db: &Db) -> Result<()> {
+        let n = if let Some(prior) = self.prior {
+            db.with(|c| {
+                c.execute(
+                    "UPDATE meta SET value=?3 WHERE key=?1 AND value=?2",
+                    [&self.key, &self.token, &prior],
+                )
+            })?
+        } else {
+            db.with(|c| {
+                c.execute(
+                    "DELETE FROM meta WHERE key=?1 AND value=?2",
+                    [&self.key, &self.token],
+                )
+            })?
+        };
+        ensure!(n == 1, "submission changed");
+        Ok(())
+    }
+
+    pub(super) fn acknowledge(&self, db: &Db, id: &str) -> Result<()> {
+        ensure!(valid_job(id), "unexpected job ID");
+        let n = db.with(|c| {
+            c.execute(
+                "UPDATE meta SET value=?3 WHERE key=?1 AND value=?2",
+                [self.key.as_str(), &self.token, id],
+            )
+        })?;
+        ensure!(n == 1, "receipt does not match pending submission");
+        Ok(())
+    }
+}
+
+pub(super) fn counts(db: &Db) -> Result<(usize, usize)> {
+    let rows = db.meta_prefixed(PREFIX)?;
+    let known = rows.iter().filter(|(_, job)| valid_job(job)).count();
+    Ok((known, rows.len() - known))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const JOB: &str = "cloud-12aabbcc-1122-4433-9abc-deadbeef1234";
+    const NEXT: &str = "cloud-12aabbcc-1122-4433-9abc-deadbeef5678";
+    fn body() -> String {
+        super::super::cloud_payload("studio/codex", "private prompt").unwrap()
+    }
+    fn send(d: Decision) -> Claim {
+        if let Decision::Send(t) = d {
+            t
+        } else {
+            panic!("expected one dispatch")
+        }
+    }
+
+    #[test]
+    fn losing_an_ack_survives_restart_and_never_stores_request_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lab.sqlite");
+        {
+            let db = Db::open(&file).unwrap();
+            let in_flight = send(claim(&db, &body(), None).unwrap());
+            assert!(in_flight.acknowledge(&db, "cloud-bad").is_err());
+            assert!(matches!(
+                claim(&db, &body(), Some(JOB)).unwrap(),
+                Decision::Uncertain
+            ));
+        }
+        let db = Db::open(&file).unwrap();
+        assert!(matches!(
+            claim(&db, &body(), None).unwrap(),
+            Decision::Uncertain
+        ));
+        assert_eq!(counts(&db).unwrap(), (0, 1));
+        assert!(!format!("{:?}", db.meta_prefixed(PREFIX).unwrap()).contains("private prompt"));
+    }
+
+    #[test]
+    fn preserves_ack_and_rejects_stale_repeat_or_late_reply() {
+        let db = Db::open_in_memory().unwrap();
+        let first = send(claim(&db, &body(), None).unwrap());
+        first.acknowledge(&db, JOB).unwrap();
+        assert!(matches!(claim(&db,&body(),None).unwrap(),Decision::Known(id) if id==JOB));
+        let second = send(claim(&db, &body(), Some(JOB)).unwrap());
+        assert!(first.acknowledge(&db, NEXT).is_err());
+        second.never_started(&db).unwrap();
+        let second = send(claim(&db, &body(), Some(JOB)).unwrap());
+        second.acknowledge(&db, NEXT).unwrap();
+        assert!(matches!(claim(&db,&body(),Some(JOB)).unwrap(),Decision::Known(id) if id==NEXT));
+        assert_eq!(counts(&db).unwrap(), (1, 0));
+    }
+
+    #[test]
+    fn canonical_tool_input_and_concurrent_submit_reserve_once() {
+        let db = Db::open_in_memory().unwrap();
+        let two = [
+            r#"{"a":{"n":3,"x":4},"b":2}"#,
+            r#" { "b":2, "a":{"x":4, "n":3} }"#,
+        ]
+        .map(|s| {
+            let db = db.clone();
+            let body = super::super::cloud_payload("unity-systems/unity_compile", s).unwrap();
+            std::thread::spawn(move || claim(&db, &body, None).unwrap())
+        });
+        let results = two.map(|h| h.join().unwrap());
+        assert_eq!(
+            results
+                .iter()
+                .filter(|d| matches!(d, Decision::Send(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|d| matches!(d, Decision::Uncertain))
+                .count(),
+            1
+        );
+        let fresh = send(claim(&db, &body(), None).unwrap());
+        fresh.never_started(&db).unwrap();
+        assert!(matches!(
+            claim(&db, &body(), None).unwrap(),
+            Decision::Send(_)
+        ));
+    }
+}
