@@ -268,6 +268,7 @@ impl StudioApp {
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
                 let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_DEVLOG_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_HANDOFF_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_DESKTOP_REVIEW_V2", if reviews { "1" } else { "0" })
@@ -337,6 +338,15 @@ impl StudioApp {
                                 if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pipe.write_all(&bytes)).await, Ok(Ok(()))) {
                                     review_pipe = None;
                                 }
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_DEVLOG ") {
+                        if watching && raw.len()<=1024 {
+                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)) {
+                                let field=|k:&str|v[k].as_str().unwrap_or("").to_owned();
+                                b.film(active,field("idea"),field("id"),field("mode"),field("previous"));
                             }
                         }
                         continue;

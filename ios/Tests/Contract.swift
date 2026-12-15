@@ -10,6 +10,23 @@ func rejects(_ block:() throws -> Void) {
     static func main() async throws {
         let commit=String(repeating:"c",count:40)
         let profile=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:commit).checked()
+        do {
+            let a=Data([0,0,0,20])+Data("ftyp".utf8)+Data(repeating:0,count:4194296)
+            let b=Data("last".utf8)
+            let id=Data("id".utf8).digest
+            let cut=FilmFeed.Cut(id:id,idea:"idea-1",state:"ready",mode:"preview",hash:(a+b).digest,bytes:a.count+b.count,parts:[a.digest,b.digest],duration:32,voice:"Captions")
+            check(cut.valid("idea-1") && !cut.valid("idea-2"))
+            let mock=Transport(profile:profile,token:"test",send:{ request in
+                let url=request.url!
+                return (url.lastPathComponent==a.digest ? a:b, HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            })
+            let local=try await mock.movie(cut,scope:commit)
+            defer {try? FileManager.default.removeItem(at:local)}
+            try check(Data(contentsOf:local)==a+b)
+            let wrong=FilmFeed.Cut(id:id,idea:"idea-1",state:"ready",mode:"preview",hash:a.digest,bytes:a.count+b.count,parts:[a.digest,b.digest],duration:32,voice:"Captions")
+            do {_=try await mock.movie(wrong,scope:commit);fatalError("Accepted a corrupt film")}catch Issue.invalid{}
+            print("PASS • verified two-part movie, workflow identity and corrupt final digest")
+        }
         rejects { _=try Profile(api:"https://fake.example.com",origin:profile.origin,clientId:profile.clientId,commit:commit).checked() }
         rejects { _=try Workspace.scope(for:"../../tmp") }
         rejects { _=try Draft.preview(commit:commit,width:129,height:50,seed:0,dress:false) }

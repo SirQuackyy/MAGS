@@ -10,6 +10,7 @@ pub mod l10n;
 pub mod voice;
 pub mod deps;
 pub mod narrative;
+pub mod film;
 pub mod music;
 pub mod voice_dub;
 pub mod systems;
@@ -364,6 +365,7 @@ impl Backend {
             let resumed = if sw.reused {
                 0
             } else {
+                film::interrupt(&studio);
                 let vault = this.vault.clone();
                 let owner = Arc::downgrade(&studio);
                 let ready = warm_providers(Duration::from_secs(2), move || {

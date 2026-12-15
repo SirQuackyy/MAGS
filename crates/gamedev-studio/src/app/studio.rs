@@ -159,6 +159,10 @@ impl StudioApp {
         let held=self.backend.studio().is_some_and(|s|s.db.manually_paused(id,None).unwrap_or(false));
         let active=v.nodes.iter().any(|n|!n.status.is_terminal());
         let pause_id=id.to_owned();
+        let film=self.backend.studio().map(|s|crate::backend::film::state(&s,id)).unwrap_or_default();
+        let movie_id=film["id"].as_str().unwrap_or("").to_owned();
+        let film_phase=film["state"].as_str().unwrap_or("");
+        let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
         let end_id=id.to_owned();
         let remove=!active && v.gate!=Some(studio_core::blueprint::GateState::AwaitingApproval);
         let can_end=remove && (!v.nodes.is_empty() || v.gate==Some(studio_core::blueprint::GateState::Rejected) || status.label=="Failed")
@@ -171,6 +175,30 @@ impl StudioApp {
             .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
             .hover(|d| d.border_color(rgb(0x506077)));
         row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
+            .when(total>0,|d|{
+                let mut d=d;
+                if matches!(film_phase,"queued"|"rendering"){return d.child(hint("Rendering devlog…"))}
+                if film_phase=="ready" {
+                    let key=movie_id.clone();
+                    d=d.child(button(SharedString::from(format!("watch-film-{id}")),"Show video",ACCENT)
+                        .on_click(cx.listener(move|_,_,_,cx|if let Some(p)=crate::backend::film::output(&key){cx.reveal_path(&p)})));
+                }else if matches!(film_phase,"failed"|"interrupted"){d=d.child(hint("Video stopped · see Activity"))}
+                for (mode,label) in [("preview","Film devlog"),("narrate",if video_confirm{"Confirm ElevenLabs credits"}else{"Narrate…"})] {
+                    let target=id.to_owned();let previous=movie_id.clone();
+                    d=d.child(button(SharedString::from(format!("film-{mode}-{id}")),label,MUTED)
+                        .on_click(cx.listener(move|this,_,_,cx|{
+                            if mode=="narrate"&&!video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
+                            else if let Some(s)=this.backend.studio(){
+                                this.nav.confirm_workflow=None;
+                                this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone());
+                            }
+                            cx.notify();
+                        })));
+                }
+                if video_confirm {d=d.child(hint("Send script to ElevenLabs · up to 1,600 characters · sync video to paired devices"))
+                    .child(button(SharedString::from(format!("no-film-{id}")),"Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
+                d
+            })
             .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
                 button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
                 .on_click(cx.listener(move|this,_,_,cx|{

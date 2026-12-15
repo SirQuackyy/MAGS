@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import Charts
 import ImageIO
@@ -2517,6 +2518,9 @@ struct DesktopWorkflowControl:View {
     private var endLabel:String {deleting ? "Delete workflow":"Cancel workflow"}
     private var enabled:Bool {device?.ready==true && !sending && studio.onlineFeeds.contains(feed)}
     var body:some View {
+        if task==nil && !run.tasks.isEmpty {
+            WorkflowFilm(idea:run.id,feed:feed).id(feed + "/" + run.id + "/" + (studio.space?.scope ?? ""))
+        }
         Group {
             if run.controlRevision != nil,device?.pauseVersion==1 {
                 if let task {
@@ -2561,5 +2565,92 @@ struct DesktopWorkflowControl:View {
             await studio.sync()
             await studio.refreshReviewIndex()
         }
+    }
+}
+
+private struct WorkflowFilm:View {
+    @EnvironmentObject private var studio:Studio
+    let idea:String,feed:String
+    @State private var info:FilmFeed?
+    @State private var busy=false
+    @State private var paid=false
+    @State private var message:String?
+    @State private var player:AVPlayer?
+    @State private var file:URL?
+    @State private var visible=false
+    @State private var expanded=false
+    private var device:DesktopDevice? {studio.devices.first{$0.feed==feed}}
+    private var processing:Bool {["requested","queued","rendering"].contains(info?.cut?.state ?? "")}
+    private var canStart:Bool {info?.capable==true && !busy && !processing && device?.ready==true && studio.onlineFeeds.contains(feed)}
+    var body:some View {
+        DisclosureGroup(isExpanded:$expanded) {
+            Text("Rendered replay from saved tasks on "+studio.desktopName(feed)+". The finished video syncs to this workspace.").font(.footnote)
+            if let cut=info?.cut {
+                if cut.state=="ready" {
+                    if let player {
+                        VideoPlayer(player:player).aspectRatio(16/9,contentMode:.fit).accessibilityLabel("Workflow devlog")
+                        if let file {ShareLink(item:file){Label("Share video",systemImage:"square.and.arrow.up")}}
+                    } else {
+                        Button { Task {await download(cut)} } label:{
+                            Label("Watch · "+String(Int(cut.duration ?? 0))+"s · "+(cut.voice ?? ""),systemImage:"play.fill")
+                        }.disabled(busy)
+                    }
+                } else if processing {
+                    Label(cut.state=="rendering" ? "Rendering on desktop":"Waiting for desktop",systemImage:"clock")
+                } else {Text("The render stopped. A new request is needed.").font(.footnote)}
+            }
+            if let message {Text(message).font(.footnote)}
+            if busy {ProgressView()}
+            if info?.capable==false {Text("Open the updated desktop to start another devlog.").font(.footnote)}
+            Button("Film devlog preview") {Task {await refresh("preview")}}.disabled(!canStart)
+            Button("Render with ElevenLabs…") {paid=true}.disabled(!canStart)
+                .confirmationDialog("Send the script to ElevenLabs and use up to 1,600 characters of voice credits?",isPresented:$paid) {
+                    Button("Render with voice") {Task {await refresh("narrate")}}
+                    Button("Cancel",role:.cancel){}
+                }
+            Button("Refresh video status"){Task {await refresh()}}.disabled(busy)
+        } label:{Label("Devlog video",systemImage:"film")}
+        .buttonStyle(.borderless)
+        .onAppear{visible=true}
+        .onDisappear {visible=false;clear()}
+        .task(id:expanded){
+            guard expanded else {clear();return}
+            while !Task.isCancelled {
+                await refresh()
+                do {try await Task.sleep(for:.seconds(processing ? 6:25))}catch{return}
+            }
+        }
+    }
+    private func clear(){
+        player?.pause();player=nil
+        if let file {try? FileManager.default.removeItem(at:file)}
+        file=nil
+    }
+    @MainActor private func refresh(_ mode:String?=nil) async {
+        guard !busy,let scope=studio.space?.scope,mode==nil || canStart else {return}
+        busy=true;defer{busy=false}
+        do {
+            let session=device?.session
+            let api=try await studio.client()
+            guard studio.space?.scope==scope,session==device?.session else {throw Issue.stale}
+            let reply=try await api.film(idea,feed:feed,scope:scope,mode:mode,session:session,previous:info?.cut?.id)
+            guard visible,studio.space?.scope==scope else {return}
+            if reply.cut?.id != info?.cut?.id {clear()}
+            info=reply;message=nil
+        }catch{message="Couldn’t confirm the current video. Refresh before trying again."}
+    }
+    @MainActor private func download(_ cut:FilmFeed.Cut) async {
+        guard !busy,let scope=studio.space?.scope else {return}
+        busy=true;defer{busy=false}
+        do {
+            let api=try await studio.client()
+            let path=try await api.movie(cut,scope:scope)
+            guard visible,expanded,scope==studio.space?.scope,info?.cut?.id==cut.id else {
+                try? FileManager.default.removeItem(at:path);return
+            }
+            clear();file=path;player=AVPlayer(url:path);message=nil
+            try? AVAudioSession.sharedInstance().setCategory(.playback)
+            player?.play()
+        }catch{message="Couldn’t verify the movie. Refresh and try again."}
     }
 }
