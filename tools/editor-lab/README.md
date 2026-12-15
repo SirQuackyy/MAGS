@@ -166,6 +166,26 @@ Set `MAGS_SWEEP_LIGHTING=1` alongside `MAGS_SWEEP_HANDLES=1` and `MAGS_SWEEP_IMM
 
 Each phase reports the number of valid rolling windows, the number below 30, the earliest minimum, the longest gap and the longest silences within that gap across input, capture, receipt and first paint. Silences can overlap. Summing them would double-count time. Overlapping one-second windows also reuse frames. Report duration, individual pauses and memory alongside the minimum. A local camera test cannot establish physical display timing or split Game performance.
 
+### Inspect spacing and rendering load
+
+The motion report also measures spacing between consecutive changed images. These counts exclude the initial press and the release boundary. An interval over 33.3 ms can occur even when every rolling second contains 30 changes. Include the p95 and p99 spacing, count over 50 ms and longest interval when judging consistency. Millisecond timestamps can round 33.3 ms to 34 ms. The worst gap with boundaries and the first response remain separate. The ordered `edit_receipts` list reports begin, commit, Undo and cancel round trips independently of the motion window.
+
+For a heavier draw test, close other preview clients and use the same marked, clean Pier fixture. Supply a new directory outside the project.
+
+```sh
+python3 tools/editor-lab/load_motion.py "$P" target/debug/gamedev-studio "$E/load-docked"
+```
+
+The runner attaches a uniquely named, nonserialized group of 768 mesh renderers behind the edit target via the Editor main thread. It captures a before and loaded camera still, runs the eight docked gestures, removes its own group and verifies the final camera bytes, selection and 47 original rows. An in-frustum count includes potentially occluded meshes. This stresses rendering while leaving the normal hierarchy size unchanged. Keep the receipt in `cleanup.json` and inspect any interruption before another edit. Neither the game nor a new Editor is launched by the runner.
+
+A separate synthetic probe can be run on macOS without Unity or GPUI.
+
+```sh
+python3 tools/editor-lab/socket_pacing.py
+```
+
+It measures send through acknowledgement for one 720p-sized byte buffer on a private Unix socket. Each configuration uses 96 measured messages in three trials. Compare the effective socket sizes, read counts and p95 time. Run it separately from interactive measurements. The Editor process can set `MAGS_DEFAULT_SCENE_BUFFER=1` to restore its default negotiated Scene socket size.
+
 ### Local Workspace browser
 
 The following creates a **new** isolated Git repository and separate desktop profile in a previously absent evidence directory. It creates a three-stage text conflict, an altered staged file and a small local LFS object. It checks real GPUI navigation, paging, a single SHA-256 receipt, return to Scene, and unchanged index, HEAD, working files and conflict state. The fixture uses no Unity process, network, checkout from a remote or user Git identity.

@@ -1,7 +1,7 @@
 """Negative controls for the Scene motion evidence gate."""
 import unittest
 
-from check_motion import PHASES, measure, rolling_floor, rolling_stats, widest_gap
+from check_motion import PHASES, frame_spacing, measure, rolling_floor, rolling_stats, widest_gap
 
 
 def trace():
@@ -68,6 +68,25 @@ class MotionChecks(unittest.TestCase):
     def test_immediate_gate_needs_full_frame_evidence(self):
         self.assertFalse(measure('MAGS_SWEEP_IMMEDIATE\n' + self.lines)['pass'])
 
+    def test_spacing_excludes_press_and_release_and_counts_slow_frames(self):
+        for stamps in ([], [150]):
+            self.assertEqual(frame_spacing(stamps)['inter_frame_samples'], 0)
+            self.assertIsNone(frame_spacing(stamps)['p99_inter_frame_ms'])
+        result = frame_spacing([80, 113, 147, 197, 248, 248])
+        self.assertEqual(result['inter_frame_samples'], 5)
+        self.assertEqual(result['p99_inter_frame_ms'], 51)
+        self.assertEqual(result['inter_frame_over_budget'], 3)
+        self.assertEqual(result['inter_frame_over_50ms'], 1)
+        result = measure(self.lines)['phases']['translate']
+        self.assertEqual(result['worst_inter_frame_ms'], 25)
+        self.assertEqual(result['inter_frame_samples'], 319)
+
+    def test_rolling_pass_can_still_contain_a_hitch(self):
+        stamps = [t for t in range(2000) if t % 20 == 0 and not 600 <= t < 740]
+        self.assertGreaterEqual(rolling_floor(stamps, 0, 2000), 30)
+        self.assertEqual(frame_spacing(stamps)['worst_inter_frame_ms'], 160)
+        self.assertEqual(frame_spacing(stamps)['inter_frame_over_budget'], 1)
+
     def test_stall_across_second_boundary(self):
         times = [t for t in range(0, 2000, 25) if not 800 <= t < 1200]
         self.assertEqual(rolling_floor(times, 0, 2000), 24)
@@ -96,6 +115,16 @@ class MotionChecks(unittest.TestCase):
         self.assertEqual(result['below_30_windows'], 0)
         self.assertEqual(result['longest_silence_inside_gap_ms']['paint'], 25)
         self.assertNotIn('times', measure(self.lines)['phases']['pan'])
+
+    def test_release_receipts_are_separate_from_paint_latency(self):
+        log = self.lines.replace('"commit" ok=true ms=10', '"commit" ok=true ms=380')
+        result = measure(log)
+        self.assertTrue(result['pass'])
+        self.assertEqual(result['edit_receipts'][1], dict(action='commit', ok=True, elapsed_ms=380))
+        self.assertEqual(result['phases']['translate']['p95_input_ms'], 15)
+        failed = measure(log.replace('"undo" ok=true', '"undo" ok=false'))
+        self.assertFalse(failed['pass'])
+        self.assertFalse(failed['edit_receipts'][2]['ok'])
 
     def test_no_credit_for_paints_before_receipt(self):
         import re

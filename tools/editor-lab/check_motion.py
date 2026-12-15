@@ -53,6 +53,17 @@ def percentile(items, p):
     return sorted(items)[math.ceil(len(items)*p/100)-1] if items else None
 
 
+def frame_spacing(times):
+    """Report adjacent changed images separately from initial input latency."""
+    intervals = [b-a for a, b in zip(times, times[1:])]
+    return dict(inter_frame_samples=len(intervals),
+                p95_inter_frame_ms=percentile(intervals, 95),
+                p99_inter_frame_ms=percentile(intervals, 99),
+                worst_inter_frame_ms=max(intervals, default=None),
+                inter_frame_over_budget=sum(ms*30 > 1000 for ms in intervals),
+                inter_frame_over_50ms=sum(ms > 50 for ms in intervals))
+
+
 def measure(log, *, timeline=False):
     def records(pattern):
         return re.findall('^MAGS_' + pattern + '$', log, re.M)
@@ -117,6 +128,7 @@ def measure(log, *, timeline=False):
             'first_paints': sum(begin <= t < end for t in frames.values()),
             'changed': len(matched), 'fps': round(1000*len(times)/(end-begin), 2),
             **rolling_stats(times, begin, end),
+            **frame_spacing(times),
             'max_gap_start_ms': left-begin,
             'longest_silence_inside_gap_ms': {
                 stage: widest_gap(stamps, left, right) for stage, stamps in samples.items()
@@ -131,7 +143,8 @@ def measure(log, *, timeline=False):
             'p95_input_ms': percentile([t-a for t, a, _ in matched], 95),
             'producer_drops': max(transport)-min(transport) if transport else None,
         }
-    receipts = records(r'RECEIPT "(\w+)" ok=(\w+) ms=\d+')
+    timed_receipts = records(r'RECEIPT "(\w+)" ok=(\w+) ms=(\d+)')
+    receipts = [(op, ok) for op, ok, _ in timed_receipts]
     writes = [op for op, _ in receipts if op != 'snapshot']
     # Clicking an already-selected row deliberately sends no selection command.
     if writes and writes[0] == 'select':
@@ -153,6 +166,8 @@ def measure(log, *, timeline=False):
     return {
         'phases': phases, 'restored': restored, 'handles': handles, 'lighting': lighting,
         'exact_pixels': bool(exact), 'from_press': from_press,
+        'edit_receipts': [dict(action=op, ok=ok == 'true', elapsed_ms=int(ms))
+                          for op, ok, ms in timed_receipts if op not in ('select', 'snapshot')],
         'pass': restored and len(phases) == len(specs)
                 and (not from_press or bool(exact))
                 and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values()),
