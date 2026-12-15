@@ -157,6 +157,7 @@ pub(super) fn reviewed_file(root: &Path, source: &str, relative: &str, expected:
         if n==0 {break}
         hash.update(&buffer[..n]);
     }
-    ensure!(format!("{:x}",hash.finalize())==expected, "Preview differs from reviewed revision");
+    let actual:String=hash.finalize().iter().map(|b|format!("{b:02x}")).collect();
+    ensure!(actual==expected, "Preview differs from reviewed revision");
     Ok(path)
 }
