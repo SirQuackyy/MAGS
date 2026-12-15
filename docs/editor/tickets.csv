@@ -14,7 +14,7 @@ M09,Ship split Game and QA,M08,partial,ledger.md
 M10,Move Home and Codex into dock,M05 M06,partial,ledger.md
 M11,Bind Blueprint and Workflows,M10,partial,ledger.md
 M12,Bind asset approvals,M11,partial,ledger.md
-M13,Integrate review and Quick Edit,M09 M12,pending,
+M13,Integrate review and Quick Edit,M09 M12,partial,ledger.md
 M14,Unify manual tool discovery,M05 M06,partial,ledger.md
 M15,Project browser and Asset Forge,M08 M12 M14,partial,ledger.md
 M16,Lighting and Timeline,M09 M14 M15,partial,ledger.md
