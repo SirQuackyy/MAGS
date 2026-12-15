@@ -530,6 +530,11 @@ impl StudioApp {
         }
         #[cfg(debug_assertions)]
         self.check_inputs(cx);
+        if self.editor.lab.is_some()
+            && std::env::var("MAGS_EDITOR_START").as_deref() == Ok("review")
+        {
+            self.tab = Tab::Review;
+        }
         self._tasks.push(cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(16))

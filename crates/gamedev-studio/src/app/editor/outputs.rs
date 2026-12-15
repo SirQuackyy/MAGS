@@ -1426,3 +1426,32 @@ impl StudioApp {
         cx.notify();
     }
 }
+#[cfg(debug_assertions)]
+impl StudioApp {
+    pub(super) fn check_thumbnail(&mut self, cx: &mut Context<Self>) {
+        use gpui::{AppContext, MouseUpEvent, PlatformInput};
+        self._tasks.push(cx.spawn(async move|this,cx|{
+            for tick in 0..30{
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                let (handle,click,ready)=this.update(cx,|s,cx|{
+                    if tick==2{s.show_outputs(Some("Assets/Lantern.prefab".into()),cx)}
+                    let b=&s.editor.outputs;
+                    let p=b.loaded.as_ref().and_then(|l|l.photo.as_ref());
+                    let click=tick==7 && s.editor.connected && b.chosen.as_ref().is_some_and(|it|it.rel==Path::new("Assets/Lantern.prefab"));
+                    println!("MAGS_THUMB tick={tick} selected={:?} clicked={click} ready={} details={:?}",b.chosen.as_ref().map(Item::name),p.is_some(),b.loaded.as_ref().and_then(|d|d.caption.as_ref()));
+                    (s.editor.windows.main.unwrap(),click,p.is_some())
+                }).unwrap();
+                if click{
+                    cx.update_window(handle,|_,w,cx|{
+                        let position=point(px(560.),px(441.));
+                        w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent{position,pressed_button:None,modifiers:Default::default()}),cx);
+                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,first_mouse:false,modifiers:Default::default()}),cx);
+                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);
+                    }).unwrap();
+                }
+                if tick>19 && ready {break}
+            }
+            cx.update(|app|app.quit());
+        }));
+    }
+}
