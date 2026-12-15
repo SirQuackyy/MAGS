@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
 #[cfg(debug_assertions)]
 mod input_check;
+mod layout;
 mod shell;
 pub mod shortcuts;
 use shortcuts::Command;
@@ -235,6 +236,9 @@ pub(super) struct Editor {
     mode: Mode,
     tool: usize,
     split: f32,
+    right: f32,
+    layouts: layout::Layouts,
+    maximized: bool,
     bottom: f32,
     resizing: Option<usize>,
     last_refresh: Option<Instant>,
@@ -242,8 +246,8 @@ pub(super) struct Editor {
     missed: u64,
     last_tests: Option<String>,
 }
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
-enum Mode {
+#[derive(Clone, Copy, PartialEq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
     #[default]
     Studio,
     Playtest,
@@ -280,11 +284,20 @@ impl Editor {
     }
 
     pub(super) fn new() -> Self {
+        let layouts = if enabled() {
+            layout::Layouts::read()
+        } else {
+            layout::Layouts::default()
+        };
+        let ratios = layouts.current();
         Self {
             enabled: enabled(),
             lab: lab(),
-            split: 0.19,
-            bottom: 0.30,
+            split: ratios.left,
+            bottom: ratios.bottom,
+            right: ratios.right,
+            mode: layouts.active,
+            layouts,
             tool: 2,
             ..Default::default()
         }
@@ -481,7 +494,7 @@ impl StudioApp {
             .lab
             .clone()
             .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()));
-        let visible = !e.legacy && self.tab == Tab::Home && root.is_some();
+        let visible = !e.legacy && root.is_some();
         let reset = e
             .link
             .as_ref()
@@ -499,6 +512,9 @@ impl StudioApp {
             next.mode = e.mode;
             next.release();
             next.split = e.split;
+            next.right = e.right;
+            next.layouts = e.layouts;
+            next.maximized = e.maximized;
             next.bottom = e.bottom;
             next.retired = std::mem::take(&mut e.retired);
             if let Some(p) = e.picture.take() {

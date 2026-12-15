@@ -60,12 +60,13 @@ impl StudioApp {
     pub(in crate::app) fn editor_visible(&self) -> bool {
         self.editor.enabled
             && !self.editor.legacy
-            && self.tab == Tab::Home
             && (self.editor.lab.is_some() || self.backend.studio().is_some())
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let page = (self.tab != Tab::Home).then(|| self.workspace_content(cx).into_any_element());
         let e = &mut self.editor;
-        if !w.is_window_active()
+        if page.is_some()
+            || !w.is_window_active()
             || !self.focus.is_focused(w)
             || !e.game_ready()
             || self.palette_open
@@ -209,8 +210,17 @@ impl StudioApp {
                         "Codex    See Activity"
                     })),
             );
+        let solo_left = e.maximized && e.panel == Panel::Hierarchy && page.is_none();
+        let solo_right = e.maximized && e.panel == Panel::Inspector && page.is_none();
+        let solo_bottom =
+            e.maximized && matches!(e.panel, Panel::Project | Panel::Console) && page.is_none();
+        let solo_view = e.maximized && !solo_left && !solo_right && !solo_bottom;
         let left = col()
-            .w(px((width * e.split).clamp(155., 390.)))
+            .w(px(if solo_left {
+                width
+            } else {
+                (width * e.split).clamp(155., 390.)
+            }))
             .flex_none()
             .child(
                 strip()
@@ -326,7 +336,11 @@ impl StudioApp {
             }
         }
         let right = col()
-            .w(px((width * 0.265).clamp(275., 460.)))
+            .w(px(if solo_right {
+                width
+            } else {
+                (width * e.right).clamp(240., 540.)
+            }))
             .flex_none()
             .child(pane("Inspector"))
             .child(inspector)
@@ -398,14 +412,14 @@ impl StudioApp {
                 "scene",
                 "◇  Scene",
                 Command::Panel(Panel::Scene),
-                e.mode == Mode::Studio,
+                self.tab == Tab::Home && e.mode != Mode::Playtest,
             ))
             .child(control(
                 cx,
                 "game",
                 "Game",
                 Command::Panel(Panel::Game),
-                e.mode == Mode::Playtest,
+                self.tab == Tab::Home && e.mode == Mode::Playtest,
             ))
             .child(div().flex_1())
             .child(control(
@@ -607,73 +621,104 @@ impl StudioApp {
         let center = col()
             .flex_1()
             .child(bar)
-            .child(tools)
-            .child(views)
-            .child(row().h(px(23.)).px_2().child(label(single)))
-            .child(
-                div()
-                    .id("horizontal-split")
-                    .h(px(5.))
-                    .bg(rgb(SEAM))
-                    .cursor_ns_resize()
-                    .hover(|d| d.bg(rgb(COBALT)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, _| s.editor.resizing = Some(1)),
-                    ),
-            )
-            .child(
-                col()
-                    .h(px(height * e.bottom))
-                    .flex_none()
-                    .child(
-                        strip()
-                            .child(control(
-                                cx,
-                                "project",
-                                "Project",
-                                Command::Panel(Panel::Project),
-                                e.panel != Panel::Console,
-                            ))
-                            .child(control(
-                                cx,
-                                "forge",
-                                "Asset Forge",
-                                Command::Page(Tab::Forge),
-                                false,
-                            ))
-                            .child(control(
-                                cx,
-                                "console",
-                                "Console",
-                                Command::Console,
-                                e.panel == Panel::Console,
-                            ))
-                            .child(div().flex_1())
-                            .child(control(cx, "edit-tests", "EditMode", Command::Tests, false)),
+            .when_some(page, |d, p| d.child(p))
+            .when(self.tab == Tab::Home, |d| {
+                d.when(!solo_bottom, |d| {
+                    d.child(tools)
+                        .child(views)
+                        .child(row().h(px(23.)).px_2().child(label(single)))
+                })
+                .when(!solo_view, |d| {
+                    d.child(
+                        div()
+                            .id("horizontal-split")
+                            .h(px(5.))
+                            .bg(rgb(SEAM))
+                            .cursor_ns_resize()
+                            .hover(|d| d.bg(rgb(COBALT)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, _, _| s.editor.resizing = Some(1)),
+                            ),
                     )
-                    .child(bottom),
-            );
+                    .child(
+                        col()
+                            .h(px(if solo_bottom {
+                                (height - 93.).max(60.)
+                            } else {
+                                height * e.bottom
+                            }))
+                            .flex_none()
+                            .child(
+                                strip()
+                                    .child(control(
+                                        cx,
+                                        "project",
+                                        "Project",
+                                        Command::Panel(Panel::Project),
+                                        e.panel != Panel::Console,
+                                    ))
+                                    .child(control(
+                                        cx,
+                                        "forge",
+                                        "Asset Forge",
+                                        Command::Page(Tab::Forge),
+                                        false,
+                                    ))
+                                    .child(control(
+                                        cx,
+                                        "console",
+                                        "Console",
+                                        Command::Console,
+                                        e.panel == Panel::Console,
+                                    ))
+                                    .child(div().flex_1())
+                                    .child(control(
+                                        cx,
+                                        "edit-tests",
+                                        "EditMode",
+                                        Command::Tests,
+                                        false,
+                                    )),
+                            )
+                            .child(bottom),
+                    )
+                })
+            });
         let body = row()
             .flex_1()
             .min_h_0()
             .gap_0()
             .items_stretch()
-            .child(left)
-            .child(
-                div()
-                    .id("vertical-split")
-                    .w(px(5.))
-                    .cursor_ew_resize()
-                    .hover(|d| d.bg(rgb(COBALT)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, _| s.editor.resizing = Some(0)),
-                    ),
-            )
-            .child(center)
-            .child(div().w(px(3.)))
-            .child(right);
+            .when(!e.maximized || solo_left, |d| d.child(left))
+            .when(!e.maximized, |d| {
+                d.child(
+                    div()
+                        .id("vertical-split")
+                        .w(px(5.))
+                        .cursor_ew_resize()
+                        .hover(|d| d.bg(rgb(COBALT)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, _| s.editor.resizing = Some(0)),
+                        ),
+                )
+            })
+            .when(!solo_left && !solo_right, |d| d.child(center))
+            .when(!e.maximized, |d| {
+                d.child(
+                    div()
+                        .id("right-split")
+                        .w(px(5.))
+                        .cursor_ew_resize()
+                        .hover(|d| d.bg(rgb(COBALT)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, _| s.editor.resizing = Some(2)),
+                        ),
+                )
+            })
+            .when(!e.maximized || solo_right, |d| d.child(right));
         let status = row()
             .h(px(25.))
             .px_2()
@@ -707,7 +752,14 @@ impl StudioApp {
                     return;
                 }
                 match e.resizing {
-                    Some(0) => e.split = (f32::from(ev.position.x) / width).clamp(0.14, 0.34),
+                    Some(0) => {
+                        e.split = (f32::from(ev.position.x) / width)
+                            .clamp(0.12, 0.34_f32.min(0.68 - e.right))
+                    }
+                    Some(2) => {
+                        e.right = (1. - f32::from(ev.position.x) / width)
+                            .clamp(0.17, 0.38_f32.min(0.68 - e.split))
+                    }
                     Some(1) => {
                         e.bottom =
                             ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55)
@@ -735,7 +787,9 @@ impl StudioApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
-                    s.editor.resizing = None;
+                    if s.editor.resizing.take().is_some() {
+                        s.editor.save_layout();
+                    }
                     s.editor.finish(true);
                     cx.notify();
                 }),

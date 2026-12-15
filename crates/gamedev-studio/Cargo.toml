@@ -19,6 +19,7 @@ default = []
 linux-desktop = ["gpui_platform/default", "gpui_platform/wayland", "gpui_platform/x11", "gpui/default"]
 
 [dependencies]
+tempfile.workspace = true
 toml.workspace = true
 studio-core.workspace = true
 studio-proc.workspace = true
@@ -47,6 +48,3 @@ tray-icon.workspace = true
 # window renders with no text at all (buttons, labels and titles all blank).
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
-
-[dev-dependencies]
-tempfile.workspace = true

@@ -18,6 +18,10 @@ pub enum Command {
     Tests,
     Retry,
     Layout,
+    Preset(Mode),
+    ResetLayout,
+    Maximize,
+    Cycle(bool),
     Legacy,
     Cancel,
 }
@@ -52,6 +56,17 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Tests, "Run EditMode tests", ""),
     (Command::Retry, "Reconnect Unity", ""),
     (Command::Layout, "Cycle layout", ""),
+    (Command::Preset(Mode::Studio), "Studio layout", ""),
+    (Command::Preset(Mode::Playtest), "Playtest layout", ""),
+    (Command::Preset(Mode::Review), "Review layout", ""),
+    (Command::ResetLayout, "Reset current layout", ""),
+    (
+        Command::Maximize,
+        "Maximize or restore panel",
+        "shift-space",
+    ),
+    (Command::Cycle(false), "Next panel", "ctrl-tab"),
+    (Command::Cycle(true), "Previous panel", "ctrl-shift-tab"),
     (Command::Legacy, "Switch desktop shell", ""),
     (Command::Cancel, "Cancel gesture", "escape"),
 ];
@@ -60,7 +75,7 @@ pub fn key(command: Command) -> String {
     let raw = REGISTRY.iter().find(|e| e.0 == command).map_or("", |e| e.2);
     let s = raw.replace(
         "ctrl",
-        if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") && !matches!(command, Command::Cycle(_)) {
             "Cmd"
         } else {
             "Ctrl"
@@ -80,7 +95,7 @@ pub fn key(command: Command) -> String {
 
 fn resolve(k: &gpui::Keystroke) -> Option<Command> {
     let m = k.modifiers;
-    if m.function || (m.control && m.platform) {
+    if m.function || (m.control && m.platform) || (m.platform && k.key == "tab") {
         return None;
     }
     let modifier = m.control || (m.platform && cfg!(target_os = "macos"));
@@ -175,6 +190,14 @@ impl StudioApp {
         {
             return;
         }
+        if self.tab != Tab::Home
+            && matches!(
+                cmd,
+                Tool(_) | Command::Save | Command::SaveAs | Command::Undo | Command::Redo
+            )
+        {
+            return;
+        }
         cx.stop_propagation();
         if !ev.is_held {
             self.editor_command(cmd, cx);
@@ -193,7 +216,10 @@ impl StudioApp {
         let playing = e.state["playing"] == true;
         let paused = e.state["paused"] == true;
         match cmd {
-            Page(t) => self.go_tab(t),
+            Page(t) => {
+                e.maximized = false;
+                self.go_tab(t);
+            }
             Command::Legacy => {
                 e.legacy = !e.legacy;
                 self.tab = Tab::Home;
@@ -202,22 +228,65 @@ impl StudioApp {
                 self.tab = Tab::Home;
                 e.legacy = false;
                 e.panel = p;
-                if p == Panel::Game {
-                    e.mode = Mode::Playtest
-                } else if p == Panel::Scene {
-                    e.mode = Mode::Studio
+                e.maximized = false;
+                if p == Panel::Game && e.mode != Mode::Playtest {
+                    e.switch_layout(Mode::Playtest, false)
+                }
+                if p == Panel::Scene && e.mode != Mode::Studio {
+                    e.switch_layout(Mode::Studio, false)
                 }
             }
             Command::Console => {
+                self.tab = Tab::Home;
+                e.maximized = false;
                 e.panel = Panel::Console;
                 e.send(Operation::Console);
             }
-            Command::Layout => {
-                e.mode = match e.mode {
-                    Mode::Studio => Mode::Playtest,
-                    Mode::Playtest => Mode::Review,
-                    Mode::Review => Mode::Studio,
-                }
+            Command::Cycle(reverse) => {
+                let panels = [
+                    Panel::Scene,
+                    Panel::Game,
+                    Panel::Inspector,
+                    Panel::Hierarchy,
+                    Panel::Project,
+                    Panel::Console,
+                ];
+                let i = panels
+                    .iter()
+                    .position(|p| *p == e.panel)
+                    .unwrap_or_default();
+                let panel = panels[(i + if reverse { panels.len() - 1 } else { 1 }) % panels.len()];
+                self.editor_command(
+                    if panel == Panel::Console {
+                        Command::Console
+                    } else {
+                        Command::Panel(panel)
+                    },
+                    cx,
+                );
+            }
+            Command::Maximize => e.maximized = !e.maximized,
+            Command::Layout | Command::Preset(_) | Command::ResetLayout => {
+                let mode = match cmd {
+                    Command::Preset(m) => m,
+                    Command::ResetLayout => e.mode,
+                    _ => match e.mode {
+                        Mode::Studio => Mode::Playtest,
+                        Mode::Playtest => Mode::Review,
+                        Mode::Review => Mode::Studio,
+                    },
+                };
+                e.switch_layout(mode, cmd == Command::ResetLayout);
+                e.panel = if mode == Mode::Playtest {
+                    Panel::Game
+                } else {
+                    Panel::Scene
+                };
+                self.go_tab(if mode == Mode::Review {
+                    Tab::Review
+                } else {
+                    Tab::Home
+                });
             }
             Command::Cancel => e.finish(false),
             Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
