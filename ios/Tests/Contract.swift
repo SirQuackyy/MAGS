@@ -139,17 +139,23 @@ func rejects(_ block:() throws -> Void) {
         var changed=raw;changed["id"]="other"
         let mismatch=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:changed))
         check(mismatch.plan==nil)
+        let toolID=UUID().uuidString.lowercased(),toolText="gamedev-studio / unity_compile\n\n{}"
+        let pending=["id":toolID,"body":toolText,"digest":Data(toolText.utf8).digest]
         api.send={req in
             let url=req.url!
             check(url.path.contains("/desktop-requests/"+space.scope+"/") && req.httpMethod=="POST")
             let query=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
             let value:[String:Any]
             if query["op"]=="devices" {
-                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3] as [String:Any]]]
+                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending] as [String:Any]]]
             } else {
                 check(query["session"]==session && url.lastPathComponent==screen)
                 if query["op"]=="approve" {
                     check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]==nil)
+                } else if ["revise","reject"].contains(query["op"]) {
+                    check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]=="Adjust QA")
+                } else if ["allow-tool","decline-tool"].contains(query["op"]) {
+                    check(query["idea"]==toolID && query["digest"]==pending["digest"] && query["body"]==nil && query["prompt"]==nil)
                 } else { check(query["op"]=="start" && query["prompt"]=="Brief" && query["digest"]==nil) }
                 value=["op":query["op"]!,"id":query["id"]!,"state":"queued"]
             }
@@ -160,6 +166,20 @@ func rejects(_ block:() throws -> Void) {
         let planned=try await api.runOnDesktop(devices[0],in:space,id:UUID(),prompt:" Brief ")
         let accepted=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea)
         check(planned.state=="queued" && accepted.op=="approve")
+        for choice in [DesktopDecision.revise,.reject] {
+            let receipt=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea,decision:choice,feedback:" Adjust QA ")
+            check(receipt.op==choice.rawValue)
+        }
+        let prompt=devices[0].tool!
+        for choice in [DesktopDecision.allowTool,.declineTool] {
+            let receipt=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:choice,tool:prompt)
+            check(receipt.op==choice.rawValue)
+        }
+        let stale=DesktopDevice.ToolPrompt(local:nil,id:toolID,body:"Different",digest:prompt.digest)
+        check(!stale.valid)
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.allowTool,tool:stale);fatalError() } catch Issue.stale {}
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea,decision:.revise,feedback:" ");fatalError() } catch Issue.invalid {}
+        print("PASS • revision requests, rejection, one-time tool decisions, stale arguments and receipt identity")
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:mismatch);fatalError() } catch Issue.invalid {}
         print("PASS • paired desktop presence, feature starts and revision-bound approvals")
         print("PASS • profile, input limits, durable replay, feed ordering, approvals, files, conflicts and digest checks")

@@ -210,6 +210,8 @@ pub struct ToolApproval {
     pub title: String,
     pub details: String,
     pub(super) scope: Scope,
+    // The ID belongs to this pending call, even when arguments are repeated.
+    companion: Option<(String, String)>,
     reply: watch::Sender<Option<Answer>>,
 }
 
@@ -224,6 +226,24 @@ impl ToolApproval {
 
     pub fn answer(&self, allow: bool) {
         self.decide(Answer::Manual(allow));
+    }
+
+    /// A complete, managed Studio call for transient display on a paired device.
+    /// The adapter checks sensitive data before forwarding. Never save this body.
+    pub fn companion_view(&self) -> Option<(&str, &str)> {
+        if !self.pending() { return None; }
+        self.companion.as_ref().map(|(id, body)| (id.as_str(), body.as_str()))
+    }
+
+    pub(crate) fn answer_from_companion(&self, id: &str, digest: &str, allow: bool) -> bool {
+        use sha2::{Digest, Sha256};
+        let Some((expected, body)) = self.companion_view() else { return false };
+        if id != expected || digest != Sha256::digest(body.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>() { return false; }
+        self.reply.send_if_modified(|value| {
+            if value.is_some() || self.reply.is_closed() { return false; }
+            *value = Some(Answer::Manual(allow));
+            true
+        })
     }
 
     pub(super) fn accept_automatically(&self) {
@@ -284,7 +304,16 @@ impl ToolApproval {
             None => message.to_owned(),
         };
         let (reply, rx) = watch::channel(None);
-        Some((Self { title, details, scope, reply }, rx))
+        let companion = if matches!(scope, Scope::Studio) && spec.role.may_call(tool)
+            && meta["tool_params"].is_object() && details.len() <= 12000
+            && !details.chars().any(|c| (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        {
+            let body = format!("{title}\nAgent: {}\nWorkflow: {}\nTask: {}\n\n{details}",
+                spec.role.dir(), spec.idea.as_deref().unwrap_or("Project"), spec.task.as_deref().unwrap_or("Project"));
+            Some((uuid::Uuid::new_v4().to_string(), body))
+        } else { None };
+        Some((Self { title, details, scope, companion, reply }, rx))
     }
 }
 
@@ -961,6 +990,40 @@ mod tests {
             "message":"Allow this call?", "requestedSchema":{"type":"object","properties":{}},
             "_meta":{"codex_approval_kind":"mcp_tool_call","codex_request_type":"approval_request",
                 "tool_name":name,"tool_params":{"path":"example"}}})
+    }
+
+    #[test]
+    fn companion_tool_decision_is_one_shot_and_bound_to_the_complete_call() {
+        use sha2::{Digest, Sha256};
+        let s = spec(Path::new("/project"));
+        let mut prompt = tool_prompt("unity_compile");
+        let parse = |p: &Value| ToolApproval::parse(p, "th", "u", &s).unwrap();
+        let (ask, result) = parse(&prompt);
+        let (id, body) = ask.companion_view().unwrap();
+        assert!(body.contains("unity_compile") && body.contains("example"));
+        let sha = Sha256::digest(body.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let (next, _live) = parse(&prompt);
+        assert!(!next.answer_from_companion(id, &sha, true));
+        assert!(!ask.answer_from_companion(id, "0000", true));
+        assert!(ask.answer_from_companion(id, &sha, false));
+        assert!(!ask.answer_from_companion(id, &sha, true));
+        assert_eq!(*result.borrow(), Some(Answer::Manual(false)));
+        let (id, _) = next.companion_view().unwrap();
+        next.answer(false);
+        assert!(!next.answer_from_companion(id, &sha, true));
+        let (allowed, rx) = parse(&prompt);
+        assert!(allowed.answer_from_companion(allowed.companion_view().unwrap().0, &sha, true));
+        assert_eq!(*rx.borrow(), Some(Answer::Manual(true)));
+        prompt["_meta"]["tool_params"] = Value::Null;
+        let (partial, _rx) = parse(&prompt);
+        assert!(partial.companion_view().is_none());
+        prompt["_meta"]["tool_params"] = json!({"x":"x".repeat(13000)});
+        let (large, _rx) = parse(&prompt);
+        assert!(large.companion_view().is_none());
+        let mut extra = tool_prompt("unity_compile");
+        extra["serverName"] = json!("unity");
+        let (unmanaged, _rx) = parse(&extra);
+        assert!(unmanaged.companion_view().is_none());
     }
 
     #[test]

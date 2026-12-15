@@ -540,6 +540,23 @@ struct WorkflowRecord: Decodable {
     }
 }
 
+extension WorkflowRecord {
+    var needsReview:Bool { ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
+}
+struct ReviewIndex {
+    let scope:String
+    let entries:[Entry]
+    let cloud:[WorkspaceWorkflow]
+    let desktop:[DesktopActivity]
+    var pending:Int {
+        cloud.filter { $0.value.needsReview }.count +
+        desktop.reduce(0) { $0 + $1.items.filter { $0.gate=="awaiting-approval" }.count }
+    }
+    static func sources(_ space:Workspace) -> [Entry] {
+        space.visible.filter { DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
+    }
+    func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
+}
 struct DesktopActivity: Decodable, Identifiable {
     let v: Int
     let feed: String
@@ -590,16 +607,43 @@ struct WorkspaceWorkflow: Identifiable {
     var id: String { value.source ?? report }
 }
 
+enum DesktopDecision:String {
+    case approve,revise,reject
+    case allowTool="allow-tool",declineTool="decline-tool"
+}
 struct DesktopDevice: Decodable, Identifiable {
+    struct ToolPrompt:Decodable,Equatable {
+        let local:Bool?
+        let id,body,digest:String?
+        var valid:Bool {
+            if local==true { return id==nil && body==nil && digest==nil }
+            guard let id,UUID(uuidString:id)?.uuidString.lowercased()==id,let body,!body.isEmpty,
+                  body.utf8.count<=12500,Data(body.utf8).digest==digest else { return false }
+            return true
+        }
+        var title:String { body?.split(separator:"\n").first.map(String.init) ?? "Check this request on the Mac" }
+    }
+    let reviewVersion:Int?
+    let tool:ToolPrompt?
+    var supportsReview:Bool { reviewVersion==2 }
+
     struct Receipt: Decodable {
         let id,op,state:String
         var message:String {
             switch state {
             case "queued": return "Sent · waiting for the Mac to confirm"
-            case "started": return op=="approve" ? "Mac started the approved workflow" : "Mac started planning"
+            case "started":
+                switch op {
+                case "approve": return "Mac started the approved workflow"
+                case "revise": return "Mac received your feedback and started revising"
+                case "reject": return "Mac rejected this plan"
+                case "allow-tool": return "Mac allowed this tool call once"
+                case "decline-tool": return "Mac declined this tool call"
+                default: return "Mac started planning"
+                }
             case "failed": return "Couldn’t start. Check Activity on the Mac."
             case "expired": return "No confirmation received. Check workflows before resending."
-            default: return "The plan changed. Open the latest copy to review it."
+            default: return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }
         }
     }

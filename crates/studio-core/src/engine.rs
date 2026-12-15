@@ -1476,14 +1476,18 @@ impl Studio {
         Ok(())
     }
 
-    /// A paired phone can request feature planning or confirm one specific card.
+    /// Paired devices can review one exact card or one live Studio tool request.
     /// Never pass arbitrary phone text through quick edit or local command routing.
     pub async fn companion_request(self: Arc<Self>, id: String, op: String, prompt: String,
                                    idea: String, revision: String) -> Result<()> {
         let ticket = format!("mags-desktop-run:{id}");
         if self.db.meta_get(&ticket)?.is_some() { return Ok(()); }
         let result = async {
-            if op == "start" {
+            if matches!(op.as_str(), "allow-tool" | "decline-tool") {
+                let accepted = self.pending_tool().is_some_and(|request|
+                    request.answer_from_companion(&idea, &revision, op == "allow-tool"));
+                self.db.meta_set(&ticket, if accepted { "started" } else { "stale" })?;
+            } else if op == "start" {
                 anyhow::ensure!(!prompt.trim().is_empty() && prompt.len() <= 8192 && !prompt.contains('\0'), "Invalid feature brief");
                 let c = router::classify(&format!("Feature request: {prompt}"), &["feature".to_owned()]);
                 anyhow::ensure!(c.kind == TaskKind::FullFeature, "Expected a feature plan");
@@ -1497,8 +1501,14 @@ impl Studio {
                     return Err(e);
                 }
             } else {
-                anyhow::ensure!(op == "approve" && revision.len() == 64, "Invalid approval");
-                self.clone().decide_gate_checked(idea, GateDecision::Approve, Some((&ticket, &revision))).await?;
+                anyhow::ensure!(revision.len() == 64 && prompt.len() <= 4000 && !prompt.contains('\0'), "Invalid decision");
+                let decision = match op.as_str() {
+                    "approve" => GateDecision::Approve,
+                    "revise" if !prompt.trim().is_empty() => GateDecision::EditConstraints { constraints: vec![prompt] },
+                    "reject" => GateDecision::Reject { reason: prompt },
+                    _ => bail!("Unrecognized phone decision"),
+                };
+                self.clone().decide_gate_checked(idea, decision, Some((&ticket, &revision))).await?;
             }
             Ok(())
         }.await;
@@ -1546,15 +1556,31 @@ impl Studio {
                 tokio::spawn(self.clone().execute(idea.clone()));
             }
             GateDecision::EditConstraints { constraints } => {
-                let mut all = row.constraints.clone();
-                all.extend(constraints.into_iter().filter(|c| !c.trim().is_empty()));
-                self.db.set_constraints(&idea, &all)?;
-                self.set_gate(&idea, GateState::Revising)?;
+                if let Some((ticket, expected)) = approval {
+                    self.db.review_from_phone(&idea, ticket, expected, Some(&constraints.join("\n")))?;
+                    self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Revising });
+                } else {
+                    let mut all = row.constraints.clone();
+                    all.extend(constraints.into_iter().filter(|c| !c.trim().is_empty()));
+                    self.db.set_constraints(&idea, &all)?;
+                    self.set_gate(&idea, GateState::Revising)?;
+                }
                 let c = router::classify(&row.prompt, &[]);
-                self.clone().plan(&idea, &c).await?;
+                if let Err(e) = self.clone().plan(&idea, &c).await {
+                    if let Some((ticket, _)) = approval {
+                        self.db.meta_set(&format!("mags-plan-error:{idea}"), "failed")?;
+                        self.db.meta_set(ticket, "failed")?;
+                    }
+                    return Err(e);
+                }
             }
             GateDecision::Reject { reason } => {
-                self.set_gate(&idea, GateState::Rejected)?;
+                if let Some((ticket, expected)) = approval {
+                    self.db.review_from_phone(&idea, ticket, expected, None)?;
+                    self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Rejected });
+                } else {
+                    self.set_gate(&idea, GateState::Rejected)?;
+                }
                 self.log(Level::Info, "gate", format!("{idea} rejected: {reason}"));
             }
         }

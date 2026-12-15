@@ -13,12 +13,55 @@ struct SignIn {
 }
 
 @main struct Reconnect {
+    @MainActor static func reviewBoard(_ profile:Profile) async throws {
+        let app=Studio()
+        let scope=String(repeating:"a",count:40)
+        let feed=UUID().uuidString.lowercased()
+        let report="cloud-"+UUID().uuidString.lowercased()
+        let card: [String:Any]=["title":"Check","summary":"Review","tasks":[],"critique":[]]
+        let waiting=try JSONSerialization.data(withJSONObject:["gate":"awaiting-approval","idea":"idea-1",
+            "blueprintDigest":String(repeating:"c",count:64),"blueprint":card])
+        let desktop=try JSONSerialization.data(withJSONObject:["v":1,"feed":feed,"items":[["id":"idea-1",
+            "gate":"awaiting-approval","title":"Orchard","updated":1,"tasks":[]] as [String:Any]]])
+        let objects=[waiting.digest:waiting,desktop.digest:desktop]
+        func file(_ path:String,_ body:Data) -> Entry {
+            Entry(path:path,blob:.init(h:body.digest,size:body.count,parts:[body.digest]))
+        }
+        let files=[file("Docs/Blueprints/"+report+".json",waiting),file("Docs/Studio/Desktop/"+feed+".json",desktop)]
+        func workspace(_ files:[Entry],_ revision:Int) -> Workspace {
+            Workspace(scope:scope,head:Pointer(revision:revision,digest:Data(String(revision).utf8).digest),
+                manifest:Manifest(v:1,revision:revision,parent:"",files:files))
+        }
+        app.space=workspace(files,1)
+        var reads=0
+        app.testTransport=Transport(profile:profile,token:"fixture") { req in
+            let url=req.url!
+            precondition(req.httpMethod=="GET")
+            reads+=1
+            return (objects[url.lastPathComponent]!,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        await app.refreshReviewIndex()
+        precondition(app.reviewCount==2 && reads==2)
+        app.space=workspace(files+[file("Docs/other.md",Data("change".utf8))],2)
+        await app.refreshReviewIndex()
+        precondition(app.reviewCount==2 && reads==2)
+        app.devices=[DesktopDevice(reviewVersion:2,tool:.init(local:true,id:nil,body:nil,digest:nil),
+            feed:feed,label:"Mac",session:UUID().uuidString.lowercased(),online:true,age:1,last:nil)]
+        precondition(app.reviewCount==3)
+        app.space=workspace([],3)
+        await app.refreshReviewIndex()
+        precondition(app.reviewCount==1)
+        app.space=nil
+        precondition(app.reviewCount==0 && app.reviewIndex==nil && app.devices.isEmpty)
+        print("PASS • review count combines pending tool, cloud and Mac decisions, reuses verified records and clears on switch")
+    }
     @MainActor static func main() async throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        try await reviewBoard(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)
         try await inputFiles(p,dir)

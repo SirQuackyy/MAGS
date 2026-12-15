@@ -1,6 +1,25 @@
 import SwiftUI
 
 struct WorkflowBoard: View {
+    enum Filter:String,CaseIterable { case all="All",review="Review",failed="Failed" }
+    @State private var filter:Filter
+    init(initial:Filter = .all) { _filter=State(initialValue:initial) }
+    private var shownFlows:[WorkspaceWorkflow] {
+        flows.filter { filter == .all || (filter == .review ? $0.value.needsReview : $0.value.gate=="failed") }
+    }
+    private func visibleRuns(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
+        let rows=feed.items.filter {
+            filter == .all || (filter == .review ? $0.gate=="awaiting-approval" : $0.failed || $0.gate=="planning-failed")
+        }
+        return rows.sorted { a,b in
+            if (a.gate=="awaiting-approval") != (b.gate=="awaiting-approval") { return a.gate=="awaiting-approval" }
+            if a.failed != b.failed { return a.failed }
+            return a.updated > b.updated
+        }
+    }
+    private var shownJobs:[Job] {
+        filter == .review ? studio.ready : studio.jobs.filter { $0.state=="failed" }
+    }
     @EnvironmentObject var studio: Studio
     @State private var flows: [WorkspaceWorkflow] = []
     @State private var desktop: [DesktopActivity] = []
@@ -18,10 +37,32 @@ struct WorkflowBoard: View {
         List {
             if let message { Text(message).font(.callout).textSelection(.enabled) }
             if !current { ProgressView("Syncing workflows…") }
-            DesktopControlSection()
-            Section("Cloud workflows") {
+            Picker("Show workflows",selection:$filter) {
+                ForEach(Filter.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            if filter == .all || filter == .review && studio.devices.contains(where:{$0.tool != nil}) { DesktopControlSection(reviewsOnly:filter == .review) }
+            if filter != .all && !shownJobs.isEmpty {
+                Section("Service project jobs") {
+                    ForEach(shownJobs) { job in
+                        NavigationLink { Detail(id:job.id) } label: {
+                            VStack(alignment:.leading,spacing:4) {
+                                ServiceJobTitle(job:job)
+                                Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if current && filter != .all && shownFlows.isEmpty && shownJobs.isEmpty &&
+                desktop.allSatisfy({visibleRuns($0).isEmpty}) &&
+                (filter != .review || !studio.devices.contains(where:{$0.tool != nil})) {
+                ContentUnavailableView(filter == .review ? "No pending decisions" : "No failed runs",
+                    systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
+                    description:Text("Pull down to check again."))
+            }
+            if filter == .all || !shownFlows.isEmpty { Section("Cloud workflows") {
                 if flows.isEmpty && current { Text("No feature plans yet.").foregroundStyle(.secondary) }
-                ForEach(flows) { flow in
+                ForEach(shownFlows) { flow in
                     NavigationLink {
                         WorkflowDetail(flow: flow)
                     } label: {
@@ -31,9 +72,9 @@ struct WorkflowBoard: View {
                         }
                     }
                 }
-            }
+            } }
             desktopList
-            Section("Backlog") {
+            if filter == .all { Section("Backlog") {
                 ForEach(backlog.items) { item in
                     VStack(alignment:.leading,spacing:8) {
                         Text(item.jobSummary ?? item.prompt).textSelection(.enabled)
@@ -63,13 +104,13 @@ struct WorkflowBoard: View {
                 TextField("Add a feature or task",text:$newItem,axis:.vertical).lineLimit(2...6)
                 Stepper("Priority \(priority)",value:$priority,in:1...5)
                 Button("Add to backlog") { Task { await add() } }.disabled(newItem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            }.disabled(!current || working)
+            }.disabled(!current || working) }
         }
-        .navigationTitle("Workflows and backlog")
+        .navigationTitle(filter == .review ? "Needs review" : filter == .failed ? "Failed runs" : "Workflows and backlog")
         .confirmationDialog("Remove this item from the shared backlog?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing) { item in
             Button("Remove from backlog",role:.destructive) { Task { await edit(item,retry:false) } }
         } message: { item in Text(item.prompt) }
-        .refreshable { await studio.sync(); await load() }
+        .refreshable { await studio.sync(); await studio.pollDesktops(); await load() }
         .task(id:studio.space?.head.digest) { await load() }
         .modifier(DesktopMonitor())
     }
@@ -78,9 +119,9 @@ struct WorkflowBoard: View {
     }
     private var desktopList: some View {
         ForEach(desktop) { feed in
-            if !feed.items.isEmpty {
+            if !visibleRuns(feed).isEmpty {
                 Section(nameFor(feed)) {
-                    ForEach(feed.items.sorted { $0.failed != $1.failed ? $0.failed : $0.updated > $1.updated }) { run in
+                    ForEach(visibleRuns(feed)) { run in
                         NavigationLink {
                             desktopDetail(run,feed:feed)
                         } label: {
@@ -131,12 +172,11 @@ struct WorkflowBoard: View {
         do {
             let api = try await studio.client()
             async let list = api.sharedBacklog(in:base)
-            async let cards = api.workflows(in:base)
-            async let local = api.desktopActivity(in:base)
-            let (items,records,activity) = try await (list,cards,local)
+            let index=try await studio.reviews(in:base)
+            let items=try await list
             try Task.checkCancellation()
             guard studio.space?.scope == base.scope, studio.space?.head == base.head else { return }
-            backlog=items; flows=records; desktop=activity; checkpoint=base.head
+            backlog=items; flows=index.cloud; desktop=index.desktop; checkpoint=base.head
         } catch is CancellationError { }
         catch { if !Task.isCancelled { message=error.localizedDescription; checkpoint=nil } }
     }
@@ -380,28 +420,36 @@ struct DesktopStatusLine:View {
     @EnvironmentObject private var studio:Studio
     var body:some View {
         let active=studio.devices.filter(\.online)
+        let pending=active.filter { $0.tool != nil }
         let label=studio.deviceError ? "Status unavailable" : studio.deviceCheck == nil ? "Checking…" :
             active.isEmpty ? "No Mac connected" : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
         HStack {
             Label("Desktop",systemImage:"desktopcomputer")
             Spacer()
-            Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
-                .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
+            VStack(alignment:.trailing,spacing:3) {
+                Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
+                    .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
+                if !pending.isEmpty {
+                    Label(pending.allSatisfy { $0.tool?.local==true } ? "Review on Mac" : "Tool approval needed",systemImage:"hand.raised.fill")
+                        .font(.caption.bold()).foregroundStyle(.orange)
+                }
+            }
         }
     }
 }
 
 private struct DesktopControlSection: View {
+    let reviewsOnly:Bool
     @EnvironmentObject private var studio:Studio
     var body:some View {
         Section {
-            if studio.devices.isEmpty {
+            if studio.devices.isEmpty && !reviewsOnly {
                 DesktopStatusLine()
                 Text("Open the same workspace in MAGS on your Mac and reconnect Project sync. Keep the Mac awake while it runs.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
-            ForEach(studio.devices) { device in
+            ForEach(studio.devices.filter { !reviewsOnly || $0.tool != nil }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
                     HStack(spacing:6) {
@@ -413,10 +461,25 @@ private struct DesktopControlSection: View {
                     if let last=device.last { Text(last.message).font(.callout) }
                 }.padding(.vertical,4)
                 if let scope=studio.space?.scope {
-                    NavigationLink {
+                    if let prompt=device.tool {
+                        if prompt.local==true {
+                            Label("A tool needs review on the Mac. Its complete arguments can’t be shown here.",systemImage:"lock.shield")
+                                .font(.callout).foregroundStyle(.orange)
+                        } else {
+                            NavigationLink {
+                                DesktopToolReview(feed:device.feed,scope:scope,session:device.session ?? "",prompt:prompt)
+                            } label: {
+                                VStack(alignment:.leading,spacing:5) {
+                                    Label("Review tool request",systemImage:"hand.raised.fill").foregroundStyle(.orange)
+                                    Text(prompt.title).font(.caption).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                    if !reviewsOnly { NavigationLink {
                         DesktopBrief(feed:device.id,scope:scope,name:device.name)
                     } label: { Label("Start workflow on Mac",systemImage:"play.circle") }
-                    .disabled(!device.ready)
+                    .disabled(!device.ready) }
                 }
             }
         } header: { Text("Paired desktops") } footer: {
@@ -483,12 +546,80 @@ private struct DesktopBrief:View {
     }
 }
 
+private struct DesktopToolReview:View {
+    @EnvironmentObject private var studio:Studio
+    @Environment(\.scenePhase) private var phase
+    let feed,scope,session:String
+    let prompt:DesktopDevice.ToolPrompt
+    @State private var choice:DesktopDecision?
+    @State private var ticket=UUID()
+    @State private var sending=false
+    @State private var outcome:DesktopDevice.Receipt?
+    @State private var message:String?
+    private var device:DesktopDevice? {
+        studio.space?.scope==scope ? studio.devices.first { $0.id==feed && $0.session==session } : nil
+    }
+    private var available:Bool { device?.ready==true && device?.tool==prompt && phase == .active }
+    var body:some View {
+        List {
+            Section {
+                Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
+                if let reply=outcome {
+                    Text(device?.last?.id==reply.id ? (device?.last?.message ?? reply.message) : reply.message)
+                } else if device?.tool != prompt {
+                    Label("This call was answered, changed or closed. Return to Workflows to check the latest request.",systemImage:"clock")
+                } else if device?.ready != true {
+                    ProgressView("Waiting for the Mac to confirm its previous request…")
+                }
+            } header: { Text("One-time permission") }
+            if phase == .active,let text=prompt.body,device?.tool==prompt && outcome==nil {
+                Section {
+                    Text(verbatim:text).font(.system(.callout,design:.monospaced))
+                        .textSelection(.enabled).privacySensitive()
+                } header: { Text("Tool and arguments") } footer: {
+                    Text("Review the whole request. This call can edit your project, run code or use provider credits. Your saved permissions stay the same.")
+                }
+                Section {
+                    Button { choice = .allowTool } label: { Label("Allow once",systemImage:"checkmark.circle") }
+                    Button("Decline",role:.destructive) { choice = .declineTool }
+                }.disabled(sending || !available)
+            }
+            if let message { Text(message).foregroundStyle(.orange) }
+        }
+        .navigationTitle("Review tool")
+        .modifier(DesktopMonitor())
+        .confirmationDialog(choice == .allowTool ? "Allow this call once?" : "Decline this call?",
+            isPresented:Binding(get:{choice != nil},set:{ if !$0 { choice=nil } }),titleVisibility:.visible,presenting:choice) { action in
+            Button(action == .allowTool ? "Allow once" : "Decline",role:action == .allowTool ? nil : .destructive) {
+                Task { await decide(action) }
+            }
+        } message: { _ in Text(prompt.title+" on "+(device?.name ?? "the paired Mac")) }
+    }
+    private func decide(_ action:DesktopDecision) async {
+        guard available,!sending,outcome==nil,let base=studio.space,let selected=device else { return }
+        sending=true
+        defer { sending=false }
+        do {
+            let api=try await studio.client()
+            guard available,studio.space?.scope==scope else { throw Issue.stale }
+            outcome=try await api.runOnDesktop(selected,in:base,id:ticket,decision:action,tool:prompt)
+            message=nil
+        } catch { message="Couldn’t confirm the decision. Check the Mac status before trying again." }
+        await studio.pollDesktops()
+    }
+}
+
 private struct DesktopReview: View {
     @EnvironmentObject private var studio:Studio
     let run:DesktopActivity.Run
     let plan:DesktopCard
     let feed,scope:String
-    @State private var confirm=false
+    @State private var choice:DesktopDecision?
+    @State private var feedback=""
+    private var validNote:Bool {
+        let note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
+        return !note.isEmpty && note.utf8.count<=4000 && !note.contains("\0")
+    }
     @State private var sending=false
     @State private var message:String?
     @State private var ticket=UUID()
@@ -517,13 +648,33 @@ private struct DesktopReview: View {
             if let receipt {
                 Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
             } else if let device, device.online {
-                Button("Approve and run on Mac") { confirm=true }
-                    .disabled(sending || !device.ready)
-                    .confirmationDialog("Approve this plan on "+device.name+"?",isPresented:$confirm,titleVisibility:.visible) {
-                        Button("Approve and run") { Task { await approve() } }
-                    } message: { Text("This starts work in the Mac’s project branches using its last local commit. Uncommitted edits aren’t included. Merge review stays separate.") }
+                Button("Approve and run on Mac") { choice = .approve }
+                    .disabled(sending || !device.ready || !feedback.isEmpty)
+                if device.supportsReview {
+                    DisclosureGroup("Request changes or reject") {
+                        TextField("What should change, or why are you rejecting it?",text:$feedback,axis:.vertical)
+                            .lineLimit(3...12)
+                        if !feedback.isEmpty {
+                            Text(validNote ? "Clear the note to approve this version." : "Enter a reason up to 4,000 bytes.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Request revised plan") { choice = .revise }.disabled(sending || !device.ready || !validNote)
+                        Button("Reject plan",role:.destructive) { choice = .reject }.disabled(sending || !device.ready || !validNote)
+                    }
+                } else {
+                    Text("Update MAGS and reconnect the Mac to request revisions here.").font(.caption).foregroundStyle(.secondary)
+                }
             } else { Text("Reconnect this Mac to approve the plan.").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.orange) }
+        }
+        .confirmationDialog(choice == .approve ? "Approve and run on the Mac?" : choice == .revise ? "Send feedback to the Mac?" : "Reject this plan?",
+            isPresented:Binding(get:{choice != nil},set:{if !$0 { choice=nil }}),titleVisibility:.visible,presenting:choice) { action in
+            Button(action == .approve ? "Approve and run" : action == .revise ? "Request revision" : "Reject plan",role:action == .reject ? .destructive : nil) {
+                Task { await decide(action) }
+            }
+        } message: { action in
+            Text(action == .approve ? "This starts work in the Mac’s project branches using its last local commit. Uncommitted edits aren’t included. Merge review stays separate." :
+                action == .revise ? "The Mac will revise the blueprint and wait for your approval again." : "The Mac will close this blueprint without starting its tasks.")
         }
         .modifier(DesktopMonitor())
     }
@@ -532,16 +683,16 @@ private struct DesktopReview: View {
               let data=try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) else { return text }
         return String(decoding:data,as:UTF8.self)
     }
-    private func approve() async {
+    private func decide(_ action:DesktopDecision) async {
         guard !sending,receipt==nil,let selected=device,selected.ready,let base=studio.space,base.scope==scope else { return }
         sending=true
         defer { sending=false }
         do {
             let api=try await studio.client()
             guard studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
-            receipt=try await api.runOnDesktop(selected,in:base,id:ticket,approve:run)
+            receipt=try await api.runOnDesktop(selected,in:base,id:ticket,approve:run,decision:action,feedback:feedback)
             message=nil
-        } catch { message="Couldn’t confirm approval. Check the latest plan and desktop status." }
+        } catch { message="Couldn’t confirm this decision. Check the latest plan and desktop status." }
         await studio.pollDesktops()
     }
 }

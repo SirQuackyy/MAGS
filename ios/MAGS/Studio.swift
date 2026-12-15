@@ -6,7 +6,56 @@ import SwiftUI
     @Published var paired=false
     @Published var workspaceName=""
     @Published var space:Workspace? {
-        didSet { if oldValue?.scope != space?.scope { devices=[]; deviceCheck=nil; deviceError=false } }
+        didSet {
+            if oldValue?.scope != space?.scope {
+                devices=[]; deviceCheck=nil; deviceError=false
+                indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
+            }
+        }
+    }
+    // The home count and the review screen use the same verified workflow
+    // records. Unrelated asset changes can reuse this in-memory snapshot.
+    @Published private(set) var reviewIndex:ReviewIndex?
+    @Published private(set) var reviewError:String?
+    private var indexGeneration=UUID()
+    private var indexLoad:Task<ReviewIndex,Error>?
+    private var loadingEntries:[Entry]=[]
+    var reviewCount:Int {
+        let workflows = space.flatMap { base in reviewIndex.flatMap { $0.matches(base) ? $0.pending : nil } } ?? 0
+        return ready.count + devices.filter { $0.online && $0.tool != nil }.count + workflows
+    }
+    func reviews(in base:Workspace) async throws -> ReviewIndex {
+        guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }
+        if let prior=reviewIndex,prior.matches(base) { return prior }
+        let entries=ReviewIndex.sources(base)
+        if let task=indexLoad,loadingEntries==entries { return try await task.value }
+        indexLoad?.cancel()
+        let stamp=UUID()
+        indexGeneration=stamp;loadingEntries=entries
+        let task=Task { () throws -> ReviewIndex in
+            if entries.isEmpty { return ReviewIndex(scope:base.scope,entries:[],cloud:[],desktop:[]) }
+            let api=try await self.client()
+            async let flows=api.workflows(in:base)
+            async let feeds=api.desktopActivity(in:base)
+            let result=try await (flows,feeds)
+            try Task.checkCancellation()
+            return ReviewIndex(scope:base.scope,entries:entries,cloud:result.0,desktop:result.1)
+        }
+        indexLoad=task
+        defer { if indexGeneration==stamp { indexLoad=nil } }
+        do {
+            let result=try await task.value
+            guard indexGeneration==stamp,let current=self.space,result.matches(current) else { throw Issue.stale }
+            reviewIndex=result;reviewError=nil
+            return result
+        } catch {
+            if indexGeneration==stamp { reviewError="Some workflow decisions couldn’t be loaded. Pull down to retry." }
+            throw error
+        }
+    }
+    func refreshReviewIndex() async {
+        guard let current=space else { return }
+        _ = try? await reviews(in:current)
     }
     @Published var devices:[DesktopDevice]=[]
     @Published var deviceCheck:Date?
@@ -32,7 +81,7 @@ import SwiftUI
     func monitorDesktops() async {
         while !Task.isCancelled && space != nil {
             await pollDesktops()
-            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued"}) ? 3 : 12)) }
+            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil}) ? 3 : 10)) }
             catch { return }
         }
     }
