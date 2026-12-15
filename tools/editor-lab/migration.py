@@ -40,7 +40,8 @@ for rel in files:
     known_preview = preview.replace(b'"0.11.0-preview.1"', b'"0.10.1"') if rel=='Editor/Core/Bridge.cs' else preview
     old=subprocess.run(['git','show','7906c3e4836877825139a6e9ae7ec1f1401a303d:'+str(source/rel)],capture_output=True)
     previous=old.stdout if not old.returncode else None
-    if current not in (original,preview,known_preview,previous):
+    prior=subprocess.check_output(['git','show','9e2049ada5bd8facacf9dd636bb91da8b5c4d3fd:'+str(source/rel)])
+    if current not in (original,preview,known_preview,previous,prior):
         raise RuntimeError('Unrecognised file, stopping before writes: '+rel)
     new=original if args.version=='original' else preview
     if new!=current:

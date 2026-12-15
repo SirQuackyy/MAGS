@@ -14,6 +14,28 @@ using Object = UnityEngine.Object;
 
 namespace Studio.AgentBridge
 {
+    // Exactly one main-thread producer (GPU readback completions) and one
+    // socket consumer. On failure the caller still owns the offered buffer.
+    internal sealed class PreviewFrameSlot
+    {
+        readonly BlockingCollection<byte[]> ready=new BlockingCollection<byte[]>(1);
+        long lastQueued;
+        public bool IsCompleted => ready.IsCompleted;
+        public void CompleteAdding() => ready.CompleteAdding();
+        public bool TryTake(out byte[] bytes, int wait=0) => ready.TryTake(out bytes,wait);
+        public bool Stale(long id) => id<=lastQueued;
+
+        public bool Offer(long id, byte[] bytes, bool latestOnly, out byte[] displaced)
+        {
+            displaced=null;
+            if (Stale(id) || ready.IsAddingCompleted) return false;
+            if (latestOnly) ready.TryTake(out displaced);
+            if (!ready.TryAdd(bytes)) return false;
+            lastQueued=id;
+            return true;
+        }
+    }
+
     // A socket client only. The desktop creates a private directory, listens
     // once, checks the handshake and destroys its endpoint after acceptance.
     internal sealed class ViewportCommand
@@ -44,7 +66,7 @@ namespace Studio.AgentBridge
         // are published: both the header and the entire payload are replaced.
         static readonly ConcurrentQueue<byte[]> pool = new ConcurrentQueue<byte[]>();
         static bool allocated;
-        readonly BlockingCollection<byte[]> pending = new BlockingCollection<byte[]>(1);
+        readonly PreviewFrameSlot pending = new PreviewFrameSlot();
         readonly Socket socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         volatile bool lost;
         bool disposed;
@@ -448,7 +470,8 @@ namespace Studio.AgentBridge
                     for (int i=0;i<reads.Length;i++)
                         if (inFlight[i]) reads[i].Update();
                     if (disposed || lost) return;
-                    if (!wantGame) rate=now-lastMotion<.35 ? 48 : 36;
+                    int sceneRate=EditorPreviewClock.SceneRate(!wantGame && now-lastMotion<.35,now);
+                    if (!wantGame) rate=sceneRate;
                 }
 #endif
                 if (wasIdle!=slow) { next=0; wasIdle=slow; }
@@ -592,6 +615,7 @@ namespace Studio.AgentBridge
 #if UNITY_EDITOR_OSX
                 int slot=inFlight[0] ? 1 : 0;
 #endif
+                long submittedSequence=sequence;
                 var read=AsyncGPUReadback.Request(target,0,TextureFormat.BGRA32,r =>
                 {
 #if UNITY_EDITOR_OSX
@@ -601,8 +625,16 @@ namespace Studio.AgentBridge
                     if (game) pendingGame--;
                     if (disposed) { pool.Enqueue(buffer); ReleaseIfIdle(); return; }
                     if (r.hasError || r.GetData<byte>().Length != Bytes) { pool.Enqueue(buffer); lost=true; return; }
+                    // Either slot may complete first. Never rewind the receiver
+                    // or waste a full-frame copy on an obsolete readback.
+                    if (pending.Stale(submittedSequence)) { drops++; pool.Enqueue(buffer); return; }
                     Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,payloadOffset,Bytes);
-                    if (!pending.TryAdd(buffer)) { drops++; pool.Enqueue(buffer); }
+                    // Only supersede a waiting frame in single-surface Scene.
+                    // A split Game frame must not be evicted by Scene.
+                    bool queued=pending.Offer(submittedSequence,buffer,
+                        navigation && !wantGame && !game,out var stale);
+                    if (stale!=null) { drops++; pool.Enqueue(stale); }
+                    if (!queued) { drops++; pool.Enqueue(buffer); }
                 });
 #if UNITY_EDITOR_OSX
                 reads[slot]=read;

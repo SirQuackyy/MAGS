@@ -30,7 +30,12 @@ namespace Studio.AgentBridge
         [DllImport(ObjC, EntryPoint="objc_msgSend")] static extern IntPtr Message(IntPtr obj, IntPtr selector);
         [DllImport(ObjC, EntryPoint="objc_msgSend")] static extern IntPtr Begin(IntPtr obj, IntPtr selector, ulong options, IntPtr reason);
         [DllImport(ObjC, EntryPoint="objc_msgSend")] static extern void End(IntPtr obj, IntPtr selector, IntPtr token);
-        static IntPtr process, activity;
+        static IntPtr process, activity, precision;
+        static bool moving;
+        static double nextPowerCheck;
+        static bool constrained, lowPowerMode;
+        static readonly bool defaultPacing =
+            Environment.GetEnvironmentVariable("MAGS_DISABLE_MOTION_PACING") == "1";
 
         static void BeginVideo()
         {
@@ -46,6 +51,61 @@ namespace Studio.AgentBridge
                 activity=Message(token,sel_registerName("retain"));
             }
             finally { CFRelease(reason); }
+        }
+
+        // Request high timer precision only for actual motion bursts. The
+        // lower background cadence never owns a precision token. Power and
+        // thermal controls stay in force even during a long held gesture.
+        internal static int SceneRate(bool active, double now)
+        {
+            if (defaultPacing || process==IntPtr.Zero) return active ? 48 : 36;
+            if (active && now>=nextPowerCheck)
+            {
+                constrained=Message(process,sel_registerName("thermalState")).ToInt64()>=2;
+                var lowPower=sel_registerName("isLowPowerModeEnabled");
+                lowPowerMode=Responds(process,sel_registerName("respondsToSelector:"),lowPower)
+                    && Flag(process,lowPower);
+                nextPowerCheck=now+1;
+            }
+            bool precise=active && !constrained;
+            if (precise!=moving)
+            {
+                moving=precise;
+                if (precise)
+                {
+                    // NSActivityLatencyCritical complements the existing
+                    // user-initiated activity. No idle-sleep disable bits.
+                    var reason=CFStringCreateWithCString(IntPtr.Zero,"MAGS Scene motion",0x08000100);
+                    if (reason!=IntPtr.Zero)
+                    {
+                        try
+                        {
+                            var token=Begin(process,sel_registerName("beginActivityWithOptions:reason:"),
+                                0xFF00000000UL,reason);
+                            precision=Message(token,sel_registerName("retain"));
+                        }
+                        finally { CFRelease(reason); }
+                    }
+                }
+                else EndPrecision();
+            }
+            return precise && !lowPowerMode ? 60 : active ? 48 : 36;
+        }
+
+        [DllImport(ObjC, EntryPoint="objc_msgSend")]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool Responds(IntPtr obj, IntPtr selector, IntPtr argument);
+        [DllImport(ObjC, EntryPoint="objc_msgSend")]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool Flag(IntPtr obj, IntPtr selector);
+
+        static void EndPrecision()
+        {
+            moving=false;
+            if (precision==IntPtr.Zero) return;
+            End(process,sel_registerName("endActivity:"),precision);
+            Message(precision,sel_registerName("release"));
+            precision=IntPtr.Zero;
         }
 
         static readonly Callback callback = OnTimer;
@@ -67,7 +127,9 @@ namespace Studio.AgentBridge
                 if (mode == IntPtr.Zero) return;
                 try
                 {
-                    const double interval = 1.0 / 144;
+                    // Four or five opportunities per moving frame for render,
+                    // readback and publication. Never submit from a worker.
+                    double interval = 1.0 / (defaultPacing ? 144 : 240);
                     timer = CFRunLoopTimerCreate(IntPtr.Zero, CFAbsoluteTimeGetCurrent() + interval,
                         interval, 0, 0, callback, IntPtr.Zero);
                     if (!Running) return;
@@ -90,6 +152,7 @@ namespace Studio.AgentBridge
         public static void Stop()
         {
             tick = null;
+            EndPrecision();
             if (activity!=IntPtr.Zero)
             {
                 End(process,sel_registerName("endActivity:"),activity);

@@ -106,6 +106,8 @@ impl Editor {
             return;
         }
         let sent_ms = now();
+        #[cfg(target_os = "macos")]
+        self.motion_lease.sample();
         self.activity.motion.push(
             stream,
             CameraDelta {

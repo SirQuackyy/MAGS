@@ -19,6 +19,8 @@ mod sweep_check;
 use floating::Group;
 mod layout;
 mod lower;
+#[cfg(target_os = "macos")]
+mod motion_lease;
 mod outputs;
 mod playtest;
 mod profile;
@@ -248,9 +250,19 @@ async fn work(
                             }
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
                         if trace {
-                            println!("MAGS_CAMERA stream={stream} unavailable");
+                            // Log only fixed classifications, never an arbitrary
+                            // bridge response, private path or session owner.
+                            let reason = match error.to_string().as_str() {
+                                "Out-of-order frame" => "order",
+                                "Invalid frame format" | "Invalid frame source" => "format",
+                                "Invalid preview owner" => "owner",
+                                "Unsupported camera stream format" => "unsupported",
+                                _ if error.is::<std::io::Error>() => "transport",
+                                _ => "session",
+                            };
+                            println!("MAGS_CAMERA stream={stream} unavailable reason={reason}");
                         }
                     }
                 }
@@ -389,6 +401,8 @@ pub(super) struct Editor {
     console: Vec<String>,
     picture: Option<Picture>,
     paint_rate: std::rc::Rc<std::cell::RefCell<activity::PaintRate>>,
+    #[cfg(target_os = "macos")]
+    motion_lease: motion_lease::MotionLease,
     camera_drag: Option<camera::Drag>,
     last_camera_ack: std::rc::Rc<std::cell::Cell<u64>>,
     #[cfg(debug_assertions)]
@@ -536,6 +550,8 @@ impl Editor {
             _ => return,
         };
         let sent_ms = now();
+        #[cfg(target_os = "macos")]
+        self.motion_lease.sample();
         let edit = studio_core::editor_session::TransformSample {
             gesture,
             revision,
@@ -861,6 +877,15 @@ impl StudioApp {
         if visible && self.tab == Tab::Review {
             e.outputs.animate(cx);
         }
+        #[cfg(target_os = "macos")]
+        e.motion_lease.update(
+            visible
+                && e.connected
+                && e.still.is_none()
+                && e.state["playing"] == false
+                && (e.drag.is_some() || e.camera_drag.is_some()),
+            Instant::now(),
+        );
         e.reconcile(visible, cx);
         if !visible {
             e.cancel_camera();
