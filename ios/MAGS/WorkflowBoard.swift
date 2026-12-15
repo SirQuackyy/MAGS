@@ -242,6 +242,143 @@ struct WorkflowBoard: View {
     }
 }
 
+private struct WorkflowConflictChoices:View {
+    let source:String
+    let review:WorkflowMerge
+    let base:Workspace
+    @Binding var picks:[String:Bool]
+    private var files:[String:Entry] { Dictionary(base.visible.map{($0.path,$0)},uniquingKeysWith:{first,_ in first}) }
+    var body:some View {
+        let lookup=files
+        Section {
+            Text("A project file changed after this workflow started. Compare the versions and choose what to keep. Unrelated edits stay in place.")
+            ForEach(review.conflicts) { conflict in
+                let key=review.choiceKey(conflict.id)
+                VStack(alignment:.leading,spacing:9) {
+                    Label(conflict.id,systemImage:"arrow.triangle.branch").font(.headline).textSelection(.enabled)
+                    if conflict.files.count>1 {
+                        Text("This choice includes the asset and its Unity metadata.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if conflict.locked {
+                        Text("The matching asset or metadata changed outside the proposal. Keep the current pair and request another edit.").font(.callout).foregroundStyle(.orange)
+                    }
+                }
+                ForEach(conflict.files) { file in
+                    let now=lookup[file.path]
+                    let result=lookup["_Staging/Workflows/"+source+"/"+file.path]
+                    let name=String(file.path.split(separator:"/").last ?? "File")
+                    if let now {
+                        NavigationLink { FileDetail(space:base,entry:now) } label: {
+                            Label("Project · "+name,systemImage:"folder")
+                        }
+                    } else { Text("Project · "+name+" is absent").foregroundStyle(.secondary) }
+                    if file.after==nil {
+                        Label("Workflow removes "+name,systemImage:"minus.circle").foregroundStyle(.orange)
+                    } else if let result,result.blob?.h==file.after {
+                        NavigationLink { FileDetail(space:base,entry:result) } label: {
+                            Label("Workflow · "+name,systemImage:"square.stack.3d.up")
+                        }
+                        if let now,let a=now.blob,let b=result.blob,max(a.size,b.size)<=262144,WorkflowTextComparison.supports(file.path) {
+                            NavigationLink { WorkflowTextComparison(base:base,current:now,proposed:result) } label: {
+                                Label("Compare text",systemImage:"text.line.first.and.arrowtriangle.forward")
+                            }
+                        }
+                    } else { Label("Sync the proposed file again",systemImage:"exclamationmark.triangle").foregroundStyle(.orange) }
+                }
+                HStack {
+                    Button { picks[key]=false } label: {
+                        Label("Keep project",systemImage:picks[key]==false ? "checkmark.circle.fill":"circle")
+                    }
+                    if !conflict.locked {
+                        Spacer()
+                        Button { picks[key]=true } label: {
+                            Label("Use workflow",systemImage:picks[key]==true ? "checkmark.circle.fill":"circle")
+                        }
+                    }
+                }.buttonStyle(.borderless).font(.callout.weight(.semibold)).padding(.vertical,5)
+            }
+        } header: { Text("Resolve conflicts · \(review.conflicts.count)") } footer: {
+            Text("Review every choice before applying. Run QA on the combined files after syncing.")
+        }
+    }
+}
+
+private struct WorkflowTextComparison:View {
+    let base:Workspace
+    let current,proposed:Entry
+    @EnvironmentObject private var studio:Studio
+    @State private var lines:[Line]=[]
+    @State private var message:String?
+    private struct Line:Identifiable {
+        let id:Int
+        let kind:String
+        let text:String
+    }
+    static func supports(_ path:String)->Bool {
+        ["cs","md","json","txt","prefab","asset","unity","meta","mat","shader","uss","uxml","asmdef","xml","toml","anim","controller","cginc","hlsl","csv","js","py"].contains((path as NSString).pathExtension.lowercased())
+    }
+    var body:some View {
+        List {
+            Section {
+                Text(current.path).font(.callout.monospaced()).textSelection(.enabled)
+                HStack { Text("− Project").foregroundStyle(.red); Text("+ Workflow").foregroundStyle(.green) }
+            }
+            if let message { Text(message) }
+            else if lines.isEmpty {ProgressView("Comparing verified files…")}
+            ForEach(lines) { line in
+                Text(verbatim:line.kind+" "+line.text).font(.caption.monospaced()).textSelection(.enabled)
+                    .foregroundStyle(line.kind=="+" ? Color.green:line.kind=="−" ? Color.red:Color.secondary)
+                    .listRowSeparator(.hidden).listRowInsets(.init(top:2,leading:12,bottom:2,trailing:12))
+            }
+        }.navigationTitle("Compare text").navigationBarTitleDisplayMode(.inline)
+        .task(id:base.head.digest) {
+            lines=[];message=nil
+            do {
+                let api=try await studio.client()
+                async let left=api.contents(current,in:base)
+                async let right=api.contents(proposed,in:base)
+                let (a,b)=try await (left,right)
+                try Task.checkCancellation()
+                guard !a.contains(0),!b.contains(0),let original=String(data:a,encoding:.utf8),let next=String(data:b,encoding:.utf8) else { throw Issue.invalid }
+                if a==b { message="The files are identical.";return }
+                let x=original.components(separatedBy:"\n"),y=next.components(separatedBy:"\n")
+                var start=0,end=0
+                while start<min(x.count,y.count) && x[start]==y[start] {start+=1}
+                while end<min(x.count,y.count)-start && x[x.count-end-1]==y[y.count-end-1] {end+=1}
+                let old=Array(x[start..<(x.count-end)]),new=Array(y[start..<(y.count-end)])
+                guard old.count+new.count<=6000 else {message="This change is large. Open each version to inspect it.";return}
+                var result=[Line]()
+                func emit(_ kind:String,_ text:String) {
+                    result.append(.init(id:result.count,kind:kind,text:text))
+                }
+                if start>3 {emit("…","\(start-3) unchanged lines")}
+                for line in x[max(0,start-3)..<start] {emit(" ",line)}
+                if old.count+new.count<=1200 {
+                    var removed=Set<Int>(),added=Set<Int>()
+                    for edit in new.difference(from:old) {
+                        switch edit {
+                        case .remove(let n,_,_):removed.insert(n)
+                        case .insert(let n,_,_):added.insert(n)
+                        }
+                    }
+                    var i=0,j=0
+                    while i<old.count || j<new.count {
+                        if i<old.count && (removed.contains(i) || j==new.count) {emit("−",old[i]);i+=1}
+                        else if j<new.count && (added.contains(j) || i==old.count) {emit("+",new[j]);j+=1}
+                        else { emit(" ",old[i]);i+=1;j+=1 }
+                    }
+                } else {
+                    for text in old {emit("−",text)}
+                    for text in new {emit("+",text)}
+                }
+                for text in x.suffix(end).prefix(3) {emit(" ",text)}
+                if end>3 {emit("…","\(end-3) unchanged lines")}
+                lines=result
+            } catch {if !Task.isCancelled {message="Couldn’t compare these versions. Open the original files or refresh the workflow."}}
+        }
+    }
+}
+
 struct WorkflowDetail: View {
     @EnvironmentObject var studio: Studio
     let flow: WorkspaceWorkflow
@@ -251,7 +388,21 @@ struct WorkflowDetail: View {
     @State private var message: String?
     @State private var working=false
     @State private var sent=false
+    @State private var fileChoices=[String:Bool]()
     private var data: WorkflowRecord { flow.value }
+    private func mergeReview(_ base:Workspace)->WorkflowMerge? {
+        guard data.standaloneAsset==nil,data.gate=="ready-for-review",base.visible.contains(flow.entry),
+              let hash=flow.entry.blob?.h else {return nil}
+        return WorkflowMerge(changes:data.execution?.changes ?? [],space:base,card:hash)
+    }
+    private var mergeReady:Bool {
+        if data.standaloneAsset != nil {return currentAsset}
+        guard let base=studio.space,let review=mergeReview(base),review.suffix(fileChoices) != nil else{return false}
+        let versions=Dictionary(base.visible.map{($0.path,$0.blob!.h)},uniquingKeysWith:{a,_ in a})
+        return review.changes.allSatisfy { c in
+            c.after==nil || versions["_Staging/Workflows/"+flow.id+"/"+c.path]==c.after
+        }
+    }
     private var currentAsset:Bool {
         guard let proposal=data.standaloneAsset else {return true}
         guard let base=studio.space,base.visible.contains(flow.entry) else {return false}
@@ -260,6 +411,10 @@ struct WorkflowDetail: View {
     private var hasFeedback:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     private var feedbackReady:Bool { hasFeedback && feedback.trimmingCharacters(in:.whitespacesAndNewlines).utf8.count<=4000 }
     private var decisionPrompt:String {
+        if action=="apply",let base=studio.space,let review=mergeReview(base),!review.conflicts.isEmpty {
+            let kept=review.conflicts.filter {fileChoices[review.choiceKey($0.id)]==false}.count
+            return "Apply the reviewed combination to \(studio.workspaceName)? Keep \(kept) of \(review.conflicts.count) conflicting groups from the current project. Run QA again afterwards."
+        }
         if data.standaloneAsset==nil {return "Submit this decision for the displayed blueprint?"}
         switch action {
         case "asset-accept":return "Prepare these files for import? You’ll confirm before they’re added to the game."
@@ -369,6 +524,16 @@ struct WorkflowDetail: View {
                     }
                 }.disabled(working || sent)
             }
+            if let base=studio.space,let review=mergeReview(base),!review.conflicts.isEmpty {
+                WorkflowConflictChoices(source:flow.id,review:review,base:base,picks:$fileChoices)
+            }
+            if let resolved=data.execution?.resolution {
+                Section("Reviewed selection") {
+                    LabeledContent("Files published",value:String(resolved.published))
+                    ForEach(resolved.preserved,id:\.self) { name in Label("Kept project · "+name,systemImage:"checkmark.shield") }
+                    if !resolved.preserved.isEmpty {Text("Run QA on the combined files.").font(.footnote).foregroundStyle(.orange)}
+                }
+            }
             if let changes=data.execution?.changes, !changes.isEmpty {
                 Section("Proposed changes") {
                     ForEach(changes) { change in
@@ -383,7 +548,10 @@ struct WorkflowDetail: View {
             }
             if data.gate=="ready-for-review" {
                 Section(data.standaloneAsset == nil ? "Merge decision" : "Import decision") {
-                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.disabled(!currentAsset)
+                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.disabled(!mergeReady)
+                    if !mergeReady && data.standaloneAsset==nil {
+                        Text("Resolve each conflict and sync the reviewed files before applying.").font(.footnote).foregroundStyle(.orange)
+                    }
                     Button("Discard proposed changes",role:.destructive) { action="discard" }
                 }.disabled(working || sent)
             }
@@ -440,7 +608,13 @@ struct WorkflowDetail: View {
                 input="retry workflow "+flow.id+" "+hash
             } else if ["apply","discard"].contains(choice) {
                 guard data.gate=="ready-for-review", let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
-                input=choice+" workflow "+flow.id+" "+hash
+                var suffix=""
+                if choice=="apply",data.standaloneAsset==nil {
+                    guard mergeReady,base.scope==studio.space?.scope,base.head==studio.space?.head,
+                          let review=mergeReview(base),let selected=review.suffix(fileChoices) else {throw Issue.stale}
+                    suffix=selected
+                }
+                input=choice+" workflow "+flow.id+" "+hash+suffix
             } else {
                 input=try data.command(action:choice,original:flow.id,note:reason)
             }

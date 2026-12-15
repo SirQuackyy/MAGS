@@ -28,6 +28,9 @@ pub(super) struct TaskState {
 #[derive(Clone, Deserialize)]
 pub(super) struct Change {
     pub path: String,
+    pub before: Option<String>,
+    #[serde(rename="partnerBefore")]
+    pub partner_before: Option<String>,
     pub after: Option<String>,
 }
 #[derive(Clone, Deserialize)]
@@ -53,6 +56,11 @@ pub(super) struct Proposal {
     pub heading: Option<String>,
     pub priority: Option<u32>,
 }
+#[derive(Clone, Deserialize)]
+pub(super) struct Resolution {
+    pub preserved: Vec<String>,
+    pub published: usize,
+}
 #[derive(Clone, Default, Deserialize)]
 pub(super) struct Execution {
     pub tasks: Vec<TaskState>,
@@ -62,6 +70,7 @@ pub(super) struct Execution {
     pub reviews: Vec<ReviewItem>,
     #[serde(default)]
     pub proposals: Vec<Proposal>,
+    pub resolution: Option<Resolution>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,8 +84,11 @@ pub(super) struct CloudFlow {
     pub blueprint: Record,
     #[serde(default)]
     pub execution: Option<Execution>,
+    pub standalone_asset: Option<serde_json::Value>,
     #[serde(skip)]
     pub digest: String,
+    #[serde(skip)]
+    pub review: Option<MergeReview>,
 }
 
 fn valid_job(s: &str) -> bool {
@@ -144,6 +156,12 @@ pub(super) fn read(root: &Path) -> Result<Vec<CloudFlow>> {
         }
     }
     let mut rows: Vec<_> = flows.into_values().collect();
+    for row in &mut rows {
+        if row.gate=="ready-for-review" {
+            row.review=if let Some(exec)=&row.execution {MergeReview::load(root,&exec.changes).ok()} else {Some(MergeReview::default())};
+            if row.standalone_asset.is_some() && row.review.as_ref().is_some_and(|review|!review.conflicts.is_empty()){row.review=None;}
+        }
+    }
     rows.sort_by(|a, b| {
         a.blueprint
             .title
@@ -172,4 +190,156 @@ pub(super) fn reviewed_file(root: &Path, source: &str, relative: &str, expected:
     let actual:String=hash.finalize().iter().map(|b|format!("{b:02x}")).collect();
     ensure!(actual==expected, "Preview differs from reviewed revision");
     Ok(path)
+}
+
+// Recalculate from the synced checkout on each new workspace revision. Nothing
+// read here can change the approved result. The worker recomputes the same
+// fingerprint from its own immutable checkout before accepting any decision.
+#[derive(Clone, Default)]
+pub(super) struct MergeReview {
+    pub fingerprint: String,
+    pub current: Vec<Option<String>>,
+    // A true value means the other half of a Unity pair was edited separately.
+    pub conflicts: BTreeMap<String,bool>,
+}
+
+pub(super) fn group_key(path:&str)->&str {
+    if path.starts_with("Assets/") { path.strip_suffix(".meta").unwrap_or(path) } else { path }
+}
+
+fn project_path(root:&Path,relative:&str)->Result<std::path::PathBuf> {
+    ensure!(matches!(relative.split('/').next(),Some("Assets"|"Art"|"Docs"|"Design"|"Packages"|"ProjectSettings"|"Tests"|"_Staging")) &&
+        !relative.starts_with("Docs/Studio/") && !relative.starts_with("Docs/Blueprints/") &&
+        !relative.starts_with("_Staging/Workflows/") && relative.contains('/') && relative.len()<=2000, "Unexpected change");
+    let mut dir=root.canonicalize()?;
+    for part in relative.split('/') {
+        ensure!(!part.starts_with('.') && !part.is_empty() && !part.contains(['\\',':']) &&
+            !part.chars().any(char::is_control), "Invalid path");
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta)=>ensure!(!meta.file_type().is_symlink()&&dir.canonicalize()?==dir,"Unexpected file link"),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
+        }
+    }
+    Ok(dir)
+}
+
+fn current_digest(root:&Path,relative:&str,allow_directory:bool)->Result<Option<String>>{
+    let path=project_path(root,relative)?;
+    if !path.try_exists()? || (allow_directory && path.is_dir()) {return Ok(None)}
+    ensure!(path.is_file() && path.metadata()?.len()<=268435456,"Unsupported project file");
+    let mut file=fs::File::open(&path)?;
+    let mut hasher=Sha256::new();
+    use std::io::Read;
+    let mut buffer=[0_u8;65536];
+    loop {
+        let n=file.read(&mut buffer)?;
+        if n==0 {break}
+        hasher.update(&buffer[..n]);
+    }
+    Ok(Some(hasher.finalize().iter().map(|b|format!("{b:02x}")).collect()))
+}
+
+pub(super) fn current_file(root:&Path,relative:&str,expected:&str)->Result<std::path::PathBuf>{
+    ensure!(current_digest(root,relative,false)?.as_deref()==Some(expected),"File changed");
+    project_path(root,relative)
+}
+
+impl MergeReview {
+    fn load(root:&Path,changes:&[Change])->Result<Self>{
+        let mut out=Self::default();
+        let mut groups:BTreeMap<String,usize>=BTreeMap::new();
+        let mut seen=std::collections::BTreeSet::new();
+        for c in changes {
+            ensure!(seen.insert(c.path.to_lowercase()),"Duplicate project change");
+            *groups.entry(group_key(&c.path).to_owned()).or_default()+=1;
+        }
+        let mut lines=Vec::new();
+        for c in changes {
+            let key=group_key(&c.path);
+            let current=current_digest(root,&c.path,false)?;
+            let partner=if c.partner_before.is_some(){
+                ensure!(c.path.starts_with("Assets/"),"Unexpected related file");
+                let other=if key==c.path {format!("{key}.meta")}else{key.to_owned()};
+                current_digest(root,&other,true)?
+            } else { None };
+            let related=partner.as_deref().unwrap_or("-");
+            lines.push(format!("{}/{related}",current.as_deref().unwrap_or("-")));
+            if current!=c.after {
+                let locked=groups[key]==1 && c.partner_before.as_deref().is_some_and(|h|h!=related);
+                if locked || current!=c.before {
+                    out.conflicts.insert(key.to_owned(),locked);
+                }
+            }
+            out.current.push(current);
+        }
+        ensure!(out.conflicts.is_empty() || changes.len()<=7000,"Too many conflicts to review together");
+        out.fingerprint=Sha256::digest(lines.join("\n").as_bytes()).iter().map(|b|format!("{b:02x}")).collect();
+        Ok(out)
+    }
+
+    pub(super) fn choice_key(&self,source:&str,group:&str)->String{
+        format!("{source}/{}/{group}",self.fingerprint)
+    }
+    pub(super) fn suffix(&self,source:&str,changes:&[Change],chosen:&std::collections::HashMap<String,bool>)->Option<String>{
+        if self.conflicts.is_empty(){return Some(String::new())}
+        let mut bits=String::new();
+        for c in changes {
+            let group=group_key(&c.path);
+            let use_worker=if let Some(locked)=self.conflicts.get(group){
+                let take=*chosen.get(&self.choice_key(source,group))?;
+                if *locked&&take{return None}
+                take
+            } else {true};
+            bits.push(if use_worker{'1'}else{'0'});
+        }
+        Some(format!(" choices-v1 {} {bits}",self.fingerprint))
+    }
+}
+
+#[cfg(test)]
+mod workflow_resolution_tests {
+    use super::*;
+    fn digest(raw:&str)->String{
+        Sha256::digest(raw.as_bytes()).iter().map(|b|format!("{b:02x}")).collect()
+    }
+    #[test]
+    fn exact_conflict_group_hash_matches_worker_and_iphone()->Result<()>{
+        let root=tempfile::tempdir()?;
+        fs::create_dir(root.path().join("Assets"))?;
+        fs::create_dir(root.path().join("Docs"))?;
+        let changes:Vec<_>=["Assets/Sprite.png","Assets/Sprite.png.meta","Docs/report.md"].iter().enumerate().map(|(n,path)|{
+            fs::write(root.path().join(path),if n==1{"Mac"}else{"old"}).unwrap();
+            Change{path:path.to_string(),before:Some(digest("old")),after:Some(digest("new")),partner_before:(n<2).then(||digest("old"))}
+        }).collect();
+        let review=MergeReview::load(root.path(),&changes)?;
+        assert_eq!(review.fingerprint,"0f509abb6b6785748bd817373a5381425e00958110e049c297457b6e4fce34f5");
+        let mut choices=std::collections::HashMap::new();
+        assert!(review.suffix("card",&changes,&choices).is_none());
+        choices.insert(review.choice_key("card","Assets/Sprite.png"),false);
+        assert_eq!(review.suffix("card",&changes,&choices),Some(format!(" choices-v1 {} 001",review.fingerprint)));
+        assert!(review.suffix("edited",&changes,&choices).is_none());
+        fs::write(root.path().join("Docs/report.md"),"changed")?;
+        assert!(MergeReview::load(root.path(),&changes)?.suffix("card",&changes,&choices).is_none());
+        assert!(current_file(root.path(),"Docs/report.md",&digest("old")).is_err());
+        assert!(current_file(root.path(),"Docs/../.git/config",&digest("old")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_metadata_must_not_get_combined_with_proposed_files()->Result<()>{
+        let root=tempfile::tempdir()?;
+        fs::create_dir(root.path().join("Assets"))?;
+        fs::write(root.path().join("Assets/Card.asset.meta"),"newer")?;
+        let changes=[Change{path:"Assets/Card.asset".into(),before:None,after:Some(digest("worker")),partner_before:Some("-".into())}];
+        let review=MergeReview::load(root.path(),&changes)?;
+        assert!(review.conflicts["Assets/Card.asset"]);
+        let mut chosen=std::collections::HashMap::new();
+        chosen.insert(review.choice_key("card","Assets/Card.asset"),true);
+        assert!(review.suffix("card",&changes,&chosen).is_none());
+        chosen.insert(review.choice_key("card","Assets/Card.asset"),false);
+        assert!(review.suffix("card",&changes,&chosen).is_some());
+        Ok(())
+    }
 }

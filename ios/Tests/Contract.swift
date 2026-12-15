@@ -23,6 +23,27 @@ func rejects(_ block:() throws -> Void) {
         check(issue.needsAttention && issue.guidance?.contains("commit history")==true)
         let decodedLate=try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(late))
         check(decodedLate==late)
+        do {
+            let old=Data("old".utf8).digest, editedHash=Data("Mac".utf8).digest, new=Data("new".utf8).digest
+            let paths=["Assets/Sprite.png","Assets/Sprite.png.meta","Docs/report.md"]
+            let changes=paths.enumerated().map { n,path in
+                WorkflowRecord.Execution.Change(path:path,before:old,after:new,bytes:3,partnerBefore:n==2 ? nil:old)
+            }
+            let files=paths.enumerated().map { n,path in
+                Entry(path:path,blob:.init(h:n==1 ? editedHash:old,size:3,parts:[n==1 ? editedHash:old]))
+            }
+            let workspace=Workspace(scope:commit,head:Pointer(revision:8,digest:new),manifest:Manifest(v:1,revision:8,parent:old,files:files))
+            let merge=WorkflowMerge(changes:changes,space:workspace,card:new)!
+            check(merge.fingerprint=="0f509abb6b6785748bd817373a5381425e00958110e049c297457b6e4fce34f5")
+            check(merge.conflicts.count==1 && merge.conflicts[0].files.count==2 && merge.suffix([:])==nil)
+            let pick=[merge.choiceKey(paths[0]):false]
+            check(merge.suffix(pick)==" choices-v1 "+merge.fingerprint+" 001")
+            check(merge.suffix([merge.choiceKey(paths[0]):true])==" choices-v1 "+merge.fingerprint+" 111")
+            check(WorkflowMerge(changes:changes,space:workspace,card:old)?.suffix(pick)==nil)
+            let alone=WorkflowMerge(changes:[changes[0]],space:workspace,card:new)!
+            check(alone.conflicts[0].locked && alone.suffix([alone.choiceKey(paths[0]):true])==nil)
+            print("PASS • conflict grouping and pinned choices match the Mac and worker for an edited Unity sidecar")
+        }
         var enabled=profile
         enabled.extraLayouts=true
         let mesh=try Draft.block(commit:commit,width:1,depth:2,height:3)

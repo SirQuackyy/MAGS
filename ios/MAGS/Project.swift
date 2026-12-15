@@ -547,6 +547,11 @@ struct WorkflowRecord: Decodable {
         let state: String
         let tasks: [TaskState]
         let changes: [Change]?
+        let resolution:Resolution?
+        struct Resolution:Decodable {
+            let preserved:[String]
+            let published:Int
+        }
         let reviews: [AssetReview]?
         let proposals: [Proposal]?
         struct Proposal: Decodable {
@@ -568,7 +573,9 @@ struct WorkflowRecord: Decodable {
             let path: String
             let before, after: String?
             let bytes: Int
+            var partnerBefore:String?=nil
             var id: String { path }
+            var group:String { path.hasPrefix("Assets/") && path.hasSuffix(".meta") ? String(path.dropLast(5)):path }
         }
         struct TaskState: Decodable {
             let id, state: String
@@ -705,6 +712,58 @@ struct DesktopActivity: Decodable, Identifiable {
               parts[3].hasSuffix(".json") else { return nil }
         let id=String(parts[3].dropLast(5))
         return UUID(uuidString:id)?.uuidString.lowercased()==id ? id : nil
+    }
+}
+
+// Match the worker's file order and exact contents. When either side of a
+// Unity pair changes, decide once for both. A stale selection can never be
+// reused for a different workspace, a new card or new project bytes.
+struct WorkflowMerge {
+    typealias Change=WorkflowRecord.Execution.Change
+    struct Conflict:Identifiable {
+        let id:String
+        let files:[Change]
+        let locked:Bool
+    }
+    let fingerprint:String
+    let conflicts:[Conflict]
+    let changes:[Change]
+    let identity:String
+    init?(changes:[Change],space:Workspace,card:String) {
+        guard card.isDigest,changes.count<=24000,Set(changes.map{$0.path.lowercased()}).count==changes.count else {return nil}
+        let lookup=Dictionary(space.visible.map{($0.path,$0.blob!.h)},uniquingKeysWith:{ a,_ in a })
+        let groups=Dictionary(grouping:changes,by:{$0.group})
+        var lines=[String](),different=[String:Bool]()
+        for change in changes {
+            guard change.before?.isDigest != false,change.after?.isDigest != false else {return nil}
+            let have=lookup[change.path]
+            var partner="-"
+            if let original=change.partnerBefore {
+                guard change.path.hasPrefix("Assets/"),original=="-" || original.isDigest else{return nil}
+                let other=change.path==change.group ? change.group+".meta":change.group
+                partner=lookup[other] ?? "-"
+            }
+            lines.append((have ?? "-")+"/"+partner)
+            let drift=change.partnerBefore.map{$0 != partner && groups[change.group]?.count==1} ?? false
+            if have != change.after && (have != change.before || drift) { different[change.group]=drift }
+        }
+        guard different.isEmpty || changes.count<=7000 else {return nil}
+        let sum=Data(lines.joined(separator:"\n").utf8).digest
+        fingerprint=sum
+        conflicts=different.keys.sorted().map { Conflict(id:$0,files:groups[$0]!,locked:different[$0]!) }
+        self.changes=changes
+        identity=space.scope+"/"+card+"/"+sum
+    }
+    func choiceKey(_ group:String)->String { identity+"/"+group }
+    func suffix(_ choices:[String:Bool])->String? {
+        if conflicts.isEmpty{return ""}
+        var resolved=Set<String>()
+        for conflict in conflicts {
+            guard let apply=choices[choiceKey(conflict.id)],!(apply && conflict.locked) else {return nil}
+            if !apply {resolved.insert(conflict.id)}
+        }
+        let bits=changes.map { resolved.contains($0.group) ? "0":"1" }.joined()
+        return " choices-v1 "+fingerprint+" "+bits
     }
 }
 

@@ -82,6 +82,7 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
 pub struct SettingsForm {
     workspace: Entity<TextInput>,
     workflow_prompt: Entity<TextInput>,
+    cloud_choices: std::collections::HashMap<String,bool>,
     cloud_confirmation: Option<(std::path::PathBuf,String,String)>,
     cloud_action: Entity<TextInput>,
     cloud_request: Entity<TextInput>,
@@ -114,6 +115,7 @@ impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
             workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or review feedback", true)),
+            cloud_choices: Default::default(),
             cloud_confirmation: None,
             workspace: input(cx, "Pairing name from your desktop or phone", String::new()),
             cloud_action: input(cx, "role/tool", "studio/codex".into()),

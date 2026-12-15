@@ -1,4 +1,5 @@
 use super::{StudioApp, cloud_payload};
+use super::super::cloud_records;
 use crate::widgets::{button, theme::*};
 use gpui::{Context, div, prelude::*, rgb};
 use studio_core::events::Level;
@@ -10,6 +11,15 @@ impl StudioApp {
             let _=this.update(cx,|this,cx| match checked {
                 Ok(file)=>cx.reveal_path(&file),
                 Err(_)=>this.backend.log(Level::Warn,"sync","Sync this workspace to load the reviewed file."),
+            });
+        }).detach();
+    }
+    fn reveal_current_file(&self,root:std::path::PathBuf,path:String,hash:String,cx:&mut Context<Self>){
+        cx.spawn(async move |this,cx|{
+            let checked=cx.background_executor().spawn(async move {cloud_records::current_file(&root,&path,&hash)}).await;
+            let _=this.update(cx,|this,cx|match checked{
+                Ok(file)=>cx.reveal_path(&file),
+                Err(_)=>this.backend.log(Level::Warn,"sync","This file changed. Sync and review the latest copy."),
             });
         }).detach();
     }
@@ -93,6 +103,12 @@ impl StudioApp {
                 }
             }
             if let Some(exec) = &flow.execution {
+                if let Some(decision)=&exec.resolution{
+                    card=card.child(div().text_xs().child(format!("{} files published · {} kept in the project",decision.published,decision.preserved.len())));
+                    for f in &decision.preserved {
+                        card=card.child(div().text_xs().text_color(rgb(WARN)).child(format!("Kept current · {f}")));
+                    }
+                }
                 if !exec.proposals.is_empty() {
                     let note = match flow.gate.as_str() {
                         "applied" => "Follow-ups saved with the result",
@@ -150,11 +166,54 @@ impl StudioApp {
                         card = card.child(decisions);
                     }
                 }
+                if let Some(review)=&flow.review {
+                    if !review.conflicts.is_empty() {
+                        card=card.child(div().text_sm().text_color(rgb(WARN)).child(format!(
+                            "{} conflicts · Choose a version for each group. Unity assets stay with their metadata. Run QA on the combined result.",
+                            review.conflicts.len())));
+                    }
+                }
+                let mut marked=std::collections::BTreeSet::new();
                 for (k,change) in exec.changes.iter().enumerate() {
+                    let group=cloud_records::group_key(&change.path);
+                    if let Some(review)=&flow.review {
+                        if let Some(locked)=review.conflicts.get(group) {
+                            card=card.child(div().text_xs().text_color(rgb(WARN)).child(change.path.clone()));
+                            if let Some(Some(hash))=review.current.get(k) {
+                                let (dir,path,pin)=(root.clone(),change.path.clone(),hash.clone());
+                                card=card.child(button(format!("workflow-current-{i}-{k}"),format!("Show current · {}",&hash[..10]),ACCENT)
+                                    .on_click(cx.listener(move |this,_,_,cx|this.reveal_current_file(dir.clone(),path.clone(),pin.clone(),cx))));
+                            } else {
+                                card=card.child(div().text_xs().child("Absent from current project"));
+                            }
+                            if marked.insert(group.to_owned()){
+                                if *locked {
+                                    card=card.child(div().text_xs().child("The paired asset or metadata changed outside the proposal. Keep the current pair and request a new edit."));
+                                }
+                                let mut options=div().flex().flex_wrap().gap_2();
+                                for (take,label) in [(false,"Keep project"),(true,"Use workflow")] {
+                                    if take && *locked {continue}
+                                    let key=review.choice_key(&flow.digest,group);
+                                    let active=self.settings.cloud_choices.get(&key)==Some(&take);
+                                    let label=if active {format!("Selected · {label}")}else{label.to_owned()};
+                                    options=options.child(button(format!("workflow-pick-{i}-{k}-{take}"),label,if active{ACCENT}else{MUTED})
+                                        .on_click(cx.listener(move |this,_,_,cx|{
+                                            this.settings.cloud_choices.insert(key.clone(),take);
+                                            this.settings.cloud_confirmation=None;
+                                            cx.notify();
+                                        })));
+                                }
+                                card=card.child(options);
+                            }
+                        }
+                    }
                     if let Some(hash)=change.after.clone() {
                         let (dir,source)=(root.clone(),flow.source.clone());
                         let path=format!("_Staging/Workflows/{source}/{}",change.path);
-                        card=card.child(button(format!("workflow-file-{i}-{k}"),change.path.clone(),ACCENT).on_click(cx.listener(move |this,_,_,cx|{
+                        let label=if flow.review.as_ref().is_some_and(|r|r.conflicts.contains_key(group)){
+                            format!("Show workflow · {}",hash.chars().take(10).collect::<String>())
+                        }else{change.path.clone()};
+                        card=card.child(button(format!("workflow-file-{i}-{k}"),label,ACCENT).on_click(cx.listener(move |this,_,_,cx|{
                             this.reveal_cloud_file(dir.clone(),source.clone(),path.clone(),hash.clone(),cx);
                         })));
                     } else {
@@ -177,13 +236,20 @@ impl StudioApp {
                 }
                 _ => &[],
             };
+            let suffix=flow.review.as_ref().and_then(|review|review.suffix(&flow.digest,flow.execution.as_ref().map(|e|e.changes.as_slice()).unwrap_or(&[]),&self.settings.cloud_choices));
+            if flow.gate=="ready-for-review" && suffix.is_none() {
+                let hint=if flow.review.is_none() {"Sync the project to verify all files before applying."}else{"Resolve every conflict to enable Apply changes."};
+                card=card.child(div().text_xs().text_color(rgb(WARN)).child(hint));
+            }
             let mut actions = div().flex().flex_wrap().gap_2();
             for (j, &(verb, label)) in choices.iter().enumerate() {
                 let root = root.clone();
                 let source = flow.source.clone();
                 let digest = flow.digest.clone();
                 let blueprint = flow.blueprint_digest.clone();
-                let ticket = (root.clone(), digest.clone(), verb.to_owned());
+                if verb=="apply" && suffix.is_none(){continue}
+                let selection=if verb=="apply"{suffix.clone().unwrap_or_default()}else{String::new()};
+                let ticket = (root.clone(), digest.clone(), format!("{verb}{selection}"));
                 let armed = self.settings.cloud_confirmation.as_ref() == Some(&ticket);
                 let label = if armed {
                     format!("Confirm · {label}")
@@ -201,7 +267,7 @@ impl StudioApp {
                         this.settings.cloud_confirmation = None;
                         let note = this.settings.workflow_prompt.read(cx).text.trim();
                         let command = match verb {
-                            "apply" | "discard" | "retry" => format!("{verb} workflow {source} {digest}"),
+                            "apply" | "discard" | "retry" => format!("{verb} workflow {source} {digest}{selection}"),
                             "approve" => format!(
                                 "approve feature {source} {blueprint}: Accept and queue workflow"
                             ),
