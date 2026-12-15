@@ -279,7 +279,7 @@ async fn work(
                     }
                     Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
                     Operation::Play(action)=>editor.request("play_mode",json!({"action":action})).await,
-                    Operation::Console=>editor.request("console",json!({"limit":60})).await,
+                    Operation::Console=>editor.request("console",json!({"limit":lower::CONSOLE_LIMIT})).await,
                     Operation::Tests=>editor.request("run_tests",json!({"mode":"EditMode"})).await,
                     Operation::Still=>async {
                         let result=editor.request("screenshot",json!({"view":"camera","width":1280,"height":720})).await?;

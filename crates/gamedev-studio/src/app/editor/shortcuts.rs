@@ -522,7 +522,7 @@ impl StudioApp {
                 e.legacy = false;
                 e.panel = p;
                 if matches!(p, Panel::Project | Panel::Console) {
-                    if p != e.lower && e.search.field.is_some() {
+                    if p != e.lower {
                         e.search.clear();
                     }
                     e.lower = p;
@@ -552,7 +552,7 @@ impl StudioApp {
                 e.journal.browsing = true;
                 e.maximized = false;
                 e.panel = Panel::Console;
-                if e.lower != Panel::Console && e.search.field.is_some() {
+                if e.lower != Panel::Console {
                     e.search.clear();
                 }
                 e.lower = Panel::Console;

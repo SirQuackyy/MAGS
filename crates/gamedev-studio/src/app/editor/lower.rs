@@ -4,6 +4,24 @@ use super::*;
 use crate::widgets::{InputEvent, TextInput};
 use gpui::Div;
 
+// Keep a bounded history independent of the number of rows we paint per frame.
+pub(super) const CONSOLE_LIMIT: usize = 500;
+const CONSOLE_PAGE: usize = 60;
+const PROJECT_PAGE: usize = 80;
+
+fn page_size(panel: Panel) -> usize {
+    if panel == Panel::Console {
+        CONSOLE_PAGE
+    } else {
+        PROJECT_PAGE
+    }
+}
+
+fn page_range(cursor: usize, count: usize, size: usize) -> std::ops::Range<usize> {
+    let first = cursor.min(count.saturating_sub(1)) / size * size;
+    first..(first + size).min(count)
+}
+
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) field: Option<Entity<TextInput>>,
@@ -12,6 +30,8 @@ pub(super) struct Search {
     cursor: usize,
     focus: Option<bool>,
     detail: Option<usize>,
+    // Filtering long stack traces on every camera frame is needlessly expensive.
+    console_hits: std::cell::RefCell<Option<Vec<usize>>>,
     scroll: gpui::ScrollHandle,
     pub(super) to_review: bool,
 }
@@ -36,6 +56,10 @@ impl Search {
         };
     }
     pub(super) fn fresh_console(&mut self) {
+        self.console_hits.get_mut().take();
+        if self.panel == Some(Panel::Project) {
+            return;
+        }
         self.detail = None;
         self.cursor = 0;
         self.scroll.scroll_to_item(0);
@@ -46,11 +70,17 @@ impl Editor {
     pub(super) fn lower_matches(&self) -> Vec<usize> {
         let q = &self.search.query;
         if self.lower == Panel::Console {
-            self.console
-                .iter()
-                .enumerate()
-                .filter_map(|(i, line)| matches(q, line).then_some(i))
-                .collect()
+            self.search
+                .console_hits
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    self.console
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, line)| matches(q, line).then_some(i))
+                        .collect()
+                })
+                .clone()
         } else {
             self.files
                 .iter()
@@ -90,6 +120,7 @@ impl Editor {
             let query = field.read(cx).text.to_lowercase();
             if query != search.query {
                 search.query = query;
+                search.console_hits.get_mut().take();
                 search.cursor = 0;
                 search.scroll.scroll_to_item(0);
                 search.detail = None;
@@ -110,11 +141,9 @@ impl Editor {
                         .rem_euclid(visible.len() as i64)
                         as usize;
                     e.search.detail = None;
-                    e.search.scroll.scroll_to_item(if panel == Panel::Project {
-                        e.search.cursor % 80
-                    } else {
-                        e.search.cursor
-                    });
+                    e.search
+                        .scroll
+                        .scroll_to_item(e.search.cursor % page_size(panel));
                 }
                 InputEvent::Submit(_) => {
                     if let Some(&i) = visible.get(e.search.cursor) {
@@ -184,11 +213,60 @@ impl Editor {
                 .p_3(),
             );
         }
-        let first = if filter.is_some() && self.lower == Panel::Project {
-            cursor / 80 * 80
-        } else {
-            0
-        };
+        let size = page_size(self.lower);
+        let range = page_range(cursor, visible.len(), size);
+        let first = range.start;
+        if visible.len() > size
+            || (self.lower == Panel::Console && self.console.len() >= CONSOLE_LIMIT)
+        {
+            let mut nav = row().h(px(25.)).px_2().gap_2().flex_none();
+            let total = visible.len();
+            let qualifier = if self.lower == Panel::Console && self.console.len() >= CONSOLE_LIMIT {
+                "   ·   Latest 500 messages"
+            } else {
+                ""
+            };
+            nav = nav
+                .child(label(format!(
+                    "{}–{} of {total}{qualifier}",
+                    first + 1,
+                    range.end
+                )))
+                .child(div().flex_1());
+            for (id, name, to, enabled) in [
+                (
+                    "prev-results",
+                    "‹ Previous",
+                    first.saturating_sub(size),
+                    first > 0,
+                ),
+                ("next-results", "Next ›", range.end, range.end < total),
+            ] {
+                nav = nav.child(
+                    div()
+                        .id(id)
+                        .px_1()
+                        .rounded_sm()
+                        .child(name)
+                        .when(!enabled, |d| d.text_color(rgb(MUTED)).opacity(0.45))
+                        .when(enabled, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(rgb(0x374154)))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    let search = &mut app.editor.search;
+                                    search.cursor = to;
+                                    search.detail = None;
+                                    search.scroll.scroll_to_item(0);
+                                    if search.field.is_some() {
+                                        search.focus = Some(true);
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                );
+            }
+            page = page.child(nav);
+        }
         if self.lower == Panel::Console {
             let mut list = col()
                 .id("unity-console")
@@ -196,7 +274,7 @@ impl Editor {
                 .flex_1()
                 .overflow_y_scroll()
                 .p_1();
-            for (n, &i) in visible.iter().enumerate().skip(first) {
+            for (n, &i) in visible.iter().enumerate().skip(first).take(size) {
                 let text = &self.console[i];
                 let (level, msg) = text.split_once("   ").unwrap_or(("", text));
                 let color = match level {
@@ -251,7 +329,7 @@ impl Editor {
             .overflow_x_scroll()
             .px_2()
             .gap_2();
-        for (n, &i) in visible.iter().enumerate().skip(first).take(80) {
+        for (n, &i) in visible.iter().enumerate().skip(first).take(size) {
             let path = self.files[i].clone();
             let name = path
                 .file_name()
@@ -305,6 +383,31 @@ impl Editor {
                 )
             })
     }
+}
+
+#[test]
+fn console_search_includes_older_errors_and_invalidates_on_refresh() {
+    let mut e = Editor {
+        lower: Panel::Console,
+        console: vec!["log   tick".into(); 105],
+        search: Search {
+            query: "error pier".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    e.console.push("error   Failed\nPier.cs".into());
+    assert_eq!(e.lower_matches(), vec![105]);
+    e.search.fresh_console();
+    e.console.truncate(10);
+    assert!(e.lower_matches().is_empty());
+}
+#[test]
+fn paging_handles_matching_boundary_empty_and_stale_cursor() {
+    assert_eq!(page_range(0, 0, 60), 0..0);
+    assert_eq!(page_range(59, 105, 60), 0..60);
+    assert_eq!(page_range(60, 105, 60), 60..105);
+    assert_eq!(page_range(160, 81, 80), 80..81);
 }
 
 #[test]
