@@ -186,7 +186,7 @@ struct Board:View {
         NavigationStack {
             List {
                 Section {
-                    NavigationLink { CodexComposer() } label: { Label("Ask Codex",systemImage:"text.bubble") }
+                    NavigationLink { WorkerToolLibrary(initial:"codex") } label: { Label("Ask Codex",systemImage:"text.bubble") }
                     NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
                 }
 
@@ -408,8 +408,13 @@ struct CloudTools:View {
     var body:some View {
         NavigationStack {
             Form {
-                Section("Codex orchestrator") { NavigationLink("Ask Codex") { CodexComposer() } }
-                Section("Cloud generators") {
+                Section("Codex orchestrator") { NavigationLink("Ask Codex") { WorkerToolLibrary(initial:"codex") } }
+                Section("Cloud project tasks") {
+                    NavigationLink { WorkerToolLibrary(initial:"model_from_text") } label: { Label("Text to 3D model",systemImage:"cube") }
+                    NavigationLink { WorkerToolLibrary(initial:"model_from_image") } label: { Label("Image to 3D model",systemImage:"photo") }
+                    NavigationLink { WorkerToolLibrary() } label: { Label("Browse all tools",systemImage:"square.grid.2x2") }
+                }
+                Section("Quick generators") {
                     Button("Level, dressing or enabled block mesh") { preview=true }
                     Picker("Asset",selection:$tool) {
                         ForEach(CloudAsset.allCases,id:\.rawValue){ Text($0.label).tag($0) }
@@ -422,9 +427,6 @@ struct CloudTools:View {
                         Text((try? tool.path(result)) ?? "").font(.caption.monospaced())
                         Button("Save to shared project") { Task { await save(result) } }
                     }
-                }
-                Section("Cloud project tasks") {
-                    NavigationLink("Browse tools by discipline") { WorkerToolLibrary() }
                 }
                 if running { ProgressView() }
                 if let status { Text(status).font(.callout).textSelection(.enabled) }

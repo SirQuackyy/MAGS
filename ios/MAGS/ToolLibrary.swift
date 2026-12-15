@@ -1,99 +1,192 @@
 import SwiftUI
 import WebKit
+import ImageIO
 
-struct WorkerToolLibrary: View {
-    @EnvironmentObject var studio: Studio
-    @State private var directory: Data?
-    @State private var errorText: String?
-    @State private var proposal: Draft?
-    @State private var action = ""
-    @State private var confirming = false
-    @State private var loading = 0
-
-    var body: some View {
-        VStack {
-            if let directory, let space = studio.space {
-                ToolLibraryPage(directory: directory) { role, tool, args in
-                    do {
-                        guard let profile = studio.profile, studio.space?.scope == space.scope,
-                              let values = try JSONSerialization.jsonObject(with: directory) as? [[String: Any]],
-                              values.contains(where: { $0["role"] as? String == role && $0["tool"] as? String == tool && $0["available"] as? Bool == true }) else { throw Issue.stale }
-                        let item = ProjectTool(role: role, tool: tool)
-                        let input: String
-                        if item.codex {
-                            guard let prompt = args["prompt"] as? String else { throw Issue.invalid }
-                            input = prompt
-                        } else {
-                            input = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
-                        }
-                        proposal = try item.draft(input: input, space: space, commit: profile.commit)
-                        action = tool.replacingOccurrences(of: "_", with: " ")
-                        confirming = true
-                    } catch { errorText = error.localizedDescription }
-                }
-            } else if errorText == nil { ProgressView("Loading tool directory…") }
-            if let errorText { Text(errorText).font(.callout).padding().textSelection(.enabled) }
-        }
-        .navigationTitle("Tool library")
-        .toolbar { Button("Refresh") { loading += 1 } }
-        .task(id: loading) {
-            do {
-                let api = try await studio.client()
-                directory = try await api.toolDirectory()
-                errorText = nil
-            } catch { errorText = error.localizedDescription }
-        }
-        .confirmationDialog("Queue "+action+" in "+studio.workspaceName+"? This can change project files and use credits.", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Queue cloud task") {
-                guard let draft = proposal else { return }
-                proposal = nil
-                Task {
-                    do {
-                        try await studio.submitTask(draft)
-                        errorText = studio.snapshot.outbox.contains(where: { $0.id == draft.id }) ? "Waiting for delivery. Check Sync." : "Submitted. Follow this task in Studio."
-                    } catch { errorText = error.localizedDescription }
-                }
-            }
-        }
+private struct ToolRequest {
+    let item:ProjectTool
+    let input:String
+    let files:[String:URL]
+    let base:Workspace
+    let profile:Profile
+    let buffer:ToolFiles
+    var confirmation:String {
+        let upload=files.isEmpty ? "" : " This adds \(files.count) file(s) to the shared project."
+        let cost=item.tool.hasPrefix("model_from_") ? " Tripo uses credits." : " This can change files and use credits."
+        return upload+cost
     }
 }
 
-private struct ToolLibraryPage: UIViewRepresentable {
-    let directory: Data
-    let select: (String, String, [String: Any]) -> Void
-    class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-        var page: ToolLibraryPage
-        var ready = false
-        var displayed: Data?
-        init(_ page: ToolLibraryPage) { self.page = page }
-        func update(_ view: WKWebView) {
-            guard ready, displayed != page.directory,
-                  let rows = try? JSONSerialization.jsonObject(with: page.directory) else { return }
-            displayed = page.directory
-            view.callAsyncJavaScript("window.magsLoad(rows)", arguments: ["rows": rows], in: nil, in: .page, completionHandler: nil)
+// The page can stage bytes selected by the owner, but cannot choose local paths or send network requests.
+private final class ToolFiles {
+    let directory=FileManager.default.temporaryDirectory.appendingPathComponent("mags-inputs-"+UUID().uuidString,isDirectory:true)
+    var completed:[String:URL]=[:]
+    var active:(file:URL,path:String,size:Int,received:Int)?
+    deinit {try? FileManager.default.removeItem(at:directory)}
+    func receive(_ value:[String:Any]) throws -> String {
+        if let file=value["name"] as? String,let size=value["size"] as? Int {
+            guard size>0,size<=268435456 else {throw Issue.oversized}
+            let name=file.precomposedStringWithCanonicalMapping
+            guard name.matches(#"[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,180}\.[a-zA-Z0-9]{1,20}"#),
+                  name.range(of:#"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9]|private|secret[s]?|credentials?|auth|keys?)(\.|$)|\.(pem|key|pfx|p12|env|mobileprovision|token|keystore|lic|db|cer|sqlite|log|ulf|jks)$"#,options:.regularExpression)==nil,
+                  let group=value["group"] as? String,UUID(uuidString:group) != nil else {throw Issue.invalid}
+            let root=value["asset"] as? Bool==true ? "Assets/_Project/Imports/" : "_Staging/cloud/inputs/"
+            let path=root+group.lowercased()+"/"+name
+            guard !completed.keys.contains(where:{$0.lowercased()==path.lowercased()}) else {throw Issue.conflict}
+            let url=directory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+            try Data().write(to:url,options:.completeFileProtection)
+            active=(url,path,size,0)
+            return path
         }
-        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, let view = message.webView, view.url == Bundle.main.url(forResource:"ToolLibrary",withExtension:"html"),
-                  let value = message.body as? [String: Any] else { return }
-            if value["ready"] as? Bool == true { ready = true; update(view); return }
-            if let role = value["role"] as? String, let tool = value["tool"] as? String, let args = value["args"] as? [String: Any] {
-                page.select(role, tool, args)
+        guard var transfer=active,let encoded=value["chunk"] as? String,encoded.count<=700000,
+              let chunk=Data(base64Encoded:encoded),!chunk.isEmpty,transfer.received+chunk.count<=transfer.size,
+              value["offset"] as? Int==transfer.received else {throw Issue.invalid}
+        let handle=try FileHandle(forWritingTo:transfer.file)
+        defer {try? handle.close()}
+        try handle.seekToEnd()
+        try handle.write(contentsOf:chunk)
+        transfer.received+=chunk.count
+        if transfer.received==transfer.size {
+            completed[transfer.path]=transfer.file
+            active=nil
+        } else {active=transfer}
+        return transfer.path
+    }
+}
+
+struct WorkerToolLibrary:View {
+    var initial=""
+    @EnvironmentObject var studio:Studio
+    @State private var directory:Data?
+    @State private var proposal:ToolRequest?
+    @State private var message:String?
+    @State private var loading=0
+    @State private var submitting=false
+    @State private var confirming=false
+    @State private var submitted=false
+
+    var body:some View {
+        VStack(spacing:0) {
+            if let directory,let space=studio.space {
+                ToolLibraryPage(directory:directory,space:space,initial:initial) { role,tool,args,files,buffer in
+                    guard !submitting,let profile=studio.profile,studio.space?.scope==space.scope,
+                          let rows=try JSONSerialization.jsonObject(with:directory) as? [[String:Any]],
+                          rows.contains(where:{$0["role"] as? String==role && $0["tool"] as? String==tool && $0["available"] as? Bool==true}) else {throw Issue.stale}
+                    let item=ProjectTool(role:role,tool:tool)
+                    let input:String
+                    if item.codex {
+                        guard let prompt=args["prompt"] as? String else {throw Issue.invalid}
+                        input=prompt
+                    } else {input=String(decoding:try JSONSerialization.data(withJSONObject:args),as:UTF8.self)}
+                    _=try item.draft(input:input,space:space,commit:profile.commit)
+                    proposal=ToolRequest(item:item,input:input,files:files,base:space,profile:profile,buffer:buffer)
+                    message=nil
+                    submitted=false
+                    confirming=true
+                }.id(space.scope).disabled(submitting)
+            } else if message==nil {ProgressView("Loading tool directory…")}
+            if submitting {ProgressView("Sending to "+studio.workspaceName+"…").padding()}
+            if let message {Text(message).font(.callout).padding().textSelection(.enabled)}
+            if submitted {NavigationLink("Live workflows and agent output"){LiveWorkflows()}.padding(.bottom,8)}
+        }
+        .navigationTitle(initial=="codex" ? "Codex orchestrator":"Tool library")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {Button("Refresh"){loading+=1}.disabled(submitting)}
+        .task(id:loading) {
+            do {
+                let api=try await studio.client()
+                directory=try await api.toolDirectory()
+                message=nil
+            } catch {message=error.localizedDescription}
+        }
+        .confirmationDialog("Queue in "+studio.workspaceName+"?"+(proposal?.confirmation ?? ""),isPresented:$confirming,titleVisibility:.visible) {
+            Button("Queue cloud task"){
+                guard let request=proposal,!submitting else {return}
+                submitting=true
+                proposal=nil
+                Task {await submit(request)}
+            }
+            Button("Cancel",role:.cancel){proposal=nil}
+        }
+    }
+    private func submit(_ request:ToolRequest) async {
+        defer {submitting=false}
+        do {
+            guard studio.space?.scope==request.base.scope,studio.space?.head==request.base.head,
+                  studio.profile?.namespace==request.profile.namespace else {throw Issue.conflict}
+            var base=request.base
+            if !request.files.isEmpty {
+                base=try await studio.write(in:request.base){api in try await api.addToolInputs(request.files,in:request.base)}
+            }
+            guard studio.space?.head==base.head,studio.space?.scope==base.scope,
+                  studio.profile?.namespace==request.profile.namespace else {throw Issue.conflict}
+            let draft=try request.item.draft(input:request.input,space:base,commit:request.profile.commit)
+            try await studio.submitTask(draft)
+            submitted=true
+            message=studio.snapshot.outbox.contains(where:{$0.id==draft.id}) ? "Waiting for delivery. Check Sync." : "Submitted. Open Studio to follow this job."
+        } catch Issue.conflict {
+            await studio.sync()
+            message="This workspace changed. Check your inputs and review the task again."
+        } catch {message=error.localizedDescription}
+    }
+}
+
+private struct ToolLibraryPage:UIViewRepresentable {
+    let directory:Data
+    let space:Workspace
+    let initial:String
+    let select:(String,String,[String:Any],[String:URL],ToolFiles)throws->Void
+    @MainActor final class Coordinator:NSObject,WKScriptMessageHandlerWithReply,WKNavigationDelegate,WKUIDelegate {
+        var page:ToolLibraryPage
+        var ready=false
+        var displayed:Data?
+        var head:Pointer?
+        let files=ToolFiles()
+        let resource=Bundle.main.url(forResource:"ToolLibrary",withExtension:"html")!
+        init(_ page:ToolLibraryPage){self.page=page}
+        func update(_ view:WKWebView){
+            guard ready else {return}
+            if displayed != page.directory,let rows=try? JSONSerialization.jsonObject(with:page.directory) {
+                displayed=page.directory
+                view.callAsyncJavaScript("window.magsLoad(rows, initial, true)",arguments:["rows":rows,"initial":page.initial],in:nil,in:.page,completionHandler:nil)
+            }
+            if head != page.space.head {
+                head=page.space.head
+                view.callAsyncJavaScript("window.magsFiles(paths)",arguments:["paths":page.space.visible.map(\.path)],in:nil,in:.page,completionHandler:nil)
             }
         }
-        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(action.request.url == Bundle.main.url(forResource:"ToolLibrary",withExtension:"html") ? .allow : .cancel)
+        func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void){
+            do{
+                guard message.frameInfo.isMainFrame,let view=message.webView,view.url?.standardizedFileURL==resource.standardizedFileURL,
+                      let value=message.body as? [String:Any] else {throw Issue.invalid}
+                if value["ready"] as? Bool==true {ready=true;update(view);replyHandler(true,nil);return}
+                if value["transfer"] as? Bool==true {replyHandler(try files.receive(value),nil);return}
+                guard let role=value["role"] as? String,let tool=value["tool"] as? String,let args=value["args"] as? [String:Any],
+                      let paths=value["uploads"] as? [String] else {throw Issue.invalid}
+                let selected=files.completed.filter{paths.contains($0.key)}
+                guard selected.count==Set(paths).count else {throw Issue.invalid}
+                try page.select(role,tool,args,selected,files)
+                replyHandler(true,nil)
+            }catch{replyHandler(nil,error.localizedDescription)}
+        }
+        func webView(_ view:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
+            decisionHandler(action.request.url?.standardizedFileURL==resource.standardizedFileURL ? .allow:.cancel)
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeUIView(context:Context)->WKWebView {
+        let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(context.coordinator, name:"magsTools")
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = context.coordinator
-        if let url = Bundle.main.url(forResource:"ToolLibrary",withExtension:"html") { view.loadFileURL(url,allowingReadAccessTo:url) }
+        config.userContentController.addScriptMessageHandler(context.coordinator,contentWorld:.page,name:"magsTools")
+        let view=WKWebView(frame:.zero,configuration:config)
+        view.navigationDelegate=context.coordinator
+        view.uiDelegate=context.coordinator
+        let file=context.coordinator.resource
+        view.loadFileURL(file,allowingReadAccessTo:file)
         return view
     }
-    func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.page = self; context.coordinator.update(view) }
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { view.configuration.userContentController.removeScriptMessageHandler(forName:"magsTools") }
+    func updateUIView(_ view:WKWebView,context:Context){context.coordinator.page=self;context.coordinator.update(view)}
+    static func dismantleUIView(_ view:WKWebView,coordinator:Coordinator){
+        view.configuration.userContentController.removeScriptMessageHandler(forName:"magsTools",contentWorld:.page)
+    }
 }

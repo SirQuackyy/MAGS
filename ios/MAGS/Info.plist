@@ -4,6 +4,12 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Capture a photo or video to attach to a project task.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record sound in a video attached to a project task.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Select photos or videos as input for your project task.</string>
 	<key>CFBundleDisplayName</key>
 	<string>MAGS</string>
 	<key>CFBundleExecutable</key>

@@ -206,30 +206,3 @@ struct TaskGraph:View {
         }.frame(height:min(max(h,92),345))
     }
 }
-
-struct CodexComposer:View {
-    @EnvironmentObject var studio:Studio
-    @State private var feature=false
-    @State private var prompt=""
-    @State private var queued:Draft?
-    @State private var confirm=false
-    @State private var status:String?
-    var body:some View {
-        Form{
-            Picker("Request",selection:$feature){Text("Project task").tag(false);Text("Feature workflow").tag(true)}.pickerStyle(.segmented)
-            TextField(feature ? "Describe the feature and its acceptance criteria":"What should Codex do in this workspace?",text:$prompt,axis:.vertical).lineLimit(4...14)
-            Button(feature ? "Review planning request":"Review cloud task"){
-                do{
-                    guard let space=studio.space,let profile=studio.profile else{throw Issue.stale}
-                    queued=try ProjectTool(role:"studio",tool:"codex").draft(input:(feature ? "feature: ":"")+prompt,space:space,commit:profile.commit)
-                    confirm=true
-                }catch{status=error.localizedDescription}
-            }.disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            .confirmationDialog("Queue Codex in "+studio.workspaceName+"? The worker can use tools and change files.",isPresented:$confirm,titleVisibility:.visible){
-                Button("Queue cloud task"){if let job=queued{Task{do{try await studio.submitTask(job);prompt="";status=studio.snapshot.outbox.contains(where:{$0.id==job.id}) ? "Waiting for delivery in Sync.":"Submitted. Open Live workflows to follow Codex."}catch{status=error.localizedDescription}}}}
-            }
-            if let status{Text(status)}
-            NavigationLink("Live workflows and agent output"){LiveWorkflows()}
-        }.navigationTitle("Codex orchestrator")
-    }
-}
