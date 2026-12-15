@@ -226,7 +226,7 @@ struct Board:View {
                                     .font(.title3).foregroundStyle(Color.signal).frame(width:40,height:40)
                                     .background(Color.signal.opacity(0.1),in:RoundedRectangle(cornerRadius:11))
                                 VStack(alignment:.leading,spacing:5){
-                                    Text(job.title).font(.headline)
+                                    ServiceJobTitle(job:job).font(.headline)
                                     Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }
                                 Spacer()

@@ -7,12 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0BD8997B89C4725F0936BAB6 /* ArtifactPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52D1B83333A04520575F4F03 /* ArtifactPreview.swift */; };
 		112C9DD9AEA8DF0F280F8696 /* Level.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5417498ACE7E7D80027DBAB4 /* Level.swift */; };
 		289B2F190177DD4C6E149554 /* ToolLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */; };
 		33F4A48F1FCDE88F5C9336B0 /* Project.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40310AD0AFF98F62ADF05192 /* Project.swift */; };
+		35E3AB041751FBFF6DE46540 /* AssetModel.html in Resources */ = {isa = PBXBuildFile; fileRef = A56FFAE985193554606D3185 /* AssetModel.html */; };
 		372B891BA00CCD382689722A /* WorkflowBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68E5AF2EBE76001F5F56E45B /* WorkflowBoard.swift */; };
 		3CA90E194AABE5B662446766 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = F95B7BC4E56055BEB3BA36CD /* App.swift */; };
 		4A4F961903B82279E00C08B0 /* Playtest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B407F5842AE663F33B7EC00 /* Playtest.swift */; };
+		735C4A236868F60F0EAC3160 /* ArtifactModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BE3CBD5CDEB38CC57FBD0E4 /* ArtifactModel.swift */; };
+		86A50C829C3B7893E041FEA3 /* JobArtifacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D92E44EEFE1F6BD86CE0E76E /* JobArtifacts.swift */; };
 		949997FEFC2863E95BD30ED9 /* Review.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72F84C66C53DA157364F54E /* Review.swift */; };
 		A5E94225E3DA2CBDBCB252D9 /* LiveWorkflows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */; };
 		ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7080A54D93F8B757192AC6B0 /* Transport.swift */; };
@@ -24,16 +28,20 @@
 		F27ED63A6845AF8A51BBBCF5 /* Studio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DCDAB1595326E111697C491 /* Studio.swift */; };
 		F73A4225F04744BAE1F33131 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F38B328F24984718FB7BCFC9 /* Assets.xcassets */; };
 		F74842074E59685AE2331069 /* RepositoryBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF4C9038EBF0163A5E914F4 /* RepositoryBridge.swift */; };
+		FF2994315A93C4095B507056 /* AssetViewer in Resources */ = {isa = PBXBuildFile; fileRef = 068703B5E547B851D9F0CFFA /* AssetViewer */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		068703B5E547B851D9F0CFFA /* AssetViewer */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder; path = AssetViewer; sourceTree = "<group>"; };
 		0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWorkflows.swift; sourceTree = "<group>"; };
 		15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLibrary.swift; sourceTree = "<group>"; };
 		2265C2F75C9B27D699A3B8B3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		2F97AEB132B163DB9F8AC6D5 /* MAGSCompanion.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MAGSCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		40310AD0AFF98F62ADF05192 /* Project.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Project.swift; sourceTree = "<group>"; };
 		4441B88015CC39D7DD238B8E /* LevelLab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelLab.swift; sourceTree = "<group>"; };
+		4BE3CBD5CDEB38CC57FBD0E4 /* ArtifactModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ArtifactModel.swift; sourceTree = "<group>"; };
 		4ECE2E00BFBDF8218889E106 /* SignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignIn.swift; sourceTree = "<group>"; };
+		52D1B83333A04520575F4F03 /* ArtifactPreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ArtifactPreview.swift; sourceTree = "<group>"; };
 		5417498ACE7E7D80027DBAB4 /* Level.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Level.swift; sourceTree = "<group>"; };
 		57E8343174567066B3288498 /* Course.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Course.swift; sourceTree = "<group>"; };
 		5DCDAB1595326E111697C491 /* Studio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Studio.swift; sourceTree = "<group>"; };
@@ -41,7 +49,9 @@
 		7080A54D93F8B757192AC6B0 /* Transport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transport.swift; sourceTree = "<group>"; };
 		9A14324E858EF00B82E713B8 /* Repository.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = Repository.html; sourceTree = "<group>"; };
 		9B407F5842AE663F33B7EC00 /* Playtest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playtest.swift; sourceTree = "<group>"; };
+		A56FFAE985193554606D3185 /* AssetModel.html */ = {isa = PBXFileReference; includeInIndex = 1; path = AssetModel.html; sourceTree = "<group>"; };
 		B3006E35E5A956FD8F682764 /* ToolLibrary.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = ToolLibrary.html; sourceTree = "<group>"; };
+		D92E44EEFE1F6BD86CE0E76E /* JobArtifacts.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = JobArtifacts.swift; sourceTree = "<group>"; };
 		DCF4C9038EBF0163A5E914F4 /* RepositoryBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryBridge.swift; sourceTree = "<group>"; };
 		E72F84C66C53DA157364F54E /* Review.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Review.swift; sourceTree = "<group>"; };
 		F38B328F24984718FB7BCFC9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -70,6 +80,11 @@
 				15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */,
 				7080A54D93F8B757192AC6B0 /* Transport.swift */,
 				68E5AF2EBE76001F5F56E45B /* WorkflowBoard.swift */,
+				D92E44EEFE1F6BD86CE0E76E /* JobArtifacts.swift */,
+				4BE3CBD5CDEB38CC57FBD0E4 /* ArtifactModel.swift */,
+				52D1B83333A04520575F4F03 /* ArtifactPreview.swift */,
+				A56FFAE985193554606D3185 /* AssetModel.html */,
+				068703B5E547B851D9F0CFFA /* AssetViewer */,
 			);
 			path = MAGS;
 			sourceTree = "<group>";
@@ -106,8 +121,6 @@
 			dependencies = (
 			);
 			name = MAGSCompanion;
-			packageProductDependencies = (
-			);
 			productName = MAGSCompanion;
 			productReference = 2F97AEB132B163DB9F8AC6D5 /* MAGSCompanion.app */;
 			productType = "com.apple.product-type.application";
@@ -153,6 +166,8 @@
 				F73A4225F04744BAE1F33131 /* Assets.xcassets in Resources */,
 				C2AC2A7CB176F57545D7F5DF /* Repository.html in Resources */,
 				CDB4EB842322022410F1EC0A /* ToolLibrary.html in Resources */,
+				35E3AB041751FBFF6DE46540 /* AssetModel.html in Resources */,
+				FF2994315A93C4095B507056 /* AssetViewer in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -200,6 +215,9 @@
 				289B2F190177DD4C6E149554 /* ToolLibrary.swift in Sources */,
 				ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */,
 				372B891BA00CCD382689722A /* WorkflowBoard.swift in Sources */,
+				86A50C829C3B7893E041FEA3 /* JobArtifacts.swift in Sources */,
+				735C4A236868F60F0EAC3160 /* ArtifactModel.swift in Sources */,
+				0BD8997B89C4725F0936BAB6 /* ArtifactPreview.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,7 +230,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -353,7 +371,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

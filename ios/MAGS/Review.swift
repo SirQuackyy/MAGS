@@ -30,7 +30,7 @@ struct Detail:View {
                             .foregroundStyle(n<=j.index ? Color.signal : Color.secondary)
                     }
                 }
-                Section("Review"){
+                Section("Artifacts"){
                     let ordered=j.artifacts
                     if ordered.count>1 {
                         Picker("Artifact",selection:$selected){
@@ -40,7 +40,10 @@ struct Detail:View {
                         }
                     }
                     if let bytes,let verified,ordered.indices.contains(selected),ordered[selected]==verified {
-                        Payload(data:bytes)
+                        JobOutputPanel(job:j,bytes:bytes).id(verified)
+                        if j.plan.first=="level.preview" || j.plan.contains("dressing.preview") {
+                            Payload(data:bytes)
+                        }
                         Label(String(verified.prefix(20))+"…",systemImage:"checkmark.shield").font(.caption.monospaced()).foregroundStyle(Color.signal)
                         if j.outputs.contains(verified),let store=s.savedResults {
                             Button(pinned ? "Remove offline copy" : "Save for offline review") {

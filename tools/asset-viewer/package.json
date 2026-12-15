@@ -1,0 +1,18 @@
+{
+  "name": "mags-offline-asset-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@tonejs/midi": "2.0.28",
+    "@wasm-audio-decoders/ogg-vorbis": "0.1.20",
+    "ogg-opus-decoder": "1.7.5",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3"
+  }
+}
