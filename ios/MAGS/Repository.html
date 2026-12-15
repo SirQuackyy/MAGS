@@ -25,6 +25,14 @@ h3,pre,textarea,.result h3{font-family:ui-monospace,"SF Mono",Menlo,monospace}.r
 .compare{padding:0;max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,Menlo,monospace}.compare span{display:block;padding:4px 10px}
 .gap{color:var(--sub);font-style:italic}.remove,.add{padding:3px 6px;border-radius:4px}.remove{color:light-dark(#962336,#ffbabb);background:light-dark(#fff1f1,#451e28)}.add{color:light-dark(#006141,#80eab7);background:light-dark(#e7f8ed,#0d362b)}
 @media(max-width:640px){body{padding:12px 14px 48px}header{gap:8px;margin-bottom:4px}header select{width:100%}nav{margin-bottom:7px}.result{padding:12px}.result .row button{font-size:.95rem}.versions small{font-size:.78rem}.choices{margin-top:12px}}
+.changeStats{margin:13px 0}.changeStats span,.mark{background:var(--wash);color:var(--accent);padding:6px 10px;border-radius:8px;font-size:.9rem;font-weight:600}
+.changeSearch{margin:10px 0 13px;flex-wrap:nowrap}.changeSearch input{flex:1;min-width:0;font-size:16px;margin:0}
+.refField{display:block;font-size:.89rem;font-weight:600;color:var(--sub);margin:0 0 15px}.refField select{display:block;width:100%;min-width:0;max-width:100%;margin-top:6px;font-size:1rem;font-weight:400}
+.changeRow{display:flex;gap:12px;align-items:center}.changeRow>span:last-child{min-width:0;overflow-wrap:anywhere}
+.mark{display:inline-block;flex:none;background:var(--wash);border:1px solid var(--line);min-width:33px;text-align:center;padding:6px;font:600 .9rem ui-monospace,monospace}
+.mark.deleted{color:light-dark(#9f2e31,#ffadae)}.mark.modified{color:light-dark(#875200,#ffc274)}.mark.renamed{color:light-dark(#38488d,#a5bdfb)}
+.diffHeads{display:flex;flex-wrap:wrap;gap:4px 13px;justify-content:space-between;margin-bottom:12px}.diffHeads small{font: .82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.intro,.intro h2,.intro p{overflow-wrap:anywhere}.row button{max-width:100%;overflow-wrap:anywhere}
 </style></head><body><header><strong id="name">Repository</strong><select id="branches" aria-label="Branch"></select></header><nav id="nav"></nav><main id="content"></main><p id="status" role="status"></p><script>
 'use strict'
 const call=q=>window.webkit.messageHandlers.magsRepo.postMessage(q);
@@ -39,7 +47,7 @@ async function refresh(){const result=await call({action:'info'});info=result;ws
 let opened=false;
 async function load(){await refresh();if(!opened&&info.openRecovery){opened=true;view='saved';nav();try{return await openResult(info.openRecovery)}catch{return savedResults()}}commit=null;page=0;path='';view='files';await tree()}
 $('branches').onchange=()=>{const selected=$('branches').value;$('branches').value=branch;run(navigate(async()=>{branch=selected;$('branches').value=branch;commit=null;path='';page=0;view='files';await tree()}))}
-function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['Worker results','saved',()=>savedResults()],['New branch','branch',async()=>{view='branch';newBranch()}],['Pull requests','prs',()=>call({action:'github',destination:'pulls'})],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
+function nav(){const root=$('nav');root.replaceChildren();for(const [label,key,fn] of [['Files','files',async()=>{page=0;path='';view='files';await tree()}],['Commits','history',async()=>{page=0;view='history';await history()}],['Compare','compare',()=>compareSetup()],['Pull requests','prs',()=>pullList()],['Worker results','saved',()=>savedResults()],['New branch','branch',async()=>{view='branch';newBranch()}],['GitHub','github',()=>call({action:'github',destination:'repository'})],['Pull latest','reload',load]]){const b=btn(label,navigate(fn));b.setAttribute('aria-pressed',String(view===key));root.append(b)}if(info?.local)root.append(btn('Mac sync conflicts',navigate(conflicts)))}
 function paging(hasNext,loader){const row=e('div');row.className='row';if(page)row.append(btn('Previous',async()=>{page--;await loader()}));if(hasNext)row.append(btn('Next',async()=>{page++;await loader()}));main.append(row)}
 async function conflicts(){view='conflicts';const result=await call({action:'conflicts'});clear();nav();main.append(e('h2','Mac sync conflicts'));if(!result.count){main.append(e('p','No conflicting files in the paired checkouts.'));return}for(const row of result.rows){const b=btn(row.path,async()=>conflict(row));b.className='entry';main.append(b)}}
 async function conflict(version){const result=await call({...version,action:'conflict'});const row=result.rows.find(r=>r.scope===version.scope&&r.path===version.path);if(!row){await conflicts();return}
@@ -49,9 +57,159 @@ async function conflict(version){const result=await call({...version,action:'con
  if(row.localText!==undefined&&row.cloudText!==undefined){const area=e('textarea');area.value=row.localText;area.setAttribute('aria-label','Merged text');area.oninput=()=>draft={dirty:true,path:row.path};main.append(e('h3','Merge by hand'),area,btn('Save merged text',()=>save('merge',area.value)))}
 }
 async function tree(){const data=await call({action:'tree',branch,commit,path,page});readCommit=data.commit;clear();nav();const heading=e('h2',path||'Files');main.append(heading);if(commit)main.append(e('small','History · '+commit.slice(0,12)));if(path)main.append(btn('Parent folder',async()=>{path=path.split('/').slice(0,-1).join('/');page=0;await tree()}));for(const row of data.entries){const child=path?path+'/'+row.name:row.name;const b=btn((row.type==='tree'?'▸ ':'')+row.name,async()=>{if(row.type==='tree'){path=child;page=0;await tree()}else if(row.type==='blob'){await readFile(child,data.commit)}else status.textContent='Open this Git reference on GitHub.'});b.className='entry';main.append(b)}paging((page+1)*200<data.total,tree)}
-async function history(){const data=await call({action:'history',branch,commit,page});readCommit=data.commit;clear();nav();main.append(e('h2','Commit history'));for(const c of data.history){const b=btn(c.subject,async()=>{commit=c.commit;page=0;path='';view='files';await tree()});b.className='entry';b.append(e('small',c.commit.slice(0,12)+' · '+new Date(c.date).toLocaleString()));main.append(b)}paging(data.history.length===50,history)}
+function reference(name){
+ const r=info.branches.find(x=>x.name===name)
+ return r?{branch:r.name,commit:r.commit}:null
+}
+function shortBranch(value){return value===info.branch?'Workspace · '+ws:value}
+function heading(label,detail){
+ const box=e('section');box.className='intro'
+ box.append(e('h2',label));if(detail)box.append(e('p',detail))
+ main.append(box);return box
+}
+function actionRow(...items){const r=e('div');r.className='row';r.append(...items);return r}
+function backButton(label,fn){const b=btn(label,fn);b.className='back';return b}
+function refPicker(label,selected){
+ const container=e('label',label),menu=e('select');container.className='refField';menu.setAttribute('aria-label',label)
+ for(const r of info.branches){const o=e('option',shortBranch(r.name)+' · '+r.commit.slice(0,8));o.value=r.name;menu.append(o)}
+ menu.value=selected;container.append(menu)
+ return {container,menu}
+}
+async function history(){
+ const data=await call({action:'history',branch,commit,page})
+ readCommit=data.commit;clear();nav()
+ heading('Commit history',shortBranch(branch))
+ if(commit)main.append(backButton('Latest commits',async()=>{commit=null;page=0;await history()}))
+ for(const c of data.history){
+   const b=btn(c.subject||'Untitled commit',()=>changeList({mode:'commit',branch,commit:c.commit},history))
+   b.className='entry';b.append(e('small',c.commit.slice(0,12)+' · '+new Date(c.date).toLocaleString()))
+   main.append(b)
+ }
+ paging(data.history.length===50,history)
+}
+async function pullList(index=0){
+ view='prs';clear();nav()
+ heading('Pull requests','Inspect the code offered by GitHub for this repository. A saved pull request may already be closed. Check status and discussion on GitHub.')
+ const github=btn('Open pull requests on GitHub',()=>call({action:'github',destination:'pulls'}))
+ main.append(github)
+ const data=await call({action:'pulls',page:index})
+ main.append(e('p',data.total?data.total+' pull request '+(data.total===1?'head':'heads'):'No pull request heads are available.'))
+ for(const row of data.pulls){
+   const b=btn('Pull request #'+row.number,()=>compareSetup(row,index))
+   b.className='entry';b.append(e('small',row.commit.slice(0,12)+' · Compare code'));main.append(b)
+ }
+ const r=actionRow()
+ if(index)r.append(btn('Previous',()=>pullList(index-1)))
+ if((index+1)*40<data.total)r.append(btn('Next',()=>pullList(index+1)))
+ main.append(r)
+}
+function githubPull(n){return btn('Review #'+n+' on GitHub',()=>call({action:'github',destination:'pull',number:n}))}
+async function compareSetup(pr=null,fromPage=0,previous=null){
+ view=pr?'prs':'compare'
+ clear();nav()
+ if(pr)main.append(backButton('Pull requests',()=>pullList(fromPage)))
+ heading(pr?'Pull request #'+pr.number:'Compare branches',pr?'Choose a base branch. The Git connection supplies the proposed commit. Confirm the actual target and review status on GitHub.':'Choose the starting branch and the branch with the proposed work. This is a read-only comparison.')
+ if(pr)main.append(githubPull(pr.number))
+ if(!pr&&info.branches.length<2){
+   main.append(e('p','You need two branches for this comparison. You can compare any commit with its parent now.'),
+     btn('View commits',async()=>{page=0;view='history';commit=null;await history()}))
+   return
+ }
+ const base=refPicker('Base',previous?.baseBranch??branch),other=info.branches.find(x=>x.name!==branch&&!x.name.startsWith('mags/recovery/'))??info.branches.find(x=>x.name!==branch)
+ const target=pr?null:refPicker('Compare',previous?.branch??other.name)
+ const box=e('section');box.className='result';box.append(base.container)
+ if(target)box.append(target.container)
+ else box.append(e('p','Proposed commit · '+pr.commit.slice(0,12)))
+ const mode=e('select');mode.setAttribute('aria-label','Comparison type')
+ for(const [k,v] of [['changes','Changes since the branches split'],['tips','All differences between the two versions']]){
+   const o=e('option',v);o.value=k;mode.append(o)
+ }
+ mode.value=previous?.mode??'changes'
+ const kind=e('label','Show');kind.className='refField';kind.append(mode);box.append(kind)
+ const show=btn('Compare files',async()=>{
+   const from=reference(base.menu.value),to=pr?{branch:from.branch,commit:pr.commit,pull:pr.number}:reference(target.menu.value)
+   if(!pr&&from.branch===to.branch)throw Error('Choose two different branches.')
+   const q={...to,baseBranch:from.branch,baseCommit:from.commit,mode:mode.value}
+   await changeList(q,()=>compareSetup(pr,fromPage,q))
+ });show.className='primary';box.append(show)
+ main.append(box);scrollTo(0,0)
+}
+async function changeList(q,back,filter='',index=0){
+ const data=await call({...q,action:'compare',filter,page:index})
+ if(data.commit!==q.commit)throw Error('The selected revision changed. Pull latest and compare again.')
+ clear();nav();scrollTo(0,0)
+ main.append(backButton(q.mode==='commit'?'Commit history':'Comparison options',back))
+ if(data.unrelated){
+   heading('No common ancestor','These versions have separate histories. Compare their current files directly to see every difference.')
+   main.append(btn('Compare current files',()=>changeList({...q,mode:'tips'},back)));return
+ }
+ const pull=q.pull?'PR #'+q.pull+' · ':''
+ heading(pull+(data.subject||'Changed files'),[data.author,data.date&&new Date(data.date).toLocaleString()].filter(Boolean).join(' · '))
+ const captions=e('div');captions.className='diffHeads'
+ captions.append(e('small',(q.mode==='commit'?'Parent':q.mode==='changes'?'Common ancestor':'Base')+' · '+(data.base?.slice(0,12)??'Empty project')),
+   e('small',(q.pull?'PR head':shortBranch(q.branch))+' · '+q.commit.slice(0,12)))
+ main.append(captions)
+ if(data.diverged)main.append(e('p','The base branch has additional commits. This view shows only changes since the common ancestor.'))
+ if(q.pull)main.append(githubPull(q.pull))
+ else if(q.mode==='commit')main.append(btn('Browse this snapshot',async()=>{commit=q.commit;path='';page=0;view='files';await tree()}))
+ const stats=actionRow()
+ stats.classList.add('changeStats')
+ for(const [k,n] of Object.entries(data.counts))if(n)stats.append(e('span',n+' '+k))
+ main.append(stats)
+ const search=e('input');search.type='search';search.value=filter;search.placeholder='File or folder name';search.maxLength=200;search.setAttribute('aria-label','Find changed files')
+ const apply=()=>changeList(q,back,search.value.trim(),0)
+ search.onkeydown=event=>{if(event.key==='Enter')run(apply)}
+ const bar=actionRow(search,btn('Find',apply));bar.classList.add('changeSearch')
+ if(filter)bar.append(btn('Clear',()=>changeList(q,back)))
+ main.append(bar)
+ if(data.inaccessible)main.append(e('p',data.inaccessible+' unsupported paths omitted. Open GitHub for the full list.'))
+ if(!data.total)main.append(e('p',filter?'No matching files.':'These versions contain the same files.'))
+ else main.append(e('small','Showing '+(index*80+1)+'–'+(index*80+data.changes.length)+' of '+data.total))
+ const reopen=()=>changeList(q,back,filter,index)
+ for(const file of data.changes){
+   const row=btn('',()=>changeFile(file,q,data,reopen));row.className='entry changeRow'
+   const badge=e('span',({added:'A',deleted:'D',modified:'M',renamed:'R'})[file.state]);badge.className='mark '+file.state
+   badge.setAttribute('aria-label',file.state)
+   const name=e('span',file.path)
+   if(file.state==='renamed')name.append(e('small','Previously '+file.original))
+   if(file.modeChanged)name.append(e('small','File permissions changed'))
+   row.append(badge,name);main.append(row)
+ }
+ const r=actionRow()
+ if(index)r.append(btn('Previous',()=>changeList(q,back,filter,index-1)))
+ if((index+1)*80<data.total)r.append(btn('Next',()=>changeList(q,back,filter,index+1)))
+ main.append(r)
+}
+async function changeFile(file,q,data,back){
+ clear();nav();scrollTo(0,0);main.append(backButton('Changed files',back))
+ heading(file.path,file.state==='renamed'?'Renamed from '+file.original:file.state[0].toUpperCase()+file.state.slice(1))
+ const before=file.before?{path:file.original,branch:q.baseBranch??q.branch,commit:data.base}:null
+ const after=file.after?{path:file.path,branch:q.branch,commit:q.commit,...(q.pull?{pull:q.pull}:{})}:null
+ const row=actionRow(),reopen=()=>changeFile(file,q,data,back)
+ for(const [title,ref] of [['Before',before],['After',after]]){
+   if(!ref)continue
+   row.append(btn(title+' · '+ref.commit.slice(0,8),()=>readFile(ref.path,ref.commit,{ref,label:title,back:reopen})))
+ }
+ main.append(row)
+ if(!before&&!after){main.append(e('p','This is a Git link or submodule. Open GitHub to inspect it.'));return}
+ if(file.state==='renamed'){main.append(e('p','The file contents are identical.'));return}
+ if(/\.(png|jpe?g|gif|webp|tiff?|bmp|mp4|mov|wav|mp3|aiff?|ogg|m4a|fbx|glb|usdz|zip|unitypackage|psd|exr|ttf|otf|dll)$/i.test(file.path)){
+   main.append(e('p','Open a version above to preview this asset.'));return
+ }
+ const get=async(ref)=>{
+   if(!ref)return ''
+   const {raw}=await bytes(ref.path,ref.commit,null,ref)
+   if(raw.length>524288||raw.includes(0))return null
+   try{return new TextDecoder('utf-8',{fatal:true}).decode(raw)}catch{return null}
+ }
+ const a=await get(before),b=await get(after)
+ if(a===null||b===null){main.append(e('p','Open each version to preview this binary or large file.'));return}
+ if(a===b){main.append(e('p','No text changes.'));return}
+ const legend=e('p'),minus=e('span','− Before'),plus=e('span','+ After')
+ minus.className='remove';plus.className='add';legend.append(minus,'  ',plus);main.append(legend,patch(a,b))
+}
 function newBranch(){clear();nav();const from=commit||info.branches.find(r=>r.name===branch)?.commit;main.append(e('h2','Create branch'),e('p','Start at '+branch+' · '+String(from).slice(0,12)));const name=e('input');name.placeholder='Branch name';main.append(name,btn('Create branch',async()=>{const newName=name.value.trim();if(!newName||!confirm('Create '+newName+' from this commit?'))return;const r=await call({action:'branch',branch,commit:from,name:newName});branch=r.branch;await load();status.textContent='Branch created.'}))}
-async function bytes(file,target,source){let first,out,offset=0;for(let i=0;i<8;i++){const r=source?await recover({...source,op:'file',path:file,page:i}):await call({action:'file',branch,commit:target,path:file,page:i});if(!first){first=r;if(r.size>16777216)throw Error('File exceeds the in-app preview limit.');out=new Uint8Array(r.size)}if(first.digest!==r.digest||target!==r.commit)throw Error('File revision changed.');const b=atob(r.bytes);for(let k=0;k<b.length;k++)out[offset++]=b.charCodeAt(k);if(offset===out.length){
+async function bytes(file,target,source,ref){let first,out,offset=0;for(let i=0;i<8;i++){const r=source?await recover({...source,op:'file',path:file,page:i}):await call({action:'file',branch,...ref,commit:target,path:file,page:i});if(!first){first=r;if(r.size>16777216)throw Error('File exceeds the in-app preview limit.');out=new Uint8Array(r.size)}if(first.digest!==r.digest||target!==r.commit)throw Error('File revision changed.');const b=atob(r.bytes);for(let k=0;k<b.length;k++)out[offset++]=b.charCodeAt(k);if(offset===out.length){
  if(window.crypto?.subtle){
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',out)),b=>b.toString(16).padStart(2,'0')).join('');
   if(digest!==first.digest)throw Error('The file did not match this revision.')
@@ -61,10 +219,10 @@ async function bytes(file,target,source){let first,out,offset=0;for(let i=0;i<8;
  throw Error('File is incomplete.')}
 function code(s){const pre=e('pre');const tokens=/(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:class|struct|enum|fn|func|def|let|const|var|return|import|using|public|private|override|void|if|else|switch|case|true|false|null|async|await|int|float)\b)/g;let at=0;for(const m of s.matchAll(tokens)){pre.append(document.createTextNode(s.slice(at,m.index)));const n=e('span',m[0]);n.className=m[0].startsWith('//')?'comment':/^["']/.test(m[0])?'literal':'keyword';pre.append(n);at=m.index+m[0].length}pre.append(document.createTextNode(s.slice(at)));return pre}
 function markdown(s){const a=e('article');let fence=null;for(const line of s.split('\n')){if(line.startsWith('```')){if(fence!==null){a.append(code(fence));fence=null}else fence='';continue}if(fence!==null){fence+=line+'\n';continue}const h=/^(#{1,6})\s+(.*)/.exec(line);a.append(h?e('h'+h[1].length,h[2]):e('div',line||'\u00a0'))}if(fence!==null)a.append(code(fence));return a}
-async function readFile(file,target,review){const {raw,meta}=await bytes(file,target,review?.source);clear();nav();main.append(review?btn('Back to review',review.back):btn('Back to folder',navigate(tree)),e('h2',review?review.label+' · '+file:file));scrollTo(0,0);main.append(e('small',target.slice(0,12)+' · '+raw.length.toLocaleString()+' bytes'));const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true}).decode(raw)}catch{}
+async function readFile(file,target,review){const {raw,meta}=await bytes(file,target,review?.source,review?.ref);clear();nav();main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):btn('Back to folder',navigate(tree)),e('h2',review?review.label+' · '+file:file));scrollTo(0,0);main.append(e('small',target.slice(0,12)+' · '+raw.length.toLocaleString()+' bytes'));const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true}).decode(raw)}catch{}
  const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',ogg:'audio/ogg',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
  if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){const shown=text.slice(0,160000);main.append(ext==='md'?markdown(shown):code(shown));if(shown.length<text.length)main.append(e('small','Preview shows the first 160,000 characters.'))}
- main.append(btn('System preview',()=>call({...review?.source,action:review?'previewRecovery':'preview',branch,commit:target,path:file})));
+ main.append(btn('System preview',()=>call({...review?.source,action:review?.source?'previewRecovery':'preview',branch,...review?.ref,commit:target,path:file})));
  if(!review&&!commit&&meta.editable&&text!==undefined)main.append(btn('Edit file',()=>editor(file,target,meta.digest,text)));
 }
 function editor(file,base,hash,text){clear();nav();const area=e('textarea');area.value=text;area.spellcheck=false;const state={path:file,dirty:false};draft=state;area.oninput=()=>state.dirty=true;main.append(e('h2','Edit '+file),area);

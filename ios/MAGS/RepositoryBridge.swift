@@ -58,14 +58,23 @@ final class RepositoryBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             do {
                 if action=="github" {
                     guard let repository,repository.range(of:#"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"#,options:.regularExpression) != nil,
-                          let dest=body["destination"] as? String,["repository","pulls"].contains(dest),
-                          let url=URL(string:"https://github.com/"+repository+(dest=="pulls" ? "/pulls":"")) else { throw CocoaError(.fileReadUnknown) }
+                          let dest=body["destination"] as? String,["repository","pulls","pull"].contains(dest) else { throw CocoaError(.fileReadUnknown) }
+                    var suffix=dest=="pulls" ? "/pulls":""
+                    if dest=="pull" {
+                        guard let number=body["number"] as? Int,(1...2147483647).contains(number) else {throw CocoaError(.fileReadUnknown)}
+                        suffix="/pull/"+String(number)
+                    }
+                    guard let url=URL(string:"https://github.com/"+repository+suffix) else {throw CocoaError(.fileReadUnknown)}
                     showGitHub(url);replyHandler(true,nil);return
                 }
                 if action=="preview" || action=="previewRecovery" {
                     guard let path=body["path"] as? String,let commit=body["commit"] as? String,
                           let branch=body["branch"] as? String else { throw CocoaError(.fileReadUnknown) }
                     var request:[String:Any]=["action":"file","path":path,"commit":commit,"branch":branch]
+                    if body["pull"] != nil {
+                        guard let number=body["pull"] as? Int,(1...2147483647).contains(number),action=="preview" else {throw CocoaError(.fileReadUnknown)}
+                        request["pull"]=number
+                    }
                     if action=="previewRecovery" {
                         guard let job=body["job"] as? String,let version=body["revision"] as? Int,let side=body["side"] as? String,
                               let head=body["head"] as? String,head==commit else { throw CocoaError(.fileReadUnknown) }
@@ -91,7 +100,7 @@ final class RepositoryBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                     let url=directory!.appendingPathComponent(name)
                     try bytes.write(to:url,options:.atomic);preview(url);replyHandler(true,nil);return
                 }
-                guard ["info","branch","edit","tree","file","history","conflicts","conflict","resolve","recovery"].contains(action) else { throw CocoaError(.fileReadUnknown) }
+                guard ["info","branch","edit","tree","file","history","compare","pulls","conflicts","conflict","resolve","recovery"].contains(action) else { throw CocoaError(.fileReadUnknown) }
                 let result=try await query(body)
                 if action=="info" { repository=result["repository"] as? String }
                 replyHandler(result,nil)
