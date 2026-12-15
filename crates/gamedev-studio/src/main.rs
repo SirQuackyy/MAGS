@@ -42,7 +42,7 @@ fn main() -> anyhow::Result<()> {
             // A hard 33 ms cap loses a whole display interval whenever the
             // incoming camera frame narrowly misses a paint. Allow headroom
             // for the foreground editor only, keeping thermal and idle caps.
-            options.low_power_frame_interval = Some(std::time::Duration::from_millis(22));
+            options.low_power_frame_interval = Some(std::time::Duration::from_millis(16));
         }
         cx.open_window(
             WindowOptions {

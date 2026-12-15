@@ -67,7 +67,7 @@ namespace Studio.AgentBridge
                 if (mode == IntPtr.Zero) return;
                 try
                 {
-                    const double interval = 1.0 / 108;
+                    const double interval = 1.0 / 144;
                     timer = CFRunLoopTimerCreate(IntPtr.Zero, CFAbsoluteTimeGetCurrent() + interval,
                         interval, 0, 0, callback, IntPtr.Zero);
                     if (!Running) return;

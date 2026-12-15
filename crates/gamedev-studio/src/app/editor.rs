@@ -13,6 +13,8 @@ mod floating;
 mod hierarchy;
 #[cfg(debug_assertions)]
 mod input_check;
+#[cfg(debug_assertions)]
+mod sweep_check;
 use floating::Group;
 mod layout;
 mod lower;
@@ -38,6 +40,7 @@ struct Picture {
     image: Arc<RenderImage>,
     input: bool,
     camera_ack: Option<u64>,
+    transform_preview: bool,
     stream: u64,
     seq: u64,
     capture: u64,
@@ -68,6 +71,7 @@ fn convert(frame: Frame, stream: u64) -> Picture {
     Picture {
         input: frame.input,
         camera_ack: frame.camera_ack,
+        transform_preview: frame.transform_preview,
         stream,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
         seq: frame.sequence,
@@ -159,6 +163,11 @@ async fn work(
                     .camera_stream(
                         |supports_idle| activity.packet(&keys, supports_idle),
                         Some(|| activity.motion.take(stream, now())),
+                        || {
+                            let (origin, sample) = activity.proposal.lock().ok()?.take()?;
+                            (origin == stream && now().checked_sub(sample.sent_ms)? <= 200)
+                                .then_some(sample)
+                        },
                         |frame| {
                             if first.swap(false, Ordering::Relaxed) {
                                 if trace {
@@ -177,7 +186,7 @@ async fn work(
                             if trace && frame.camera_ack.is_some() && !frame.game {
                                 // A small fingerprint of the received BGRA data for the
                                 // disposable navigation test, never a saved project image.
-                                let sample = frame.pixels.chunks_exact(4096).fold(0u64, |v, p| {
+                                let sample = frame.pixels.chunks_exact(1028).fold(0u64, |v, p| {
                                     v.wrapping_mul(31)
                                         ^ u32::from_le_bytes(p[0..4].try_into().unwrap()) as u64
                                 });
@@ -259,7 +268,7 @@ async fn work(
                 let Ok((op,start))=op else {break};
                 if rx.is_closed(){break}
                 let result=match &op {
-                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"))=>{
+                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
                         if let Err(error)=validate_camera_target(&mut payload,generation){Err(error)}
@@ -346,6 +355,7 @@ struct Drag {
     initial: f64,
     value: f64,
     token: Option<String>,
+    preview_since: Option<u64>,
     finish: Option<bool>,
 }
 
@@ -493,6 +503,49 @@ impl Editor {
         }
         self.send(Operation::Objects(args))
     }
+    fn preview_transform(&mut self) {
+        let (Some(d), Some(frame)) = (&mut self.drag, &self.picture) else {
+            return;
+        };
+        if !frame.transform_preview
+            || self.still.is_some()
+            || d.finish.is_some()
+            || self.state["playing"] != false
+            || !self.connected
+        {
+            return;
+        }
+        let Some(token) = d.token.as_ref() else {
+            return;
+        };
+        let (Ok(gesture), Some(revision)) =
+            (token.as_bytes().try_into(), self.state["revision"].as_u64())
+        else {
+            return;
+        };
+        let field = match d.field {
+            "position" => 1,
+            "rotation" => 2,
+            "scale" => 3,
+            _ => return,
+        };
+        let sent_ms = now();
+        let edit = studio_core::editor_session::TransformSample {
+            gesture,
+            revision,
+            sent_ms,
+            field,
+            axis: d.axis as u8,
+            value: d.value as f32,
+        };
+        if let Ok(mut slot) = self.activity.proposal.lock() {
+            *slot = Some((frame.stream, edit));
+            d.preview_since.get_or_insert(sent_ms);
+        }
+        if self.lab.is_some() {
+            println!("MAGS_PROPOSAL {field} {} {sent_ms}", d.axis);
+        }
+    }
     fn finish(&mut self, apply: bool) {
         let Some(d) = self.drag.as_mut() else { return };
         if d.token.is_none() {
@@ -500,6 +553,9 @@ impl Editor {
             return;
         }
         let d = self.drag.take().unwrap();
+        if let Ok(mut slot) = self.activity.proposal.lock() {
+            *slot = None;
+        }
         self.object(
             if apply && d.value != d.initial {
                 "commit"
@@ -617,6 +673,8 @@ impl Editor {
                                 d.token = self.state["gesture"].as_str().map(str::to_owned);
                                 if let Some(commit) = d.finish {
                                     self.finish(commit);
+                                } else if d.value != d.initial {
+                                    self.preview_transform();
                                 }
                             }
                         }

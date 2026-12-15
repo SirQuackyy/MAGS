@@ -663,7 +663,14 @@ impl StudioApp {
                             .rounded_sm()
                             .bg(rgb(SEAM))
                             .when(!playing && e.connected && e.modern, |d| {
-                                d.cursor_ew_resize().hover(|d| d.bg(rgb(COBALT)))
+                                d.cursor_ew_resize()
+                                    .when(e.drag.is_none(), |d| d.hover(|d| d.bg(rgb(COBALT))))
+                                    .when(
+                                        e.drag.as_ref().is_some_and(|drag| {
+                                            drag.axis == axis && drag.field == field
+                                        }),
+                                        |d| d.bg(rgb(COBALT)),
+                                    )
                             })
                             .child(label(letter))
                             .child(format!("{shown:.2}"))
@@ -689,6 +696,7 @@ impl StudioApp {
                                         initial: value,
                                         value,
                                         token: None,
+                                        preview_since: None,
                                         finish: None,
                                     });
                                     e.object("begin", json!({}));
@@ -1082,6 +1090,17 @@ impl StudioApp {
                 );
             let kind = if !live {
                 "Stale camera"
+            } else if e.drag.is_some() {
+                if frame.transform_preview
+                    && e.drag
+                        .as_ref()
+                        .and_then(|d| d.preview_since.zip(frame.camera_ack))
+                        .is_some_and(|(first, ack)| ack >= first)
+                {
+                    "Mesh preview · release to apply"
+                } else {
+                    "Updates on release"
+                }
             } else if playing || tools_open {
                 "Camera preview"
             } else {
@@ -1721,6 +1740,7 @@ impl StudioApp {
                                 .unwrap_or(if rotate { 15. } else { 0.5 });
                             d.value = (d.value / snap).round() * snap;
                         }
+                        e.preview_transform();
                     } else {
                         return;
                     }

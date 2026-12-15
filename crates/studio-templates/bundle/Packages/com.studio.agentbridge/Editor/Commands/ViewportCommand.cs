@@ -32,6 +32,11 @@ namespace Studio.AgentBridge
         readonly object motionLock=new object();
         struct Motion { public int kind, x, y, fly, speed; public long stamp; }
         Motion motion;
+        struct Proposal { public string token; public long revision,stamp; public int field,axis; public float value; }
+        Proposal proposed;
+        EditorTransformPreview preview;
+        string unsupported;
+        double lastMotion;
         readonly RenderTexture target;
         // Reconnect must not allocate another 11 MB before Mono collects
         // the previous session. Each buffer belongs to exactly one readback,
@@ -79,7 +84,7 @@ namespace Studio.AgentBridge
             if (!source) throw new CliException("No camera available");
             bool navigation=(int?)args["cameraNavigation"]==1 && !EditorApplication.isPlayingOrWillChangePlaymode;
             active = new ViewportCommand(id,source,navigation);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
+            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
         // Move only the hidden preview camera. Include every descendant
@@ -234,6 +239,7 @@ namespace Studio.AgentBridge
             try
             {
                 var delta=new byte[15];
+                var edit=new byte[54];
                 socket.ReceiveTimeout=500;
                 socket.SendTimeout=1500;
                 socket.Connect(new UnixDomainSocketEndPoint("/tmp/mags-"+owner+"/frames"));
@@ -245,16 +251,24 @@ namespace Studio.AgentBridge
                     {
                         int state=output.ReadByte();
                         if (state<0) { lost=true; return; }
-                        if (state==16 && navigation)
+                        if ((state==16 || state==17) && navigation)
                         {
+                            var data=state==16 ? delta : edit;
                             int offset=0;
-                            while (offset<delta.Length)
+                            while (offset<data.Length)
                             {
-                                int n=output.Read(delta,offset,delta.Length-offset);
+                                int n=output.Read(data,offset,data.Length-offset);
                                 if (n==0) { lost=true; return; }
                                 offset+=n;
                             }
-                            QueueMotion(delta);
+                            if (state==16) QueueMotion(delta);
+                            else
+                            {
+                                var sample=new Proposal {token=Encoding.ASCII.GetString(edit,0,32),
+                                    revision=BitConverter.ToInt64(edit,32),stamp=BitConverter.ToInt64(edit,40),
+                                    field=edit[48],axis=edit[49],value=BitConverter.ToSingle(edit,50)};
+                                lock (motionLock) proposed=sample;
+                            }
                             continue;
                         }
                         idle=(state&32)!=0;
@@ -344,6 +358,38 @@ namespace Studio.AgentBridge
             cameraMovedAt=sequence;
         }
 
+        void ClearPreview()
+        {
+            preview?.Dispose();
+            preview=null;
+        }
+
+        void UpdatePreview()
+        {
+            Proposal p;
+            lock (motionLock) { p=proposed; proposed=default; }
+            if (idle || !EditorObjects.PreviewOwnedBy(owner)) { ClearPreview(); return; }
+            var current=preview==null ? null : EditorObjects.PreviewTarget(preview.token,preview.revision);
+            if (!current) ClearPreview();
+            if (p.token==null || unsupported==p.token) return;
+            long age=Bridge.UtcNowMs()-p.stamp;
+            if (age<0 || age>250 || p.stamp<=acknowledged) return;
+            if (preview!=null && (preview.token!=p.token || preview.revision!=p.revision)) return;
+            var selected=current ? current : EditorObjects.PreviewTarget(p.token,p.revision);
+            if (!selected) return;
+            try
+            {
+                if (preview==null) preview=new EditorTransformPreview(selected,p.token,p.revision);
+                if (preview.Set(selected,p.field,p.axis,p.value,p.stamp))
+                {
+                    EditorObjects.RenewPreview(p.token,p.revision);
+                    acknowledged=p.stamp;
+                }
+            }
+            catch (NotSupportedException) { unsupported=p.token; ClearPreview(); }
+            catch (Exception) { ClearPreview(); throw; }
+        }
+
         static void Field(byte[] bytes,int offset,long value) =>
             Buffer.BlockCopy(BitConverter.GetBytes(value),0,bytes,offset,8);
 
@@ -388,6 +434,7 @@ namespace Studio.AgentBridge
             pumping=true;
             try
             {
+                double now=(double)System.Diagnostics.Stopwatch.GetTimestamp()/System.Diagnostics.Stopwatch.Frequency;
                 bool slow=idle;
                 int rate=slow ? 1 : wantGame ? 15 : 30;
 #if UNITY_EDITOR_OSX
@@ -399,10 +446,9 @@ namespace Studio.AgentBridge
                     for (int i=0;i<reads.Length;i++)
                         if (inFlight[i]) reads[i].Update();
                     if (disposed || lost) return;
-                    if (!wantGame) rate=36;
+                    if (!wantGame) rate=now-lastMotion<.35 ? 48 : 36;
                 }
 #endif
-                double now=(double)System.Diagnostics.Stopwatch.GetTimestamp()/System.Diagnostics.Stopwatch.Frequency;
                 if (wasIdle!=slow) { next=0; wasIdle=slow; }
                 if (now<next)
                 {
@@ -410,13 +456,19 @@ namespace Studio.AgentBridge
                     // First motion after a pause can start a new cadence. A
                     // held key or a continuous drag keeps the normal frame cap.
                     lock (motionLock)
-                        if (motion.kind==0 || motion.stamp-acknowledged<100) return;
+                        if (Math.Max(motion.stamp,proposed.stamp)-acknowledged<100) return;
                     next=now;
                 }
                 // Preserve phase across jitter, never replay a backlog after a stall.
                 double period=1.0/rate;
                 next=(next<now-period ? now : next)+period;
-                if (navigation) Navigate();
+                if (navigation)
+                {
+                    long previousAck=acknowledged;
+                    Navigate();
+                    UpdatePreview();
+                    if (previousAck!=acknowledged) lastMotion=now;
+                }
                 Capture(false);
             }
             finally { pumping=false; }
@@ -478,7 +530,16 @@ namespace Studio.AgentBridge
                     try { Graphics.Blit(screen,target); }
                     finally { RenderTexture.active=before; }
                 }
-                else RenderPipeline.SubmitRenderRequest(camera,request);
+                else
+                {
+                    var edit=preview;
+                    try
+                    {
+                        if (edit!=null && !edit.Show()) { ClearPreview(); Field(buffer,56,0); }
+                        RenderPipeline.SubmitRenderRequest(camera,request);
+                    }
+                    finally { edit?.Hide(); }
+                }
 #if UNITY_EDITOR_OSX
                 int slot=inFlight[0] ? 1 : 0;
 #endif
@@ -525,6 +586,7 @@ namespace Studio.AgentBridge
             EditorApplication.quitting-=Dispose;
             AssemblyReloadEvents.beforeAssemblyReload-=Dispose;
             EditorApplication.playModeStateChanged-=OnPlayChange;
+            ClearPreview();
             keys.Release();
             pending.CompleteAdding();
             while (pending.TryTake(out var frame)) pool.Enqueue(frame);

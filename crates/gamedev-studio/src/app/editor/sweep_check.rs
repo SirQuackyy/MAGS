@@ -1,0 +1,283 @@
+//! Sustained pointer and key input for the marked North Pier fixture only.
+//! No synthetic events are sent to macOS or to a user's Unity window.
+use super::*;
+use gpui::{
+    point, AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+};
+
+fn pointer(
+    x: f32,
+    y: f32,
+    button: MouseButton,
+    action: &str,
+    alt: bool,
+    w: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let position = point(px(x), px(y));
+    let modifiers = gpui::Modifiers {
+        alt,
+        ..Default::default()
+    };
+    let event = match action {
+        "down" => PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            first_mouse: false,
+            modifiers,
+        }),
+        "up" => PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            modifiers,
+        }),
+        _ => PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: (action == "move").then_some(button),
+            modifiers,
+        }),
+    };
+    w.dispatch_event(event, cx);
+}
+fn click(x: f32, y: f32, w: &mut Window, cx: &mut gpui::App) {
+    for a in ["hover", "down", "up"] {
+        pointer(x, y, MouseButton::Left, a, false, w, cx);
+    }
+}
+fn key(name: &'static str, down: bool, w: &mut Window, cx: &mut gpui::App) {
+    let keystroke = Keystroke::parse(name).unwrap();
+    if down {
+        w.dispatch_keystroke(keystroke, cx);
+    } else {
+        w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+    }
+}
+fn clean(e: &Editor) -> bool {
+    e.connected
+        && !e.busy
+        && e.rows.len() == 47
+        && e.rows[3]["name"] == "Pier Lantern"
+        && e.state["activeScene"] == "Assets/North Pier.unity"
+        && e.state["dirty"] == false
+        && e.state["playing"] == false
+        && e.picture
+            .as_ref()
+            .is_some_and(|p| p.transform_preview && now().saturating_sub(p.capture) < 500)
+}
+impl StudioApp {
+    pub(super) fn check_sweep(&mut self, cx: &mut Context<Self>) {
+        if self.editor.lab.is_none() {
+            return;
+        }
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            macro_rules! wait {
+                ($n:expr) => {
+                    cx.background_executor()
+                        .timer(Duration::from_millis($n))
+                        .await
+                };
+            }
+            macro_rules! guard {
+                ($ok:expr,$reason:expr) => {
+                    if !$ok {
+                        println!("MAGS_SWEEP_ABORT {}", $reason);
+                        let _ = this.update(cx, |s, _| {
+                            s.editor.cancel_camera();
+                            s.editor.finish(false);
+                        });
+                        wait!(600);
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+            }
+            for _ in 0..100 {
+                if this.update(cx, |s, _| clean(&s.editor)).unwrap_or(false) {
+                    break;
+                }
+                wait!(150);
+            }
+            let window = cx.update(|cx| cx.windows()[0]);
+            guard!(
+                this.update(cx, |s, _| clean(&s.editor)).unwrap_or(false),
+                "invalid fixture"
+            );
+            cx.update_window(window, |_, w, cx| key("ctrl-1", true, w, cx))
+                .unwrap();
+            wait!(600);
+            cx.update_window(window, |_, w, cx| click(74., 183., w, cx))
+                .unwrap();
+            wait!(900);
+            let original = this
+                .update(cx, |s, _| s.editor.state["selection"].clone())
+                .unwrap();
+            guard!(
+                this.update(cx, |s, _| clean(&s.editor)
+                    && original["id"] == s.editor.rows[3]["id"])
+                    .unwrap_or(false),
+                "wrong lantern"
+            );
+            let duration = std::env::var("MAGS_SWEEP_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(8400)
+                .clamp(8400, 120000);
+            for phase in [
+                "translate",
+                "rotate",
+                "orbit",
+                "pan",
+                "look",
+                "fly",
+                "docked",
+            ] {
+                let edit = matches!(phase, "translate" | "rotate");
+                let rotating = phase == "rotate";
+                if !edit {
+                    cx.update_window(window, |_, w, cx| click(402., 51., w, cx))
+                        .unwrap();
+                    wait!(350);
+                }
+                if phase == "docked" {
+                    for (x, y) in [(99., 52.), (68., 148.), (70., 285.)] {
+                        cx.update_window(window, |_, w, cx| click(x, y, w, cx))
+                            .unwrap();
+                        wait!(350);
+                    }
+                    guard!(
+                        this.update(cx, |s, _| s.tab == Tab::Lighting)
+                            .unwrap_or(false),
+                        "lighting"
+                    );
+                }
+                let bounds = this
+                    .update(cx, |s, _| s.editor.camera_bounds.get())
+                    .unwrap()
+                    .unwrap();
+                let (x, y) = match phase {
+                    "translate" => (995., 178.),
+                    "rotate" => (1045., 210.),
+                    _ => (
+                        f32::from(bounds.origin.x + bounds.size.width * 0.5),
+                        f32::from(bounds.origin.y + bounds.size.height * 0.5),
+                    ),
+                };
+                let button = match phase {
+                    "look" | "fly" => MouseButton::Right,
+                    "pan" => MouseButton::Middle,
+                    _ => MouseButton::Left,
+                };
+                let alt = matches!(phase, "orbit" | "docked");
+                cx.update_window(window, |_, w, cx| {
+                    pointer(x, y, button, "hover", alt, w, cx);
+                    pointer(x, y, button, "down", alt, w, cx);
+                })
+                .unwrap();
+                wait!(550);
+                let ok = this
+                    .update(cx, |s, _| {
+                        let e = &s.editor;
+                        let valid = if edit {
+                            e.drag.as_ref().is_some_and(|d| {
+                                d.token.is_some()
+                                    && d.field == if rotating { "rotation" } else { "position" }
+                                    && d.axis == usize::from(rotating)
+                            })
+                        } else {
+                            e.camera_drag.is_some()
+                        };
+                        println!(
+                            "MAGS_SWEEP_READY {phase} drag={:?} clean={} active={valid}",
+                            e.drag.as_ref().map(|d| (d.field, d.axis)),
+                            clean(e)
+                        );
+                        valid && clean(e) && e.state["selection"]["id"] == original["id"]
+                    })
+                    .unwrap_or(false);
+                guard!(ok, phase);
+                let begin = Instant::now();
+                println!("MAGS_SWEEP_BEGIN {phase} {}", now());
+                let mut held = None;
+                let mut last = x;
+                while begin.elapsed() < Duration::from_millis(duration) {
+                    wait!(8);
+                    let t = begin.elapsed().as_secs_f32();
+                    let swing = 1. - ((t * 1.5 + 1.).rem_euclid(4.) - 2.).abs();
+                    last = x + swing
+                        * if rotating {
+                            88.
+                        } else if edit {
+                            58.
+                        } else {
+                            36.
+                        };
+                    cx.update_window(window, |_, w, cx| {
+                        if phase == "fly" {
+                            let k = if (t * 2.) as i32 % 2 == 0 { "w" } else { "s" };
+                            if held != Some(k) {
+                                if let Some(old) = held {
+                                    key(old, false, w, cx);
+                                }
+                                key(k, true, w, cx);
+                                held = Some(k);
+                            }
+                        } else {
+                            pointer(last, y, button, "move", alt, w, cx);
+                        }
+                    })
+                    .unwrap();
+                }
+                println!("MAGS_SWEEP_END {phase} {}", now());
+                cx.update_window(window, |_, w, cx| {
+                    if let Some(k) = held {
+                        key(k, false, w, cx);
+                    }
+                    if rotating {
+                        key("escape", true, w, cx);
+                    }
+                    pointer(last, y, button, "up", alt, w, cx);
+                })
+                .unwrap();
+                wait!(850);
+                if phase == "translate" {
+                    let changed = this
+                        .update(cx, |s, _| {
+                            let e = &s.editor;
+                            let selected = &e.state["selection"];
+                            e.connected
+                                && !e.busy
+                                && e.rows.len() == 47
+                                && e.state["dirty"] == true
+                                && selected["id"] == original["id"]
+                                && selected["position"][0]
+                                    .as_f64()
+                                    .zip(original["position"][0].as_f64())
+                                    .is_some_and(|(v, base)| {
+                                        (v - base - f64::from(last - x) * 0.02).abs() < 0.001
+                                    })
+                        })
+                        .unwrap_or(false);
+                    guard!(changed, "unconfirmed translation");
+                    cx.update_window(window, |_, w, cx| key("ctrl-z", true, w, cx))
+                        .unwrap();
+                    wait!(900);
+                }
+                let restored = this
+                    .update(cx, |s, _| {
+                        let e = &s.editor;
+                        clean(e)
+                            && e.drag.is_none()
+                            && e.camera_drag.is_none()
+                            && e.state["selection"] == original
+                    })
+                    .unwrap_or(false);
+                guard!(restored, "selection or dirty state changed");
+                println!("MAGS_SWEEP_RESTORED {phase}");
+            }
+            println!("MAGS_SWEEP_COMPLETE");
+            cx.update(|cx| cx.quit());
+        }));
+    }
+}

@@ -18,7 +18,7 @@ namespace Studio.AgentBridge
         static long revision = 1, treeRevision = 1;
         static string previous, generation;
         static GameObject target, lastSelection;
-        static string gesture;
+        static string gesture, previewOwner;
         static double expires;
 
         static EditorObjects()
@@ -31,6 +31,25 @@ namespace Studio.AgentBridge
             // determine the optimistic write precondition in State().
             EditorApplication.hierarchyChanged += () => treeRevision++;
         }
+
+        internal static GameObject PreviewTarget(string proposed,long expected)
+        {
+            if (!target || target!=Selection.activeGameObject || gesture==null ||
+                proposed!=gesture || revision!=expected || EditorApplication.timeSinceStartup>=expires ||
+                EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
+                return null;
+            State();
+            return revision==expected ? target : null;
+        }
+        // Only valid in-flight samples can extend a held drag. A paused
+        // pointer, lost session or stale revision still expires normally.
+        internal static void RenewPreview(string token,long expected)
+        {
+            if (token==gesture && expected==revision && target)
+                expires=EditorApplication.timeSinceStartup+12;
+        }
+
+        internal static bool PreviewOwnedBy(string owner) => owner!=null && owner==previewOwner;
 
         internal static string Id(GameObject go)
         {
@@ -285,6 +304,7 @@ namespace Studio.AgentBridge
             if (op=="begin")
             {
                 target=selected;
+                previewOwner=(string)args["owner"];
                 gesture=Guid.NewGuid().ToString("N");
                 expires=EditorApplication.timeSinceStartup+12;
                 state["gesture"]=gesture;

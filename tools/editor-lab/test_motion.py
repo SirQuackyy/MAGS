@@ -1,0 +1,61 @@
+"""Negative controls for the Scene motion evidence gate."""
+import unittest
+
+from check_motion import PHASES, measure, rolling_floor
+
+
+def trace():
+    out = ['MAGS_CAMERA stream=0 connected', 'MAGS_PIXELS 0 1 0 100',
+           'MAGS_RX scene 1 100 110 1 0', 'MAGS_FRAME 1 20 120']
+    seq = 1
+    for j, (phase, event) in enumerate(PHASES.items()):
+        start = 100000 + j*10000
+        out.append('MAGS_SWEEP_READY %s drag=None clean=true active=true' % phase)
+        out.append('MAGS_SWEEP_BEGIN %s %d' % (phase, start))
+        for at in range(start, start+8000, 25):
+            seq += 1
+            out.extend([f'{event} {at}', f'MAGS_PIXELS 0 {seq} {at} {seq}',
+                        f'MAGS_RX scene {seq} {at+5} {at+10} 2 0',
+                        f'MAGS_VIEW 0 {seq} {at} {at+15}',
+                        f'MAGS_FRAME {seq} 10 {at+15}'])
+            if phase == 'docked':
+                out.append(f'MAGS_DOCK lighting {seq} 356 200')
+        out.append('MAGS_SWEEP_END %s %d' % (phase, start+8000))
+        out.append('MAGS_SWEEP_RESTORED ' + phase)
+    out.extend(f'MAGS_RECEIPT "{op}" ok=true ms=10'
+               for op in ['begin', 'commit', 'undo', 'begin', 'cancel'])
+    out.append('MAGS_SWEEP_COMPLETE')
+    return '\n'.join(out)
+
+
+class MotionChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = trace()
+
+    def test_good_and_already_selected(self):
+        self.assertTrue(measure(self.lines)['pass'])
+        self.assertTrue(measure('MAGS_RECEIPT "select" ok=true ms=1\n' + self.lines)['pass'])
+
+    def test_no_repaint_or_idle_credit(self):
+        import re
+        frozen = re.sub(r'(MAGS_PIXELS 0 \d+ \d+) \d+', r'\1 42', self.lines)
+        self.assertEqual(measure(frozen)['phases']['rotate']['changed'], 0)
+        missing = self.lines.replace('MAGS_VIEW', 'MISSING')
+        self.assertFalse(measure(missing)['pass'])
+        repeated = self.lines.replace('MAGS_FRAME', 'MAGS_FRAME 1 10 1\nMAGS_FRAME')
+        self.assertEqual(measure(repeated)['phases']['pan']['changed'], 320)
+
+    def test_stall_across_second_boundary(self):
+        times = [t for t in range(0, 2000, 25) if not 800 <= t < 1200]
+        self.assertEqual(rolling_floor(times, 0, 2000), 24)
+
+    def test_no_credit_for_wrong_inputs_or_double_undo(self):
+        for old, new in [('MAGS_MOTION Pan', 'MAGS_MOTION Orbit'),
+                         ('MAGS_DOCK lighting', 'MAGS_DOCK review'),
+                         ('MAGS_SWEEP_COMPLETE', 'MAGS_RECEIPT "undo" ok=true ms=1\nMAGS_SWEEP_COMPLETE')]:
+            self.assertFalse(measure(self.lines.replace(old, new))['pass'])
+
+
+if __name__ == '__main__':
+    unittest.main()

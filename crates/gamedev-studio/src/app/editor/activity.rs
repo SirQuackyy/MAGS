@@ -10,6 +10,8 @@ const INPUT_LEASE_MS: u64 = 450;
 const HIDDEN_MS: u64 = 1_200;
 
 pub(super) struct Activity {
+    pub(super) proposal:
+        std::sync::Mutex<Option<(u64, studio_core::editor_session::TransformSample)>>,
     pub(super) motion: super::camera::MotionQueue,
     start: Instant,
     painted: AtomicU64,
@@ -20,6 +22,7 @@ impl Default for Activity {
     fn default() -> Self {
         Self {
             motion: Default::default(),
+            proposal: Default::default(),
             start: Instant::now(),
             painted: AtomicU64::new(0),
             game_time: AtomicU64::new(0),

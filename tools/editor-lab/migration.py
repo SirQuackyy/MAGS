@@ -17,7 +17,11 @@ assert pkg.resolve()==pkg and pkg.is_dir()
 source=Path('crates/studio-templates/bundle/Packages/com.studio.agentbridge')
 base='7df7a9cfdf33e9c59448faa363b60816c11bc535'
 files=['package.json','CHANGELOG.md','Editor/Core/Bridge.cs']+[
-    'Editor/Commands/'+name+'.cs' for name in ['EditorKeys','EditorObjects','ViewportCommand','EvalCommand','SceneGraphCommand','MaterialLibraryCommands']]
+    'Editor/Commands/'+name+'.cs' for name in ['EditorKeys','EditorObjects','EditorPreviewClock','EditorTransformPreview','ViewportCommand','EvalCommand','SceneGraphCommand',
+        'MaterialLibraryCommands','PhysicsFxCommands','RigSetupCommand']]
+# Fail closed if a future update adds another changed script to the package.
+changed = set(subprocess.check_output(['git','diff','--name-only',base,'--',str(source)],text=True).splitlines())
+assert changed=={str(source/name) for name in files}, 'Update the fixture allowlist before migration'
 ping=call(root,'ping',{})
 assert not call(root,'play_mode',{'action':'status'})['isPlaying']
 if 'editor_objects' in ping['commands']:
@@ -29,12 +33,14 @@ for rel in files:
     assert path.resolve()==path
     preview=(source/rel).read_bytes()
     result=subprocess.run(['git','show',base+':'+str(source/rel)],capture_output=True)
-    if result.returncode and path.name not in ('ViewportCommand.cs','EditorObjects.cs','EditorKeys.cs'):
+    if result.returncode and path.name not in ('ViewportCommand.cs','EditorObjects.cs','EditorKeys.cs','EditorPreviewClock.cs','EditorTransformPreview.cs'):
         raise RuntimeError('Missing base file '+rel)
     original=result.stdout if result.returncode==0 else None
     current=path.read_bytes() if path.is_file() else None
     known_preview = preview.replace(b'"0.11.0-preview.1"', b'"0.10.1"') if rel=='Editor/Core/Bridge.cs' else preview
-    if current not in (original,preview,known_preview):
+    old=subprocess.run(['git','show','7906c3e4836877825139a6e9ae7ec1f1401a303d:'+str(source/rel)],capture_output=True)
+    previous=old.stdout if not old.returncode else None
+    if current not in (original,preview,known_preview,previous):
         raise RuntimeError('Unrecognised file, stopping before writes: '+rel)
     new=original if args.version=='original' else preview
     if new!=current:
@@ -45,6 +51,8 @@ for path,new in changes:
     else:
         path.write_bytes(new)
     print(path.name,hashlib.sha256(new).hexdigest() if new else 'absent')
+for path,new in changes:
+    assert (path.read_bytes() if path.is_file() else None)==new
 result=call(root,'compile',{},90)
 print('compiled',result['succeeded'],'errors',len(result['errors']),'warnings',len(result['warnings']))
 assert result['succeeded']

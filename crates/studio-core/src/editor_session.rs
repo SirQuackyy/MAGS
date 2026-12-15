@@ -99,7 +99,9 @@ impl EditorSession {
         ) {
             bail!("Editor upgrade required")
         }
-        if name == "editor_objects" && matches!(args["action"].as_str(), Some("frame" | "pick")) {
+        if name == "editor_objects"
+            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin"))
+        {
             args["owner"] = json!(self.stream_owner);
         }
         let opts = CallOptions {
@@ -204,6 +206,71 @@ fn camera_controls_are_compact_bounded_and_distinct_from_game_input() {
     assert_eq!(b, [16, 2, 0, 192, 0, 32, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
 }
 
+/// A render proposal never commits a write. Only editor_objects.commit
+/// consumes a gesture and records the real Transform on Unity's Undo stack.
+#[derive(Clone, Copy)]
+pub struct TransformSample {
+    pub gesture: [u8; 32],
+    pub revision: u64,
+    pub sent_ms: u64,
+    pub field: u8,
+    pub axis: u8,
+    pub value: f32,
+}
+#[cfg(unix)]
+impl TransformSample {
+    fn packet(self) -> Option<[u8; 55]> {
+        if !(1..=3).contains(&self.field)
+            || self.axis >= 3
+            || !self.value.is_finite()
+            || self.value.abs() > 100000.
+            || !self.gesture.iter().all(u8::is_ascii_hexdigit)
+        {
+            return None;
+        }
+        let mut bytes = [0; 55];
+        bytes[0] = 17;
+        bytes[1..33].copy_from_slice(&self.gesture);
+        bytes[33..41].copy_from_slice(&self.revision.to_le_bytes());
+        bytes[41..49].copy_from_slice(&self.sent_ms.to_le_bytes());
+        bytes[49] = self.field;
+        bytes[50] = self.axis;
+        bytes[51..].copy_from_slice(&self.value.to_le_bytes());
+        Some(bytes)
+    }
+}
+#[cfg(unix)]
+#[test]
+fn transform_packets_are_finite_and_gesture_bound() {
+    let sample = TransformSample {
+        gesture: [b'a'; 32],
+        revision: 9,
+        sent_ms: 11,
+        field: 2,
+        axis: 1,
+        value: 32.,
+    };
+    let bytes = sample.packet().unwrap();
+    assert_eq!(
+        (bytes[0], bytes[33], bytes[41], bytes[49], bytes[50]),
+        (17, 9, 11, 2, 1)
+    );
+    assert_eq!(&bytes[51..], &32f32.to_le_bytes());
+    assert!(TransformSample {
+        value: f32::NAN,
+        ..sample
+    }
+    .packet()
+    .is_none());
+    assert!(TransformSample {
+        gesture: [b'g'; 32],
+        ..sample
+    }
+    .packet()
+    .is_none());
+    assert!(TransformSample { axis: 3, ..sample }.packet().is_none());
+}
+
 /// Wire format v2 is fixed-size, little-endian BGRA8. On Metal the camera is bottom-up and Game is top-down.
 /// Never allocate from dimensions reported by the peer.
 #[derive(Debug)]
@@ -212,6 +279,7 @@ pub struct Frame {
     pub input: bool,
     /// Some only on a negotiated navigation stream. Zero means no motion yet.
     pub camera_ack: Option<u64>,
+    pub transform_preview: bool,
     pub sequence: u64,
     pub captured_ms: u64,
     pub dropped: u64,
@@ -320,7 +388,7 @@ impl EditorSession {
         packet: impl Fn(bool) -> u8,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<PreviewEnd> {
-        self.camera_stream(packet, None::<fn() -> Option<CameraDelta>>, sink)
+        self.camera_stream(packet, None::<fn() -> Option<CameraDelta>>, || None, sink)
             .await
     }
 
@@ -330,6 +398,7 @@ impl EditorSession {
         &self,
         packet: impl Fn(bool) -> u8,
         navigation: Option<impl Fn() -> Option<CameraDelta>>,
+        transform: impl Fn() -> Option<TransformSample>,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<PreviewEnd> {
         use std::os::unix::fs::DirBuilderExt;
@@ -375,12 +444,19 @@ impl EditorSession {
             timeout(wait, stream.read_exact(&mut token)).await??;
             ensure!(token == owner.as_bytes(), "Invalid preview owner");
             let (mut stream, mut control) = stream.split();
+            let transform_preview = v3 && handshake["transformPreview"] == 1;
             let supports_idle = handshake["idleThrottle"] == true;
             let send = async {
                 loop {
                     let state = packet(supports_idle);
                     if v3 && state == 0 {
-                        if let Some(delta) = navigation.as_ref().and_then(|take| take()) {
+                        let edit = transform_preview
+                            .then(&transform)
+                            .flatten()
+                            .and_then(TransformSample::packet);
+                        if let Some(bytes) = edit {
+                            control.write_all(&bytes).await?;
+                        } else if let Some(delta) = navigation.as_ref().and_then(|take| take()) {
                             control.write_all(&delta.packet()).await?;
                         } else {
                             control.write_all(&[state]).await?;
@@ -413,6 +489,7 @@ impl EditorSession {
                     if !sink(Frame {
                         game: source == 1,
                         camera_ack,
+                        transform_preview,
                         input: handshake["input"] == true,
                         sequence,
                         captured_ms,

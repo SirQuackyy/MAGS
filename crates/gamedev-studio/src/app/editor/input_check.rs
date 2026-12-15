@@ -8,6 +8,10 @@ impl StudioApp {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("sweep") {
+            self.check_sweep(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music")
             && self.backend.studio().is_none()
         {

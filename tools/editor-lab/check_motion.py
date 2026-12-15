@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Gate continuous Scene motion on new, changed, actually painted Unity responses."""
+import argparse
+from bisect import bisect_left
+import json
+import math
+from pathlib import Path
+import re
+
+PHASES = {
+    'translate': 'MAGS_PROPOSAL 1 0', 'rotate': 'MAGS_PROPOSAL 2 1',
+    'orbit': 'MAGS_MOTION Orbit 0', 'pan': 'MAGS_MOTION Pan 0',
+    'look': 'MAGS_MOTION Look 0', 'fly': 'MAGS_MOTION Look 0',
+    'docked': 'MAGS_MOTION Orbit 0',
+}
+
+
+def rolling_floor(stamps, begin, end):
+    # The minimum can only occur at the start or immediately after a frame.
+    return min(bisect_left(stamps, at + 1000) - bisect_left(stamps, at)
+               for at in [begin] + [t+1 for t in stamps if t+1 <= end-1000])
+
+
+def percentile(items, p):
+    return sorted(items)[math.ceil(len(items)*p/100)-1] if items else None
+
+
+def measure(log):
+    def records(pattern):
+        return re.findall('^MAGS_' + pattern + '$', log, re.M)
+
+    pixels = {int(s): (int(a), h) for s, a, h in records(r'PIXELS 0 (\d+) (\d+) (\d+)')}
+    views = {tuple(map(int, line)) for line in records(r'VIEW 0 (\d+) (\d+) (\d+)')}
+    rx = {int(s): (int(t), int(drop)) for s, t, drop in
+          records(r'RX scene (\d+) (\d+) \d+ \d+ (\d+)')}
+    frames = {}
+    for s, t in records(r'FRAME (\d+) \d+ (\d+)'):
+        frames.setdefault(int(s), int(t))
+    changed = []
+    prev = None
+    last_ack = 0
+    for seq, painted in frames.items():
+        ack, fingerprint = pixels.get(seq, (0, None))
+        if (seq in rx and last_ack < ack <= rx[seq][0] <= painted
+                and (seq, ack, painted) in views and prev is not None
+                and fingerprint and fingerprint != prev):
+            changed.append((painted, ack))
+        prev = fingerprint
+        last_ack = max(last_ack, ack)
+
+    phases = {}
+    for phase, prefix in PHASES.items():
+        starts = records(r'SWEEP_BEGIN ' + phase + r' (\d+)')
+        stops = records(r'SWEEP_END ' + phase + r' (\d+)')
+        if len(starts) != 1 or len(stops) != 1:
+            continue
+        begin, end = int(starts[0]), int(stops[0])
+        if end - begin < 8000:
+            continue
+        events = {int(t) for t in re.findall('^' + prefix + r' (\d+)$', log, re.M)
+                  if begin <= int(t) < end}
+        matched = [(t, a) for t, a in changed if a in events and t < end]
+        times = [t for t, _ in matched]
+        span = [begin, *times, end]
+        transport = [d for t, d in rx.values() if begin <= t < end]
+        phases[phase] = {
+            'seconds': (end-begin)/1000, 'inputs': len(events), 'received': len(transport),
+            'first_paints': sum(begin <= t < end for t in frames.values()),
+            'changed': len(matched), 'fps': round(1000*len(times)/(end-begin), 2),
+            'min_rolling_1s': rolling_floor(times, begin, end),
+            'max_gap_ms': max(y-x for x, y in zip(span, span[1:])),
+            'p95_input_ms': percentile([t-a for t, a in matched], 95),
+            'producer_drops': max(transport)-min(transport) if transport else None,
+        }
+    receipts = records(r'RECEIPT "(\w+)" ok=(\w+) ms=\d+')
+    writes = [op for op, _ in receipts if op != 'snapshot']
+    # Clicking an already-selected row deliberately sends no selection command.
+    if writes and writes[0] == 'select':
+        writes.pop(0)
+    restored = (records(r'SWEEP_RESTORED (\w+)') == list(PHASES)
+                and records(r'SWEEP_COMPLETE') == ['MAGS_SWEEP_COMPLETE']
+                and 'MAGS_SWEEP_ABORT' not in log and 'interruption=' not in log
+                and len(records(r'CAMERA stream=0 connected')) == 1
+                and all(ok == 'true' for _, ok in receipts)
+                and writes == ['begin', 'commit', 'undo', 'begin', 'cancel']
+                and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(PHASES)
+                and records(r'DOCK lighting \d+ \d+ \d+') != [])
+    return {'phases': phases, 'restored': restored,
+            'pass': restored and len(phases) == len(PHASES)
+            and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values())}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log', type=Path)
+    result = measure(parser.parse_args().log.read_text())
+    print(json.dumps(result, indent=2))
+    raise SystemExit(0 if result['pass'] else 1)
