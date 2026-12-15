@@ -192,6 +192,7 @@ impl StudioApp {
         };
         let page = (main && !reviewing && self.tab != Tab::Home)
             .then(|| self.workspace_content(cx).into_any_element());
+        let tool_inspector = self.tool_inspector(cx);
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
         if main {
@@ -341,7 +342,18 @@ impl StudioApp {
                 .children(marker)
                 .child(top)
                 .child(tabs)
-                .child(self.output_page(width, height, cx));
+                .child(if let Some(reference) = tool_inspector {
+                    let side = (width * 0.25).clamp(230., 355.);
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .child(self.output_page((width - side).max(320.), height, cx))
+                        .child(reference.flex_none().w(px(side)))
+                        .into_any_element()
+                } else {
+                    self.output_page(width, height, cx).into_any_element()
+                });
         }
         let tree = div()
             .id("scene-tree")
@@ -561,6 +573,7 @@ impl StudioApp {
                     .child(format!("☀   Light        Intensity  {light:.2}"));
             }
         }
+        let inspector = tool_inspector.unwrap_or(inspector);
         let right = col()
             .w(px(if solo_right {
                 width

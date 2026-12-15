@@ -16,6 +16,7 @@ mod outputs;
 mod profile;
 pub(in crate::app) mod routes;
 mod shell;
+mod tool_inspector;
 pub mod shortcuts;
 use shortcuts::Command;
 
@@ -275,6 +276,7 @@ pub(super) struct Editor {
     lower: Panel,
     outputs: outputs::Browser,
     open_family: Option<(Tab, &'static str)>,
+    tool_detail: Option<(Tab, &'static str)>,
     maximized: bool,
     bottom: f32,
     resizing: Option<usize>,

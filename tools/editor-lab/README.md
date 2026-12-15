@@ -72,3 +72,13 @@ python3 -m unittest discover -s tools/editor-lab -p 'test_frame_report.py'
 ```
 
 A frame is matched by surface, sequence and capture timestamp. Capture-to-arrival includes rendering, GPU readback, queue and socket time. Conversion uses monotonic elapsed time. The other values use the shared machine clock in milliseconds. A GPUI paint callback can precede the display scanout. These metrics cannot establish input-to-display latency. An absent sample stays unknown.
+
+## Refresh the tool reference
+
+Run the following with the handoff panel CSV extracted in the private evidence folder. The inventory helper starts the compiled MCP server under temporary homes for each of the eight roles. It asks only for tools/list. Compare both files and review any schema change before updating the catalogue. A matching list does not establish permission or executable capability.
+
+```sh
+python3 tools/editor-lab/inventory.py target/debug/gamedev-studio-mcp "$E/MAGS-Panel-Map.csv" "$E/role-inventory.json" "$E/tool-inputs.tsv"
+cmp "$E/role-inventory.json" docs/editor/role-inventory.json
+cmp "$E/tool-inputs.tsv" crates/gamedev-studio/src/app/editor/tool-inputs.tsv
+```

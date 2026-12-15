@@ -65,7 +65,7 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
-                    if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"]);}
+                    if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={} detail={:?}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"],e.tool_detail);}
                     if panels || clipboard {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);

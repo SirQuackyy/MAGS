@@ -210,7 +210,6 @@ Approved home **Project / Asset Forge** · Pages 10 · M15
 | `model_postprocess` | 3d-modeling, animation-rigging | input |
 | `style_bible_checker` | 2d-ui-design, 3d-modeling | path |
 | `texture_tileable` | 2d-ui-design, 3d-modeling | path |
-| `texture_upscale` | 2d-ui-design, 3d-modeling | No required fields |
 | `unity_create_asset` | audio-sound, unity-systems | type, path |
 | `unity_import_settings` | 2d-ui-design, animation-rigging, unity-systems | path, preset |
 | `unity_import_unitypackage` | unity-systems | path |
@@ -235,6 +234,7 @@ Approved home **Project / Asset Forge** · Pages 10 · M15
 | `shader_check` | 2d-ui-design, 3d-modeling | path |
 | `shader_create` | 2d-ui-design, 3d-modeling | name |
 | `shader_preview` | 2d-ui-design, 3d-modeling | No required fields |
+| `texture_upscale` | 2d-ui-design, 3d-modeling | No required fields |
 | `unity_create_material` | unity-systems | path |
 
 - [ ] Validate this panel with its own source selection and a preview. Continue to Lighting or Review queue, then return with selection, draft and scroll restored.

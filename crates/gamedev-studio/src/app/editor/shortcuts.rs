@@ -16,6 +16,7 @@ pub enum Command {
     Tool(usize),
     Panel(Panel),
     Page(Tab),
+    Locate(Tab, &'static str),
     Refresh,
     Frame,
     Duplicate,
@@ -389,7 +390,17 @@ impl StudioApp {
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
             Command::BuildPreview => self.go_tab(Tab::Ship),
+            Command::Locate(t, id) => {
+                if routes::route(t)
+                    .is_some_and(|r| r.tools.split_ascii_whitespace().any(|name| name == id))
+                {
+                    self.editor_command(Page(t), cx);
+                    self.editor.tool_detail = Some((t, id));
+                    self.editor.open_family = None;
+                }
+            }
             Page(t) => {
+                e.tool_detail = None;
                 if t == Tab::Review && self.tab != Tab::Review {
                     e.outputs.previous = Some(self.tab);
                 }
@@ -401,6 +412,7 @@ impl StudioApp {
                 self.tab = Tab::Home;
             }
             Command::Panel(p) => {
+                e.tool_detail = None;
                 self.tab = Tab::Home;
                 e.legacy = false;
                 e.panel = p;

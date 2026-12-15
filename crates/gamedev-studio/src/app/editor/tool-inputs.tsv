@@ -1,0 +1,192 @@
+tool	roles	required	optional
+ability_balance	ideation-generalist qa-telemetry unity-systems	-	ability archetype level name toml
+ability_build	unity-systems	name	-
+ability_design	ideation-generalist unity-systems	action	name set toml
+accessibility_audit	2d-ui-design qa-telemetry	-	flashTest live minFontPx screenshot write
+agent_stats	ideation-generalist orchestrator	-	role sinceDays
+ai_debug	qa-telemetry unity-systems	action	agent max since
+ai_tree_build	unity-systems	path	asset
+ai_tree_check	qa-telemetry unity-systems	-	catalog path simulate tree
+animation_contact_sheet_renderer	animation-rigging	path	clips rootMotion showSkeleton
+animator_build	animation-rigging unity-systems	name	-
+animator_inspect	animation-rigging unity-systems	path	name save
+animator_spec	animation-rigging unity-systems	action	name spec toml
+architecture_check	orchestrator qa-telemetry unity-systems	-	maxViolations paths rules
+architecture_rules	orchestrator qa-telemetry unity-systems	-	action
+asset_library_fetch	2d-ui-design 3d-modeling animation-rigging audio-sound	id source	assetId format maps resolution type
+asset_library_search	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator unity-systems	query	limit source type
+audio_batch_master	audio-sound	inputs kind	crossfadeMs loop output targetLufs
+audio_generate	audio-sound	kind	durationSec instrumental loop masterKind modelId name prompt promptInfluence seed text voiceId
+auto_rig	animation-rigging	input	boneNames face facing fingers fitWidth output saveBlend tier timeoutSec
+backlog	ideation-generalist orchestrator qa-telemetry unity-systems	action	kind labels limit priority prompt status
+balance_simulate	ideation-generalist unity-systems	-	maxPoints model overrides players seed sessions toml
+blender_batch	3d-modeling animation-rigging	input recipe	output params tier timeoutSec
+blender_queue_lock	3d-modeling animation-rigging	-	arguments listTools timeoutSec tool
+build_size_report	2d-ui-design 3d-modeling animation-rigging audio-sound qa-telemetry unity-systems	-	importAudit paths platform target top
+camera_rig	animation-rigging ideation-generalist unity-systems	action	field name preset rig set toml value
+camera_rig_build	animation-rigging unity-systems	name	save scenePath
+camera_rig_live	animation-rigging qa-telemetry unity-systems	action name	field rig value
+camera_rig_preview	animation-rigging unity-systems	name	height rig width
+cloth_setup	3d-modeling animation-rigging unity-systems	preset	bendingStiffness damping exponent maxDistance pinFraction prefab renderer save scenePath stretchingStiffness target
+code_health	qa-telemetry unity-systems	-	maxFindings paths rules sections
+coverage_gaps	orchestrator qa-telemetry unity-systems	-	paths top
+coverage_map	orchestrator qa-telemetry unity-systems	-	depth maxTypes paths
+crash_list	qa-telemetry unity-systems	-	limit signature status
+cutscene_build	animation-rigging	name	save scenePath
+cutscene_preview	animation-rigging	name	count height width
+cutscene_script	animation-rigging ideation-generalist	action	name script toml
+data_table	ideation-generalist unity-systems	action	dryRun folder path type
+destructible_build	3d-modeling unity-systems	fractured intact	chunkLifetime explosionForce explosionRadius health impactSpeed material name pool sidecar
+dialogue_check	2d-ui-design ideation-generalist qa-telemetry	-	includeGraph maxFindings
+dialogue_lines	2d-ui-design	-	addIds kind limit speaker syncSubtitles
+difficulty_fit	ideation-generalist qa-telemetry unity-systems	name	runs save scenePath seed
+difficulty_profile	ideation-generalist qa-telemetry unity-systems	action	experience name profile
+difficulty_simulate	ideation-generalist qa-telemetry unity-systems	-	assist name profile runs scenePath seed
+doctor_quick	orchestrator qa-telemetry unity-systems	-	-
+dressing_apply	3d-modeling unity-systems	-	action id plan preview save scenePath
+dressing_plan	3d-modeling ideation-generalist unity-systems	theme	bounds catalog cell density id layout prefabFolders probe room save scenePath seed surfaceKeywords target
+dressing_probe	3d-modeling unity-systems	-	bounds cell maxPrefabs prefabFolders scenePath surfaceKeywords target theme
+environment_build	3d-modeling unity-systems	-	assetPath force name preset saveScene setupScene spec
+environment_live	3d-modeling unity-systems	action	hour seconds weather
+environment_spec	3d-modeling audio-sound ideation-generalist unity-systems	action	hours name preset seed spec step toml
+extmodels_import	3d-modeling	source	assetId author file id kind license listingUrl lods name postprocess submit targetHeight title triBudget
+extmodels_search	3d-modeling ideation-generalist	query	animated cursor licenses limit maxTriangles source
+feel_apply	unity-systems	target	events intensity presetPath writeHooks
+feel_profile	unity-systems	action	design name path preset
+fracture_mesh	3d-modeling	input	centerBias chunks interiorMaterial margin method name seed timeoutSec
+game_ci_preview	orchestrator qa-telemetry unity-systems	-	maxChars
+game_context_snapshot	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator qa-telemetry unity-systems	-	includeMemories maxChars
+gdd_and_symbol_indexer	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator qa-telemetry unity-systems	-	guid kind limit query scope
+gdd_sections	2d-ui-design ideation-generalist orchestrator qa-telemetry unity-systems	-	id maxChars
+golden_accept	qa-telemetry	keys reason run	-
+golden_capture	qa-telemetry	-	keys scenes
+golden_compare	qa-telemetry	-	baseline capture deltaE ignore maxChangedPct minSsim run
+image_generate	2d-ui-design 3d-modeling ideation-generalist	prompt	count fixSeams model name purpose quality size styleBible tileable transparentBackground
+import_fix	2d-ui-design 3d-modeling animation-rigging audio-sound unity-systems	platform	dryRun fixes paths rules
+input_rebind_ui_create	unity-systems	-	actionsAsset objectName scenePath
+items_build	unity-systems	-	dryRun force
+items_design	2d-ui-design ideation-generalist orchestrator qa-telemetry unity-systems	action	entry file includeGraph kind toml
+items_icons	2d-ui-design unity-systems	-	-
+jam_status	ideation-generalist orchestrator	-	-
+knowledge_remember	ideation-generalist orchestrator	text	-
+knowledge_search	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator qa-telemetry unity-systems	-	full k kinds query
+l10n_visual_qa	2d-ui-design qa-telemetry	action	limit locales pseudo screens severity
+level_generate	ideation-generalist unity-systems	-	brief difficultyCurve enemyDensity height kind maxLevel maxPath minPath rooms save seed width
+level_sketch	3d-modeling ideation-generalist unity-systems	action	brief colors height heights image mapping maxPath minPath name ops overwrite rows save width
+license_audit	qa-telemetry unity-systems	-	kinds maxItems problemsOnly
+lighting_apply	3d-modeling unity-systems	-	compare overrides preset save scenePath spec views
+lighting_bake	3d-modeling unity-systems	-	mode quality save timeoutSec
+lighting_presets	3d-modeling unity-systems	action	name overrides preset saveAs
+lighting_probes	3d-modeling unity-systems	action	heights maxProbes reflectionCell save scenePath spacing
+lighting_snapshot	3d-modeling unity-systems	-	label maxOverlap maxShadowCasters size views
+lipsync_bake	animation-rigging audio-sound	character lineIds	fps locale rendererPath
+lipsync_generate	animation-rigging audio-sound	-	alignment dryRun force limit lineIds locales
+lipsync_map	animation-rigging audio-sound	action	blendShapes character mapping renderer save target
+localization_string_extractor	2d-ui-design qa-telemetry unity-systems	paths	sync table write
+loot_simulate	ideation-generalist qa-telemetry unity-systems	table	kills players seed
+material_from_textures	2d-ui-design 3d-modeling	albedo name	ao height makeTileable metallic normal params preset roughness tiling
+material_generate	2d-ui-design 3d-modeling	name prompt	params preset quality size styleBible tiling
+material_library	2d-ui-design 3d-modeling ideation-generalist	action	includeLibrary limit materialPath query slot source spec tag targets
+memory_append	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator qa-telemetry unity-systems	bullet	heading
+mesh_budget_and_rig_auditor	3d-modeling animation-rigging	path	budget tier
+model_from_image	3d-modeling	image	assetId autofix geometryQuality kind lods name pbr resumeJob seed style submit targetHeight textureQuality timeoutSec triBudget
+model_postprocess	3d-modeling animation-rigging	input	kind lods maxTexture name output targetHeight timeoutSec triBudget
+music_analyze	audio-sound	name	cue
+music_build	audio-sound	name	force
+music_fix	audio-sound	cue fix layer name	-
+music_hooks	unity-systems	-	name
+music_project	audio-sound unity-systems	action	kind name toml
+netcode_check	qa-telemetry unity-systems	-	maxFindings
+perf_audit	3d-modeling orchestrator qa-telemetry unity-systems	-	captureSeconds code mobile scenePath top
+perf_fix	3d-modeling unity-systems	-	dryRun findings ops revert
+perf_history	3d-modeling orchestrator qa-telemetry unity-systems	-	limit
+perf_verify	3d-modeling unity-systems	findings	captureSeconds scenePath
+playtest_heatmap	ideation-generalist qa-telemetry	-	build capture layer opacity out resolution scene sessions sigma sinceDays
+playtest_list	ideation-generalist orchestrator qa-telemetry unity-systems	-	limit
+progression_check	ideation-generalist qa-telemetry unity-systems	-	importQuestsType includeGraph path template
+prop_scatter	3d-modeling unity-systems	prefab target	alignToNormal density maxCount maxSlope minDistance save scale seed
+publish_plan	orchestrator qa-telemetry	-	itch steam targets version
+ragdoll_build	3d-modeling animation-rigging unity-systems	-	continuousCollision extremities prefab save scenePath target totalMass
+release_prepare	orchestrator	-	targets version
+release_status	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator qa-telemetry unity-systems	-	only refresh
+report_progress	2d-ui-design 3d-modeling animation-rigging audio-sound ideation-generalist orchestrator qa-telemetry unity-systems	message	percent
+retarget	animation-rigging	sources target	boneMap clips fps includeMesh outputDir preset rootMotion scale timeoutSec
+reverb_zones_build	audio-sound unity-systems	-	cellSize layout material plan roomHeight rooms rootName
+rig2d_setup	2d-ui-design animation-rigging	name	mode prefab
+rig_setup	animation-rigging unity-systems	-	name rig target
+save_migration_scaffold	qa-telemetry unity-systems	-	dryRun source type
+save_schema_snapshot	qa-telemetry unity-systems	-	overwrite source type
+scene_merge_status	orchestrator unity-systems	-	-
+sfx_generate	audio-sound	preset	durationScale kind master name params seed variations
+shader_check	2d-ui-design 3d-modeling	path	platforms
+shader_create	2d-ui-design 3d-modeling	name	hlsl kind material materialPath overwrite path pipeline properties
+shader_preview	2d-ui-design 3d-modeling	-	background lightAngle material mesh rotation shader size
+shared_kit_install	unity-systems	id	-
+shared_kits_list	orchestrator unity-systems	-	-
+shared_library_import	2d-ui-design 3d-modeling animation-rigging audio-sound	id	-
+shared_library_search	2d-ui-design 3d-modeling animation-rigging audio-sound orchestrator unity-systems	-	kind limit query
+soak_report	qa-telemetry	-	list run timeline
+sprite_frames_generate	2d-ui-design animation-rigging orchestrator	action	actions base maxImages model name quality toml
+sprite_tool	2d-ui-design	op	input inputs output params
+spritesheet_import	2d-ui-design animation-rigging	sheet	clipsFolder controller json name
+spritesheet_pack	2d-ui-design animation-rigging	name	-
+steam_achievements	qa-telemetry unity-systems	action	achievement appId id stat
+studio_job	2d-ui-design ideation-generalist orchestrator qa-telemetry unity-systems	kind	args note priority
+studio_status	ideation-generalist orchestrator qa-telemetry unity-systems	-	sections
+style_bible_checker	2d-ui-design 3d-modeling	path	threshold
+submit_for_review	2d-ui-design 3d-modeling animation-rigging audio-sound	assetId path	audioKind kind notes tier
+surface_audio_build	audio-sound unity-systems	-	force
+surface_audio_map	audio-sound orchestrator qa-telemetry unity-systems	action	events maxClips perCell seed source surfaces toml
+system_kits_list	2d-ui-design ideation-generalist orchestrator unity-systems	-	-
+terrain_build	3d-modeling unity-systems	-	name position preset replace save scenePath seed spec specPath timeoutSec
+terrain_generate	3d-modeling ideation-generalist unity-systems	-	name preset previewSize resolution save seed spec specPath
+tests_generate	orchestrator qa-telemetry unity-systems	types	note priority
+texture_tileable	2d-ui-design 3d-modeling	path	bandPct method output
+texture_upscale	2d-ui-design 3d-modeling	-	aiAlpha algo folder input inputs mode model output preservePalette scale target tileable timeoutSec
+tutorial_mechanics	2d-ui-design ideation-generalist	-	includeHandlers includeMeta
+tweak_list	unity-systems	-	filter includePrefabs
+tweak_set	unity-systems	-	changes field save target value
+ui_flow	2d-ui-design ideation-generalist orchestrator unity-systems	action	flow from save screen to trigger
+ui_resolution_matrix_renderer	2d-ui-design qa-telemetry	uxmlPath	safeZonePct scaleMode
+ui_screen_generate	2d-ui-design unity-systems	-	image matrix screen screens wireScene wireframe
+unity_blockout	unity-systems	grid	cellSize legend materialColors mode name origin parent platformHeight replace save wallHeight
+unity_compile	qa-telemetry unity-systems	-	timeoutSec
+unity_console	qa-telemetry unity-systems	-	limit minLevel sinceUtcMs
+unity_create_animator	unity-systems	clips path	blendTree defaultState parameters transitions
+unity_create_asset	audio-sound unity-systems	path type	fields overwrite
+unity_create_material	unity-systems	path	color emission metallic shader smoothness textures
+unity_import_settings	2d-ui-design animation-rigging unity-systems	path preset	clips humanoid overrides pixelsPerUnit
+unity_import_unitypackage	unity-systems	path	timeoutSec
+unity_input_record	qa-telemetry	action	description enterPlayMode exitPlayMode name screenshotEverySec
+unity_input_replay	qa-telemetry	replayPath	probeObjectPath scenePath timeScale
+unity_level_build	unity-systems	-	addToBuild bakeNavMesh cellSize force layout layoutPath mode name replace save scenePath stepHeight tileMap timeoutSec wallHeight
+unity_live_eval	qa-telemetry unity-systems	code	timeoutSec
+unity_localization_tables	2d-ui-design qa-telemetry unity-systems	action	collection createCollections createLocales data
+unity_multiplayer_scene	unity-systems	-	addToBuild force overwrite scenePath
+unity_package_add	unity-systems	name	version
+unity_play_mode	qa-telemetry unity-systems	action	-
+unity_play_session	qa-telemetry	action	goal name scene
+unity_play_step	qa-telemetry	-	actions frames playerPath screenshot state
+unity_prefab_wire	unity-systems	op	assetPath assetRef component field fromModel name objectPath objectRef prefab saveAs value
+unity_profiler_gate	qa-telemetry	-	maxDrawCalls maxFrameMsP95 maxGcAllocBytesPerFrame scenePath seconds
+unity_run_tests	qa-telemetry unity-systems	mode	assemblies filter
+unity_scene_graph	qa-telemetry unity-systems	-	includeComponents includeFields maxDepth prefabPath scenePath
+unity_screenshot	2d-ui-design qa-telemetry unity-systems	-	cameraPath height view width
+unity_setup_project	unity-systems	-	companyName inputSystem pipeline productName
+unity_sprite_animation	2d-ui-design animation-rigging unity-systems	-	clipPath controllerPath fps from loop namePrefix overwrite path property setDefault sprites stateName targetPath to
+unity_sprite_slice	2d-ui-design animation-rigging unity-systems	path	filterMode grid namePrefix origin pivot pixelsPerUnit rects
+unity_starter_kit_install	unity-systems	kit	-
+unity_starter_scene	unity-systems	kit	addToBuild force overwrite scenePath
+unity_system_kit_hookup	unity-systems	kit	scene
+usage_report	orchestrator qa-telemetry	-	top window
+vehicle_apply	unity-systems	-	assignTo name path preset profile
+vehicle_profile	ideation-generalist unity-systems	action	name preset profile
+vehicle_test_track	unity-systems	kind	build scale scenePath width
+vfx_build	2d-ui-design 3d-modeling	name	platform
+vfx_presets	2d-ui-design 3d-modeling	action	name platform preset toml
+vfx_preview	2d-ui-design 3d-modeling	name	frames gif size
+voice_dub	audio-sound	action	limit lineIds locales maxChars maxMinutes method speakers
+voice_dub_status	audio-sound orchestrator qa-telemetry	-	limit lineIds locales status
+voice_lines_generate	audio-sound	-	dryRun limit lineIds model regenerateUnknown speakers
+voice_list	audio-sound	-	pageSize pageToken search
+workspace_projects	orchestrator	-	-

@@ -1,7 +1,10 @@
 """Compare approved destinations and inventory the compiled role-scoped MCP server."""
 import csv, json, pathlib, re, subprocess, sys, tempfile, os, hashlib
 
-binary, reference, output = map(pathlib.Path,sys.argv[1:])
+binary, reference, output = map(pathlib.Path,sys.argv[1:4])
+# Optional compact, read-only catalogue for the desktop. No tool execution.
+catalog = pathlib.Path(sys.argv[4]) if len(sys.argv) == 5 else None
+fields = {}
 with reference.open(encoding="utf-8-sig") as f:
     expected = [(r['Tab variant'],r['Existing ID']) for r in csv.DictReader(f)]
 panels = re.findall(r'^    (\w+) => \("([^"]+)"',pathlib.Path('crates/gamedev-studio/src/app/nav.rs').read_text(),re.M)
@@ -24,6 +27,22 @@ with tempfile.TemporaryDirectory() as d:
         for t in tools:
             digest = hashlib.sha256(json.dumps(t['inputSchema'],sort_keys=True).encode()).hexdigest()
             inventory.setdefault(t['name'],{})[role]=digest
+            schema = t['inputSchema']
+            required = sorted(schema.get('required',[]))
+            optional = sorted(set(schema.get('properties',{})) - set(required))
+            fields.setdefault(t['name'],{})[role] = (required, optional)
         print(role, len(tools))
 print('destinations',len(panels),'unique tools',len(inventory))
 output.write_text(json.dumps(dict(panels=dict(panels), tools=inventory),sort_keys=True,indent=2)+'\n')
+
+if catalog:
+    rows = ['tool\troles\trequired\toptional']
+    for tool, grants in sorted(fields.items()):
+        # A new role-specific input contract needs a separate view, not a
+        # misleading union of fields that can't be sent to any one role.
+        required, optional = next(iter(grants.values()))
+        assert all(pair == (required, optional) for pair in grants.values()), tool
+        assert all(not any(c.isspace() for c in key) for key in [tool,*grants,*required,*optional])
+        rows.append('\t'.join([tool,' '.join(sorted(grants)),
+                               ' '.join(required) or '-', ' '.join(optional) or '-']))
+    catalog.write_text('\n'.join(rows)+'\n')

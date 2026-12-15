@@ -71,7 +71,7 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
                     detail: format!("Open {}  /  {title}", r.group),
                     keywords: readable,
                     keys: String::new(),
-                    cmd: palette::Cmd::Editor(Command::Page(r.tab)),
+                    cmd: palette::Cmd::Editor(Command::Locate(r.tab, id)),
                 })
             })
         })
@@ -192,7 +192,10 @@ mod tests {
                 assert!(tools.insert(id), "duplicate tool {id}");
                 let hits = search::rank(&locations(id), id, 6, 24);
                 assert_eq!(hits[0].item.label, id);
-                assert_eq!(hits[0].item.cmd, palette::Cmd::Editor(Command::Page(tab)));
+                assert_eq!(
+                    hits[0].item.cmd,
+                    palette::Cmd::Editor(Command::Locate(tab, id))
+                );
             }
         }
         assert_eq!(
@@ -207,7 +210,7 @@ mod tests {
         assert!(locations("  ").is_empty());
         assert_eq!(
             locations("lighting bake")[0].cmd,
-            palette::Cmd::Editor(Command::Page(Tab::Lighting))
+            palette::Cmd::Editor(Command::Locate(Tab::Lighting, "lighting_bake"))
         );
     }
 }

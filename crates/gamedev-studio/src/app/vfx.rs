@@ -171,6 +171,12 @@ fn status_color(s: Status) -> u32 {
     }
 }
 
+impl VfxUi {
+    pub(super) fn preview_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.sheet.iter().chain(self.gif.iter()).cloned()
+    }
+}
+
 impl StudioApp {
     fn refresh_vfx(&mut self, force: bool) {
         let now = studio_core::db::now_ms();
