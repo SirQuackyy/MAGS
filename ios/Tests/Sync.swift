@@ -522,6 +522,35 @@ extension Reconnect {
         remote=Pointer(revision:3,digest:String(repeating:"e",count:64))
         do {_=try await client.addToolInputs([clip+"x":movie],in:saved);fatalError("Overwrote desktop edit")} catch Issue.conflict {}
         precondition(updates==1 && remote.revision==3)
+        remote=saved.head
+        let before=blocks.count
+        let revised=try await client.publishLibraryItem(source:saved.visible[0],url:nil,name:"Fresh icon",kind:"sprite",license:"Studio owned",credit:"A",tags:"fresh,ui",in:saved)
+        precondition(updates==2 && revised.visible.count==4 && blocks.count==before+2)
+        let entry=WorkspaceLibraryItem.candidates(revised).first!
+        let bytes=blocks[entry.blob!.h]!
+        let good=try WorkspaceLibraryItem.parse(bytes,entry:entry,in:revised)
+        precondition(good.current(in:revised) && !good.current(in:saved) && good.role=="2d-ui-design" && good.tags==["fresh","ui"])
+        let task=try good.task(in:revised,commit:p.commit)
+        let command=try JSONSerialization.jsonObject(with:task.payload!) as! [String:Any]
+        precondition(command["tool"] as? String=="shared_library_import" && command["scope"] as? String==revised.scope)
+        do {_=try WorkspaceLibraryItem.parse(bytes+Data([0]),entry:entry,in:revised);fatalError("Accepted tampered asset metadata")} catch Issue.invalid {}
+        var bad=revised.manifest
+        let i=bad.files.firstIndex(where:{$0.path==good.files.first!.path})!
+        bad.files[i].blob=blob
+        let changed=Workspace(scope:scope,head:revised.head,manifest:bad)
+        do {_=try WorkspaceLibraryItem.parse(bytes,entry:entry,in:changed);fatalError("Accepted an edited asset")} catch Issue.invalid {}
+        do {_=try good.task(in:changed,commit:p.commit);fatalError("Submitted an outdated library request")} catch Issue.stale {}
+        do {_=try await client.publishLibraryItem(source:saved.visible[0],url:nil,name:"Duplicate",kind:"sprite",license:"Studio",credit:"",tags:"",in:revised);fatalError("Duplicated a shared asset")} catch Issue.conflict {}
+        let audio=dir.appendingPathComponent("Chime.wav")
+        try source.write(to:audio)
+        let uploaded=try await client.publishLibraryItem(source:nil,url:audio,name:"Chime",kind:"audio",license:"Sound license",credit:"Composer",tags:"effect",in:revised)
+        let newEntry=WorkspaceLibraryItem.candidates(uploaded).first(where:{$0 != entry})!
+        let sound=try WorkspaceLibraryItem.parse(blocks[newEntry.blob!.h]!,entry:newEntry,in:uploaded)
+        precondition(sound.files[0].blob==blob && sound.role=="audio-sound" && sound.attribution.contains("Composer"))
+        precondition(updates==3 && remote.revision==4)
+        do {_=try await client.publishLibraryItem(source:saved.visible[0],url:nil,name:"Different",kind:"ui",license:"Studio",credit:"",tags:"",in:revised);fatalError("Overwrote a remote library change")} catch Issue.conflict {}
+        precondition(!WorkspaceLibraryItem.validName("../secret.key") && !WorkspaceLibraryItem.validName("access_token.json"))
+        print("PASS • project library source reuse, two-part upload, credits, wrong hashes, duplicates and competing edits")
         print("PASS • batched inputs, verified multi-part attachment, replay, collision and concurrent desktop edit")
     }
 }

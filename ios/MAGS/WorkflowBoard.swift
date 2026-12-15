@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 import ImageIO
+import UniformTypeIdentifiers
 import UIKit
 
 struct WorkflowBoard: View {
@@ -1460,5 +1461,297 @@ struct ProjectReports:View {
             if list.total>list.groups.count {Text("Showing the newest \(list.groups.count) of \(list.total) groups before filtering.").font(.caption)}
             NavigationLink("Filter crash reports"){ WorkerToolLibrary(initial:"crash_list") }
         } header:{Text("Crash triage")} footer:{Text("Up to five project frames per group. Raw logs stay on your Mac.")}
+    }
+}
+
+struct ProjectLibrary:View {
+    @EnvironmentObject private var studio:Studio
+    @State private var items:[WorkspaceLibraryItem]=[]
+    @State private var loaded=""
+    @State private var skipped=0
+    @State private var search=""
+    @State private var filter="all"
+    @State private var page=40
+    @State private var showingAdd=false
+    @State private var error:String?
+    private var version:String { (studio.space?.scope ?? "")+"."+(studio.space?.head.digest ?? "") }
+    private var shown:[WorkspaceLibraryItem] {
+        items.filter{ item in
+            (filter=="all"||item.kind==filter) && (search.isEmpty || ([item.title,item.key,item.attribution]+item.tags).joined(separator:" ").localizedCaseInsensitiveContains(search))
+        }.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
+    }
+    var body:some View {
+        List {
+            Section {
+                Label(studio.workspaceName,systemImage:"folder.fill").font(.headline)
+                Text("Reuse assets and code in this workspace. Everyone with repository access can see these copies. On Mac, use Workspace → Share with project to bring over a kit or a complete asset with its sidecars.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button {showingAdd=true} label:{Label("Add an asset",systemImage:"plus.circle.fill")}
+                    .disabled(studio.space==nil)
+            }
+            if loaded != version {ProgressView("Checking library files…")}
+            else {
+                if let error {Text(error).foregroundStyle(.red)}
+                if skipped>0 {Label("\(skipped) items couldn’t be verified. Pull to refresh before using them.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.footnote)}
+                if !items.isEmpty {
+                    Section {
+                        Picker("Show",selection:$filter){
+                            Text("All items").tag("all")
+                            ForEach((WorkspaceLibraryItem.types+["kit"]).filter{kind in items.contains{$0.kind==kind}},id:\.self){kind in
+                                Text(WorkspaceLibraryItem.labels(kind)).tag(kind)
+                            }
+                        }
+                        ForEach(shown.prefix(page)){item in
+                            NavigationLink {LibraryDetail(item:item)} label:{
+                                HStack(spacing:14) {
+                                    Image(systemName:item.icon).font(.title2).frame(width:32).foregroundStyle(.tint)
+                                    VStack(alignment:.leading,spacing:4) {
+                                        Text(item.title).font(.headline).lineLimit(2)
+                                        Text(WorkspaceLibraryItem.labels(item.kind)+" · "+ByteCountFormatter.string(fromByteCount:Int64(item.total),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                                        if !item.tags.isEmpty {Text(item.tags.joined(separator:" · ")).font(.caption).lineLimit(1)}
+                                    }
+                                }.padding(.vertical,4)
+                            }
+                        }
+                        if shown.count>page {Button("Show more"){page+=40}}
+                        if shown.isEmpty {Text("No matches. Clear the search or change the filter.").foregroundStyle(.secondary)}
+                    } header:{Text("\(shown.count) of \(items.count) items")}
+                } else if skipped==0 && error==nil {
+                    Section {
+                        Label("Your project library is empty",systemImage:"square.stack.3d.up")
+                        Text("Start with an image, model, animation or sound. Adding a copy here won’t import it into Unity.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Project library")
+        .searchable(text:$search,prompt:"Name, tag, license or credit")
+        .sheet(isPresented:$showingAdd){NavigationStack {LibraryAdd()}.environmentObject(studio)}
+        .task(id:version){await load()}
+        .refreshable {await studio.sync();await load()}
+    }
+    private func load()async {
+        let expected=version
+        guard let space=studio.space else{loaded=expected;error="Sync your project to see its library.";return}
+        do {
+            let sources=WorkspaceLibraryItem.candidates(space)
+            guard sources.count<=2000 else{throw Issue.oversized}
+            let link=try await studio.client()
+            var rows:[WorkspaceLibraryItem]=[],invalid=0
+            for entry in sources {
+                try Task.checkCancellation()
+                guard expected==version else{return}
+                do {
+                    guard let size=entry.blob?.size,size<=262144 else{throw Issue.oversized}
+                    let bytes=try await link.contents(entry,in:space)
+                    rows.append(try WorkspaceLibraryItem.parse(bytes,entry:entry,in:space))
+                } catch Issue.account {throw Issue.account}
+                catch {invalid+=1}
+            }
+            guard !Task.isCancelled,expected==version else{return}
+            items=rows;skipped=invalid;loaded=expected;error=nil
+            if !rows.contains(where:{$0.kind==filter}) {filter="all"}
+        } catch {
+            if !Task.isCancelled,expected==version {items=[];skipped=0;loaded=expected;self.error=error.localizedDescription}
+        }
+    }
+}
+
+private struct LibraryDetail:View {
+    @EnvironmentObject var studio:Studio
+    let item:WorkspaceLibraryItem
+    @State private var asking=false
+    @State private var base:Workspace?
+    @State private var namespace:String?
+    @State private var sending=false
+    @State private var sent=false
+    @State private var message:String?
+    private var fresh:Bool {studio.space.map{item.current(in:$0)} ?? false}
+    private var kit:Bool {item.kind=="kit"}
+    private var label:String {kit ? "Install script kit":"Copy to staging"}
+    private var rows:[ResultItem] {
+        item.files.map{ResultItem(id:"file/"+$0.path,name:($0.path as NSString).lastPathComponent,source:.project($0),detail:$0.path)}
+    }
+    private func preview(_ row:ResultItem)->some View {
+        let catalog=JobArtifacts(tool:nil,summary:nil,items:rows,deleted:[],scope:item.scope,files:Dictionary(uniqueKeysWithValues:item.files.map{($0.path,$0)}))
+        let store=ArtifactFiles {
+            guard fresh else {throw Issue.stale}
+            return try await studio.client()
+        }
+        return ArtifactDetail(item:row,catalog:catalog,files:store)
+    }
+    var body:some View {
+        List {
+            Section {
+                Label(WorkspaceLibraryItem.labels(item.kind),systemImage:item.icon).font(.headline)
+                if !item.attribution.isEmpty {Text(item.attribution).font(.subheadline).textSelection(.enabled)}
+                if !item.tags.isEmpty {Text(item.tags.joined(separator:" · ")).foregroundStyle(.secondary)}
+                LabeledContent("Library ID",value:item.key).font(.caption).textSelection(.enabled)
+            }
+            if fresh {
+                Section("Preview and inspect"){
+                    ForEach(rows){row in
+                        NavigationLink {preview(row)} label:{Label(row.name,systemImage:"doc.viewfinder").lineLimit(2)}
+                    }
+                }
+                if item.role != nil {
+                    Section {
+                        if let message {Text(message).font(.footnote).foregroundStyle(sent ? Color.green:Color.orange)}
+                        if !sent{
+                            Button {
+                                base=studio.space;namespace=studio.profile?.namespace;asking=true
+                            } label:{Label(label,systemImage:kit ? "shippingbox":"tray.and.arrow.down")}
+                            .disabled(sending)
+                        }
+                        if sending {ProgressView("Submitting…")}
+                        Text(kit ? "Unity Systems will add these files to Assets/_Project/Scripts/Shared. Edited scripts are kept. Review any unfamiliar code before installation and compile afterward." : "The selected specialist copies the files into _Staging/cloud. The game stays unchanged. Inside an approved workflow the agent can also submit the asset to your review queue.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } header:{Text("Run in \(studio.workspaceName)")}
+                }
+            } else {Text("This item changed. Go back and reopen its latest version.").foregroundStyle(.orange)}
+        }
+        .navigationTitle(item.title).navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(label+"?",isPresented:$asking,titleVisibility:.visible){
+            Button(kit ? "Install in this project":"Copy to staging"){Task{await submit()}}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("\(item.title) · \(item.files.count) files · \(studio.workspaceName)\n"+(kit ? "Code will be added to the shared game project.":"This creates a staged copy in the repository."))}
+    }
+    private func submit()async{
+        guard !sending,!sent else{return}
+        sending=true
+        defer {sending=false}
+        do {
+            guard let base,let profile=studio.profile,fresh,base.head==studio.space?.head,profile.namespace==namespace else {throw Issue.stale}
+            let api=try await studio.client()
+            let bytes=try await api.toolDirectory()
+            guard let tools=try JSONSerialization.jsonObject(with:bytes) as? [[String:Any]],
+                  tools.contains(where:{$0["role"] as? String==item.role&&($0["tool"] as? String)==item.tool&&($0["available"] as? Bool)==true}) else {throw Issue.disabledPreview}
+            guard fresh,base.head==studio.space?.head,profile.namespace==studio.profile?.namespace else {throw Issue.stale}
+            let draft=try item.task(in:base,commit:profile.commit)
+            try await studio.submitTask(draft)
+            sent=true
+            message=studio.snapshot.outbox.contains(where:{$0.id==draft.id}) ? "Waiting for delivery. Check Sync.":"Submitted. Follow the job in Studio."
+        }catch {message=error.localizedDescription}
+    }
+}
+
+private struct LibraryAdd:View {
+    @EnvironmentObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var file:URL?
+    @State private var selected:Entry?
+    @State private var filename=""
+    @State private var kind=""
+    @State private var name=""
+    @State private var license=""
+    @State private var credit=""
+    @State private var tags=""
+    @State private var picking=false
+    @State private var confirm=false
+    @State private var saving=false
+    @State private var error:String?
+    @State private var snapshot:Workspace?
+    @State private var identity=""
+    @State private var scope=""
+    var body:some View {
+        Form {
+            Section("Source") {
+                Button {picking=true} label:{Label("Choose from Files",systemImage:"folder")}
+                NavigationLink {
+                    LibraryPicker {selected=$0;file=nil;choose(($0.path as NSString).lastPathComponent)}
+                } label:{Label("Choose a project file",systemImage:"square.stack.3d.up")}
+                if !filename.isEmpty {Text(selected?.path ?? filename).font(.footnote).textSelection(.enabled)}
+                Text("Choose a single image, sound, model or animation up to 256 MiB. Use the Mac to share multi-file assets together.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !kind.isEmpty {
+                Section("Library details") {
+                    TextField("Display name",text:$name)
+                    Picker("Kind",selection:$kind) {
+                        ForEach(WorkspaceLibraryItem.suggestedKinds(filename),id:\.self){type in Text(WorkspaceLibraryItem.labels(type)).tag(type)}
+                    }
+                    TextField("Tags, separated by commas",text:$tags)
+                }
+                Section("Rights and attribution"){
+                    TextField("License or usage rights",text:$license)
+                    TextField("Creator or credit line",text:$credit)
+                    Text("Describe the actual rights you have, such as your own work or the license supplied by the creator. These details stay with the asset.").font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("Add to \(studio.workspaceName)") {
+                        snapshot=studio.space;confirm=true
+                    }.disabled(license.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !WorkspaceLibraryItem.validName(name)||saving)
+                    if saving {ProgressView("Saving verified copy…")}
+                    Text("The new copy and its attribution will be visible to everyone with repository access.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let error {Text(error).foregroundStyle(.orange)}
+        }.disabled(saving)
+        .navigationTitle("Add to library").navigationBarTitleDisplayMode(.inline)
+        .toolbar {ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}.disabled(saving)}}
+        .interactiveDismissDisabled(saving)
+        .onAppear {if identity.isEmpty{identity=studio.profile?.namespace ?? "";scope=studio.space?.scope ?? ""}}
+        .fileImporter(isPresented:$picking,allowedContentTypes:[.data]) { result in
+            do {let url=try result.get();file=url;selected=nil;choose(url.lastPathComponent)}
+            catch {self.error=error.localizedDescription}
+        }
+        .confirmationDialog("Add this file to the shared repository?",isPresented:$confirm,titleVisibility:.visible) {
+            Button("Add to project library"){Task{await save()}}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("\(filename)\n\(studio.workspaceName) · \(license)\nPlease confirm you can share this file here.")}
+    }
+    private func choose(_ filename:String) {
+        self.filename=filename
+        name=(filename as NSString).deletingPathExtension
+        license="";credit="";tags=""
+        guard WorkspaceLibraryItem.validName(filename),WorkspaceLibraryItem.validName(name),let type=WorkspaceLibraryItem.suggestedKinds(filename).first else{
+            kind="";error="Choose a supported asset with a simple filename, such as Orchard.glb, Apple.png or Chime.wav.";return
+        }
+        kind=type;error=nil
+    }
+    private func save()async{
+        guard !saving else{return}
+        saving=true
+        defer {saving=false}
+        do{
+            guard let snapshot,scope==snapshot.scope,scope==studio.space?.scope,snapshot.head==studio.space?.head,
+                  identity==studio.profile?.namespace else{throw Issue.stale}
+            _=try await studio.write(in:snapshot){api in
+                try await api.publishLibraryItem(source:selected,url:file,name:name,kind:kind,license:license,credit:credit,tags:tags,in:snapshot)
+            }
+            dismiss()
+        }catch Issue.conflict {
+            error="The item already exists or the workspace changed. Check the library and refresh before trying again."
+        }catch {self.error=error.localizedDescription}
+    }
+}
+
+private struct LibraryPicker:View {
+    @EnvironmentObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var query=""
+    @State private var limit=60
+    let choose:(Entry)->Void
+    private var assets:[Entry]{
+        (studio.space?.visible ?? []).filter{row in
+            !row.path.hasPrefix(WorkspaceLibraryItem.root) && !WorkspaceLibraryItem.suggestedKinds(row.path).isEmpty &&
+            (query.isEmpty || row.path.localizedCaseInsensitiveContains(query))
+        }
+    }
+    var body:some View {
+        List {
+            if assets.isEmpty {Text("No matching project assets. Choose from Files to upload one.")}
+            ForEach(assets.prefix(limit)){entry in
+                Button {
+                    choose(entry)
+                    dismiss()
+                } label:{
+                    VStack(alignment:.leading,spacing:3) {
+                        Text((entry.path as NSString).lastPathComponent).lineLimit(2)
+                        Text(entry.path).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }
+            if assets.count>limit {Button("Show more"){limit+=60}}
+        }.navigationTitle("Project files").searchable(text:$query,prompt:"Search folders and filenames")
     }
 }

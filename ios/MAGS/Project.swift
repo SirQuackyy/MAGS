@@ -944,3 +944,131 @@ struct DesktopReport:Decodable,Identifiable {
         return value
     }
 }
+
+// Portable library items contain only assets the owner chose to share with this
+// repository. A fetched descriptor must agree with this exact workspace revision.
+struct WorkspaceLibraryItem:Identifiable {
+    static let root="Art/StudioLibrary/"
+    static let types=["sprite","ui","model","animation","audio","vfx"]
+    struct Provenance:Codable {
+        let sourceProject,sourcePath,license,origin,credit:String
+        let promotedMs:Int64
+        let sha256:[String:String]
+        let notes:String
+    }
+    struct Asset:Codable {
+        let id,name,kind:String
+        let files,tags:[String]
+        let provenance:Provenance
+    }
+    struct Kit:Decodable {
+        let id,title,description:String
+        let files:[String],sha256:[String:String]
+    }
+    let key,title,kind,attribution:String
+    let tags:[String]
+    let manifest:Entry
+    let files:[Entry]
+    let scope:String
+    var id:String {manifest.path}
+    var icon:String {
+        switch kind {
+        case "sprite":return "photo"
+        case "ui":return "rectangle.on.rectangle"
+        case "audio":return "waveform"
+        case "animation":return "figure.run"
+        case "model":return "cube"
+        case "kit":return "shippingbox"
+        default:return "sparkles"
+        }
+    }
+    var role:String? {
+        switch kind {
+        case "sprite","ui":return "2d-ui-design"
+        case "audio":return "audio-sound"
+        case "model":return "3d-modeling"
+        case "animation":return "animation-rigging"
+        case "kit":return "unity-systems"
+        default:return nil
+        }
+    }
+    var tool:String {kind=="kit" ? "shared_kit_install":"shared_library_import"}
+    var total:Int {files.reduce(0){$0+($1.blob?.size ?? 0)}}
+    static func labels(_ kind:String)->String {
+        ["sprite":"Sprite","ui":"Interface","model":"3D model","animation":"Animation","audio":"Audio","vfx":"Effects","kit":"Script kit"][kind] ?? kind.capitalized
+    }
+    static func candidates(_ space:Workspace)->[Entry] {
+        space.visible.filter{$0.path.matches(#"Art/StudioLibrary/(?:Assets/[a-zA-Z0-9_-]{1,64}/asset|Kits/[a-zA-Z0-9_-]{1,48}/kit)\.json"#)}
+    }
+    static func parse(_ bytes:Data,entry:Entry,in space:Workspace)throws->Self {
+        guard bytes.count<=262144,entry.blob?.size==bytes.count,entry.blob?.h==bytes.digest,
+              space.manifest.files.contains(entry),entry.path.hasPrefix(root) else {throw Issue.invalid}
+        let decoder=JSONDecoder()
+        let id:String,title:String,kind:String,attribution:String,tags:[String],names:[String],hashes:[String:String],base:String
+        let kit=entry.path.hasSuffix("/kit.json")
+        if kit {
+            let m=try decoder.decode(Kit.self,from:bytes)
+            guard m.id.matches("[a-zA-Z0-9_-]{1,48}"),entry.path==root+"Kits/"+m.id+"/kit.json" else {throw Issue.invalid}
+            id=m.id;title=m.title;kind="kit";names=m.files;hashes=m.sha256;tags=[]
+            attribution=m.description;base=root+"Kits/"+id+"/files/"
+        } else {
+            let m=try decoder.decode(Asset.self,from:bytes)
+            guard m.id.matches("[a-zA-Z0-9_-]{1,64}"),entry.path==root+"Assets/"+m.id+"/asset.json",types.contains(m.kind),
+                  !m.provenance.license.isEmpty,m.tags.count<=64,validName(m.name) else {throw Issue.invalid}
+            id=m.id;title=m.name;kind=m.kind;names=m.files;hashes=m.provenance.sha256;tags=m.tags
+            attribution=[m.provenance.license,m.provenance.credit,m.provenance.origin].filter{!$0.isEmpty}.joined(separator:" · ")
+            base=root+"Assets/"+id+"/"
+        }
+        guard !title.isEmpty,!names.isEmpty,names.count<=(kit ? 500:33),Set(names.map{$0.lowercased()}).count==names.count,
+              Set(names)==Set(hashes.keys),tags.allSatisfy({$0.count<=128}) else {throw Issue.invalid}
+        let paths=Dictionary(space.visible.map{($0.path,$0)},uniquingKeysWith:{old,_ in old})
+        let entries=try names.map{filename -> Entry in
+            let parts=filename.components(separatedBy:"/")
+            guard filename.count<=250,parts.count<=(kit ? 9:1),parts.allSatisfy(validName),
+                  filename.lowercased() != "asset.json",let ref=paths[base+filename],
+                  let blob=ref.blob,hashes[filename]==blob.h else {throw Issue.invalid}
+            return ref
+        }
+        let item=Self(key:id,title:title,kind:kind,attribution:attribution,tags:tags,manifest:entry,files:entries,scope:space.scope)
+        guard item.total<=536870912 else {throw Issue.oversized}
+        return item
+    }
+    static func validName(_ name:String)->Bool {
+        !name.isEmpty && name.utf8.count<=180 && !name.hasPrefix(".") && !name.hasSuffix(".") && !name.hasSuffix(" ") &&
+        name.range(of:#"[/\\:*?"<>|\x00-\x1F]"#,options:.regularExpression)==nil &&
+        name.lowercased().range(of:#"^(?:library|logs|temp|usersettings|node_modules|obj|bin|auth|private|keys?|com[1-9]|lpt[1-9]|con|prn|aux|nul)(?:[._-]|$)|(?:secret|credential|access[-_]token|id_rsa|id_ed25519|google-services\.json|local\.settings\.json)"#,options:.regularExpression)==nil
+    }
+    static func suggestedKinds(_ filename:String)->[String] {
+        switch (filename as NSString).pathExtension.lowercased() {
+        case "mp3","ogg","wav","aiff","aif","m4a","flac","opus","aac":return ["audio"]
+        case "png","jpg","jpeg","tiff","tif","bmp","psd","psb","tga","webp","gif","svg","ase","aseprite","heic","avif","exr","hdr":return ["sprite","ui"]
+        case "glb","fbx","dae","vrm","usdz","usd","abc":return ["model","animation"]
+        case "obj","blend","stl":return ["model"]
+        case "bvh":return ["animation"]
+        default:return []
+        }
+    }
+    func current(in space:Workspace)->Bool {
+        guard scope==space.scope else {return false}
+        let paths=Dictionary(space.visible.map{($0.path,$0)},uniquingKeysWith:{old,_ in old})
+        return paths[manifest.path]==manifest&&files.allSatisfy{paths[$0.path]==$0}
+    }
+    func task(in space:Workspace,commit:String)throws->Draft{
+        guard let role,current(in:space) else {throw Issue.stale}
+        let input=try JSONEncoder().encode(["id":key])
+        return try ProjectTool(role:role,tool:tool).draft(input:String(decoding:input,as:UTF8.self),space:space,commit:commit)
+    }
+    static func newAsset(name:String,filename:String,blob:Entry.Blob,kind:String,license:String,credit:String,tags:String,now:Int64)throws->(Entry,Entry,Data){
+        guard validName(name),validName(filename),suggestedKinds(filename).contains(kind),blob.size>0,blob.size<=268435456,
+              !license.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,license.count<=256,credit.count<=512,
+              ![license,credit,tags].contains(where:{$0.contains("\n")||$0.contains("\r")}) else {throw Issue.invalid}
+        let labels=tags.split(separator:",").map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty}
+        guard labels.count<=32,labels.allSatisfy({$0.utf8.count<=100}) else {throw Issue.invalid}
+        let id="item-"+blob.h.prefix(16)+"-"+kind
+        let base=root+"Assets/"+id+"/"
+        let provenance=Provenance(sourceProject:"Project library",sourcePath:"",license:license,origin:"Added from MAGS Companion",credit:credit,promotedMs:now,sha256:[filename:blob.h],notes:"")
+        let record=Asset(id:String(id),name:name,kind:kind,files:[filename],tags:labels,provenance:provenance)
+        let bytes=try JSONEncoder().encode(record)
+        return (Entry(path:base+filename,blob:blob),Entry(path:base+"asset.json",blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])),bytes)
+    }
+}

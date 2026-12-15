@@ -394,3 +394,42 @@ extension Transport {
         return receipt
     }
 }
+
+extension Transport {
+    func publishLibraryItem(source:Entry?,url:URL?,name:String,kind:String,license:String,credit:String,tags:String,in space:Workspace) async throws ->Workspace {
+        guard space.head.revision<Int.max,space.manifest.files.count<=23998,(source==nil) != (url==nil) else {throw Issue.invalid}
+        let filename:String,blob:Entry.Blob
+        if let source {
+            guard let selected=source.blob,space.visible.contains(source),!source.path.hasPrefix(WorkspaceLibraryItem.root) else {throw Issue.stale}
+            blob=selected;filename=(source.path as NSString).lastPathComponent
+        } else if let url,url.isFileURL {
+            filename=url.lastPathComponent
+            guard WorkspaceLibraryItem.validName(filename),WorkspaceLibraryItem.suggestedKinds(filename).contains(kind) else {throw Issue.invalid}
+            let access=url.startAccessingSecurityScopedResource()
+            defer {if access {url.stopAccessingSecurityScopedResource()}}
+            let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+            guard info.isRegularFile==true,info.isSymbolicLink != true,let length=info.fileSize,(1...268435456).contains(length) else {throw Issue.oversized}
+            let file=try FileHandle(forReadingFrom:url)
+            defer {try? file.close()}
+            var hash=SHA256(),parts:[String]=[],size=0
+            while let block=try file.read(upToCount:4194304),!block.isEmpty {
+                try Task.checkCancellation()
+                guard size+block.count<=length else {throw Issue.stale}
+                size+=block.count;hash.update(data:block)
+                try await upload(block,to:space.scope)
+                parts.append(block.digest)
+            }
+            guard size==length,parts.count==(size+4194303)/4194304 else {throw Issue.stale}
+            blob = .init(h:hash.finalize().map{String(format:"%02x",$0)}.joined(),size:size,parts:parts)
+        } else {throw Issue.invalid}
+        let (item,descriptor,bytes)=try WorkspaceLibraryItem.newAsset(name:name,filename:filename,blob:blob,kind:kind,license:license,credit:credit,tags:tags,now:Int64(Date().timeIntervalSince1970*1000))
+        let prefix=(descriptor.path as NSString).deletingLastPathComponent.lowercased()+"/"
+        guard !space.manifest.files.contains(where:{$0.path.lowercased().hasPrefix(prefix)}) else {throw Issue.conflict}
+        var entries=space.manifest.files+[item,descriptor]
+        entries.sort{$0.path.utf8.lexicographicallyPrecedes($1.path.utf8)}
+        let next=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:entries)
+        _=try WorkspaceLibraryItem.parse(bytes,entry:descriptor,in:Workspace(scope:space.scope,head:space.head,manifest:next))
+        try await upload(bytes,to:space.scope)
+        return try await publish(next,in:space)
+    }
+}

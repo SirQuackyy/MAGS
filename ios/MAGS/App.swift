@@ -190,6 +190,7 @@ struct Board:View {
                     NavigationLink { WorkerToolLibrary(initial:"codex") } label: { Label("Ask Codex",systemImage:"text.bubble") }
                     NavigationLink { WorkflowBoard() } label: { DesktopStatusLine() }
                     NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
+                    NavigationLink { ProjectLibrary() } label: { Label("Project library",systemImage:"square.stack.3d.up") }
                     NavigationLink { ProjectReports() } label: { Label("Project reports",systemImage:"chart.bar.doc.horizontal") }
                 }
 
@@ -421,6 +422,7 @@ struct CloudTools:View {
                 Section("Cloud project tasks") {
                     NavigationLink { WorkerToolLibrary(initial:"model_from_text") } label: { Label("Text to 3D model",systemImage:"cube") }
                     NavigationLink { WorkerToolLibrary(initial:"model_from_image") } label: { Label("Image to 3D model",systemImage:"photo") }
+                    NavigationLink { ProjectLibrary() } label: { Label("Project library",systemImage:"square.stack.3d.up") }
                     NavigationLink { WorkerToolLibrary() } label: { Label("Browse all tools",systemImage:"square.grid.2x2") }
                 }
                 Section("Quick generators") {

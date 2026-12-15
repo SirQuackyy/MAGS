@@ -10,8 +10,21 @@ use std::path::PathBuf;
 use studio_core::events::Level;
 use studio_core::workspace::{BackgroundPolicy, ProjectStatus, SharedAsset, SharedKit, Totals};
 
+use studio_core::project_library::Offer;
+
+#[derive(Clone)]
+enum LibraryItem { Asset(SharedAsset), Kit(SharedKit) }
+impl LibraryItem {
+    fn key(&self)->String { match self { Self::Asset(a)=>format!("asset/{}",a.id), Self::Kit(k)=>format!("kit/{}",k.id) } }
+}
+
 #[derive(Default)]
 pub struct WorkspaceUi {
+    share_key: Option<String>,
+    share_epoch: u64,
+    share_offer: Option<Offer>,
+    share_status: String,
+    sharing: bool,
     statuses: Vec<ProjectStatus>,
     drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String, super::path::ModulePath, super::desk::Notes)>,
     totals: Totals,
@@ -88,6 +101,11 @@ impl StudioApp {
     fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
         let cur = self.backend.studio().map(|s| s.paths.root.clone());
         if cur != self.workspace_ui.seen_root {
+            self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
+            self.workspace_ui.share_key=None;
+            self.workspace_ui.share_offer=None;
+            self.workspace_ui.sharing=false;
+            self.workspace_ui.share_status.clear();
             if let Some(previous) = self.workspace_ui.seen_root.clone() {
                 // Never send another project's request or reference images by accident.
                 self.workspace_ui.drafts.insert(previous, (
@@ -152,6 +170,92 @@ impl StudioApp {
                 button(("ws-quick", i as u64), label, if loaded { TEXT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(root.clone(), cx)))
             }))
     }
+
+    fn prepare_library_share(&mut self,item:LibraryItem,cx:&mut Context<Self>){
+        let Some(studio)=self.backend.studio() else{return};
+        if self.workspace_ui.sharing{return}
+        let root=studio.paths.root.clone();
+        let lib=self.backend.shared_library();
+        let key=item.key();
+        let ui=&mut self.workspace_ui;
+        ui.share_epoch=ui.share_epoch.wrapping_add(1);
+        let epoch=ui.share_epoch;
+        ui.sharing=true;
+        ui.share_key=Some(key);
+        ui.share_offer=None;
+        ui.share_status="Checking file names, sizes and contents…".into();
+        cx.notify();
+        cx.spawn(async move|this,cx|{
+            let r=cx.background_executor().spawn(async move{
+                match item{
+                    LibraryItem::Asset(a)=>lib.ok_or_else(||anyhow::anyhow!("Open the asset library first.")).and_then(|lib|Offer::asset(&root,&lib,a)),
+                    LibraryItem::Kit(k)=>studio_core::workspace::shared_kits_dir().ok_or_else(||anyhow::anyhow!("Open the kit library first.")).and_then(|folder|Offer::kit(&root,&folder,k)),
+                }
+            }).await;
+            let _=this.update(cx,|app,cx|{
+                let ui=&mut app.workspace_ui;
+                if ui.share_epoch!=epoch{return}
+                ui.sharing=false;
+                match r{
+                    Ok(offer)=>{ui.share_status.clear();ui.share_offer=Some(offer);}
+                    Err(e)=>ui.share_status=format!("Could not prepare this item. {e:#}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn confirm_library_share(&mut self,cx:&mut Context<Self>){
+        let Some(studio)=self.backend.studio() else{return};
+        let ui=&mut self.workspace_ui;
+        if ui.sharing{return}
+        let Some(offer)=ui.share_offer.take() else{return};
+        let root=studio.paths.root.clone();
+        let epoch=ui.share_epoch;
+        ui.sharing=true;
+        ui.share_status="Verifying and copying the reviewed files…".into();
+        cx.notify();
+        cx.spawn(async move|this,cx|{
+            let r=cx.background_executor().spawn(async move{offer.publish(&root).map(|_|offer.destination)}).await;
+            let _=this.update(cx,|app,cx|{
+                let ui=&mut app.workspace_ui;
+                if ui.share_epoch!=epoch{return}
+                ui.sharing=false;
+                ui.share_status=match r{
+                    Ok(dest)=>format!("Saved to {dest}. Use Project sync to send it to the paired workspace. On iPhone, open Studio → Project library after sync."),
+                    Err(e)=>format!("Could not share this item. {e:#}"),
+                };
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn project_share_panel(&self,cx:&mut Context<Self>)->gpui::Div{
+        let ui=&self.workspace_ui;
+        let mut panel=div().flex().flex_col().gap_1().p_2().border_1().border_color(rgb(MUTED)).rounded_md();
+        if !ui.share_status.is_empty(){
+            panel=panel.child(div().text_xs().text_color(rgb(TEXT)).child(ui.share_status.clone()));
+        }
+        if let Some(offer)=&ui.share_offer{
+            panel=panel
+                .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Share {} with this project?",offer.title)))
+                .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{}  →  {}",offer.root.display(),offer.destination)))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Everyone who can read this repository will see these files and their attribution after sync. Check that you have permission to share them. The copy stays outside Unity until imported."))
+                .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} files · {:.2} MiB · {}",offer.files().count(),offer.bytes as f64/1048576.0,offer.attribution)));
+            for file in offer.files(){
+                panel=panel.child(div().text_xs().text_color(rgb(MUTED)).child(file.clone()));
+            }
+            panel=panel.child(button("library-share-copy","Add to project library",OK).on_click(cx.listener(|app,_,_,cx|app.confirm_library_share(cx))));
+        }
+        if !ui.sharing{
+            panel=panel.child(button("library-share-close",if ui.share_offer.is_some(){"Cancel"}else{"Close"},MUTED).on_click(cx.listener(|app,_,_,cx|{
+                app.workspace_ui.share_offer=None;
+                app.workspace_ui.share_key=None;
+                app.workspace_ui.share_status.clear();
+                cx.notify();
+            })));
+        }
+        panel
+    }
+
 
     pub(super) fn workspace_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
@@ -286,9 +390,11 @@ impl StudioApp {
         let lib = self.backend.shared_library();
         out = out
             .child(desk.heading("Shared assets", SharedString::from(format!("SHARED ASSET LIBRARY ({} asset(s){})", ui.shared.len(), lib.as_ref().map(|d| format!(" · {}", d.display())).unwrap_or_default()))))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Assets you approved in one project, reusable in all of them. Each keeps its licence and origin. Importing goes through the normal review: the asset agent stages it and you Accept it in Review. Agents can search it too (asset_library_search, shared_library_search)."))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Import an asset here for local review, or choose Share with project to make a reviewed copy available to this workspace’s cloud tools and iPhone. Your other projects stay private."))
             .when_some(ui.filter.clone(), |d, f| d.child(f));
         for (i, a) in ui.shared.iter().filter(|a| filter.is_empty() || format!("{} {} {}", a.name, a.tags.join(" "), a.provenance.source_project).to_ascii_lowercase().contains(&filter)).take(60).enumerate() {
+            let item=LibraryItem::Asset(a.clone());
+            let expanded=ui.share_key.as_deref()==Some(item.key().as_str());
             let id = a.id.clone();
             out = out.child(
                 div()
@@ -300,6 +406,9 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(TEXT)).child(a.name.clone()))
                     .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(format!("from {} · {} · {}", a.provenance.source_project, a.provenance.license, a.provenance.origin)))
                     .child(div().flex_1())
+                    .child(button(("ws-share-import",i as u64),"Share with project…",ACCENT).on_click(cx.listener(move |this,_,_,cx|{
+                        this.prepare_library_share(item.clone(),cx);
+                    })))
                     .child(button(("ws-import", i as u64), "Import into this project", OK).on_click(cx.listener(move |this, _, _, cx| {
                         if let Err(e) = this.backend.import_shared(&id) {
                             this.backend.log(Level::Error, "workspace", format!("{e:#}"));
@@ -307,6 +416,7 @@ impl StudioApp {
                         cx.notify();
                     }))),
             );
+            if expanded {out=out.child(self.project_share_panel(cx));}
         }
         if !ui.promotable.is_empty() {
             out = out.child(div().text_xs().text_color(rgb(MUTED)).child("Share an imported asset of this project:"));
@@ -337,6 +447,8 @@ impl StudioApp {
             .child(desk.heading("Shared kits", SharedString::from(format!("SHARED KITS ({})", ui.kits.len()))))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Your own scripts / UI folders, reusable across projects. Installing copies them into {}/<kit>/ and never overwrites files you edited.", studio_core::workspace::KIT_INSTALL_DIR)));
         for (i, k) in ui.kits.iter().enumerate() {
+            let item=LibraryItem::Kit(k.clone());
+            let expanded=ui.share_key.as_deref()==Some(item.key().as_str());
             let id = k.id.clone();
             out = out.child(
                 div()
@@ -347,6 +459,9 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(TEXT)).child(k.title.clone()))
                     .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(format!("{} file(s) · from {} ({})", k.files.len(), k.source_project, k.source_folder)))
                     .child(div().flex_1())
+                    .child(button(("ws-share-kit",i as u64),"Share with project…",ACCENT).on_click(cx.listener(move |this,_,_,cx|{
+                        this.prepare_library_share(item.clone(),cx);
+                    })))
                     .child(button(("ws-kit", i as u64), "Install into this project", OK).on_click(cx.listener(move |this, _, _, cx| {
                         if let Err(e) = this.backend.install_kit(&id) {
                             this.backend.log(Level::Error, "workspace", format!("{e:#}"));
@@ -354,6 +469,7 @@ impl StudioApp {
                         cx.notify();
                     }))),
             );
+            if expanded {out=out.child(self.project_share_panel(cx));}
         }
         out = out.child(
             div()

@@ -625,7 +625,25 @@ function multiChoice(host,s,key,required){
     return [...selected]
   }
 }
+function librarySelector(host,tool){
+  const kits=tool==='shared_kit_install'
+  const root='Art/StudioLibrary/'+(kits?'Kits/':'Assets/')
+  const suffix=kits?'/kit.json':'/asset.json'
+  const rows=paths.filter(p=>p.startsWith(root)&&p.endsWith(suffix)).map(p=>p.slice(root.length,-suffix.length)).filter(id=>/^[A-Za-z0-9_-]{1,64}$/.test(id))
+  const menu=el('select')
+  menu.setAttribute('aria-label','Project library item')
+  option(menu,'',rows.length?'Select a library item':'No matching library files')
+  for(const id of rows){
+    const prefix=root+id+'/'
+    const first=paths.find(p=>p.startsWith(prefix)&&!p.endsWith(suffix)&&!p.endsWith('.json'))
+    option(menu,id,first?first.slice(prefix.length).replace(/^files\//,'')+' · '+id:id)
+  }
+  host.append(menu)
+  if(!rows.length)host.append(el('small',kits?'On Mac, open Workspace and share a kit with this project. Then refresh.':'Add a file in Studio → Project library or share one from the Mac. Refresh after sync.','hint'))
+  return ()=>menu.value||undefined
+}
 function field(host,s,key,required=false,depth=0){
+  if(key==='id'&&depth===0&&(['shared_library_import','shared_kit_install'].includes(current.tool)||current.tool==='asset_library_fetch'&&current.role==='audio-sound'))return librarySelector(host,current.tool)
   if(key==='voiceId'&&current.tool==='audio_generate'&&current.voices?.length)return voicePicker(host,current.voices)
   if(key==='dryRun'&&current.tool==='voice_lines_generate')return choices(host,[[true,'Free preview'],[false,'Record clips']],'Recording mode',true)
   if(depth>20)throw Error('Input nesting exceeds the worker limit.')
