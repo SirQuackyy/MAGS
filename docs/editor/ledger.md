@@ -181,3 +181,192 @@ Private evidence names below are relative to the local evidence directory. No fi
 ### Next runnable check
 
 Start the isolated lab with the saved Studio launcher. Run the foreground and background frame experiment in `tools/editor-lab/README.md` against the same binary, resolution and two scene identities. Repeat with the Unity Game tab hidden, track capture and presentation separately, and verify input release before any recovery. The 30 fps and end-to-end response targets still block default rollout. M18–M20 need coordinated Workspace writes, conflict handling and separate service receipts. See the checklist for the remaining gates across all 28 milestones.
+
+## 15 December 2026 · Active Scene motion and tool panels
+
+### Baseline and scope
+
+The resumed isolated worktree started clean at `7906c3e4836877825139a6e9ae7ec1f1401a303d`. The original local baseline remains `7df7a9cfdf33e9c59448faa363b60816c11bc535`. The observed main was `5aa0403e60f6de47a86b1b1f68b065643dc7c09f`. The sibling infrastructure head remained `c87aad475b10bf6a85d6aece66ade5f047cb95b7`. Its pre-existing metadata file remained untouched. Local Companion changes through `112a27c10c5bed8ef6d5311cdfe069e75b685560` are included by `38e49e5e1aca824077c777b97ad693b88f2d4491`. The peer worktree was clean at integration. It acquired additional uncommitted changes later. No release, pushes, hosted activation, paid generation, device registration or projects outside the disposable lab were used.
+
+- **M01, M02 and M07** · `1e07b5fce7cdda6bfe0e73505cfedbe86f8f1315` added an attached macOS Edit Mode clock on the Unity main thread, bounded readback polling, latest-frame wakeup and foreground GPUI pacing. The existing idle and fallback paths remain. Set `MAGS_DISABLE_PREVIEW_CLOCK=1` in the lab Editor process to exercise normal Editor update timing.
+- **M06 and M14** · `8af52c82b0b4a7de1666aac937e0222c7463e08f` kept Scene visible while a tool occupies its own side or lower dock. The selection, context tabs, tool controls and expand/restore path are independent. `scene30/input3/input.log` and `scene30/dock-assert3.log` confirm two distinct picks, focus, framing, resize and restore. A prior bad run failed the assertion and is retained.
+- **M08 and M08K** · `839ac649a4df923ea2fbbae6cf5c627790ed3886` added camera deltas, fly, reset and focus handling. `scene30/movement3/response.json` recorded 28 changed frames for 28 discrete motions, seven exact sampled resets, 53 ms p95 and 57 ms worst input-to-paint. `scene30/fly-assert2.log` verifies the alternate pan and dolly gestures, six directions, boost, key-up, Escape and text focus. These do not substitute for sustained motion. The earlier wire 2 peer averaged 32.23 fps in `overnight/nav-old-wire2/target.json`.
+- **M03 and M08** · `d669037aa14ad85dda6c57621e7fa77d39e33e69` added transient render-only copies for supported MeshRenderers, revision and gesture checks, and a sliding lease while valid samples arrive. `0b8f5c08811eeb47a6da28ccdcb1385e66800787` added projected Move, Rotate and Scale handles, input coalescing and a full-byte comparison at first GPUI paint. A hidden preview may omit light changes, animation, LOD or skinned geometry. Unsupported targets keep the release-only path. The preview never runs user scripts on cloned prefabs.
+- **M07** · `5d761947634f2d346e01770e17b71fcf4cf145d4` serviced single status reads and bound begin requests between ordinary Editor ticks. `f68172f2db2c1519a4f2d84b4d5a5153d3a75d99` invalidated an old drag on stream loss. `scene30/drag-baseline.log` reproduced the lingering edit. The same deliberate socket loss in `scene30/drag-release.log` and `scene30/post-native.log` allowed a fresh begin with an unchanged selection, hierarchy and dirty flag.
+
+### Timing decision
+
+Retain the local Unity camera stream on the verified Mac and URP path. The responsive path uses the same scene and camera for the image and projected controls. Keep fallback paths, experimental status, and the old shell. The earlier two-hour 4.24 fps result belongs to the old implementation. At the tool dock revision a 600.1-second foreground run reached 35.28 unique paints/s and 53 ms p95 age with 76 reported producer drops, 338 skipped sequences, peak 146,736 KiB and a 1,158 ms worst gap. See `overnight/extended-dock/target.json`. It measured continuity, without movement.
+
+Use `tools/editor-lab/check_motion.py` with the marked disposable 47-object scene. Each timed action runs 15.2 seconds including direction reversals. A changed frame requires a new sequence, a matching action and timestamp, an acknowledged Unity frame and different image bytes at the first GPUI paint. Overlay changes alone receive no credit. The gate checks every rolling second. It does not bound every adjacent gap to 33 ms or measure physical scan-out. The test commits the selected prefab's translation once, verifies the exact selected ID, then restores it with one native Undo. Rotation and scale are explicitly cancelled. Each phase checks for a clean, unchanged selection. The Editor, test fixture and both scenes stayed local.
+
+The run in `scene30/handles2/report.json` passed after waiting for each handshake, with 5,609 changed frames over 121.65 active seconds and a worst rolling second of 34. The stricter `scene30/press1/report.json` included the press. It recorded 5,475 changed frames over 121.657 active seconds. Peak desktop RSS was 160,000 KiB, the three begin receipts arrived in 35, 18 and 33 ms and a single commit was followed by a single Undo. Values below are from the latter run.
+
+| Action | Changed fps | Lowest rolling second | First change, ms | p95 input, ms | Worst gap, ms | Producer drops |
+|---|---:|---:|---:|---:|---:|---:|
+| Move X | 45.16 | 39 | 83 | 62 | 100 | 4 |
+| Rotate Y | 46.43 | 43 | 56 | 57 | 56 | 1 |
+| Scale X | 46.63 | 44 | 85 | 57 | 85 | 0 |
+| Orbit | 46.24 | 42 | 46 | 57 | 50 | 0 |
+| Pan | 46.16 | 43 | 55 | 57 | 55 | 0 |
+| Look | 43.33 | 30 | 55 | 57 | 158 | 9 |
+| Fly | 41.03 | 35 | 56 | 62 | 58 | 0 |
+| Orbit with Lighting | 45.04 | 41 | 47 | 56 | 58 | 0 |
+
+Keep the failures. `scene30/sweep2` recorded a 1,009 ms paint interruption. `scene30/sweep3` dipped to 28 with a tool docked. The earlier sparse comparison undercounted some small-object changes. With the exact comparison, the separate macOS screen-recording stress test in `scene30/recording2` had a 4,620 ms gap during docked orbit and the system capture returned a frozen image. Neither the recording nor this timing run passed. The replacement 28-second silent clip in `scene30/clips1/motion.mp4` uses 158 window captures, 5.64 sampled frames/s, with original spacing inside each excerpt. It illustrates the workflow. Performance evidence comes from the separate GPUI traces.
+
+### Runtime and test boundaries
+
+- `scene30/migrate11.log` and `scene30/migrate11-legacy.result` verified the original protocol 1 package with 101 commands, fallback GPUI, and the restored preview with 104 commands. Both compiled without errors or warnings. No live-project package was touched.
+- `scene30/test-b.log` recorded interactive EditMode 2/2 and PlayMode 2/2. The earlier batch result is separate. `scene30/b-console.log` contained four historical duplicate-cleanup errors among 110 messages. In `final11-lower.log` the 60-entry desktop limit excluded those older errors. The original Console search assertion therefore failed. The thumbnail, child creation, storyboard, music and video checks passed separately.
+- `integration11-workspace.log` recorded 1,454 locked tests passing, zero failed and 16 ignored. The compiled role inventory and inputs matched all 66 destinations, eight roles and 191 unique tool IDs. `scene30/companion/contracts.log` and `scene30/companion/build.log` cover local contracts, sync, repository checks and the unsigned simulator build only. Cloud and physical device parity remain open.
+
+### Rebuilt desktop and the first extended failure
+
+- `9e2049ada5bd8facacf9dd636bb91da8b5c4d3fd` fixed Console filtering beyond 60 entries and Project browsing beyond 80. A response contains up to 500 entries and the lower dock pages the filtered snapshot. `final12-lower.log` found the four historical duplicate-cleanup errors and opened a stack, with the same clean scene. Page boundaries were unit tested. The separate Console query in `scene30/motion12-console.log` had 112 entries, four historical errors. The earlier failure remains in the record.
+- `integration12-workspace.log` recorded 1,456 locked passes, zero failed and 16 ignored. `scene30/native12.log` recorded 280 GPUI paint checks, storyboard playback, mix controls, movie sampling, child creation and Undo, lower panels, split trigger and HUD, three interruptions and recovery. `overnight/final12-hud.result` matched 235 Scene and 273 Game paints with 48 and 39 ms p95 frame age. Pause, Step, Resume and Stop receipts took 31, 20, 19 and 379 ms. Split mode still needs its own sustained performance test.
+- `scene30/motion12/report.json` passed eight 15.2-second 720p gestures from the press. The lowest rolling counts were 43, 43, 42, 43, 40, 42, 36 and 42 for Move, Rotate, Scale, Orbit, Pan, Look, Fly and orbit with Lighting. The worst gap was 95 ms.
+- `68021f643b49005b34f20ea2ab7149cf72365666` added the extended input runner. `scene30/endurance/handles/report.json` on the same 9e2049a executable missed the Move target at 16 with a 350 ms gap. The stream became unavailable during Pan after 19,913 and 19,915. The harness refused to continue. `scene30/endurance/after.log` verified a clean 47-object fixture. The missing sequence by itself cannot prove the cause. This test failed and has no Inspector pass.
+- `75e6580` counts every integer-millisecond rolling window and separates the longest pauses in motion input, delivered capture timestamps, receipt and first paint. Adjacent windows overlap. The number of missed windows does not represent the number of separate interruptions.
+- `621d6616fa92f51a7d222d0dcf273c3153715db4` drops out-of-order GPU completions before publication. A waiting single-Scene frame can be superseded, with the displaced buffer returned to the pool. The Game path preserves its queued image. Timing precision is scoped to recent motion. Display and system sleep policies are unchanged. The attached Mac reported Low Power Mode enabled. The active Scene target on this host is 48 Hz. The 60 Hz producer path on an unconstrained Mac is untested. Producer rate is separate from GPUI evidence.
+- `scene30/verify13-migration.log` compiled the 104-command preview package with zero errors and warnings. `scene30/test-c.log` recorded interactive EditMode 4/4 and PlayMode 2/2. New tests complete 19,914 after 19,915 and exercise replacement, duplicate suppression, split retention and close. These are deterministic queue tests inside Unity. The earlier batch EditMode result covers the original two tests only. `integration13-workspace.log` passed 1,457 locked tests with 16 ignored and zero failed. `scene30/python-all13.log` passed 16 Python checks.
+
+### Sustained active Scene on 621d661
+
+The direct-handle session in `scene30/endurance13/handles/report.json` ran for 660.035 active seconds. It counted 30,765 distinct changed camera images, 50 producer drops and 652,043 overlapping one-second windows. All windows met 30. Four gaps exceeded 100 ms. Peak sampled desktop RSS was 162,256 KiB and peak Unity RSS was 1,354,032 KiB. After the committed translation, a single Undo restored the saved state. Rotation and scale were cancelled. The checked selection and full hierarchy matched the original fixture.
+
+| Direct action | Changed fps | Lowest rolling second | p95 frame age, ms | p95 input, ms | Worst gap, ms | Producer drops |
+|---|---:|---:|---:|---:|---:|---:|
+| Move X | 47.02 | 38 | 36 | 55 | 100 | 9 |
+| Rotate Y | 47.43 | 39 | 33 | 53 | 130 | 6 |
+| Scale X | 47.27 | 37 | 34 | 52 | 103 | 10 |
+| Orbit | 47.11 | 44 | 34 | 52 | 46 | 0 |
+| Pan | 46.52 | 38 | 33 | 54 | 134 | 13 |
+| Look | 46.63 | 37 | 34 | 53 | 108 | 8 |
+| Fly | 44.18 | 37 | 34 | 55 | 64 | 2 |
+| Orbit with Lighting | 46.74 | 43 | 34 | 54 | 58 | 2 |
+
+The Inspector test followed the handle test. In `scene30/endurance13/inspector/report.json` the seven actions produced 26,722 changed frames and 47 producer drops. Desktop peak RSS was 163,520 KiB. Move averaged 46.82 fps but reached **27** in its slowest second. A total of 271 of its 81,501 rolling windows missed. The longest pause was 150 ms starting 9.394 seconds into the action. Longest silences within it were 11 ms for input, 110 for delivered capture timestamps, 136 for receipt and 150 for paint. The remaining six minima were 40, 39, 39, 40, 36 and 38. Overall 14 of 15 phases passed over 1,237.602 active seconds. Both sessions restored the fixture. This is a failed timing run.
+
+### Local Workspace and the next 720p candidate
+
+- `d0f58710e06ba723b133a2f7c647957bb8ffdffc` and `c7a4040b6cec98be33144ab515672631f649dc42` add first-parent history, distinct staged and working changes, Git conflict stages and local Git LFS verification alongside Scene. Limits are 32 commits, 100 changes and 4,096 index candidates. A selected standard cache object up to 256 MiB can be read off the UI thread and checked against the pointer size and SHA-256. A missing stage stays absent. External or linked stores are unsupported. Local verification says nothing about GitHub, a cloud copy, checkpoint sync or device state. Conflict resolution and coordinated writes remain open.
+- `scene30/workspace15.log` and `scene30/workspace15/input.log` test the actual desktop keyboard path in an isolated offline Git fixture with two local commits, seven changed paths across two pages, one three-stage conflict and one matched LFS object. The test returned to Scene and verified identical HEAD, index, status, conflict stages and working file hashes. The fixture was disconnected from Unity. Ctrl+Alt+L or Cmd+Option+L verifies a selected local object. The toolbar retains transform access while the dock consumes width.
+- The first compile of the LFS check hit an unsupported LowerHex implementation on the locked digest type. `05b768b3ee777101079b9cc271287aa90e07c354` encodes the digest explicitly. `integration15-workspace.log` records **1,462** locked macOS passes with 16 ignored and zero failed. `integration15-inventory.json` and `integration15-inputs.tsv` match the generated contracts for 66 destinations, 191 unique tool IDs and eight roles. `scene30/python-all15.log` has 18 passing checks before the spacing additions. The Companion run had 24 local contract and sync passes, four worker tests and an unsigned simulator build. No authenticated cloud or physical device result follows from these runs.
+- `scene30/verify15-migration.log` verified 104 commands after a clean Unity compile with zero errors or warnings. `scene30/test-d.log` recorded separate interactive EditMode **4/4** and PlayMode **2/2**. The earlier batch checks remain separate.
+- The motion evidence led to a local Unix socket comparison. In `scene30/socket-tuning.jsonl`, 96 synthetic 720p payloads per configuration needed a median 451 reads and 5.143 ms round trip at the default 8 KiB send and receive sizes, with 6.013 ms p95. A 512 KiB sender with the default receiver reduced the median to ten reads and 0.240 ms, with 1.188 ms p95. Setting both sides to 512 KiB gave 0.221 ms and 0.317 ms p95. This measures IPC in isolation. It cannot attribute a particular GPU or desktop stall to the socket.
+- The negotiated macOS navigation stream now requests a 512 KiB sender. The reader and wire format stay compatible. The advisory option can fail without aborting the session. `MAGS_DEFAULT_SCENE_BUFFER=1` restores the old buffer in the Editor process. `scene30/live-buffer.log` verified an effective 524,288 bytes on the running Editor and 38 ordered images.
+- `scene30/docked15/report.json` records 121.65 seconds with Lighting visible during **all eight** actions. Every credited changed image had a corresponding dock marker. There were 5,743 changed paints and two reported producer drops. All 113,658 rolling windows contained at least 41 changed images. The longest press-to-first-image time was 106 ms. The longest interval between consecutive changed images was 78 ms. Avoid treating the rolling floor as a deadline for every image.
+
+### Sustained active Scene on 05b768b
+
+On 05b768b, 15/15 sustained 720p actions met 30 fps in every rolling second over 1,237.578 seconds of active input. The lowest counts were 38 with direct Scene controls and 37 in the Inspector and camera session. The longest gap was 175 ms. With Lighting open for all eight shorter actions the minimum was 41. With an additional 768 temporary mesh renderers and Lighting open the minimum was 40.
+
+All duration and timing data below are local Edit Mode measurements in the marked two-scene lab. The desktop and package are pinned to `05b768b3ee777101079b9cc271287aa90e07c354`. Each movement lasts at least 82.5 seconds. The timer includes the press. The input clock starts in the app and ends at first GPUI paint. These rates exclude repeated images, synthetic overlays and post-release work. The response p95 applies to the fresh input acknowledged by each accepted image. Additional input can be coalesced.
+
+**Handles** · `scene30/endurance15/handles/report.json` and `spacing.json` recorded 31,286 changes over 660.046 active seconds. 0 of 652,054 rolling one-second windows missed 30. There were 10 producer drops and 14 intervals over 50 ms. Desktop peak RSS was 160,672 KiB and Unity peak RSS was 1,399,648 KiB.
+
+| Action | Changed fps | Min 1 s | First, ms | p95 age, ms | p95 input, ms | p99 spacing, ms | Worst gap, ms | Drops |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Move | 47.87 | 45 | 79 | 28 | 47 | 34 | 79 | 1 |
+| Rotate | 47.68 | 42 | 82 | 31 | 48 | 34 | 82 | 1 |
+| Scale | 47.85 | 43 | 49 | 31 | 48 | 34 | 49 | 0 |
+| Orbit | 47.79 | 43 | 39 | 30 | 45 | 34 | 42 | 0 |
+| Pan | 47.74 | 41 | 56 | 29 | 46 | 34 | 96 | 5 |
+| Look | 47.84 | 46 | 49 | 31 | 46 | 34 | 50 | 0 |
+| Fly | 44.59 | 38 | 57 | 30 | 48 | 43 | 113 | 3 |
+| Orbit with Lighting | 47.83 | 45 | 55 | 29 | 46 | 34 | 55 | 0 |
+
+Unity receipts in order, measured in milliseconds · begin 33, commit 41, undo 119, begin 33, cancel 122, begin 17, cancel 120.
+
+**Inspector** · `scene30/endurance15/inspector/report.json` and `spacing.json` recorded 27,326 changes over 577.532 active seconds. 0 of 570,539 rolling one-second windows missed 30. There were 21 producer drops and 25 intervals over 50 ms. Desktop peak RSS was 160,880 KiB and Unity peak RSS was 1,401,232 KiB.
+
+| Action | Changed fps | Min 1 s | First, ms | p95 age, ms | p95 input, ms | p99 spacing, ms | Worst gap, ms | Drops |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Move | 47.84 | 44 | 88 | 30 | 46 | 34 | 88 | 1 |
+| Rotate | 47.68 | 42 | 53 | 29 | 47 | 34 | 74 | 4 |
+| Orbit | 47.67 | 42 | 45 | 31 | 46 | 34 | 92 | 3 |
+| Pan | 47.79 | 38 | 41 | 26 | 45 | 34 | 175 | 6 |
+| Look | 47.8 | 41 | 37 | 31 | 45 | 34 | 126 | 4 |
+| Fly | 44.57 | 37 | 48 | 31 | 49 | 50 | 67 | 3 |
+| Orbit with Lighting | 47.85 | 45 | 56 | 30 | 46 | 34 | 56 | 0 |
+
+Unity receipts in order, measured in milliseconds · begin 49, commit 384, undo 162, begin 21, cancel 120.
+
+Across these sessions, 1,567 of 58,597 intervals between consecutive changed images exceeded 33.3 ms. Millisecond timestamps can round one nominal 30 Hz interval to 34 ms. 39 exceeded 50 ms. These counts exclude the first press and final release boundaries. Initial response, frame age, per-image spacing, producer drops and the end of a transaction measure different effects.
+
+In the direct Fly phase at 12.586 seconds, input continued at intervals of at most 20 ms during a 113 ms gap. The longest silences inside that gap were 67 ms in delivered capture timestamps and 57 ms in receipt timestamps. Image 24,774 arrived 57 ms after the preceding paint and reached the GPUI paint callback another 56 ms later. The evidence does not isolate either stage as the sole cause. The large Inspector commit receipt and occasional pauses still need attention. Writes continue on the normal Editor update path for Undo and revision safety.
+
+Inspector-session Pan at 15.499 seconds showed a 175 ms gap. The longest silences inside that interval were 20 ms at input, 83 ms at capture, 125 ms at receipt and 175 ms at paint. A 38 fps rolling minimum coexisted with that hitch. A 30 fps rolling pass therefore leaves the separate frame pacing issue open.
+
+### Additional draw load with the tool open
+
+The first load trial reached 38 in its slowest second, but the cleanup assertion failed and the trial is excluded from acceptance. The hidden root had no valid Unity scene. The diagnostic in `scene30/load15-first/inspection.log` identified exactly one randomly named owner, 768 children and 768 mesh renderers. Cleanup required the ownership name, root, hide flags, child names and component count. `scene30/load15-first/recovery.json` confirms removal and byte-exact camera restoration. The test was repeated with the corrected lookup.
+
+`scene30/load15/report.json`, `input.log` and `cleanup.json` record the eight 15.2-second actions with Lighting open. The lab added 768 unsaved mesh renderers with two existing materials behind the lantern. 768 bounds intersected the initial camera frustum. Some may be occluded. The run recorded 5,721 changed images over 121.635 seconds. 0 of 113,643 rolling windows missed 30. Peak sampled RSS was 158,784 KiB for MAGS and 1,593,712 KiB for Unity. This tests draw load, keeping the original 47 hierarchy rows. Production-scale scene graphs, scripts, skinned geometry, complex shading and split Game each require further measurements.
+
+| Action | Changed fps | Min 1 s | First, ms | p95 age, ms | p95 input, ms | p99 spacing, ms | Worst gap, ms | Drops |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Move | 47.34 | 45 | 55 | 33 | 49 | 41 | 55 | 0 |
+| Rotate | 47.43 | 45 | 81 | 31 | 48 | 34 | 81 | 0 |
+| Scale | 46.75 | 43 | 55 | 33 | 48 | 38 | 55 | 0 |
+| Orbit | 47.03 | 45 | 57 | 30 | 47 | 35 | 57 | 0 |
+| Pan | 47.62 | 45 | 49 | 29 | 47 | 34 | 49 | 0 |
+| Look | 47.69 | 45 | 57 | 32 | 47 | 34 | 57 | 0 |
+| Fly | 44.86 | 40 | 47 | 32 | 49 | 42 | 51 | 0 |
+| Orbit with Lighting | 47.54 | 45 | 48 | 32 | 47 | 34 | 50 | 0 |
+
+All 768 temporary renderers were removed. The original camera PNG matched byte for byte after cleanup, the loaded camera differed and the active selection, visible project hierarchy and dirty state were checked. The isolated before, loaded and after stills are independent of the binary stream.
+
+### Release timing, native checks and split Play Mode
+
+- `4021efc9aa2352371ceb3c7189bb805322b1540b` added the repeatable renderer-load test, synthetic transport comparison, interval measurements and separate Unity transaction receipts. `scene30/python-all15b.log` passed 21 tests. `scene30/socket-tuning15.jsonl` repeated six comparisons with 96 samples each. Median round-trip time at the default socket sizes was 4.705 ms per acknowledged payload and the 512 KiB sender was 0.206 ms. No Unity or GPUI time is included.
+- `scene30/native15.log` and `overnight/final15-matrix.result` verified 280 GPUI paint cases across both shells. `overnight/final15-checks.result` covers storyboard, music, child creation and Undo, and movie sampling. `final15-lower.log` covers Project, thumbnail review, search, Console and return to Scene. The native dock check passed two distinct picks, framing, focus, size, location and restore. `scene30/camera15/response.json` verified 28 responses to 28 motions and seven exact sampled resets with 49 ms p95 and 52 ms worst response. `scene30/fly15-verified.log` covers alternate pan, dolly, look, all six directions, boost, key release, Escape and text focus. `overnight/final15-interrupt.result` and `scene30/final15-disconnect.log` cover three interruptions and one lost connection mid-drag.
+- `scene30/migrate15.log` compiled both the 101-command original and the 104-command preview with zero warnings or errors. The desktop input sequence in `scene30/migrate15-legacy.result` visibly stayed on the fallback. After restore, `scene30/test-e.log` passed 4/4 interactive EditMode and 2/2 PlayMode. `scene30/end-console.log` reported 132 messages, four historical duplicate-destruction errors. These pre-existing lab errors were retained.
+- The second workflow recording, `scene30/clips-dock/motion.mp4`, keeps Lighting beside Scene for all eight excerpts. Its 145 window captures cover 28.16 seconds, about 5.15 samples/s. Four independent decoded images differed. It illustrates the layout and gesture directions. The GPUI timing traces supply the performance data.
+- The split baseline in `overnight/final15-hud.result` matched 236 Scene and 284 Game first paints over a run including Play transitions, pause and a step. The capture-to-paint p95 was 40 ms for Scene and 41 ms for Game. The biggest gaps were 4,222 and 794 ms. Over the unpaused portion before the first Pause, Scene averaged 15.05 fps and Game 26.94. The Scene producer was explicitly capped at 15 during split Play.
+
+### Split timing experiments
+
+`scene30/split-comparison.json` preserves the trials. The trace analysis pairs stream, capture timestamp and sequence, with separate first paints for Scene and Game. The unpaused segment begins at the paint immediately before window activation and ends just before Pause. A second segment begins at the focus check. Both include ordinary pauses in delivery. The short movement segment starts just before W goes down and lasts approximately 1.8 seconds. These are new frames on wire 2. A stationary image can be present in a new frame. This test cannot prove the motion-to-pixel contract measured by Edit Mode.
+
+- A 40 Hz Scene request with one waiting image reached 34.25 Scene and 29.94 Game fps. The lowest Scene second fell to 28. The first validation rejected an initial selection receipt after reload. The validator now permits exactly one optional selection before entering Play. The five ordered Play controls remain mandatory, and duplicates fail. The original log was rechecked without repeating a write.
+- A 48 Hz request gave Scene averages of 30.89 and 28.54, with floors of 27 and 24. One run reported 258 producer drops. A bounded two-image publication queue at 40 Hz kept Scene floors of 33 and 34, but the first Game run averaged only 24.31 fps.
+- Reserving a readback for Game at 40 Hz kept Scene floors of 36, 34 and 33 during movement. The whole unpaused runs included activation gaps of 533 and 549 ms in the latter two trials. Their Scene floors were 19 and 16. Both failures remain recorded.
+- At 36 Hz with the reservation, the three unpaused Scene averages were 34.15, 34.48 and 34.34. Each had a 31 fps minimum. Game averages were 29.06, 28.47 and 26.44. The 36 Hz candidate preserved the original three-buffer pool and two outstanding GPU reads. The new queue can hold one ordered pair when both callbacks arrive together. A stale or third queued image is rejected. Game retains its final-frame path and a 30 Hz target. The negotiated macOS Play client uses this path. Set `MAGS_LEGACY_SPLIT_RATE=1` in the lab Editor to return to 15 Hz. Other platforms and old clients retain the prior path.
+
+### Final package
+
+`a9f95e88fed07b0e7cfed0bf50334e7d54a7930b` is the packaged revision. The 20-minute Edit Mode evidence above is from 05b768b. The package change concerns split Play pacing. `integration16-workspace.log` recorded 1,462 locked Rust passes, zero failures and 16 ignored. `scene30/python-all16.log` passed 25 checks including independent stream timestamps, duplicates, initial silence and Play receipts. `scene30/migrate16-initial.log` found 104 commands and zero compiler warnings or errors. `scene30/test-f.log` recorded interactive EditMode **5/5** including bounded paired publication, and interactive PlayMode **2/2**. The original batch result still covers two older tests.
+
+`scene30/migrate16.log` reconfirmed the original 101 commands, the legacy desktop input path and the restored 104-command preview. Both compiled with zero errors and warnings. The desktop and MCP digests are retained in `integration16.sha256`. The inventory and input schema matched the compiled binaries.
+
+**Two packaged split Playtest runs** · Both reached the trigger with the final Game HUD, released input, retained the selected journal event, paused, stepped, resumed and stopped. Both ended clean with 47 hierarchy rows. The historical baseline was 15.0 Scene and 27.22 Game fps during movement. See `final16-split.log`, `final16-replay.log` and `scene30/split-comparison.json`.
+
+| Run | Interval | Seconds | Scene fps | Min 1 s | Game fps | Min 1 s | Scene p95 age, ms | Game p95 age, ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| final16-split | Activation to Pause | 9.487 | 35.1 | 32 | 29.51 | 26 | 37 | 33 |
+| final16-split | W held | 1.782 | 35.35 | 35 | 30.3 | 29 | 29 | 30 |
+| final16-replay | Activation to Pause | 9.562 | 34.41 | 30 | 29.81 | 28 | 37 | 32 |
+| final16-replay | W held | 1.796 | 33.96 | 32 | 29.51 | 29 | 38 | 32 |
+
+The first post-Play drag (`scene30/docked16-cancel`) received Cancel instead of Commit near release after 716 changed frames. A second run (`scene30/docked16-background`) cancelled just after the press. Neither sent a commit or an Undo. A diagnostic repeat in `scene30/docked16-inactive` observed the MAGS window on screen in nine samples with none of eleven samples in the foreground. The editor cancelled the drag, zero frames qualified and the foreground timing test failed. The snapshots showed the same 47 rows and exact selected lantern transform before proceeding. The first interruption did not have a focus trace. Its cause is unconfirmed.
+
+`1a43875d5e4b342709544a276461b92104abb87e` changes only the lab input driver. It requests its own window once at startup and checks focus before input, during each sample and before release. A lost window aborts the test and triggers ordinary cancellation. There is no automatic retry. The Play split measurements above are from a9f95e8. The same C# package is retained. `integration17-workspace.log` and `integration17.sha256` identify the final test run and binaries.
+
+**Packaged Edit Mode retest remains open.** Both direct launch and a local macOS application launch stayed inactive. The new preflight stopped before issuing an edit. See `scene30/docked17-preflight/input.log`, `scene30/docked17/input.log` and the corresponding `visibility.log` files. This verifies the negative case. It is not an active-window pass. No focus safeguard was disabled. The previous 05b768b measurements remain separate from the final package. The 25 Python tests and final 280 paint checks are recorded in `scene30/python-all16.log` and `scene30/matrix17.log`.
+
+Final direct Console query · `scene30/final17-console.log` returned `console 169 errors 4 duplicate destruction errors 4`. These are previously captured laboratory messages. They were left in place. The current compile and test results are separate.
+
+### Resumption and remaining limits
+
+The peer worktree acquired new uncommitted files during verification while its head remained 112a27c. They were left untouched. Only the previously committed peer head is integrated. The private sibling had only its prior metadata file. No branch was pushed. The command launchers point to isolated local fixtures and saved binaries. See the private sibling evidence folder for `HANDOFF.md`, `current-sha.txt`, `MAGS-Progress.html` and `MAGS-Scene-Motion.html`. The handoff distinguishes the final documentation SHA from the executable SHA.
+
+Next run the existing `tools/editor-lab/endurance_motion.py` on the packaged revision with a fresh evidence directory, followed by the renderer load test in `tools/editor-lab/README.md`. Keep the same power state and log full pauses and transaction durations. Profile the 175 ms Pan gap and the slow Inspector commit before increasing rates again. Extend the Play movement interval and test focus changes, high-cost materials, animation and an enlarged hierarchy. Test unsupported selections through the explicit fallback. No claim is made about physical display scan-out, a production scene, cloud or device parity, signed distribution, other platforms or all keyboard contexts. Retain the opt-in shell pending the remaining checklist.
+
+
+### Local handoff checks
+
+The interactive motion viewer was exercised against 14 Edit Mode traces and 14 split Play Mode traces. Both video chapters, slowest-window selection, gap navigation, arrow keys and 400-pixel reflow were tested. A first chapter test tried to select Rotate from an interrupted run with only Move. The corrected test picks a complete Lighting run containing Rotate. The checklist browser covered 16 screens, 66 routes, 191 IDs, 74 keyboard rows, 15 output profiles, 28 milestones and 12 disciplines. See `scene30/last-motion-browser.log` and `scene30/last-checklist-browser.log`.
+
+The initial delayed quit callback did not close Unity. A fresh query verified the same marked lab PID, both clean scenes, 47 rows, no pending Play transition and no prefab stage. A bounded main-thread callback checked the same conditions at an idle Editor update. `scene30/close-verified17.log` confirms process exit. The saved desktop and MCP executables matched their SHA-256 files before and after Cargo removed 5,650 disposable build files, 3.4 GiB. The local previews, project fixture and evidence remain. No unrelated cache, project or peer output was deleted.
