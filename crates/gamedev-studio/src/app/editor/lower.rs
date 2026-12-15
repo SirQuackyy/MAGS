@@ -55,6 +55,10 @@ impl Search {
             ..Default::default()
         };
     }
+    pub(super) fn refresh_assets(&mut self) {
+        self.cursor = 0;
+        self.scroll.scroll_to_item(0);
+    }
     pub(super) fn fresh_console(&mut self) {
         self.console_hits.get_mut().take();
         if self.panel == Some(Panel::Project) {
@@ -85,7 +89,10 @@ impl Editor {
             self.files
                 .iter()
                 .enumerate()
-                .filter_map(|(i, path)| matches(q, &path.to_string_lossy()).then_some(i))
+                .filter_map(|(i, path)| {
+                    (self.project.includes(path, q) && matches(q, &path.to_string_lossy()))
+                        .then_some(i)
+                })
                 .collect()
         }
     }
@@ -200,6 +207,12 @@ impl Editor {
                     }))
                     .child(label("↑ ↓   Enter   Esc")),
             );
+        }
+        if self.lower == Panel::Project && self.link.is_some() {
+            page = page.child(self.project.toolbar(&self.search.query, cx));
+            if visible.is_empty() {
+                self.project.clear(cx);
+            }
         }
         if visible.is_empty() {
             return page.child(
@@ -322,6 +335,10 @@ impl Editor {
             }
             return page.child(list);
         }
+        if let Some(link) = &self.link {
+            self.project
+                .page(&link.root, &self.files, &visible[range.clone()], cx);
+        }
         let mut cards = row()
             .id("assets")
             .track_scroll(&self.search.scroll)
@@ -363,11 +380,7 @@ impl Editor {
                     } else {
                         0x292c32
                     }))
-                    .child(div().text_color(rgb(0xb4caff)).child(if kind.is_empty() {
-                        "FILE".into()
-                    } else {
-                        kind
-                    }))
+                    .child(self.project.picture(i, kind))
                     .child(div().max_w(px(101.)).truncate().child(name)),
             );
         }

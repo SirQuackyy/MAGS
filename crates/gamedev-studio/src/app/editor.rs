@@ -25,6 +25,7 @@ mod motion_lease;
 mod outputs;
 mod playtest;
 mod profile;
+mod project;
 mod repository;
 pub(in crate::app) mod routes;
 mod shell;
@@ -137,7 +138,7 @@ enum Operation {
 }
 
 enum Reply {
-    Connected(String, Vec<PathBuf>, bool),
+    Connected(String),
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
@@ -166,11 +167,7 @@ async fn work(
     preview_size: PreviewSize,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
-    let project = root.clone();
-    let (files, limited) =
-        tokio::task::spawn_blocking(move || outputs::project_files(&project)).await?;
-    tx.send(Reply::Connected(editor.version.clone(), files, limited))
-        .await?;
+    tx.send(Reply::Connected(editor.version.clone())).await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
         tx.send(Reply::Snapshot(
@@ -451,6 +448,7 @@ pub(super) struct Editor {
     repo_browser: repository::Browser,
     files: Vec<PathBuf>,
     files_limited: bool,
+    project: project::Browser,
     search: lower::Search,
     message: String,
     console: Vec<String>,
@@ -662,10 +660,8 @@ impl Editor {
     }
     fn received(&mut self, update: Reply) {
         match update {
-            Reply::Connected(version, files, limited) => {
-                self.files_limited = limited;
+            Reply::Connected(version) => {
                 self.version = version;
-                self.files = files;
                 self.message = "Loading hierarchy…".into();
             }
             Reply::Snapshot(v) => {
@@ -909,6 +905,7 @@ impl StudioApp {
             .is_some_and(|l| Some(&l.root) != root.as_ref())
             || e.retry_at.is_some_and(|at| Instant::now() >= at);
         if reset || (!visible && e.link.is_some()) {
+            e.project.clear(cx);
             let mut next = Editor::new();
             if e.link
                 .as_ref()
@@ -998,6 +995,8 @@ impl StudioApp {
                 frames,
                 game,
             });
+            // Project browsing is local and remains available with Unity offline.
+            e.refresh_project(cx);
             e.message = "Connecting to Unity…".into();
             self.backend.rt.spawn(async move {
                 if let Err(error) =

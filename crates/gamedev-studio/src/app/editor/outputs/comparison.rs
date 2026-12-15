@@ -188,3 +188,55 @@ mod tests {
         assert!(inspect_active(&side, || false).is_err());
     }
 }
+
+#[test]
+fn unopened_pointer_companion_blocks_an_import_preview() {
+    use std::fs;
+    use studio_core::{db::Db, review::sha256_file};
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    let staged = "_Staging/pier/models/lamp.glb";
+    let main = root.join(staged);
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    fs::write(&main, b"model").unwrap();
+    fs::write(
+        main.with_file_name("lamp_n.png"),
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 4194304\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let id = db
+        .insert_review_item(
+            "pier",
+            Some("lamp"),
+            AssetKind::Model,
+            Role::Modeling3d,
+            &root,
+            staged,
+            &json!({}),
+            true,
+            "",
+            &[],
+            &sha256_file(&main).unwrap(),
+        )
+        .unwrap();
+    let item = Item {
+        root,
+        rel: staged.into(),
+        source: "Review",
+        review: db.review_item(id).unwrap().map(Box::new),
+    };
+    assert!(inspect(&item)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("Git LFS pointer only"));
+    assert_eq!(
+        db.review_item(id).unwrap().unwrap().status,
+        ReviewStatus::Pending
+    );
+    assert_eq!(fs::read(main).unwrap(), b"model");
+}

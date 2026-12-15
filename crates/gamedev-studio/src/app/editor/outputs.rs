@@ -145,6 +145,16 @@ fn catalog(root: &Path) -> (Vec<Item>, bool) {
     )
 }
 
+pub(super) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
+    Item {
+        root: root.to_owned(),
+        rel: rel.to_owned(),
+        source: "Project",
+        review: None,
+    }
+    .file()
+}
+
 pub(super) fn project_files(root: &Path) -> (Vec<PathBuf>, bool) {
     let (items, limited) = scan_folders(root, &[("Assets", "Project")]);
     let mut paths: Vec<_> = items.into_iter().map(|it| it.rel).collect();
@@ -245,13 +255,18 @@ fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
         seen += n as u64;
         ensure!(seen <= bytes, "Output changed while reading");
         hash.update(&buf[..n]);
-        if picture && bytes <= 64 * 1024 * 1024 {
+        if bytes <= 4096 || (picture && bytes <= 64 * 1024 * 1024) {
             input.extend_from_slice(&buf[..n])
         } else if item.category() == "Text" && input.len() < 65536 {
             input.extend_from_slice(&buf[..n])
         }
     }
     ensure!(seen == bytes, "Output changed while reading");
+    if bytes <= 4096 {
+        if let Some((_, size)) = studio_core::gitops::inspection::lfs_pointer(&input) {
+            anyhow::bail!("Git LFS pointer only · {size} bytes expected. Check Workspace → LFS, restore the file and refresh.");
+        }
+    }
     let sha: String = hash.finalize().iter().map(|v| format!("{v:02x}")).collect();
     let mut included = vec![];
     if let Some(r) = &item.review {
@@ -269,6 +284,28 @@ fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
             ensure!(r.sha256 == sha, "Submission changed · request a new review");
             if r.status == ReviewStatus::Pending {
                 included = studio_core::review::verify_included_files(r)?;
+                // The parent can be accepted without opening each sidecar.
+                // Never offer import when a companion is only a pointer.
+                for sidecar in included.iter().filter(|f| f.bytes <= 4096) {
+                    ensure!(active(), "Selection changed");
+                    let f = std::fs::File::open(item.attachment(sidecar).file()?)?;
+                    let mut contents = Vec::new();
+                    f.take(4097).read_to_end(&mut contents)?;
+                    ensure!(
+                        contents.len() as u64 == sidecar.bytes
+                            && Sha256::digest(&contents)
+                                .iter()
+                                .map(|b| format!("{b:02x}"))
+                                .collect::<String>()
+                                == sidecar.sha256,
+                        "Included file changed · request a new review"
+                    );
+                    ensure!(
+                        studio_core::gitops::inspection::lfs_pointer(&contents).is_none(),
+                        "Git LFS pointer only · restore {} and request a new submission",
+                        sidecar.name
+                    );
+                }
             }
         }
     }
@@ -1265,15 +1302,7 @@ impl StudioApp {
                 .child(div().flex_1())
                 .child(label(entry.map(Item::category).unwrap_or("Output"))),
         );
-        let mut info = div()
-            .id("output-info")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_3();
+        let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
         if let Some(item) = entry {
             if let Some(parent) = item.parent_submission() {
                 info = info
@@ -1464,10 +1493,11 @@ impl StudioApp {
                     info = info.child(label(c.clone()))
                 }
             }
-            if let Some(change) = b.loaded.as_ref().and_then(|l| l.comparison.as_ref()) {
-                info = info.child(change.details());
-            }
+            let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
             if item.parent_submission().is_some() {
+                if let Some(change) = comparison {
+                    info = info.child(change.details());
+                }
                 info = info.child(label("Decisions apply to the full set."))
             } else if let Some(r) = &item.review {
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
@@ -1503,6 +1533,9 @@ impl StudioApp {
                                 })),
                         );
                     }
+                }
+                if let Some(change) = comparison {
+                    info = info.child(change.details());
                 }
                 info = info
                     .child(section("SUBMISSION"))
@@ -1593,7 +1626,16 @@ impl StudioApp {
         if let Some(err) = &b.error {
             info = info.child(div().text_color(rgb(WARN)).child(err.clone()))
         }
-        detail = detail.child(info);
+        // The Inspector scrolls as one column. Shrinking the individual rows
+        // made companion files invisible on shorter windows.
+        detail = detail.child(
+            div()
+                .id("output-info")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(info),
+        );
         let thumbnail = photo.is_none()
             && b.loaded.is_some()
             && !b.loading
@@ -1875,7 +1917,14 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move|this,cx|{
             let video = std::env::var_os("MAGS_CHECK_MOVIE").is_some();
             let staged = std::env::var_os("MAGS_REVIEW_FIXTURE").is_some();
-            let steps:&[(&str,f32,f32,f32)] = if staged { &[
+            let comparison=staged && std::env::var_os("MAGS_CHECK_COMPARE").is_some();
+            let steps:&[(&str,f32,f32,f32)] = if comparison { &[
+                ("folders",322.,537.,0.),("project",404.,537.,0.),("all",262.,537.,0.),
+                ("refresh",826.,537.,0.),("open",0.,0.,0.),("attach",977.,312.,0.),
+                ("current",750.,130.,0.),("proposed",858.,130.,0.),("wipe",805.,130.,0.),
+                ("divider",565.,428.,-115.),("sound",995.,302.,0.),("image",995.,259.,0.),
+                ("back",1003.,216.,0.),("pointer",72.,355.,0.),("return",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else if staged { &[
                 ("open",0.,0.,0.),("attach",977.,322.,0.),("sound",995.,298.,0.),("image",995.,251.,0.),("back",1003.,210.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
             ] } else if video { &[
@@ -1896,6 +1945,15 @@ impl StudioApp {
                     if video {
                         let times=b.loaded.as_ref().map(|l|l.times.as_slice()).unwrap_or_default();
                         println!("MAGS_MOVIE before={step} samples={} frame={} time={:?} playing={} blocked={}",times.len(),b.frame,times.get(b.frame),b.advance_at.is_some(),b.error.is_some());
+                    }
+                    if comparison {
+                        let e=&s.editor;
+                        println!("MAGS_ASSETS before={step} files={} visible={} folder={} lfs={} offline={}",e.files.len(),e.lower_matches().len(),e.project.depth(),b.error.as_ref().is_some_and(|e|e.starts_with("Git LFS pointer only")),!e.connected);
+                    }
+                    if staged {
+                        if let Some(comparison)=b.loaded.as_ref().and_then(|l|l.comparison.as_ref()) {
+                            println!("MAGS_COMPARISON before={step} action={} wipe={} count={} can_decide={}",comparison.selected().action(),comparison.current.is_some(),comparison.plan.files.len(),s.editor.lab.is_none() && b.chosen.as_ref().and_then(Item::decision_target).is_some());
+                        }
                     }
                     println!("MAGS_OUTPUT before={step} tab={:?} list={} selected={:?} ready={} A={} split={:.2} zoom={:.2} pan={:.1} review={:?}",s.tab,b.files.len(),b.chosen.as_ref().map(Item::name),b.loaded.is_some(),b.reference.is_some(),b.split,b.zoom,b.offset.0,b.chosen.as_ref().and_then(Item::id));
                     s.editor.windows.main.unwrap()

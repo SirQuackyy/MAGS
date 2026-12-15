@@ -24,7 +24,7 @@ pub struct RepositoryStatus {
     pub details: Option<Details>,
 }
 
-fn lfs_pointer(content: &[u8]) -> Option<(&str, u64)> {
+pub fn lfs_pointer(content: &[u8]) -> Option<(&str, u64)> {
     let mut lines = std::str::from_utf8(content).ok()?.lines();
     if lines.next() != Some("version https://git-lfs.github.com/spec/v1") {
         return None;
