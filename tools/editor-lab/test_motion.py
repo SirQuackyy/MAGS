@@ -59,6 +59,12 @@ class MotionChecks(unittest.TestCase):
         self.assertFalse(result['pass'])
         self.assertEqual(result['phases']['docked']['changed'], 0)
 
+    def test_lighting_requires_a_docked_paint_for_each_action(self):
+        result = measure('MAGS_SWEEP_LIGHTING\n' + self.lines)
+        self.assertFalse(result['pass'])
+        self.assertEqual(result['phases']['rotate']['changed'], 0)
+        self.assertEqual(result['phases']['docked']['changed'], 320)
+
     def test_immediate_gate_needs_full_frame_evidence(self):
         self.assertFalse(measure('MAGS_SWEEP_IMMEDIATE\n' + self.lines)['pass'])
 
@@ -98,6 +104,9 @@ class MotionChecks(unittest.TestCase):
         result = measure(late)
         self.assertFalse(result['pass'])
         self.assertEqual(result['phases']['rotate']['changed'], 0)
+
+    def test_an_unavailable_camera_invalidates_a_trace(self):
+        self.assertFalse(measure(self.lines+'\nMAGS_CAMERA stream=0 unavailable reason=order')['pass'])
 
     def test_no_credit_for_wrong_inputs_or_double_undo(self):
         for old, new in [('MAGS_MOTION Pan', 'MAGS_MOTION Orbit'),

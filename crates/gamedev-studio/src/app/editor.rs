@@ -24,6 +24,7 @@ mod motion_lease;
 mod outputs;
 mod playtest;
 mod profile;
+mod repository;
 pub(in crate::app) mod routes;
 mod shell;
 pub mod shortcuts;
@@ -394,6 +395,8 @@ pub(super) struct Editor {
     repo: Option<studio_core::gitops::inspection::RepositoryStatus>,
     repo_checked: Option<Instant>,
     repo_pending: bool,
+    repo_browsed: bool,
+    repo_browser: repository::Browser,
     files: Vec<PathBuf>,
     files_limited: bool,
     search: lower::Search,
@@ -939,9 +942,11 @@ impl StudioApp {
             e.message = "Game input released · click a fresh Game frame to resume".into();
             cx.notify();
         }
+        let browse = self.tab == Tab::Workspace;
         if !e.repo_pending
-            && e.repo_checked
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+            && ((browse && !e.repo_browsed)
+                || e.repo_checked
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))
         {
             let root = e.link.as_ref().unwrap().root.clone();
             let ticket = e.keys.clone();
@@ -949,7 +954,14 @@ impl StudioApp {
             cx.spawn(async move |this, cx| {
                 let status = cx
                     .background_executor()
-                    .spawn(async move { studio_core::gitops::inspection::inspect(&root) })
+                    .spawn(async move {
+                        use studio_core::gitops::inspection;
+                        if browse {
+                            inspection::inspect_workspace(&root)
+                        } else {
+                            inspection::inspect(&root)
+                        }
+                    })
                     .await;
                 let _ = this.update(cx, move |app, cx| {
                     let e = &mut app.editor;
@@ -963,6 +975,10 @@ impl StudioApp {
                         Some(repo) if repo.detached => "Detached HEAD".into(),
                         Some(repo) => repo.branch.clone().unwrap_or_else(|| "No branch".into()),
                     };
+                    e.repo_browsed = browse;
+                    if e.repo != status {
+                        e.repo_browser.invalidate();
+                    }
                     e.repo = status;
                     cx.notify();
                 });

@@ -54,6 +54,19 @@ pub(super) struct Geometry {
     pub scene_width: f32,
     pub tool_height: f32,
 }
+impl Geometry {
+    pub(super) fn inline_context_width(&self) -> f32 {
+        (self.scene_width * 0.4).clamp(212., 285.)
+    }
+    pub(super) fn camera_width(&self) -> f32 {
+        if self.below && self.context == 0. {
+            self.scene_width - self.inline_context_width() - 5.
+        } else {
+            self.scene_width
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContextTab {
     #[default]
@@ -101,7 +114,7 @@ mod tests {
                     };
                     let rail = width * 0.19 + 5.;
                     let g = p.measure(width, 740., rail);
-                    assert!(g.scene_width >= 300. && g.tool_width >= 420.);
+                    assert!(g.camera_width() >= 300. && g.tool_width >= 420.);
                     let used =
                         g.scene_width + rail + 5. + if g.below { g.context } else { g.tool_width };
                     assert!((used - width).abs() < 0.01);

@@ -132,6 +132,10 @@ impl StudioApp {
             if handles {
                 println!("MAGS_SWEEP_HANDLES");
             }
+            let lighting = handles && std::env::var_os("MAGS_SWEEP_LIGHTING").is_some();
+            if lighting {
+                println!("MAGS_SWEEP_LIGHTING");
+            }
             for phase in [
                 "translate",
                 "rotate",
@@ -149,11 +153,13 @@ impl StudioApp {
                 let scaling = phase == "scale";
                 let rotating = phase == "rotate";
                 if !edit {
-                    cx.update_window(window, |_, w, cx| click(402., 51., w, cx))
-                        .unwrap();
+                    cx.update_window(window, |_, w, cx| {
+                        click(if lighting { 458. } else { 402. }, 51., w, cx)
+                    })
+                    .unwrap();
                     wait!(350);
                 }
-                if phase == "docked" {
+                if (lighting && phase == "translate") || (!lighting && phase == "docked") {
                     for (x, y) in [(99., 52.), (68., 148.), (70., 285.)] {
                         cx.update_window(window, |_, w, cx| click(x, y, w, cx))
                             .unwrap();
@@ -165,6 +171,13 @@ impl StudioApp {
                         "lighting"
                     );
                 }
+                if lighting {
+                    guard!(
+                        this.update(cx, |s, _| s.tab == Tab::Lighting)
+                            .unwrap_or(false),
+                        "tool lost"
+                    );
+                }
                 let bounds = this
                     .update(cx, |s, _| s.editor.camera_bounds.get())
                     .unwrap()
@@ -172,7 +185,11 @@ impl StudioApp {
                 let mut dir = [1., 0.];
                 let (x, y) = if edit && handles {
                     cx.update_window(window, |_, w, cx| {
-                        key("ctrl-1", true, w, cx);
+                        if lighting {
+                            click(267., 51., w, cx);
+                        } else {
+                            key("ctrl-1", true, w, cx);
+                        }
                         key(
                             if rotating {
                                 "e"

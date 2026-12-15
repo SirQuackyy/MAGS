@@ -159,3 +159,19 @@ python3 tools/editor-lab/drag_disconnect.py "$P"
 ```
 
 Run the disconnect test separately when the Editor is idle and the preview desktop has closed. It deliberately breaks its own private socket after a visible, uncommitted proposal. A new begin must succeed before the 12-second timeout and leave the original selection and scene clean. The test never sends a commit.
+
+### Keep a tool beside Scene for every action
+
+Set `MAGS_SWEEP_LIGHTING=1` alongside `MAGS_SWEEP_HANDLES=1` and `MAGS_SWEEP_IMMEDIATE=1` in the single-run command above. The input check opens Lighting before Move, returns focus to the Scene toolbar, and dispatches real GPUI commands and drags. The measurement requires nonempty Scene bounds and a Lighting dock marker on every credited frame. Compare the same input with the tool closed. The separate endurance runner clears the extra flag so its two old and new runs remain comparable.
+
+Each phase reports the number of valid rolling windows, the number below 30, the earliest minimum, the longest gap and the longest silences within that gap across input, capture, receipt and first paint. Silences can overlap. Summing them would double-count time. Overlapping one-second windows also reuse frames. Report duration, individual pauses and memory alongside the minimum. A local camera test cannot establish physical display timing or split Game performance.
+
+### Local Workspace browser
+
+The following creates a **new** isolated Git repository and separate desktop profile in a previously absent evidence directory. It creates a three-stage text conflict, an altered staged file and a small local LFS object. It checks real GPUI navigation, paging, a single SHA-256 receipt, return to Scene, and unchanged index, HEAD, working files and conflict state. The fixture uses no Unity process, network, checkout from a remote or user Git identity.
+
+```sh
+python3 tools/editor-lab/workspace_browser.py target/debug/gamedev-studio "$E/workspace-check"
+```
+
+Open Workspace with Ctrl+0 or Cmd+0. With the repository focused, Left and Right select History, Changes, Conflicts or LFS. Up and Down move across entries. Use Verify local LFS object or Ctrl+Alt+L (Cmd+Option+L on Mac). The check covers one standard local cache file up to 256 MiB and the selected pointer's digest and size. A missing, linked, changed, custom or unreadable store cannot earn a match. Remote LFS, Unity import, checkpoint acceptance and device delivery each require separate proof.

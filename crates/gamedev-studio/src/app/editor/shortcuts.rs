@@ -31,6 +31,7 @@ pub enum Command {
     Branch(bool),
     Find,
     FindBelow,
+    VerifyLocalLfs,
     Still,
     Console,
     Playtests,
@@ -85,6 +86,11 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
         "ctrl-shift-i",
     ),
     (Page(Tab::Workspace), "Workspace", "ctrl-0"),
+    (
+        Command::VerifyLocalLfs,
+        "Verify local LFS object",
+        "ctrl-alt-l",
+    ),
     (Command::Console, "Unity Console", "ctrl-shift-c"),
     (Page(Tab::Ship), "Build Profiles", "ctrl-shift-b"),
     (Tool(0), "View", "q"),
@@ -201,6 +207,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::Maximize
             | Command::Cycle(_)
             | Command::Console
+            | Command::VerifyLocalLfs
             | Command::Playtests => 3,
             _ => 4,
         };
@@ -432,8 +439,22 @@ impl StudioApp {
         if cmd == Command::PreviewPlayback && !preview && !music {
             return;
         }
+        let repository = self.tab == Tab::Workspace
+            && self.editor_visible()
+            && self.focus.is_focused(w)
+            && self
+                .editor
+                .repo
+                .as_ref()
+                .is_some_and(|r| r.details.is_some());
+        if cmd == Command::VerifyLocalLfs
+            && (!repository || self.editor.dock.scene_focus || self.editor.repo_browser.view != 3)
+        {
+            return;
+        }
         if self.tab != Tab::Home
             && !self.editor.dock.scene_focus
+            && !(repository && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && !(preview && matches!(cmd, Command::Branch(_)))
             && !(music && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && matches!(
@@ -673,6 +694,16 @@ impl StudioApp {
                 if self.tab == Tab::Review && !e.legacy && !e.dock.scene_focus =>
             {
                 e.outputs.playback(cmd);
+            }
+            Command::VerifyLocalLfs
+                if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>
+            {
+                self.verify_local_lfs(cx);
+            }
+            Command::Row(_) | Command::Branch(_)
+                if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>
+            {
+                e.repository_command(cmd);
             }
             Command::Row(_) | Command::Branch(_)
                 if (self.tab == Tab::Home || e.dock.scene_focus) && e.panel == Panel::Hierarchy =>

@@ -81,6 +81,7 @@ def measure(log, *, timeline=False):
 
     specs = PHASES.copy()
     handles = 'MAGS_SWEEP_HANDLES' in log
+    lighting = 'MAGS_SWEEP_LIGHTING' in log
     if handles:
         items = list(PHASES.items())
         items.insert(2, ('scale', 'MAGS_PROPOSAL 3 0'))
@@ -97,7 +98,7 @@ def measure(log, *, timeline=False):
         events = {int(t) for t in re.findall('^' + prefix + r' (\d+)$', log, re.M)
                   if begin <= int(t) < end}
         matched = [(t, a, seq) for t, a, seq in changed if a in events and t < end
-                   and (phase != 'docked' or seq in docked)]
+                   and ((not lighting and phase != 'docked') or seq in docked)]
         times = [t for t, _, _ in matched]
         span = [begin, *times, end]
         packets = [(t, at, d) for t, at, d in rx.values() if begin <= t < end]
@@ -144,12 +145,13 @@ def measure(log, *, timeline=False):
                 and records(r'SWEEP_COMPLETE') == ['MAGS_SWEEP_COMPLETE']
                 and 'MAGS_SWEEP_ABORT' not in log and 'interruption=' not in log
                 and len(records(r'CAMERA stream=0 connected')) == 1
+                and not records(r'CAMERA stream=\d+ unavailable.*')
                 and all(ok == 'true' for _, ok in receipts)
                 and writes == expected
                 and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(specs)
                 and bool(docked))
     return {
-        'phases': phases, 'restored': restored, 'handles': handles,
+        'phases': phases, 'restored': restored, 'handles': handles, 'lighting': lighting,
         'exact_pixels': bool(exact), 'from_press': from_press,
         'pass': restored and len(phases) == len(specs)
                 and (not from_press or bool(exact))

@@ -145,77 +145,6 @@ fn pane(title: &'static str) -> Div {
 }
 
 impl StudioApp {
-    pub(in crate::app) fn repository_panel(&self, cx: &mut Context<Self>) -> Div {
-        let e = &self.editor;
-        let mut panel = col().gap_2().p_3().rounded_md().child(
-            row()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Local repository"),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .id("refresh-git")
-                        .cursor_pointer()
-                        .text_color(rgb(ACCENT))
-                        .child(if e.repo_pending {
-                            "Checking…"
-                        } else {
-                            "Check again"
-                        })
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.editor.repo_checked = None;
-                            cx.notify();
-                        })),
-                ),
-        );
-        let root = e
-            .lab
-            .clone()
-            .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()));
-        if e.repo_checked.is_none() || e.link.as_ref().map(|v| &v.root) != root.as_ref() {
-            return panel.child(label("Checking the active folder…"));
-        }
-        let Some(repo) = &e.repo else {
-            return panel.child(label(
-                "No readable repository at this project root. Git LFS status unavailable.",
-            ));
-        };
-        panel = panel
-            .child(row().gap_2().child(label("Branch")).child(e.branch.clone()))
-            .child(
-                row().gap_2().child(label("HEAD")).child(
-                    repo.head
-                        .clone()
-                        .unwrap_or_else(|| "No commit resolved".into()),
-                ),
-            )
-            .child(label(match repo.upstream {
-                Some((a, b)) => format!("Cached upstream   ·   {a} ahead   ·   {b} behind"),
-                None => "Upstream comparison unavailable".into(),
-            }))
-            .child(label(
-                repo.conflicts
-                    .map_or("Index conflicts unknown".into(), |n| {
-                        format!("{n} unresolved index conflicts")
-                    }),
-            ))
-            .child(label(repo.pointers.map_or(
-                "LFS pointer inspection unavailable".into(),
-                |n| {
-                    format!(
-                        "Git LFS   ·   {n} pointers in {} of {} index entries",
-                        repo.inspected, repo.total
-                    )
-                },
-            )))
-            .child(label(
-                "Local refs only. Remote availability and downloaded LFS objects are unchecked.",
-            ));
-        panel
-    }
     pub(in crate::app) fn editor_visible(&self) -> bool {
         self.editor.enabled
             && !self.editor.legacy
@@ -924,33 +853,42 @@ impl StudioApp {
                     .on_click(cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::OpenUnity, cx))),
             );
         }
+        // A tool can be wider than the Scene. Budget the toolbar against
+        // the actual image column, including the narrow lower-dock layout.
+        let compact = docked && geometry.camera_width() < 425.;
         let mut tools = strip();
-        for (i, (id, text)) in [
-            ("view", "Q"),
-            ("move", "W"),
-            ("rotate", "E"),
-            ("scale", "R"),
-            ("rect", "T"),
-            ("transform", "Y"),
+        for (i, (id, icon)) in [
+            ("view", "✥"),
+            ("move", "↔"),
+            ("rotate", "↻"),
+            ("scale", "⤢"),
+            ("rect", "□"),
+            ("transform", "◇"),
         ]
         .into_iter()
         .enumerate()
         {
-            tools = tools.child(control(cx, id, text, Command::Tool(i), e.tool == i));
+            let cmd = Command::Tool(i);
+            let chord = shortcuts::key(cmd);
+            let text = if chord.chars().count() == 1 {
+                chord
+            } else {
+                icon.to_owned()
+            };
+            tools = tools.child(control(cx, id, text, cmd, e.tool == i));
         }
+        let tool_name = [
+            "View",
+            "Move",
+            "Rotate",
+            "Scale",
+            "Rect · Unity",
+            "Transform",
+        ][e.tool];
         tools = tools
-            .child(label(
-                [
-                    "View",
-                    "Move",
-                    "Rotate",
-                    "Scale",
-                    "Rect · Unity",
-                    "Transform",
-                ][e.tool],
-            ))
+            .child(label(tool_name).min_w_0().truncate())
             .child(div().flex_1())
-            .when(width > 1040., |d| {
+            .when(!docked && width > 1040., |d| {
                 d.child(control(
                     cx,
                     "frame-selection",
@@ -959,21 +897,23 @@ impl StudioApp {
                     false,
                 ))
             })
-            .child(label(match e.tool {
-                2 => format!(
-                    "Local  ·  {}°",
-                    e.state["rotationSnap"].as_f64().unwrap_or(15.)
-                ),
-                1 => format!(
-                    "Local  ·  {} m",
-                    e.state["moveSnap"][0].as_f64().unwrap_or(0.5)
-                ),
-                3 => format!(
-                    "Local  ·  {}×",
-                    e.state["scaleSnap"].as_f64().unwrap_or(0.5)
-                ),
-                _ => "Local".to_string(),
-            }));
+            .when(!compact, |d| {
+                d.child(label(match e.tool {
+                    2 => format!(
+                        "Local  ·  {}°",
+                        e.state["rotationSnap"].as_f64().unwrap_or(15.)
+                    ),
+                    1 => format!(
+                        "Local  ·  {} m",
+                        e.state["moveSnap"][0].as_f64().unwrap_or(0.5)
+                    ),
+                    3 => format!(
+                        "Local  ·  {}×",
+                        e.state["scaleSnap"].as_f64().unwrap_or(0.5)
+                    ),
+                    _ => "Local".to_string(),
+                }))
+            });
         if e.connected && !e.modern {
             tools = strip().child(label(
                 "Legacy AgentBridge   ·   Read-only hierarchy   ·   Use Still or open Unity",
@@ -1509,7 +1449,7 @@ impl StudioApp {
                     ))
                 })
                 .child(div().flex_1())
-                .when(nav_active && geometry.scene_width >= 340., |d| {
+                .when(nav_active && geometry.camera_width() >= 340., |d| {
                     d.child(dock_button(cx, "reset-dock", "Reset", false, |s| {
                         s.editor.reset_camera()
                     }))
@@ -1525,21 +1465,13 @@ impl StudioApp {
                 .when(!e.connected, |d| {
                     d.child(control(cx, "dock-retry", "Retry", Command::Retry, false))
                 });
-            let camera = col()
-                .child(camera_bar)
-                .when(
-                    geometry.scene_width >= 425.
-                        && (!geometry.below || (geometry.context > 0. && height > 720.)),
-                    |d| d.child(tools),
-                )
-                .child(views)
-                .child(
-                    row()
-                        .h(px(23.))
-                        .flex_none()
-                        .px_2()
-                        .child(label(single).truncate()),
-                );
+            let camera = col().child(camera_bar).child(tools).child(views).child(
+                row()
+                    .h(px(23.))
+                    .flex_none()
+                    .px_2()
+                    .child(label(single).truncate()),
+            );
             let mut panes = row()
                 .flex_1()
                 .min_h_0()
@@ -1547,7 +1479,7 @@ impl StudioApp {
                 .items_stretch()
                 .when(rail > 0., |d| d.child(left).child(divider(cx, 0)));
             if geometry.below && geometry.context == 0. {
-                let context_width = (geometry.scene_width * 0.4).clamp(212., 285.);
+                let context_width = geometry.inline_context_width();
                 let upper = row()
                     .flex_1()
                     .min_h_0()
@@ -1581,13 +1513,8 @@ impl StudioApp {
                     .flex_1()
                     .child(
                         camera
-                            .h(px((geometry.scene_width * 0.5625
-                                + if geometry.scene_width >= 425. {
-                                    85.
-                                } else {
-                                    54.
-                                })
-                            .min((height - 255.).max(190.))))
+                            .h(px((geometry.scene_width * 0.5625 + 85.)
+                                .min((height - 255.).max(190.))))
                             .flex_none(),
                     )
                     .child(details);

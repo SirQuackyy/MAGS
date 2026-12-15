@@ -48,7 +48,7 @@ def main(project, desktop, evidence, duration):
         env = dict(os.environ, HOME=str(run), XDG_CONFIG_HOME=str(run/'preferences'),
                    MAGS_CHECK_INPUT='sweep', MAGS_EDITOR='1', MAGS_EDITOR_LAB=str(project),
                    MAGS_TRACE_STREAM='1', MAGS_SWEEP_IMMEDIATE='1', MAGS_SWEEP_MS=str(duration))
-        for key in ('MAGS_SWEEP_HANDLES', 'MAGS_EDITOR_START', 'MAGS_DISABLE_STREAM',
+        for key in ('MAGS_SWEEP_HANDLES', 'MAGS_SWEEP_LIGHTING', 'MAGS_EDITOR_START', 'MAGS_DISABLE_STREAM',
                     'MAGS_CHECK_MODULES', 'MAGS_CHECK_DRAW'):
             env.pop(key, None)
         if mode == 'handles':
