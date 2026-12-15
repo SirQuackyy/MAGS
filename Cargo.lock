@@ -2041,6 +2041,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "cc",
  "gpui",
  "gpui_platform",
  "image",

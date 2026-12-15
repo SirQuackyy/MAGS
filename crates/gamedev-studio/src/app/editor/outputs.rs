@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
+#[cfg(target_os = "macos")]
+mod movie;
 const BLUE: u32 = 0x305ece;
 const LINE: u32 = 0x121519;
 
@@ -135,10 +137,14 @@ struct Loaded {
     bytes: u64,
     photo: Option<Photo>,
     sequence: Vec<(Photo, Duration)>,
+    times: Vec<f64>,
     text: Option<String>,
     caption: Option<String>,
 }
 fn inspect(item: &Item) -> Result<Loaded> {
+    inspect_active(item, || true)
+}
+fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     let path = item.file()?;
     let mut file = std::fs::File::open(&path)?;
     let bytes = file.metadata()?.len();
@@ -152,6 +158,7 @@ fn inspect(item: &Item) -> Result<Loaded> {
     let mut buf = [0u8; 65536];
     let mut seen = 0;
     loop {
+        ensure!(active(), "Selection changed");
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -176,9 +183,15 @@ fn inspect(item: &Item) -> Result<Loaded> {
         bytes,
         photo: None,
         sequence: Vec::new(),
+        times: Vec::new(),
         text: None,
         caption: None,
     };
+    #[cfg(target_os = "macos")]
+    if matches!(item.extension().as_str(), "mp4" | "mov") {
+        movie::extract(item, &mut result, &mut file, active)?;
+        return Ok(result);
+    }
     if picture && item.extension() == "gif" {
         use image::{AnimationDecoder, ImageDecoder};
         let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(input))?;
@@ -350,6 +363,17 @@ impl Browser {
         }
         *self = Default::default();
     }
+    fn seek_sample(&mut self, index: usize) {
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| index < l.sequence.len())
+        {
+            self.advance_at = None;
+            self.frame = index;
+            self.advance(0);
+        }
+    }
     fn advance(&mut self, delta: usize) {
         let Some(l) = &mut self.loaded else { return };
         if l.sequence.is_empty() {
@@ -377,6 +401,7 @@ impl Browser {
             2 => item.category() == "Image",
             3 => item.category() == "3D",
             4 => item.category() == "Audio",
+            5 => item.category() == "Video",
             _ => true,
         }
     }
@@ -476,16 +501,22 @@ impl StudioApp {
         }
         b.chosen = Some(it.clone());
         let token = Arc::new(());
-        b.request = Some(token.clone());
+        let current = Arc::downgrade(&token);
+        b.request = Some(token);
         cx.spawn(async move |this, cx| {
             let input = it.clone();
+            let worker = current.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { inspect(&input) })
+                .spawn(async move { inspect_active(&input, || worker.strong_count() > 0) })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 let b = &mut s.editor.outputs;
-                if !b.request.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)) {
+                if !b
+                    .request
+                    .as_ref()
+                    .is_some_and(|t| current.ptr_eq(&Arc::downgrade(t)))
+                {
                     return;
                 }
                 b.loading = false;
@@ -878,7 +909,7 @@ impl StudioApp {
             )
             .child(
                 row().p_2().flex_wrap().children(
-                    ["All", "Pending", "Images", "3D", "Audio"]
+                    ["All", "Pending", "Images", "3D", "Audio", "Video"]
                         .iter()
                         .enumerate()
                         .map(|(i, t)| {
@@ -1014,7 +1045,9 @@ impl StudioApp {
                     info = info
                         .child(
                             row()
-                                .child(label(if item.category() == "Unity" {
+                                .child(label(if item.category() == "Video" {
+                                    "Sample size"
+                                } else if item.category() == "Unity" {
                                     "Thumbnail size"
                                 } else {
                                     "Dimensions"
@@ -1024,9 +1057,19 @@ impl StudioApp {
                         )
                         .child(
                             row()
-                                .child(label("Transparency"))
+                                .child(label(if l.times.is_empty() {
+                                    "Transparency"
+                                } else {
+                                    "Preview"
+                                }))
                                 .child(div().flex_1())
-                                .child(if p.alpha { "Visible" } else { "Opaque" }),
+                                .child(if !l.times.is_empty() {
+                                    "Silent · sampled"
+                                } else if p.alpha {
+                                    "Visible"
+                                } else {
+                                    "Opaque"
+                                }),
                         );
                     if p.width.max(p.height) > 4096 {
                         info = info.child(label("Preview reduced to 4096 px"))
@@ -1035,8 +1078,41 @@ impl StudioApp {
                         let n = l.sequence.len();
                         let playing = b.advance_at.is_some();
                         info = info
-                            .child(section("ANIMATION"))
-                            .child(label(format!("Frame {} / {n}", b.frame + 1)))
+                            .child(section(if l.times.is_empty() {
+                                "ANIMATION"
+                            } else {
+                                "VIDEO SAMPLES"
+                            }))
+                            .child(label(if let Some(t) = l.times.get(b.frame) {
+                                format!("{t:.2} s     ·     Sample {} / {n}", b.frame + 1)
+                            } else {
+                                format!("Frame {} / {n}", b.frame + 1)
+                            }))
+                            .when(!l.times.is_empty(), |d| {
+                                d.child(div().flex().w_full().h(px(24.)).children((0..n).map(
+                                    |i| {
+                                        div()
+                                            .id(("movie-position", i))
+                                            .flex_1()
+                                            .h_full()
+                                            .cursor_pointer()
+                                            .border_r_1()
+                                            .border_color(rgb(LINE))
+                                            .bg(rgb(if i == b.frame {
+                                                0x9ebfff
+                                            } else if i < b.frame {
+                                                BLUE
+                                            } else {
+                                                0x394556
+                                            }))
+                                            .hover(|e| e.bg(rgb(0x729df7)))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.editor.outputs.seek_sample(i);
+                                                cx.notify()
+                                            }))
+                                    },
+                                )))
+                            })
                             .child(
                                 row()
                                     .child(tool("previous-animation", "‹", false).on_click(
@@ -1074,6 +1150,31 @@ impl StudioApp {
                                         }),
                                     )),
                             );
+                        if l.times.len() >= 3 {
+                            info = info.child(row().w_full().children(
+                                [0, n / 2, n - 1].into_iter().map(|i| {
+                                    col()
+                                        .id(("movie-keyframe", i))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(rgb(if i == b.frame { BLUE } else { LINE }))
+                                        .hover(|d| d.border_color(rgb(0x729df7)))
+                                        .child(
+                                            img(l.sequence[i].0.image.clone())
+                                                .w_full()
+                                                .h(px(46.))
+                                                .object_fit(ObjectFit::Contain),
+                                        )
+                                        .child(label(format!("{:.1} s", l.times[i])))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.editor.outputs.seek_sample(i);
+                                            cx.notify()
+                                        }))
+                                }),
+                            ));
+                        }
                     }
                 }
                 if let Some(c) = &l.caption {
@@ -1351,15 +1452,25 @@ impl StudioApp {
     pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
         use gpui::{AppContext, Keystroke, MouseUpEvent, PlatformInput};
         self._tasks.push(cx.spawn(async move|this,cx|{
-            for (step,x,y,dx) in [
+            let video = std::env::var_os("MAGS_CHECK_MOVIE").is_some();
+            let steps:&[(&str,f32,f32,f32)] = if video { &[
+                ("open",0.,0.,0.),("movie",65.,470.,0.),("seek",1090.,375.,0.),
+                ("play",972.,423.,0.),("pause",972.,423.,0.),("next",1006.,423.,0.),("end",1128.,477.,0.),
+                ("return",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else { &[
                 ("open",0f32,0f32,0f32),("pin",875.,130.,0.),("second",65.,255.,0.),("divider",565.,420.,-104.),
                 ("compare",0.,0.,0.),("actual",279.,130.,0.),("pan",417.,437.,-42.),("fit",237.,130.,0.),
                 ("model",65.,306.,0.),("orbit",440.,312.,112.),("audio",65.,360.,0.),("text",65.,414.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
-            ]{
+            ] };
+            for &(step,x,y,dx) in steps {
                 cx.background_executor().timer(Duration::from_millis(1500)).await;
                 let handle=this.update(cx,|s,_|{
                     let b=&s.editor.outputs;
+                    if video {
+                        let times=b.loaded.as_ref().map(|l|l.times.as_slice()).unwrap_or_default();
+                        println!("MAGS_MOVIE before={step} samples={} frame={} time={:?} playing={} blocked={}",times.len(),b.frame,times.get(b.frame),b.advance_at.is_some(),b.error.is_some());
+                    }
                     println!("MAGS_OUTPUT before={step} tab={:?} list={} selected={:?} ready={} A={} split={:.2} zoom={:.2} pan={:.1} review={:?}",s.tab,b.files.len(),b.chosen.as_ref().map(Item::name),b.loaded.is_some(),b.reference.is_some(),b.split,b.zoom,b.offset.0,b.chosen.as_ref().and_then(Item::id));
                     s.editor.windows.main.unwrap()
                 }).unwrap();
@@ -1702,4 +1813,30 @@ fn inspect_animation_steps_without_touching_source() {
     b.advance(1);
     assert_eq!(b.frame, 0);
     assert_eq!(bytes, std::fs::read(path).unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn movie_refuses_playlists_and_stale_requests() {
+    let env = tempfile::tempdir().unwrap();
+    let item = Item {
+        root: env.path().to_owned(),
+        rel: "movie.mp4".into(),
+        source: "Tool output",
+        review: None,
+    };
+    let content = b"#EXTM3U\nexternal.dat\n";
+    std::fs::write(item.root.join(&item.rel), content).unwrap();
+    assert_eq!(item.category(), "Video");
+    assert!(inspect_active(&item, || false)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("Selection changed"));
+    assert!(inspect(&item)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("Unsupported movie container"));
+    assert_eq!(std::fs::read(item.file().unwrap()).unwrap(), content);
 }

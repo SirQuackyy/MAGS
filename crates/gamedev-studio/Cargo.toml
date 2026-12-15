@@ -48,3 +48,6 @@ tray-icon.workspace = true
 # window renders with no text at all (buttons, labels and titles all blank).
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
+
+[build-dependencies]
+cc = "1"
