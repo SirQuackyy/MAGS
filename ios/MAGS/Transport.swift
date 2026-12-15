@@ -205,3 +205,49 @@ struct Transport {
         return Workspace(scope:space.scope,head:expected,manifest:doc)
     }
 }
+
+extension Transport {
+    func saveBacklog(_ next: SharedBacklog, in space: Workspace) async throws -> Workspace {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(next.checked())
+        guard data.count <= 4194304 else { throw Issue.oversized }
+        guard let i = space.manifest.files.firstIndex(where: { $0.path == SharedBacklog.path }) else {
+            return try await insert(SharedBacklog.path, data, in: space)
+        }
+        guard space.head.revision < Int.max else { throw Issue.invalid }
+        if space.manifest.files[i].blob?.h == data.digest { return space }
+        try await upload(data, to: space.scope)
+        var doc = Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:space.manifest.files)
+        doc.files[i].blob = Entry.Blob(h:data.digest,size:data.count,parts:[data.digest])
+        return try await publish(doc,in:space)
+    }
+}
+
+extension Transport {
+    func sharedBacklog(in space: Workspace) async throws -> SharedBacklog {
+        guard let entry = space.visible.first(where: { $0.path == SharedBacklog.path }) else { return SharedBacklog() }
+        return try JSONDecoder().decode(SharedBacklog.self, from: await contents(entry, in: space)).checked()
+    }
+    func workflows(in space: Workspace) async throws -> [WorkspaceWorkflow] {
+        var found: [String:WorkspaceWorkflow] = [:]
+        for entry in space.visible {
+            guard let report = WorkflowRecord.job(from: entry.path) else { continue }
+            try Task.checkCancellation()
+            let data = try await contents(entry, in: space)
+            let value = try JSONDecoder().decode(WorkflowRecord.self, from: data)
+            guard value.blueprintDigest.isDigest, value.source.map(WorkflowRecord.isJob) ?? true else { throw Issue.invalid }
+            let item = WorkspaceWorkflow(report: report, entry: entry, value: value)
+            if let previous = found[item.id] {
+                let a = previous.value.sequence ?? 0, b = value.sequence ?? 0
+                guard a != b else { throw Issue.conflict }
+                if a > b { continue }
+            }
+            found[item.id] = item
+        }
+        return found.values.sorted {
+            if ($0.value.gate == "awaiting-approval") != ($1.value.gate == "awaiting-approval") { return $0.value.gate == "awaiting-approval" }
+            return ($0.value.blueprint.title, $0.id) < ($1.value.blueprint.title, $1.id)
+        }
+    }
+}

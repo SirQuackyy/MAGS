@@ -387,3 +387,93 @@ struct ProjectTool:Codable,Hashable,Identifiable {
             commit:commit,plan:["project.run"]),payload:bytes)
     }
 }
+
+
+struct SharedBacklog: Codable, Equatable {
+    static let path = "Docs/Studio/Backlog.json"
+    var v = 1
+    var items: [Item] = []
+
+    struct Item: Identifiable, Codable, Equatable {
+        var id: String
+        var prompt: String
+        var priority: Int
+        var status: String
+        var workflow: String?
+    }
+    func checked() throws -> Self {
+        guard v == 1, items.count <= 1000, Set(items.map(\.id)).count == items.count else { throw Issue.invalid }
+        for item in items {
+            guard UUID(uuidString: item.id)?.uuidString.lowercased() == item.id,
+                  (1...5).contains(item.priority), !item.prompt.isEmpty, item.prompt.utf8.count <= 6000,
+                  item.status.isLabel, item.workflow.map(WorkflowRecord.isJob) ?? true else { throw Issue.invalid }
+            try WorkspaceNote.validate(item.prompt)
+        }
+        return self
+    }
+}
+
+struct WorkflowRecord: Decodable {
+    let gate, idea, blueprintDigest: String
+    let source: String?
+    let sequence: Int?
+    let blueprint: BlueprintData
+    let execution: Execution?
+    struct BlueprintData: Decodable {
+        let title, summary: String
+        let tasks: [WorkTask]
+        let critique: [Finding]
+    }
+    struct WorkTask: Decodable, Identifiable {
+        let id, title, role, detail: String
+        let deps: [String]
+    }
+    struct Finding: Decodable { let title, detail, role, severity, suggestion: String }
+    struct Execution: Decodable {
+        let state: String
+        let tasks: [TaskState]
+        let changes: [Change]?
+        struct Change: Decodable, Identifiable {
+            let path: String
+            let before, after: String?
+            let bytes: Int
+            var id: String { path }
+        }
+        struct TaskState: Decodable { let id, state: String }
+    }
+    static func isJob(_ value: String) -> Bool {
+        guard value.hasPrefix("cloud-") else { return false }
+        let uuid = String(value.dropFirst(6))
+        return UUID(uuidString: uuid)?.uuidString.lowercased() == uuid
+    }
+    static func job(from path: String) -> String? {
+        let dir = "Docs/Blueprints/"
+        guard path.hasPrefix(dir), path.hasSuffix(".json") else { return nil }
+        let id = String(path.dropFirst(dir.count).dropLast(5))
+        return isJob(id) ? id : nil
+    }
+    var stateLabel: String {
+        switch gate {
+        case "awaiting-approval": return "Needs your approval"
+        case "approved-queued": return "Approved · Queued for workers"
+        case "ready-for-review": return "Ready to merge"
+        case "merge-needs-review": return "Merge needs attention"
+        case "applied": return "Applied to project"
+        case "rejected": return "Rejected"
+        default: return gate.replacingOccurrences(of: "-", with: " ").capitalized
+        }
+    }
+    func command(action: String, original: String, note: String) throws -> String {
+        let reason = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard gate == "awaiting-approval", Self.isJob(original), blueprintDigest.isDigest,
+              ["approve","revise","reject"].contains(action), !reason.isEmpty, reason.utf8.count <= 4000 else { throw Issue.invalid }
+        return "\(action) feature \(original) \(blueprintDigest): \(reason)"
+    }
+}
+
+struct WorkspaceWorkflow: Identifiable {
+    let report: String
+    let entry: Entry
+    let value: WorkflowRecord
+    var id: String { value.source ?? report }
+}

@@ -134,6 +134,11 @@ struct Board:View {
                     }.padding(.vertical,8)
                 }.listRowBackground(Color.panel)
                 if let note=s.note { Label(note,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
+                NavigationLink {
+                    WorkflowBoard()
+                } label: {
+                    Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
+                }
                 Section("Project jobs") {
                     Picker("Filter",selection:$filter) {
                         Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3)
