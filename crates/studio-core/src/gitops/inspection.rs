@@ -1,5 +1,9 @@
 //! Local-only Git evidence. No refresh from origin, no smudge filters, no
 //! implicit parent-repository discovery and no assumption about cloud storage.
+mod cache;
+mod details;
+pub use cache::{check_cached_pointer, CacheCheck};
+pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};
 use git2::{BranchType, Repository};
 use std::path::Path;
 
@@ -13,37 +17,45 @@ pub struct RepositoryStatus {
     pub inspected: usize,
     pub total: usize,
     pub detached: bool,
+    pub details: Option<Details>,
 }
 
-fn lfs_pointer(content: &[u8]) -> bool {
-    let Ok(body) = std::str::from_utf8(content) else {
-        return false;
-    };
-    let mut lines = body.lines();
+fn lfs_pointer(content: &[u8]) -> Option<(&str, u64)> {
+    let mut lines = std::str::from_utf8(content).ok()?.lines();
     if lines.next() != Some("version https://git-lfs.github.com/spec/v1") {
-        return false;
+        return None;
     }
-    let mut oid = false;
-    let mut size = false;
+    let mut oid = None;
+    let mut size = None;
     for line in lines {
         if let Some(value) = line.strip_prefix("oid sha256:") {
-            if oid || value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return false;
+            if oid.is_some() || value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
             }
-            oid = true;
+            oid = Some(value);
         } else if let Some(value) = line.strip_prefix("size ") {
-            if size || value.parse::<u64>().is_err() {
-                return false;
+            if size.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
             }
-            size = true;
+            size = Some(value.parse().ok()?);
         } else if !line.starts_with("ext-") {
-            return false;
+            return None;
         }
     }
-    oid && size
+    Some((oid?, size?))
 }
 
 pub fn inspect(root: &Path) -> Option<RepositoryStatus> {
+    inspect_root(root, false)
+}
+
+/// Called only on a worker while browsing Workspace. No speculative scans
+/// of the worktree during Scene manipulation or while another tool is open.
+pub fn inspect_workspace(root: &Path) -> Option<RepositoryStatus> {
+    inspect_root(root, true)
+}
+
+fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
     let root = root.canonicalize().ok()?;
     let repo = Repository::open(&root).ok()?;
     if repo.workdir()?.canonicalize().ok()? != root {
@@ -72,12 +84,12 @@ pub fn inspect(root: &Path) -> Option<RepositoryStatus> {
                 .map(str::to_owned)
         });
     }
+    if browse {
+        result.details = Some(Details::read(&repo, result.head.as_deref()));
+    }
     if let Ok(index) = repo.index() {
         result.total = index.len();
-        result.conflicts = index
-            .conflicts()
-            .ok()
-            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>().ok().map(|v| v.len()));
+        result.conflicts = details::conflicts(&index, result.details.as_mut());
         if let Ok(db) = repo.odb() {
             let mut count = 0;
             for entry in index.iter().take(4096) {
@@ -89,8 +101,17 @@ pub fn inspect(root: &Path) -> Option<RepositoryStatus> {
                     };
                     if length <= 1024 {
                         let Ok(blob) = db.read(entry.id) else { break };
-                        if lfs_pointer(blob.data()) {
+                        if let Some((sha256, bytes)) = lfs_pointer(blob.data()) {
                             count += 1;
+                            if let Some(data) = &mut result.details {
+                                if data.pointers.len() < details::ROW_LIMIT {
+                                    data.pointers.push(Pointer {
+                                        path: details::label(&entry.path),
+                                        sha256: sha256.into(),
+                                        bytes,
+                                    });
+                                }
+                            }
                         }
                     }
                 }
