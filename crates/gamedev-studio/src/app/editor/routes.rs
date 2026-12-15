@@ -54,6 +54,42 @@ static ROUTES: LazyLock<Vec<Route>> = LazyLock::new(|| {
 pub(in crate::app) fn route(tab: Tab) -> Option<&'static Route> {
     ROUTES.iter().find(|r| r.tab == tab)
 }
+pub(super) fn lookup(id: &str) -> Option<(Tab, &'static str)> {
+    ROUTES.iter().find_map(|r| {
+        r.tools
+            .split_ascii_whitespace()
+            .find(|n| *n == id)
+            .map(|name| (r.tab, name))
+    })
+}
+
+fn aliases(id: &str) -> &'static str {
+    match id {
+        "lighting_bake" => "lightmap lightmaps global illumination bake gi",
+        "unity_scene_graph" => "hierarchy objects outliner",
+        "lighting_snapshot" => "capture lighting reference still",
+        "unity_run_tests" => "editmode playmode test runner",
+        "unity_console" => "logs errors warnings stack trace",
+        "unity_screenshot" => "screen grab still frame capture",
+        "unity_blockout" => "greybox graybox level layout",
+        "asset_library_search" => "find assets library models",
+        "sprite_frames_generate" => "2d animation frames",
+        "spritesheet_pack" => "sprite sheet atlas packing",
+        "auto_rig" => "skeleton rigging bones",
+        "retarget" => "transfer animation skeleton",
+        "sfx_generate" => "sound effect foley",
+        "vfx_preview" => "particle effects preview",
+        "shader_check" => "shader errors validation",
+        "dialogue_lines" => "conversation script narrative",
+        "l10n_visual_qa" => "translation overflow localization",
+        "camera_rig_preview" => "shot framing viewfinder",
+        "submit_for_review" => "stage asset approval",
+        "unity_input_replay" => "playback recording controls",
+        "build_size_report" => "player disk footprint breakdown",
+        "perf_audit" => "performance frame time fps",
+        _ => "",
+    }
+}
 pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -64,7 +100,12 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
         .flat_map(|r| {
             let q = q.clone();
             r.tools.split_ascii_whitespace().filter_map(move |id| {
-                let readable = id.replace('_', " ");
+                let readable = format!(
+                    "{} {} {}",
+                    id.replace('_', " "),
+                    title(r.tab).to_lowercase(),
+                    aliases(id)
+                );
                 if !q
                     .split_whitespace()
                     .all(|word| id.contains(word) || readable.contains(word))
@@ -88,6 +129,7 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
 pub(super) fn rail(
     tab: Tab,
     open: Option<(Tab, &'static str)>,
+    tools: &tool_list::Tools,
     cx: &mut Context<StudioApp>,
 ) -> Div {
     use super::shell::{col, label, row};
@@ -102,6 +144,40 @@ pub(super) fn rail(
         .map(|(_, g)| g)
         .or_else(|| route(tab).map(|r| r.group))
         .unwrap_or("");
+    for (group, ids) in [("Favorites", &tools.favorites), ("Recent", &tools.recent)] {
+        let mut header = false;
+        for (i, id) in ids.iter().enumerate() {
+            if group == "Recent" && tools.pinned(id) {
+                continue;
+            }
+            let Some((target, name)) = lookup(id) else {
+                continue;
+            };
+            if !header {
+                list = list.child(label(group).px_2().pt_1());
+                header = true;
+            }
+            list = list.child(
+                row()
+                    .id((group, i))
+                    .h(px(26.))
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x374767)))
+                    .child(label(if group == "Favorites" { "★" } else { "↗" }))
+                    .child(div().min_w_0().truncate().child(name.replace('_', " ")))
+                    .tooltip(crate::app::perf::tip(format!(
+                        "{} · Inspect {name}",
+                        title(target)
+                    )))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        w.focus(&app.pane_focus(w), cx);
+                        app.editor_command(Command::Locate(target, name), cx);
+                    })),
+            );
+        }
+    }
     let mut prior = "";
     for (i, r) in ROUTES.iter().enumerate() {
         let group = r.group;
@@ -183,6 +259,24 @@ pub(super) fn rail(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn user_language_finds_registered_tools_and_never_runs_them() {
+        for (phrase, id) in [
+            ("GI lightmap", "lighting_bake"),
+            ("graybox level", "unity_blockout"),
+            ("sound foley", "sfx_generate"),
+            ("stack trace", "unity_console"),
+            ("frame time", "perf_audit"),
+            ("stage asset approval", "submit_for_review"),
+        ] {
+            let (tab, name) = lookup(id).unwrap();
+            let hit = search::rank(&locations(phrase), phrase, 6, 24);
+            assert_eq!(
+                hit[0].item.cmd,
+                palette::Cmd::Editor(Command::Locate(tab, name))
+            );
+        }
+    }
     #[test]
     fn each_tool_opens_one_existing_home_without_dispatch() {
         let expected: serde_json::Value = serde_json::from_str(include_str!(

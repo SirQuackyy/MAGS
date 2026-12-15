@@ -487,7 +487,7 @@ impl StudioApp {
                     )),
             )
             .when(show_rail, |d| {
-                d.child(routes::rail(self.tab, e.open_family, cx))
+                d.child(routes::rail(self.tab, e.open_family, &e.tool_list, cx))
             })
             .when(!show_rail, |d| {
                 d.child(

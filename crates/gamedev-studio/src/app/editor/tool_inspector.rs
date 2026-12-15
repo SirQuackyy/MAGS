@@ -53,7 +53,7 @@ fn field(title: &'static str, text: &str) -> Div {
         .child(body)
 }
 
-fn reference(tab: Tab, spec: &'static Schema, cx: &mut Context<StudioApp>) -> Div {
+fn reference(tab: Tab, spec: &'static Schema, pinned: bool, cx: &mut Context<StudioApp>) -> Div {
     let name = spec.id;
     div()
         .flex()
@@ -89,6 +89,28 @@ fn reference(tab: Tab, spec: &'static Schema, cx: &mut Context<StudioApp>) -> Di
                             cx.notify()
                         })),
                 ),
+        )
+        .child(
+            row()
+                .id("favorite-tool")
+                .h(px(24.))
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x344564)))
+                .text_color(rgb(if pinned { 0xf5c779 } else { 0x98baff }))
+                .child(if pinned {
+                    "★  Remove from favorites"
+                } else {
+                    "☆  Add to favorites"
+                })
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app.tab == tab && app.editor.tool_detail == Some((tab, name)) {
+                        app.editor.remember_tool(name, true);
+                        w.focus(&app.pane_focus(w), cx);
+                        cx.notify();
+                    }
+                })),
         )
         .child(field("Required", spec.required))
         .when(spec.optional != "-", |d| {
@@ -181,7 +203,12 @@ impl StudioApp {
                     .child(label(route.group)),
             );
         if let Some(spec) = detail {
-            contents = contents.child(reference(tab, spec, cx))
+            contents = contents.child(reference(
+                tab,
+                spec,
+                self.editor.tool_list.pinned(spec.id),
+                cx,
+            ))
         }
         contents = contents.child(
             div()
@@ -237,6 +264,9 @@ impl StudioApp {
                         }
                         w.focus(&s.pane_focus(w), cx);
                         s.editor.tool_detail = (!active).then_some((tab, id));
+                        if !active {
+                            s.editor.remember_tool(id, false);
+                        }
                         cx.notify();
                     })),
             );

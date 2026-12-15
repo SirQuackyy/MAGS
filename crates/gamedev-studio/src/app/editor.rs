@@ -31,6 +31,7 @@ mod shell;
 pub mod shortcuts;
 mod tool_dock;
 mod tool_inspector;
+mod tool_list;
 use shortcuts::Command;
 
 pub(crate) fn enabled() -> bool {
@@ -482,6 +483,7 @@ pub(super) struct Editor {
     outputs: outputs::Browser,
     dock: tool_dock::Dock,
     open_family: Option<(Tab, &'static str)>,
+    tool_list: tool_list::Tools,
     tool_detail: Option<(Tab, &'static str)>,
     maximized: bool,
     bottom: f32,
@@ -551,6 +553,7 @@ impl Editor {
             right: ratios.right,
             mode: layouts.active,
             layouts,
+            tool_list: if enabled() { tool_list::Tools::read() } else { Default::default() },
             tool: 2,
             lower: Panel::Project,
             branch: "Checking Git…".into(),

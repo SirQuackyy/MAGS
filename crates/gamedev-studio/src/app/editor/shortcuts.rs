@@ -537,6 +537,7 @@ impl StudioApp {
                 {
                     self.editor_command(Page(t), cx);
                     self.editor.tool_detail = Some((t, id));
+                    self.editor.remember_tool(id, false);
                     self.editor.open_family = None;
                 }
             }
