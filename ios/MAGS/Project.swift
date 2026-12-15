@@ -516,7 +516,11 @@ struct DesktopActivity: Decodable, Identifiable {
     struct Run: Decodable, Identifiable {
         let id, title, gate: String
         let updated: Int64
+        let revision: String?
         let tasks: [Step]
+        var canRetry: Bool {
+            gate=="approved" && revision?.isDigest==true && failed && tasks.allSatisfy { ["failed","done","cancelled"].contains($0.status) }
+        }
         var failed: Bool { tasks.contains { $0.status=="failed" } }
         var stateLabel: String {
             if failed { return "Failed" }

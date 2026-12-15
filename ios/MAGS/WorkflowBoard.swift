@@ -7,6 +7,7 @@ struct WorkflowBoard: View {
     @State private var backlog = SharedBacklog()
     @State private var checkpoint: Pointer?
     @State private var newItem = ""
+    @State private var desktopRetry: String?
     @State private var removing: SharedBacklog.Item?
     @State private var priority = 3
     @State private var working = false
@@ -37,6 +38,14 @@ struct WorkflowBoard: View {
                             NavigationLink {
                                 List {
                                     Text(run.stateLabel)
+                                    if run.canRetry {
+                                        Button("Retry failed tasks on paired Mac") { desktopRetry=feed.id+"/"+run.id }
+                                            .disabled(working || !current)
+                                            .confirmationDialog("Queue this retry for the paired desktop?",isPresented:Binding(get:{desktopRetry==feed.id+"/"+run.id},set:{if !$0 {desktopRetry=nil}}),titleVisibility:.visible) {
+                                                Button("Queue retry") { Task { await retryDesktop(run,feed:feed.id) } }
+                                            }
+                                    }
+                                    if let message { Text(message).font(.callout) }
                                     ForEach(run.tasks) { task in
                                         VStack(alignment:.leading,spacing:4) {
                                             Text(task.title)
@@ -98,6 +107,17 @@ struct WorkflowBoard: View {
             backlog=items; flows=records; desktop=activity; checkpoint=base.head
         } catch is CancellationError { }
         catch { if !Task.isCancelled { message=error.localizedDescription; checkpoint=nil } }
+    }
+    private func retryDesktop(_ run:DesktopActivity.Run,feed:String) async {
+        guard current,!working,let base=studio.space else { return }
+        working=true
+        defer { working=false }
+        do {
+            let api=try await studio.client()
+            guard studio.space?.scope==base.scope && studio.space?.head==base.head else { throw Issue.stale }
+            let state=try await api.retryDesktop(run,feed:feed,in:base)
+            message=state=="queued" ? "Retry queued for the paired desktop. It will run when Studio is connected." : "Desktop retry started."
+        } catch { message=error.localizedDescription }
     }
     private func save(_ next: SharedBacklog) async {
         guard !working, current, let base=studio.space else { return }

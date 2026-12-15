@@ -402,8 +402,21 @@ impl Db {
     /// Retry only failed nodes and the descendants cancelled by their failure.
     /// Preserve completed work, checkpoints, summaries and unrelated cancellations.
     pub fn retry_failed_tasks(&self, idea: &str) -> Result<usize> {
+        self.retry_failed_revision(idea, None)
+    }
+
+    pub fn retry_failed_revision(&self, idea: &str, request: Option<(&str, &str)>) -> Result<usize> {
+        use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some((id, expected)) = request {
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
+                [format!("mags-desktop-retry:{id}")], |r| r.get(0))?;
+            let state: String = tx.query_row(
+                "SELECT COALESCE(group_concat(s,'|'),'') FROM (SELECT task_id||'.'||status||'.'||attempts||'.'||updated_ms AS s FROM tasks WHERE idea_id=? ORDER BY task_id)",
+                [idea], |r| r.get(0))?;
+            if exists || Sha256::digest(state.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>() != expected { return Ok(0); }
+        }
         let changed = tx.execute(
             "WITH RECURSIVE retry(id) AS (
                 SELECT task_id FROM tasks WHERE idea_id=?1 AND status='failed'
@@ -417,6 +430,10 @@ impl Db {
                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))",
             params![idea, now_ms(), enum_str(&GateState::Approved)],
         )?;
+        if let Some((id, expected)) = request.filter(|_| changed > 0) {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?,?)",
+                params![format!("mags-desktop-retry:{id}"), format!("{idea}:{expected}")])?;
+        }
         tx.commit()?;
         Ok(changed)
     }
@@ -940,7 +957,13 @@ mod tests {
         db.bump_retry(&idea, &ids[1]).unwrap();
         assert_eq!(db.retry_failed_tasks(&idea).unwrap(), 0);
         db.set_gate(&idea, GateState::Approved).unwrap();
-        assert_eq!(db.retry_failed_tasks(&idea).unwrap(), 2);
+        let state = db.with(|c| c.query_row("SELECT COALESCE(group_concat(s,'|'),'') FROM (SELECT task_id||'.'||status||'.'||attempts||'.'||updated_ms AS s FROM tasks WHERE idea_id=? ORDER BY task_id)", [&idea], |r| r.get::<_,String>(0))).unwrap();
+        use sha2::Digest;
+        let digest: String = sha2::Sha256::digest(state).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(db.retry_failed_revision(&idea,Some(("ticket","stale"))).unwrap(),0);
+        assert_eq!(db.retry_failed_revision(&idea,Some(("ticket",&digest))).unwrap(),2);
+        assert_eq!(db.retry_failed_revision(&idea,Some(("ticket",&digest))).unwrap(),0);
+        assert_eq!(db.meta_get("mags-desktop-retry:ticket").unwrap(),Some(format!("{idea}:{digest}")));
         assert_eq!(db.retry_failed_tasks(&idea).unwrap(), 0);
         assert_eq!(db.bump_retry(&idea, &ids[1]).unwrap(), 1);
         let statuses: Vec<_> = db.tasks(&idea).unwrap().into_iter().map(|(n, _, _)| n.status).collect();

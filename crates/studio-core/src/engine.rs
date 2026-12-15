@@ -1552,12 +1552,16 @@ impl Studio {
 
     /// Explicit recovery for an approved workflow after its retry budget ran out.
     pub async fn retry_failed(self: Arc<Self>, idea: String) -> Result<()> {
+        self.retry_failed_request(idea, None).await
+    }
+
+    pub async fn retry_failed_request(self: Arc<Self>, idea: String, request: Option<(String,String)>) -> Result<()> {
         {
             let executing = self.executing.lock();
             if executing.contains(&idea) || self.running.lock().iter().any(|(i, _)| i == &idea) {
                 bail!("Workflow is still finishing. Retry when the scheduler stops.");
             }
-            if self.db.retry_failed_tasks(&idea)? == 0 {
+            if self.db.retry_failed_revision(&idea,request.as_ref().map(|(id,revision)|(id.as_str(),revision.as_str())))? == 0 {
                 bail!("No failed tasks in a finished, approved workflow.");
             }
         }

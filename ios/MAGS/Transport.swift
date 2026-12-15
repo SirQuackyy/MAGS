@@ -229,6 +229,16 @@ extension Transport {
         guard let entry = space.visible.first(where: { $0.path == SharedBacklog.path }) else { return SharedBacklog() }
         return try JSONDecoder().decode(SharedBacklog.self, from: await contents(entry, in: space)).checked()
     }
+    func retryDesktop(_ run: DesktopActivity.Run, feed:String, in space:Workspace) async throws -> String {
+        guard run.canRetry, let revision=run.revision, UUID(uuidString:feed)?.uuidString.lowercased()==feed,
+              run.id.isLabel || run.id.matches("[A-Za-z0-9_-]{1,128}") else { throw Issue.stale }
+        let payload=["op":"retry","id":UUID().uuidString.lowercased(),"idea":run.id,"revision":revision]
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+feed,body:try JSONEncoder().encode(payload),method:"POST")
+        let response=try JSONDecoder().decode([String:String].self,from:bytes)
+        guard let state=response["state"],["queued","started","stale"].contains(state) else { throw Issue.invalid }
+        if state=="stale" { throw Issue.stale }
+        return state
+    }
     func desktopActivity(in space: Workspace) async throws -> [DesktopActivity] {
         var records=[DesktopActivity]()
         for entry in space.visible {

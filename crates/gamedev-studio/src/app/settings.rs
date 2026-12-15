@@ -186,7 +186,7 @@ impl StudioApp {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let mut child = studio_proc::tokio_command(&adapter)
-                    .args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
+                    .env("MAGS_DESKTOP_RETRY_V1","1").args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
                     .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     .kill_on_drop(true).spawn()?;
                 if let Some(input) = input {
@@ -198,6 +198,18 @@ impl StudioApp {
                 let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
                     if line == "MAGS_CONNECTED" { watching = true; }
+                    if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RETRY ") {
+                        let fields: Vec<_> = raw.split(' ').collect();
+                        if let [id, idea, rev] = fields.as_slice() {
+                            let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-')
+                                && !idea.is_empty() && idea.len()<=128 && idea.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')
+                                && rev.len()==64 && rev.bytes().all(|c| c.is_ascii_hexdigit());
+                            if let Some(studio)=b.studio().filter(|s| valid && s.paths.root==root) {
+                                b.spawn("retry",studio.retry_failed_request((*idea).to_owned(),Some(((*id).to_owned(),(*rev).to_owned()))));
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(raw)=line.strip_prefix("MAGS_TOOLS ") {
                         let tools:Vec<&str>=raw.split(',').filter(|t| !t.is_empty()).collect();
                         if tools.len()<=512 && tools.iter().all(|t| t.split_once('/').is_some_and(|(r,n)|valid_workspace(r)&&valid_workspace(n))) {
