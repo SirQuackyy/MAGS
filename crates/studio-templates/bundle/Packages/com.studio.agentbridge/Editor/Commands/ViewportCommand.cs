@@ -636,6 +636,7 @@ namespace Studio.AgentBridge
             AssemblyReloadEvents.beforeAssemblyReload-=Dispose;
             EditorApplication.playModeStateChanged-=OnPlayChange;
             ClearPreview();
+            EditorObjects.ReleasePreview(owner);
             keys.Release();
             pending.CompleteAdding();
             while (pending.TryTake(out var frame)) pool.Enqueue(frame);

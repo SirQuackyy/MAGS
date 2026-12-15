@@ -50,6 +50,14 @@ namespace Studio.AgentBridge
         }
 
         internal static bool PreviewOwnedBy(string owner) => owner!=null && owner==previewOwner;
+        internal static void ReleasePreview(string owner)
+        {
+            if (!PreviewOwnedBy(owner)) return;
+            target=null;
+            gesture=null;
+            previewOwner=null;
+            expires=0;
+        }
 
         // Tie overlays to the same selection and epoch as the last status.
         // A changed selection is hidden until the next authoritative poll.

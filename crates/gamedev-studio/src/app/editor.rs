@@ -782,6 +782,17 @@ impl StudioApp {
         if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
             if let Some(old) = e.picture.replace(next) {
                 if e.picture.as_ref().is_some_and(|p| p.stream != old.stream) {
+                    // A fresh camera cannot acknowledge a gesture begun by
+                    // the previous owner. Keep a late begin on the cancel path.
+                    e.cancel_camera();
+                    if e.drag.as_ref().is_some_and(|d| d.token.is_none()) {
+                        e.finish(false);
+                    } else {
+                        e.drag = None;
+                    }
+                    if let Ok(mut slot) = e.activity.proposal.lock() {
+                        *slot = None;
+                    }
                     e.missed = 0;
                 } else if e.mode != Mode::Playtest {
                     e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
