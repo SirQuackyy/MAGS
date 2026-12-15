@@ -51,6 +51,7 @@ pub struct Backend {
     pub engines: studio_core::workspace::Engines,
     /// The workspace daily cap paused every project (so it is announced once).
     pub workspace_capped: std::sync::atomic::AtomicBool,
+    open_generation: std::sync::atomic::AtomicU64,
 }
 
 impl Backend {
@@ -66,6 +67,7 @@ impl Backend {
             rt,
             engines,
             workspace_capped: Default::default(),
+            open_generation: Default::default(),
             tx,
             rx,
             studio: Mutex::new(None),
@@ -317,13 +319,34 @@ impl Backend {
 
     /// Open (and remember) a project; starts the engine for it.
     pub fn open_project(self: &Arc<Self>, root: &Path) {
+        use std::sync::atomic::Ordering;
         let this = self.clone();
-        let root = root.to_path_buf();
+        let root = studio_core::config::ProjectPaths::new(root).root;
+        let generation = self.open_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         self.spawn("project", async move {
             if !root.is_dir() {
                 bail!("{} does not exist", root.display());
             }
+            // Wait outside Engines::activate so opening a different project can supersede
+            // this request without closing or pausing the current workspace.
+            let mut announced = false;
+            let lease = loop {
+                if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
+                if this.engines.get(&root).is_some() { break None; }
+                if let Some(lease) = studio_core::engine::ProjectLease::try_acquire(&root)? {
+                    break Some(lease);
+                }
+                if !announced {
+                    this.log(Level::Info, "project", format!(
+                        "Another MAGS session is running {}. Waiting for it to release the project. Other projects are available.",
+                        root.display()
+                    ));
+                    announced = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            };
             let status = this.scan(Some(&root));
+            if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
             this.auto_configure(&status, Some(&root));
             let mut cfg = this.config();
             cfg.add_project(&root);
@@ -332,7 +355,12 @@ impl Backend {
             // background policy (keep running / pause / close).
             let ws = cfg.workspace.clone();
             let (open_root, open_cfg) = (root.clone(), cfg.clone());
-            let (studio, sw) = this.engines.activate(&root, ws.background, ws.max_background, move |tx| async move { Studio::open(&open_root, open_cfg, tx).await }).await?;
+            let (studio, sw) = this.engines.activate(&root, ws.background, ws.max_background, move |tx| async move {
+                match lease {
+                    Some(lease) => Studio::open_owned(lease, open_cfg, tx).await,
+                    None => Studio::open(&open_root, open_cfg, tx).await,
+                }
+            }).await?;
             // A provider Keychain prompt may stay open indefinitely. Publish the
             // engine before looking up tool secrets so paired sync can start.
             *this.studio.lock().unwrap() = Some(studio.clone());
@@ -532,6 +560,7 @@ impl Backend {
     }
 
     pub fn shutdown(&self) {
+        self.open_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.rt.block_on(self.engines.shutdown_all());
         if let Some(a) = self.rt.block_on(self.admin.lock()).take() {
             self.rt.block_on(a.shutdown());

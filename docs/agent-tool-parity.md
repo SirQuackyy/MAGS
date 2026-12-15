@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 285, including 37 added, 93 covered, 103 human-only and 52 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+Engine action rows total 286, including 37 added, 93 covered, 103 human-only and 53 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -140,6 +140,7 @@ Engine action rows total 285, including 37 added, 93 covered, 103 human-only and
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `review_decision` (engine.rs) | — | human-only | human gates |
 | Review · Confirm compared import | `accept_reviewed_output` (engine.rs) | — | human-only | Rechecks the staged set and the displayed role-worktree destinations before moving files. |
 | Review · Restore receipt | `restore_import_receipt` (engine.rs) | — | human-only | Verify the exact local Git commit and files again before restoring a lost desktop decision. |
+| Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
 | Workflow and task holds | `set_paused` (engine/pause.rs) | — | human-only | Persist or release a manual hold for the selected scope. |
 | Cancel or remove workflow | `end_workflow` (engine/pause.rs) | — | human-only | Stop a workflow and fence subsequent task starts. |
 | discard / undo merge / merge into project / rewind / save point | `rewind` (engine.rs) | — | human-only | destructive or commits on the user's branch |

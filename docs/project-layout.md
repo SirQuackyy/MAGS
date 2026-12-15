@@ -155,8 +155,13 @@ tables (`paths` folder prefixes or globs, `asmdefs`, `namespaces`, `may_use`, `e
 `forbidden_apis`, `release_forbidden_apis`, `allow_singletons`, `runtime`), `[events]
 type_patterns`, `[naming]`, `[limits]`, `[rules] <rule> = "off" | "warn" | "block"`. It is in
 every role's deny list (agents cannot relax their rules) and its summary is appended to the
-Unity Systems, QA and orchestrator instructions. The merge queue checks the changed `.cs` /
-`.asmdef` files and fails on violations the branch *introduced* by `block` rules.
+Unity Systems, QA and orchestrator instructions. The merge queue compares the committed
+integration snapshot with its Git merge base, building a separate dependency map for each
+with the same project policy. It rechecks unchanged callers when their dependency targets
+move, including references resolved by `.asmdef.meta` GUIDs. Existing violations do not block;
+new `block` violations do. If an enabled gate cannot read or check its inputs, the merge
+queue reports an error rather than passing. This is static analysis, not Unity compilation:
+for example, the C# scanner does not resolve ambiguous names like the C# compiler does.
 
 `[coverage]` in `.gamedev-agent/project.toml`: `gate = "warn"` (default) | `"block"` | `"off"`
 — new public classes/structs need at least one referencing test; `churn_days = 90`;

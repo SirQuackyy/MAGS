@@ -6,6 +6,12 @@ Open **Workflows** and check the desktop name and four-character identifier. Eac
 
 **Recent activity** shows the latest 100 events retained for 14 days in the current workspace. Companion checks in while open. A phone becomes inactive after two minutes without a check-in, which also happens when iOS suspends it. Notification preferences are per phone. Touch and hold an alert to open the relevant decision or recent activity. Apple can delay alerts. Review the current status in MAGS before acting.
 
+## Open a project on another desktop or in a second window
+
+Each updated desktop lets one local MAGS process run a project at a time. A second process waits for the first to release the project. You can open a different project while it waits. The operating system releases the lock when the owner exits, including after a crash. Leave the scheduler.lock file in place. Each desktop can still run its own local projects in the same cloud workspace.
+
+When upgrading from an older desktop, pause the workflow and wait for its workers to finish saving before switching. An older paired adapter can signal active work, but an old offline app has no project lock. Do not start a second copy against an offline legacy workspace while it is running tasks. Resume in the updated app to schedule only unfinished tasks whose dependencies are ready.
+
 ## Continue an interrupted task
 
 1. If MAGS exits while its adapter is connected, the adapter checks the last observed attempt against the desktop database. It pauses matching workers and reports them to the service. Sleep or loss of connectivity alone does not authorize a second worker.
