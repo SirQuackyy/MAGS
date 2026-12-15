@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     let check = std::env::args_os().any(|arg| arg == "--check-ui");
     let small = check && std::env::var_os("MAGS_CHECK_COMPACT").is_some();
     let backend = backend::Backend::new()?;
-    if !check { backend.updates_on_startup(); }
+    if !check && app::editor::lab().is_none() { backend.updates_on_startup(); }
     let b2 = backend.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         app::palette::bind_keys(cx);

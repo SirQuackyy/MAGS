@@ -2,6 +2,7 @@
 
 mod studio;
 mod render_check;
+pub(crate) mod editor;
 mod workflow;
 mod cloud_records;
 mod ai_playtest;
@@ -126,6 +127,7 @@ enum Filter {
 pub use nav::Tab;
 
 pub struct StudioApp {
+    editor: editor::Editor,
     backend: Arc<Backend>,
     model: Model,
     prompt: Entity<TextInput>,
@@ -462,13 +464,14 @@ impl StudioApp {
 
         let first_run = backend.config().projects.is_empty();
         let ui_prefs = backend.config().ui;
-        if !check {
+        if !check && editor::lab().is_none() {
             if let Some(last) = backend.config().last_project {
                 backend.open_project(&last);
             }
             backend.refresh_codex();
         }
         let mut app = Self {
+            editor: editor::Editor::new(),
             backend,
             model: Model::default(),
             prompt,
@@ -596,6 +599,11 @@ impl StudioApp {
         };
         if check {
             app.start_render_check(cx);
+            return app;
+        }
+        app.start_editor(cx);
+        if editor::lab().is_some() {
+            app.onboarding.whats_new = false;
             return app;
         }
         app.refresh_backlog();
@@ -1779,9 +1787,13 @@ impl Render for StudioApp {
             self.palette_pending_blur = false;
             window.focus(&self.focus, cx);
         }
-        let top = self.top_bar(cx);
-        let sidebar = self.sidebar(cx);
-        let content = self.workspace_content(cx);
+        let show = self.editor_visible();
+        let top = (!show).then(|| self.top_bar(cx));
+        let workspace = if show {
+            self.editor_shell(window, cx).into_any_element()
+        } else {
+            div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(self.workspace_content(cx)).into_any_element()
+        };
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
         let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool().map(|request| (studio, request))).map(|(studio, request)| {
@@ -1814,6 +1826,7 @@ impl Render for StudioApp {
         div()
             .id("root")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::editor_key))
             .on_action(cx.listener(|this, _: &palette::TogglePalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &palette::RunGame, _, cx| this.run_cmd(palette::Cmd::RunGame, cx)))
             .on_action(cx.listener(|this, _: &palette::BuildDev, _, cx| this.run_cmd(palette::Cmd::Build, cx)))
@@ -1854,12 +1867,12 @@ impl Render for StudioApp {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .font_family(UI)
-            .child(top)
+            .children(top)
             .children(tool_banner)
             .children(budget_banner)
             .children(jam_banner)
             .children(scene_banner)
-            .child(div().flex_1().min_h_0().flex().child(sidebar).child(content))
+            .child(workspace)
             .child(self.toasts(cx))
             .children(review)
             .children(scene_overlay)

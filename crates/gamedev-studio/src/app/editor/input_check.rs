@@ -1,0 +1,58 @@
+//! Native GPUI dispatch in the marked lab only. These events stay in this
+//! window. The harness never injects a key into macOS or the user's Editor.
+use super::*;
+use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+impl StudioApp {
+    pub(super) fn check_inputs(&mut self, cx: &mut Context<Self>) {
+        if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
+            return;
+        }
+        self._tasks.push(cx.spawn(async move |this,cx|{
+            let mut index=0;
+            let mut start=Instant::now();
+            let steps=["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"];
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                if start.elapsed()>Duration::from_secs(40){println!("MAGS_INPUT_TIMEOUT {index}");cx.update(|app|app.quit());break}
+                let ready=this.update(cx,|app,_|{
+                    let e=&app.editor;
+                    e.connected && e.modern && !e.busy && e.drag.is_none() && !e.rows.is_empty()
+                }).unwrap_or(false);
+                if !ready || start.elapsed()<Duration::from_millis(650){continue}
+                let step=steps[index];
+                let info=this.update(cx,|app,_|{
+                    let e=&app.editor;
+                    println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
+                    (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
+                }).unwrap();
+                if step=="finish" || !info.1 || info.0!=Some(3) {cx.update(|app|app.quit());break}
+                let handle=cx.update(|app|app.windows()[0]);
+                cx.update_window(handle,|_,w,cx|{
+                    let at=|x,y|point(px(x),px(y));
+                    let down=|x,y|PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position:at(x,y),click_count:1,first_mouse:false,modifiers:Default::default()});
+                    let up=|x,y|PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position:at(x,y),click_count:1,modifiers:Default::default()});
+                    let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
+                    match step {
+                        "select"|"tests"=>{
+                            let (x,y)=if step=="select"{(74.,183.)}else{(823.,507.)};
+                            w.dispatch_event(mov(x,y,None),cx);
+                            w.dispatch_event(down(x,y),cx);
+                            w.dispatch_event(up(x,y),cx);
+                        }
+                        "rotate"|"cancel"=>{
+                            w.dispatch_event(mov(1045.,210.,None),cx);
+                            w.dispatch_event(down(1045.,210.),cx);
+                            for i in 1..=50{w.dispatch_event(mov(1045.+i as f32,210.,Some(MouseButton::Left)),cx);}
+                            if step=="cancel"{w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),cx);}
+                            w.dispatch_event(up(1095.,210.),cx);
+                        }
+                        _=>{w.dispatch_keystroke(Keystroke::parse(if step=="scene"{"ctrl-1"}else{step}).unwrap(),cx);}
+                    }
+                }).unwrap();
+                start=Instant::now();
+                index+=1;
+            }
+        }));
+    }
+}

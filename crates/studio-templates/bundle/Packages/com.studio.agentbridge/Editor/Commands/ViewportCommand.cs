@@ -47,7 +47,7 @@ namespace Studio.AgentBridge
             if (!source && SceneView.lastActiveSceneView) source = SceneView.lastActiveSceneView.camera;
             if (!source) throw new CliException("No camera available");
             active = new ViewportCommand(id,source);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="RGBA8" };
+            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8" };
         }
 
         [CliCommand("viewport_close", AllowWhilePlaying = true)]
@@ -126,8 +126,7 @@ namespace Studio.AgentBridge
                 Field(buffer,32,Height);
                 Field(buffer,40,Bytes);
                 RenderPipeline.SubmitRenderRequest(camera,request);
-                reading++;
-                AsyncGPUReadback.Request(target,0,TextureFormat.RGBA32,r =>
+                AsyncGPUReadback.Request(target,0,TextureFormat.BGRA32,r =>
                 {
                     reading--;
                     if (disposed) { ReleaseIfIdle(); return; }
@@ -135,6 +134,7 @@ namespace Studio.AgentBridge
                     Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,48,Bytes);
                     if (!pending.TryAdd(buffer)) { drops++; pool.Enqueue(buffer); }
                 });
+                reading++;
                 EditorApplication.QueuePlayerLoopUpdate();
             }
             catch (Exception e)

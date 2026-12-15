@@ -1,0 +1,697 @@
+use super::*;
+use gpui::{Div, FontWeight, MouseDownEvent, MouseMoveEvent};
+const COBALT: u32 = 0x2858c9;
+const SURFACE: u32 = 0x202329;
+const SEAM: u32 = 0x111318;
+const BAR: u32 = 0x292c32;
+
+fn row() -> Div {
+    div().flex().items_center().gap_1().min_w_0()
+}
+fn col() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .bg(rgb(SURFACE))
+}
+fn strip() -> Div {
+    row()
+        .flex_none()
+        .h(px(31.))
+        .px_1()
+        .bg(rgb(BAR))
+        .border_b_1()
+        .border_color(rgb(SEAM))
+}
+fn label(s: impl Into<SharedString>) -> Div {
+    div().text_color(rgb(MUTED)).child(s.into())
+}
+fn control(
+    cx: &mut Context<StudioApp>,
+    id: &'static str,
+    name: impl Into<SharedString>,
+    cmd: Command,
+    selected: bool,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(24.))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded_sm()
+        .cursor_pointer()
+        .when(selected, |d| d.bg(rgb(COBALT)))
+        .hover(|d| d.bg(rgb(0x404858)))
+        .child(name.into())
+        .on_click(cx.listener(move |app, _, w, cx| {
+            w.focus(&app.focus, cx);
+            app.editor_command(cmd, cx);
+        }))
+}
+fn pane(title: &'static str) -> Div {
+    strip().child(div().px_2().font_weight(FontWeight::SEMIBOLD).child(title))
+}
+
+impl StudioApp {
+    pub(in crate::app) fn editor_visible(&self) -> bool {
+        self.editor.enabled
+            && !self.editor.legacy
+            && self.tab == Tab::Home
+            && (self.editor.lab.is_some() || self.backend.studio().is_some())
+    }
+    pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let e = &mut self.editor;
+        for old in e.retired.drain(..) {
+            let _ = w.drop_image(old);
+        }
+        if !w.is_window_active() {
+            e.finish(false);
+            e.resizing = None;
+        }
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height);
+        let name = e
+            .link
+            .as_ref()
+            .and_then(|l| l.root.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Project")
+            .to_string();
+        let playing = e.state["playing"] == true;
+        let paused = e.state["paused"] == true;
+        let selected = &e.state["selection"];
+        let active = selected["id"].as_str();
+        let top = strip()
+            .h(px(37.))
+            .px_2()
+            .gap_1()
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0x91b2ff))
+                    .child("◈  MAGS"),
+            )
+            .child(control(cx, "editor-home", name, Command::Legacy, false))
+            .when(width > 1040., |d| {
+                d.child(label(format!("⑂  {}", e.branch)))
+            })
+            .child(control(cx, "save", "Save", Command::Save, false))
+            .child(control(cx, "undo", "↶ Undo", Command::Undo, false))
+            .child(control(cx, "redo", "↷ Redo", Command::Redo, false))
+            .child(div().flex_1())
+            .child(control(
+                cx,
+                "play",
+                if playing { "■ Stop" } else { "▶ Play" },
+                Command::Play,
+                true,
+            ))
+            .child(control(
+                cx,
+                "pause",
+                if paused { "Resume" } else { "Ⅱ Pause" },
+                Command::Pause,
+                paused,
+            ))
+            .child(control(cx, "step", "▷│", Command::Step, false))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("find-command")
+                    .bg(rgb(SURFACE))
+                    .rounded_md()
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .child(format!("⌕   Find tool     {} K", palette::MOD_LABEL))
+                    .on_click(cx.listener(|s, _, w, cx| s.open_palette(w, cx))),
+            )
+            .child(control(
+                cx,
+                "layout",
+                format!("{:?}  ▾", e.mode),
+                Command::Layout,
+                false,
+            ))
+            .child(control(
+                cx,
+                "settings",
+                "⚙",
+                Command::Page(Tab::Settings),
+                false,
+            ));
+        let tree = div()
+            .id("scene-tree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_1()
+            .children(e.rows.iter().enumerate().map(|(i, r)| {
+                let id = r["id"].as_str().unwrap_or_default().to_owned();
+                let depth = r["depth"].as_u64().unwrap_or(0).min(16) as f32;
+                let title = r["name"].as_str().unwrap_or("Object").to_string();
+                row()
+                    .id(("object", i))
+                    .rounded_sm()
+                    .pl(px(6. + depth * 12.))
+                    .h(px(23.))
+                    .cursor_pointer()
+                    .when(active == Some(&id), |d| d.bg(rgb(COBALT)))
+                    .hover(|d| d.bg(rgb(0x394963)))
+                    .child(if r["prefab"] == true { "◇" } else { "▫" })
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.editor.panel = Panel::Hierarchy;
+                        s.editor.object("select", json!({"id":id}));
+                        cx.notify();
+                    }))
+            }));
+        let workspace = col()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(SEAM))
+            .child(strip().child(control(
+                cx,
+                "workspace",
+                "▤  Workspace   ↗",
+                Command::Page(Tab::Workspace),
+                false,
+            )))
+            .child(
+                col()
+                    .gap_2()
+                    .p_3()
+                    .child(format!("⑂   {}", e.branch))
+                    .child(label("Checkpoint    Unknown"))
+                    .child(label(if e.connected {
+                        format!("Unity    {}", e.version)
+                    } else {
+                        "Unity    Offline".into()
+                    }))
+                    .child(label(if e.lab.is_some() {
+                        "Codex    Lab offline"
+                    } else {
+                        "Codex    See Activity"
+                    })),
+            );
+        let left = col()
+            .w(px((width * e.split).clamp(155., 390.)))
+            .flex_none()
+            .child(
+                strip()
+                    .child(control(
+                        cx,
+                        "hierarchy",
+                        "Hierarchy",
+                        Command::Panel(Panel::Hierarchy),
+                        e.panel == Panel::Hierarchy,
+                    ))
+                    .child(control(
+                        cx,
+                        "tools",
+                        "Tools",
+                        Command::Page(Tab::Tools),
+                        false,
+                    )),
+            )
+            .child(
+                strip()
+                    .child(label(
+                        e.state["activeScene"]
+                            .as_str()
+                            .unwrap_or("Loaded scenes")
+                            .trim_start_matches("Assets/")
+                            .to_owned(),
+                    ))
+                    .child(div().flex_1())
+                    .child(control(cx, "refresh", "↻", Command::Refresh, false)),
+            )
+            .child(tree)
+            .child(workspace);
+        let mut inspector = col().gap_2().p_2().flex_1().child(
+            row().gap_2().child("◇").child(
+                div().font_weight(FontWeight::SEMIBOLD).child(
+                    selected["name"]
+                        .as_str()
+                        .unwrap_or("Select an object")
+                        .to_owned(),
+                ),
+            ),
+        );
+        if !selected.is_null() {
+            inspector = inspector
+                .child(label(if selected["prefab"] == true {
+                    "Prefab instance  ·  Local"
+                } else {
+                    "Scene object  ·  Local"
+                }))
+                .child(div().h(px(1.)).bg(rgb(BORDER)))
+                .child("⌖   Transform");
+            for (index, field) in ["position", "rotation", "scale"].into_iter().enumerate() {
+                let mut line = row().child(
+                    div()
+                        .w(px(55.))
+                        .child(["Position", "Rotation", "Scale"][index]),
+                );
+                for (axis, letter) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    let value = selected[field][axis].as_f64().unwrap_or_default();
+                    let shown = e
+                        .drag
+                        .as_ref()
+                        .filter(|d| d.field == field && d.axis == axis)
+                        .map_or(value, |d| d.value);
+                    line = line.child(
+                        row()
+                            .id(("axis", index * 3 + axis))
+                            .flex_1()
+                            .px_1()
+                            .h(px(23.))
+                            .rounded_sm()
+                            .bg(rgb(SEAM))
+                            .cursor_ew_resize()
+                            .hover(|d| d.bg(rgb(COBALT)))
+                            .child(label(letter))
+                            .child(format!("{shown:.2}"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    let e = &mut s.editor;
+                                    if e.busy
+                                        || !e.connected
+                                        || !e.modern
+                                        || e.state["playing"] == true
+                                        || e.drag.is_some()
+                                    {
+                                        return;
+                                    }
+                                    e.panel = Panel::Inspector;
+                                    e.drag = Some(Drag {
+                                        field,
+                                        axis,
+                                        origin: f32::from(ev.position.x),
+                                        initial: value,
+                                        value,
+                                        token: None,
+                                        finish: None,
+                                    });
+                                    e.object("begin", json!({}));
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                }
+                inspector = inspector.child(line);
+            }
+            inspector = inspector.child(label("Drag a value   ·   Esc cancels"));
+            if let Some(light) = selected["light"].as_f64() {
+                inspector = inspector
+                    .child(div().h(px(1.)).bg(rgb(BORDER)))
+                    .child(format!("☀   Light        Intensity  {light:.2}"));
+            }
+        }
+        let right = col()
+            .w(px((width * 0.265).clamp(275., 460.)))
+            .flex_none()
+            .child(pane("Inspector"))
+            .child(inspector)
+            .child(
+                strip()
+                    .child(control(
+                        cx,
+                        "agent",
+                        "Agent",
+                        Command::Page(Tab::Activity),
+                        false,
+                    ))
+                    .child(control(
+                        cx,
+                        "workflows",
+                        "Workflows",
+                        Command::Page(Tab::Workflows),
+                        false,
+                    ))
+                    .child(control(
+                        cx,
+                        "reviews",
+                        "Review",
+                        Command::Page(Tab::Review),
+                        false,
+                    ))
+                    .when(width > 1240., |d| {
+                        d.child(control(
+                            cx,
+                            "blueprint",
+                            "Blueprint",
+                            Command::Page(Tab::Blueprint),
+                            false,
+                        ))
+                    }),
+            )
+            .child(
+                col()
+                    .h(px((height * 0.34).max(150.)))
+                    .gap_2()
+                    .p_3()
+                    .child("◈   Codex   ·   Orchestrator")
+                    .child(label(if e.lab.is_some() {
+                        "Disconnected in disposable lab"
+                    } else {
+                        "Use Workflows for active tasks"
+                    }))
+                    .child(div().flex_1())
+                    .child(self.prompt.clone())
+                    .child(
+                        row().child(div().flex_1()).child(
+                            div()
+                                .id("send")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(COBALT))
+                                .cursor_pointer()
+                                .child("Send   ↵")
+                                .on_click(
+                                    cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::Send, cx)),
+                                ),
+                        ),
+                    ),
+            );
+        let mut bar = strip()
+            .child(control(
+                cx,
+                "scene",
+                "◇  Scene",
+                Command::Panel(Panel::Scene),
+                e.mode == Mode::Studio,
+            ))
+            .child(control(
+                cx,
+                "game",
+                "Game",
+                Command::Panel(Panel::Game),
+                e.mode == Mode::Playtest,
+            ))
+            .child(div().flex_1())
+            .child(control(
+                cx,
+                "still",
+                if e.still.is_some() { "Stream" } else { "Still" },
+                Command::Still,
+                false,
+            ))
+            .child(control(cx, "retry", "Retry", Command::Retry, false));
+        if e.lab.is_none() {
+            bar = bar.child(
+                div()
+                    .id("open-unity")
+                    .cursor_pointer()
+                    .child("Open in Unity ↗")
+                    .on_click(cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::OpenUnity, cx))),
+            );
+        }
+        let mut tools = strip();
+        for (i, (id, text)) in [
+            ("view", "Q"),
+            ("move", "W"),
+            ("rotate", "E"),
+            ("scale", "R"),
+            ("rect", "T"),
+            ("transform", "Y"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tools = tools.child(control(cx, id, text, Command::Tool(i), e.tool == i));
+        }
+        tools = tools
+            .child(label(
+                [
+                    "View",
+                    "Move",
+                    "Rotate",
+                    "Scale",
+                    "Rect · Unity",
+                    "Transform",
+                ][e.tool],
+            ))
+            .child(div().flex_1())
+            .child(label("Local"));
+        let mut viewport = col()
+            .relative()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x14171c));
+        let single = if let Some(path) = &e.still {
+            viewport = viewport.child(
+                img(path.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+            "Camera still".to_owned()
+        } else if let Some(frame) = &e.picture {
+            let age = now().saturating_sub(frame.capture);
+            let live = e.connected && age < 1000;
+            let seq = frame.seq;
+            let capture = frame.capture;
+            let lab = e.lab.is_some();
+            viewport = viewport
+                .child(
+                    img(frame.image.clone())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds: Bounds<Pixels>, _, _, _| {
+                            if lab && bounds.size.width > px(0.) {
+                                println!(
+                                    "MAGS_FRAME {seq} {} {}",
+                                    now().saturating_sub(capture),
+                                    now()
+                                );
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+            format!(
+                "{}   #{seq}   {age} ms   {} dropped",
+                if live {
+                    "Camera preview"
+                } else {
+                    "Stale camera"
+                },
+                frame.drops + e.missed
+            )
+        } else {
+            "No frames · choose Still or Retry".into()
+        };
+        let views = row()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .child(viewport)
+            .when(e.mode == Mode::Playtest, |d| {
+                d.child(
+                    col().flex_1().child(pane("Game  ·  Native Unity")).child(
+                        div()
+                            .p_3()
+                            .text_color(rgb(MUTED))
+                            .child("Final output and input require Unity Game view."),
+                    ),
+                )
+            });
+        let bottom = if e.panel == Panel::Console {
+            col()
+                .id("unity-console")
+                .flex_1()
+                .overflow_y_scroll()
+                .p_2()
+                .gap_1()
+                .children(e.console.iter().cloned().map(label))
+                .into_any_element()
+        } else {
+            row()
+                .id("assets")
+                .flex_1()
+                .overflow_x_scroll()
+                .px_2()
+                .gap_2()
+                .children(e.files.iter().map(|f| {
+                    col()
+                        .flex_none()
+                        .rounded_md()
+                        .w(px(96.))
+                        .h(px(76.))
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .bg(rgb(BAR))
+                        .child(div().text_color(rgb(0x93b4ff)).text_xl().child(
+                            if f.ends_with(".unity") {
+                                "◫"
+                            } else if f.ends_with(".prefab") {
+                                "◇"
+                            } else {
+                                "▤"
+                            },
+                        ))
+                        .child(f.clone())
+                }))
+                .into_any_element()
+        };
+        let center = col()
+            .flex_1()
+            .child(bar)
+            .child(tools)
+            .child(views)
+            .child(row().h(px(23.)).px_2().child(label(single)))
+            .child(
+                div()
+                    .id("horizontal-split")
+                    .h(px(5.))
+                    .bg(rgb(SEAM))
+                    .cursor_ns_resize()
+                    .hover(|d| d.bg(rgb(COBALT)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, _| s.editor.resizing = Some(1)),
+                    ),
+            )
+            .child(
+                col()
+                    .h(px(height * e.bottom))
+                    .flex_none()
+                    .child(
+                        strip()
+                            .child(control(
+                                cx,
+                                "project",
+                                "Project",
+                                Command::Panel(Panel::Project),
+                                e.panel != Panel::Console,
+                            ))
+                            .child(control(
+                                cx,
+                                "forge",
+                                "Asset Forge",
+                                Command::Page(Tab::Forge),
+                                false,
+                            ))
+                            .child(control(
+                                cx,
+                                "console",
+                                "Console",
+                                Command::Console,
+                                e.panel == Panel::Console,
+                            ))
+                            .child(div().flex_1())
+                            .child(control(cx, "edit-tests", "EditMode", Command::Tests, false)),
+                    )
+                    .child(bottom),
+            );
+        let body = row()
+            .flex_1()
+            .min_h_0()
+            .gap_0()
+            .items_stretch()
+            .child(left)
+            .child(
+                div()
+                    .id("vertical-split")
+                    .w(px(5.))
+                    .cursor_ew_resize()
+                    .hover(|d| d.bg(rgb(COBALT)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, _| s.editor.resizing = Some(0)),
+                    ),
+            )
+            .child(center)
+            .child(div().w(px(3.)))
+            .child(right);
+        let status = row()
+            .h(px(25.))
+            .px_2()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(rgb(if e.connected { OK } else { WARN }))
+                    .child(if e.connected {
+                        "●  Unity connected"
+                    } else {
+                        "○  Unity unavailable"
+                    }),
+            )
+            .child(label(e.message.clone()))
+            .child(div().flex_1())
+            .when(playing, |d| d.child("Play Mode · temporary"))
+            .when(selected["dirty"] == true || e.state["dirty"] == true, |d| {
+                d.child("● Unsaved")
+            })
+            .child(control(cx, "old-shell", "Legacy", Command::Legacy, false));
+        col()
+            .flex_1()
+            .bg(rgb(SEAM))
+            .text_xs()
+            .child(top)
+            .child(body)
+            .child(status)
+            .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
+                let e = &mut s.editor;
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                match e.resizing {
+                    Some(0) => e.split = (f32::from(ev.position.x) / width).clamp(0.14, 0.34),
+                    Some(1) => {
+                        e.bottom =
+                            ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55)
+                    }
+                    _ => {
+                        if let Some(d) = &mut e.drag {
+                            if d.finish.is_some() {
+                                return;
+                            }
+                            let rotate = d.field == "rotation";
+                            d.value = d.initial
+                                + f64::from(f32::from(ev.position.x) - d.origin)
+                                    * if rotate { 0.5 } else { 0.02 };
+                            if ev.modifiers.control || ev.modifiers.platform {
+                                let snap = if rotate { 15. } else { 0.5 };
+                                d.value = (d.value / snap).round() * snap;
+                            }
+                        } else {
+                            return;
+                        }
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.editor.resizing = None;
+                    s.editor.finish(true);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.editor.resizing = None;
+                    s.editor.finish(false);
+                    cx.notify();
+                }),
+            )
+    }
+}

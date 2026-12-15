@@ -145,7 +145,7 @@ mod tests {
     }
 }
 
-/// Wire format v1 is fixed-size, little-endian RGBA8, bottom row first.
+/// Wire format v1 is fixed-size, little-endian BGRA8, bottom row first.
 /// Never allocate from dimensions reported by the peer.
 #[derive(Debug)]
 pub struct Frame {
@@ -187,9 +187,16 @@ impl EditorSession {
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         let endpoint = Endpoint(path);
         let listener = UnixListener::bind(endpoint.0.join("frames"))?;
-        self.request("viewport_open", json!({"owner":owner}))
+        let handshake = self
+            .request("viewport_open", json!({"owner":owner}))
             .await?;
         let outcome = async {
+            ensure!(
+                handshake["format"] == "BGRA8"
+                    && handshake["width"] == WIDTH
+                    && handshake["height"] == HEIGHT,
+                "Unsupported camera stream format"
+            );
             let wait = Duration::from_secs(4);
             let (mut stream, _) = timeout(wait, listener.accept()).await??;
             drop(listener);

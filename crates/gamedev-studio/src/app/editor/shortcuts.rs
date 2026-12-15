@@ -1,0 +1,255 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Undo,
+    Redo,
+    Save,
+    SaveAs,
+    Play,
+    Pause,
+    Step,
+    Tool(usize),
+    Panel(Panel),
+    Page(Tab),
+    Refresh,
+    Still,
+    Console,
+    Tests,
+    Retry,
+    Layout,
+    Legacy,
+    Cancel,
+}
+
+use Command::{Page, Tool};
+pub const REGISTRY: &[(Command, &str, &str)] = &[
+    (Command::Undo, "Unity Undo", "ctrl-z"),
+    (Command::Redo, "Unity Redo", "ctrl-shift-z"),
+    (Command::Save, "Save scene", "ctrl-s"),
+    (Command::SaveAs, "Save scene as…", "ctrl-shift-s"),
+    (Command::Play, "Play / Stop", "ctrl-p"),
+    (Command::Pause, "Pause / Resume", "ctrl-shift-p"),
+    (Command::Step, "Step", "ctrl-alt-p"),
+    (Command::Panel(Panel::Scene), "Scene", "ctrl-1"),
+    (Command::Panel(Panel::Game), "Game", "ctrl-2"),
+    (Command::Panel(Panel::Inspector), "Inspector", "ctrl-3"),
+    (Command::Panel(Panel::Hierarchy), "Hierarchy", "ctrl-4"),
+    (Command::Panel(Panel::Project), "Project", "ctrl-5"),
+    (Page(Tab::Cutscenes), "Cutscenes", "ctrl-6"),
+    (Page(Tab::Performance), "Performance", "ctrl-7"),
+    (Page(Tab::Workspace), "Workspace", "ctrl-0"),
+    (Command::Console, "Unity Console", "ctrl-shift-c"),
+    (Page(Tab::Ship), "Build Profiles", "ctrl-shift-b"),
+    (Tool(0), "View", "q"),
+    (Tool(1), "Move", "w"),
+    (Tool(2), "Rotate", "e"),
+    (Tool(3), "Scale", "r"),
+    (Tool(4), "Rect", "t"),
+    (Tool(5), "Transform", "y"),
+    (Command::Refresh, "Refresh hierarchy", ""),
+    (Command::Still, "Camera still", ""),
+    (Command::Tests, "Run EditMode tests", ""),
+    (Command::Retry, "Reconnect Unity", ""),
+    (Command::Layout, "Cycle layout", ""),
+    (Command::Legacy, "Switch desktop shell", ""),
+    (Command::Cancel, "Cancel gesture", "escape"),
+];
+
+pub fn key(command: Command) -> String {
+    let raw = REGISTRY.iter().find(|e| e.0 == command).map_or("", |e| e.2);
+    let s = raw.replace(
+        "ctrl",
+        if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        },
+    );
+    s.split('-')
+        .map(|k| {
+            if k.len() == 1 {
+                k.to_uppercase()
+            } else {
+                k.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn resolve(k: &gpui::Keystroke) -> Option<Command> {
+    let m = k.modifiers;
+    if m.function || (m.control && m.platform) {
+        return None;
+    }
+    let modifier = m.control || (m.platform && cfg!(target_os = "macos"));
+    if !cfg!(target_os = "macos") && m.platform {
+        return None;
+    }
+    let mut name = String::new();
+    if modifier {
+        name.push_str("ctrl-")
+    }
+    if m.shift {
+        name.push_str("shift-")
+    }
+    if m.alt {
+        name.push_str("alt-")
+    }
+    name.push_str(&k.key.to_ascii_lowercase());
+    if !cfg!(target_os = "macos") && name == "ctrl-y" {
+        return Some(Command::Redo);
+    }
+    REGISTRY
+        .iter()
+        .find(|e| !e.2.is_empty() && e.2 == name)
+        .map(|e| e.0)
+}
+
+impl StudioApp {
+    pub(in crate::app) fn editor_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.enabled
+            || !self.focus.is_focused(w)
+            || self.palette_open
+            || self.onboarding.open
+            || self.diff_review.is_some()
+            || self.scene_merge.open.is_some()
+            || self.balance.sheet.is_some()
+            || ev.prefer_character_input
+                && (ev.keystroke.modifiers.alt || ev.keystroke.modifiers.control)
+        {
+            return;
+        }
+        let Some(cmd) = resolve(&ev.keystroke) else {
+            return;
+        };
+        if !self.editor_visible() && !matches!(cmd, Command::Panel(_) | Page(_) | Command::Console)
+        {
+            return;
+        }
+        cx.stop_propagation();
+        if !ev.is_held {
+            self.editor_command(cmd, cx);
+        }
+    }
+
+    pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        if !e.enabled {
+            return;
+        }
+        if e.drag.is_some() && cmd != Command::Cancel {
+            return;
+        }
+        let playing = e.state["playing"] == true;
+        let paused = e.state["paused"] == true;
+        match cmd {
+            Page(t) => self.go_tab(t),
+            Command::Legacy => {
+                e.legacy = !e.legacy;
+                self.tab = Tab::Home;
+            }
+            Command::Panel(p) => {
+                self.tab = Tab::Home;
+                e.legacy = false;
+                e.panel = p;
+                if p == Panel::Game {
+                    e.mode = Mode::Playtest
+                } else if p == Panel::Scene {
+                    e.mode = Mode::Studio
+                }
+            }
+            Command::Console => {
+                e.panel = Panel::Console;
+                e.send(Operation::Console);
+            }
+            Command::Layout => {
+                e.mode = match e.mode {
+                    Mode::Studio => Mode::Playtest,
+                    Mode::Playtest => Mode::Review,
+                    Mode::Review => Mode::Studio,
+                }
+            }
+            Command::Cancel => e.finish(false),
+            Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
+            Command::Refresh => e.object("snapshot", json!({})),
+            Command::Still => {
+                if e.still.is_some() {
+                    e.still = None
+                } else {
+                    e.send(Operation::Still)
+                }
+            }
+            Command::Tests if !playing => e.send(Operation::Tests),
+            Command::Play => e.send(Operation::Play(if playing { "exit" } else { "enter" })),
+            Command::Pause if playing => {
+                e.send(Operation::Play(if paused { "resume" } else { "pause" }))
+            }
+            Command::Step if playing && paused => e.send(Operation::Play("step")),
+            Tool(n) if !playing && e.panel == Panel::Scene => {
+                e.tool = n;
+                e.message = match n {
+                    0 => "View · camera preview",
+                    1 => "Move · drag Position in Inspector",
+                    2 => "Rotate · drag Rotation in Inspector",
+                    3 => "Scale · drag Scale in Inspector",
+                    4 => "Rect editing requires Unity",
+                    _ => "Transform · drag any Inspector axis",
+                }
+                .into();
+            }
+            Command::Undo | Command::Redo | Command::Save | Command::SaveAs
+                if !playing && e.modern =>
+            {
+                e.object(
+                    match cmd {
+                        Command::Undo => "undo",
+                        Command::Redo => "redo",
+                        Command::Save => "save",
+                        _ => "saveAs",
+                    },
+                    json!({}),
+                );
+            }
+            _ => e.message = "Unavailable in this context".into(),
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinct_history_transport_and_tools() {
+        for (cmd, _, chord) in REGISTRY.iter().filter(|e| !e.2.is_empty()) {
+            assert_eq!(
+                resolve(&gpui::Keystroke::parse(chord).unwrap()),
+                Some(*cmd),
+                "{chord}"
+            );
+        }
+        assert_eq!(
+            resolve(&gpui::Keystroke::parse("ctrl-y").unwrap()),
+            if cfg!(target_os = "macos") {
+                None
+            } else {
+                Some(Command::Redo)
+            }
+        );
+        assert_eq!(
+            resolve(&gpui::Keystroke::parse("ctrl-shift-p").unwrap()),
+            Some(Command::Pause)
+        );
+        assert_eq!(
+            resolve(&gpui::Keystroke::parse("ctrl-shift-s").unwrap()),
+            Some(Command::SaveAs)
+        );
+    }
+}

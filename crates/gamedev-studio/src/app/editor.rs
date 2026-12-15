@@ -1,0 +1,499 @@
+//! Opt-in desktop editor. Reuses StudioApp, its prompt, scheduler and runtime.
+//! One connection worker per active view. Dropping a view closes its channels.
+use super::*;
+use anyhow::{ensure, Result};
+use gpui::{img, KeyDownEvent, MouseButton, RenderImage};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
+#[cfg(debug_assertions)]
+mod input_check;
+mod shell;
+pub mod shortcuts;
+use shortcuts::Command;
+
+pub(crate) fn enabled() -> bool {
+    std::env::var_os("MAGS_EDITOR").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+pub(crate) fn lab() -> Option<PathBuf> {
+    let path = std::env::var_os("MAGS_EDITOR_LAB").map(PathBuf::from)?;
+    (enabled() && path.join(".mags-disposable").is_file()).then_some(path)
+}
+
+struct Picture {
+    image: Arc<RenderImage>,
+    seq: u64,
+    capture: u64,
+    drops: u64,
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn convert(frame: Frame) -> Picture {
+    let mut pixels = frame.pixels;
+    // Unity readback starts at the bottom, GPUI expects top-down BGRA.
+    let (upper, lower) = pixels.split_at_mut(WIDTH * HEIGHT * 2);
+    for (a, b) in upper
+        .chunks_exact_mut(WIDTH * 4)
+        .zip(lower.chunks_exact_mut(WIDTH * 4).rev())
+    {
+        a.swap_with_slice(b);
+    }
+    let image =
+        image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels).expect("validated frame");
+    Picture {
+        image: Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
+        seq: frame.sequence,
+        capture: frame.captured_ms,
+        drops: frame.dropped,
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Operation {
+    Objects(Value),
+    Play(&'static str),
+    Console,
+    Tests,
+    Still,
+}
+
+enum Reply {
+    Connected(String, String, Vec<String>),
+    Snapshot(Value),
+    Poll(Value),
+    Result(Operation, Result<Value>, Instant),
+    Lost(String),
+    Warning(String),
+    Legacy(Value),
+}
+
+struct Connection {
+    root: PathBuf,
+    send: async_channel::Sender<(Operation, Instant)>,
+    updates: async_channel::Receiver<Reply>,
+    frames: async_channel::Receiver<Picture>,
+}
+
+async fn work(
+    root: PathBuf,
+    rx: async_channel::Receiver<(Operation, Instant)>,
+    tx: async_channel::Sender<Reply>,
+    pixels: async_channel::Sender<Picture>,
+) -> Result<()> {
+    let editor = EditorSession::attach(&root).await?;
+    let branch = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(&root)
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|r| r.status.success())
+        .map(|r| String::from_utf8_lossy(&r.stdout).trim().to_owned())
+        .unwrap_or_else(|| "No branch".into());
+    let mut files = std::fs::read_dir(root.join("Assets"))?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|s| !s.ends_with(".meta") && !s.starts_with('.'))
+        .take(500)
+        .collect::<Vec<_>>();
+    files.sort();
+    tx.send(Reply::Connected(editor.version.clone(), branch, files))
+        .await?;
+    let modern = editor.supports("editor_objects") && editor.epoch.is_some();
+    if modern {
+        tx.send(Reply::Snapshot(
+            editor
+                .request("editor_objects", json!({"action":"snapshot"}))
+                .await?,
+        ))
+        .await?;
+    } else {
+        tx.send(Reply::Legacy(
+            editor
+                .request("scene_graph", json!({"includeComponents":false}))
+                .await?,
+        ))
+        .await?;
+    }
+    #[cfg(unix)]
+    if editor.supports("viewport_open") && std::env::var_os("MAGS_DISABLE_STREAM").is_none() {
+        let editor = editor.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            if editor
+                .frames(|frame| pixels.force_send(convert(frame)).is_ok())
+                .await
+                .is_err()
+            {
+                let _ = tx
+                    .send(Reply::Warning(
+                        "Camera stream unavailable · use Still or Retry".into(),
+                    ))
+                    .await;
+            }
+        });
+    }
+    let mut interval = tokio::time::interval(Duration::from_millis(500));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            op=rx.recv()=>{
+                let Ok((op,start))=op else {break};
+                if rx.is_closed(){break}
+                let result=match &op {
+                    Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
+                    Operation::Play(action)=>editor.request("play_mode",json!({"action":action})).await,
+                    Operation::Console=>editor.request("console",json!({"limit":60})).await,
+                    Operation::Tests=>editor.request("run_tests",json!({"mode":"EditMode"})).await,
+                    Operation::Still=>async {
+                        let result=editor.request("screenshot",json!({"view":"camera","width":1280,"height":720})).await?;
+                        let path=PathBuf::from(result["path"].as_str().unwrap_or_default()).canonicalize()?;
+                        ensure!(path.starts_with(root.canonicalize()?.join("Library/AgentBridge/shots")) && path.extension().is_some_and(|s|s=="png"),"Invalid camera still");
+                        Ok(json!({"path":path}))
+                    }.await,
+                };
+                let transition=matches!(op,Operation::Play("enter"|"exit")|Operation::Tests) && result.is_ok();
+                tx.send(Reply::Result(op,result,start)).await?;
+                if transition { break; }
+            },
+            _=interval.tick()=>{
+                if rx.is_closed(){break}
+                if modern {
+                    let state=editor.request("editor_objects",json!({"action":"status"})).await?;
+                    tx.send(Reply::Poll(state)).await?;
+                } else {editor.validate()?;}
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Drag {
+    field: &'static str,
+    axis: usize,
+    origin: f32,
+    initial: f64,
+    value: f64,
+    token: Option<String>,
+    finish: Option<bool>,
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    enabled: bool,
+    legacy: bool,
+    lab: Option<PathBuf>,
+    link: Option<Connection>,
+    connected: bool,
+    modern: bool,
+    busy: bool,
+    rows: Vec<Value>,
+    state: Value,
+    version: String,
+    branch: String,
+    files: Vec<String>,
+    message: String,
+    console: Vec<String>,
+    picture: Option<Picture>,
+    retired: Vec<Arc<RenderImage>>,
+    still: Option<PathBuf>,
+    drag: Option<Drag>,
+    panel: Panel,
+    mode: Mode,
+    tool: usize,
+    split: f32,
+    bottom: f32,
+    resizing: Option<usize>,
+    last_refresh: Option<Instant>,
+    retry_at: Option<Instant>,
+    missed: u64,
+    last_tests: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum Mode {
+    #[default]
+    Studio,
+    Playtest,
+    Review,
+}
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Panel {
+    #[default]
+    Scene,
+    Game,
+    Inspector,
+    Hierarchy,
+    Project,
+    Console,
+}
+
+impl Editor {
+    pub(super) fn new() -> Self {
+        Self {
+            enabled: enabled(),
+            lab: lab(),
+            split: 0.19,
+            bottom: 0.30,
+            tool: 2,
+            ..Default::default()
+        }
+    }
+    fn send(&mut self, op: Operation) {
+        if self.busy || !self.connected {
+            return;
+        }
+        if let Some(link) = &self.link {
+            if link.send.try_send((op, Instant::now())).is_ok() {
+                self.busy = true;
+                self.message = "Awaiting Unity…".into();
+            }
+        }
+    }
+    fn object(&mut self, action: &str, mut args: Value) {
+        if !self.modern {
+            return;
+        }
+        args["action"] = json!(action);
+        args["revision"] = self.state["revision"].clone();
+        if args.get("id").is_none() {
+            args["id"] = self.state["selection"]["id"].clone();
+        }
+        self.send(Operation::Objects(args))
+    }
+    fn finish(&mut self, apply: bool) {
+        let Some(d) = self.drag.as_mut() else { return };
+        if d.token.is_none() {
+            d.finish = Some(apply && d.finish != Some(false));
+            return;
+        }
+        let d = self.drag.take().unwrap();
+        self.object(
+            if apply && d.value != d.initial {
+                "commit"
+            } else {
+                "cancel"
+            },
+            json!({"field":d.field,"axis":d.axis,"value":d.value,"gesture":d.token}),
+        );
+    }
+    fn received(&mut self, update: Reply) {
+        match update {
+            Reply::Connected(version, branch, files) => {
+                self.version = version;
+                self.branch = branch;
+                self.files = files;
+                self.message = "Loading hierarchy…".into();
+            }
+            Reply::Snapshot(v) => {
+                self.rows = v["rows"].as_array().cloned().unwrap_or_default();
+                self.state = v;
+                self.modern = true;
+                self.connected = true;
+                self.message = self.last_tests.clone().unwrap_or_else(|| "Ready".into());
+            }
+            Reply::Legacy(v) => {
+                self.rows = v["roots"].as_array().cloned().unwrap_or_default();
+                self.connected = true;
+                self.message = "Legacy bridge · read only".into();
+            }
+            Reply::Poll(v) => {
+                if self.drag.is_none() && !self.busy {
+                    self.state = v;
+                }
+            }
+            Reply::Warning(s) => self.message = s,
+            Reply::Lost(s) => {
+                self.connected = false;
+                self.busy = false;
+                self.drag = None;
+                self.message = s;
+            }
+            Reply::Result(op, result, start) => {
+                self.busy = false;
+                let ms = start.elapsed().as_millis();
+                if self.lab.is_some() {
+                    println!(
+                        "MAGS_RECEIPT {:?} ok={} ms={ms}",
+                        match &op {
+                            Operation::Objects(v) => v["action"].as_str().unwrap_or("objects"),
+                            Operation::Play(a) => a,
+                            Operation::Console => "console",
+                            Operation::Tests => "EditMode",
+                            Operation::Still => "still",
+                        },
+                        result.is_ok()
+                    );
+                }
+                self.message = format!("Unity replied in {ms} ms");
+                let v = match result {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.message = e
+                            .to_string()
+                            .lines()
+                            .next()
+                            .unwrap_or("Unknown outcome · refresh")
+                            .chars()
+                            .take(105)
+                            .collect();
+                        self.drag = None;
+                        if self.message.contains("timed out") {
+                            self.connected = false;
+                        }
+                        return;
+                    }
+                };
+                match op {
+                    Operation::Objects(args) => {
+                        if args["action"] == "snapshot" {
+                            self.rows = v["rows"].as_array().cloned().unwrap_or_default();
+                        }
+                        self.state = v;
+                        if args["action"] == "begin" {
+                            if let Some(d) = self.drag.as_mut() {
+                                d.token = self.state["gesture"].as_str().map(str::to_owned);
+                                if let Some(commit) = d.finish {
+                                    self.finish(commit);
+                                }
+                            }
+                        }
+                        if args["action"] == "save" || args["action"] == "saveAs" {
+                            self.object("snapshot", json!({}));
+                        }
+                    }
+                    Operation::Console => {
+                        self.console = v["entries"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .rev()
+                            .map(|r| {
+                                format!(
+                                    "{}   {}",
+                                    r["level"].as_str().unwrap_or(""),
+                                    r["message"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .lines()
+                                        .next()
+                                        .unwrap_or("")
+                                )
+                            })
+                            .collect();
+                    }
+                    Operation::Tests => {
+                        self.message = format!(
+                            "EditMode   {} passed   {} failed   {} ms",
+                            v["passed"], v["failed"], ms
+                        );
+                        self.last_tests = Some(self.message.clone());
+                        self.connected = false;
+                        self.retry_at = Some(Instant::now()+Duration::from_millis(1500));
+                    }
+                    Operation::Still => {
+                        self.still = v["path"].as_str().map(PathBuf::from);
+                    }
+                    Operation::Play(action) => {
+                        if matches!(action, "enter" | "exit") {
+                            self.connected = false;
+                            self.retry_at = Some(Instant::now() + Duration::from_millis(900));
+                        } else {
+                            self.state["paused"] = v["isPaused"].clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl StudioApp {
+    pub(super) fn start_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.editor.enabled {
+            return;
+        }
+        #[cfg(debug_assertions)]
+        self.check_inputs(cx);
+        self._tasks.push(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            if this.update(cx, |app, cx| app.editor_tick(cx)).is_err() {
+                break;
+            }
+        }));
+    }
+    fn editor_tick(&mut self, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        let root = e
+            .lab
+            .clone()
+            .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()));
+        let visible = !e.legacy && self.tab == Tab::Home && root.is_some();
+        let reset = e
+            .link
+            .as_ref()
+            .is_some_and(|l| Some(&l.root) != root.as_ref())
+            || e.retry_at.is_some_and(|at| Instant::now() >= at);
+        if reset || (!visible && e.link.is_some()) {
+            let mut next = Editor::new();
+            if e.link.as_ref().is_some_and(|l| Some(&l.root) == root.as_ref()) {
+                next.last_tests = e.last_tests.take();
+            }
+            next.legacy = e.legacy;
+            next.mode = e.mode;
+            next.split = e.split;
+            next.bottom = e.bottom;
+            next.retired = std::mem::take(&mut e.retired);
+            if let Some(p) = e.picture.take() {
+                next.retired.push(p.image)
+            }
+            *e = next;
+            cx.notify();
+        }
+        if !visible {
+            return;
+        }
+        if e.link.is_none() {
+            let root = root.unwrap();
+            let (send, rx) = async_channel::bounded(1);
+            let (tx, updates) = async_channel::bounded(8);
+            let (pixels, frames) = async_channel::bounded(1);
+            e.link = Some(Connection {
+                root: root.clone(),
+                send,
+                updates,
+                frames,
+            });
+            e.message = "Connecting to Unity…".into();
+            self.backend.rt.spawn(async move {
+                if let Err(error) = work(root, rx, tx.clone(), pixels).await {
+                    let _ = tx.send(Reply::Lost(error.to_string())).await;
+                }
+            });
+            cx.notify();
+        }
+        while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
+            e.received(update);
+            cx.notify();
+        }
+        if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
+            if let Some(old) = e.picture.replace(next) {
+                e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
+                e.retired.push(old.image);
+            }
+            cx.notify();
+        }
+        if e.last_refresh
+            .is_none_or(|at| at.elapsed() > Duration::from_millis(500))
+        {
+            e.last_refresh = Some(Instant::now());
+            cx.notify();
+        }
+    }
+}

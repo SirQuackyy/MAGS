@@ -22,6 +22,14 @@ pub fn bind_keys(cx: &mut App) {
     const K: [&str; 6] = ["cmd-k", "cmd-shift-p", "cmd-b", "cmd-shift-u", "cmd-shift-s", "cmd-shift-a"];
     #[cfg(not(target_os = "macos"))]
     const K: [&str; 6] = ["ctrl-k", "ctrl-shift-p", "ctrl-b", "ctrl-shift-u", "ctrl-shift-s", "ctrl-shift-a"];
+    if super::editor::enabled() {
+        cx.bind_keys([
+            KeyBinding::new(K[0], TogglePalette, None),
+            KeyBinding::new("f5", RunGame, None),
+            KeyBinding::new(K[3], OpenInUnity, None),
+        ]);
+        return;
+    }
     cx.bind_keys([
         KeyBinding::new(K[0], TogglePalette, None),
         KeyBinding::new(K[1], TogglePalette, None),
@@ -35,6 +43,7 @@ pub fn bind_keys(cx: &mut App) {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    Editor(super::editor::shortcuts::Command),
     Send,
     QuickEdit,
     Enqueue,
@@ -218,6 +227,15 @@ impl StudioApp {
                 cmd: e.cmd,
             })
             .collect();
+        if super::editor::enabled() {
+            for item in &mut items {
+                if matches!(item.cmd, Cmd::SavePoint|Cmd::Autopilot|Cmd::Build) { item.keys.clear(); }
+            }
+            for &(command, label, _) in super::editor::shortcuts::REGISTRY {
+                items.push(search::Item { kind:search::Kind::Action, label:label.into(), detail:"Editor".into(),
+                    keywords:"Unity".into(), keys:super::editor::shortcuts::key(command), cmd:Cmd::Editor(command) });
+            }
+        }
         items.extend(search::tab_items());
         if !query.trim().is_empty() {
             items.extend(self.model.ideas.iter().filter(|(_, v)| !v.discarded && !v.title.is_empty()).map(|(id, v)| search::Item {
@@ -260,6 +278,7 @@ impl StudioApp {
         let idea = self.model.selected_idea.clone();
         let prompt_text = self.prompt.read(cx).text.trim().to_owned();
         match cmd {
+            Cmd::Editor(cmd) => self.editor_command(cmd, cx),
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() => {
                 self.go_tab(Tab::Setup);
                 self.backend.log(Level::Warn, "request", "Open a project first. Your request is saved on Home.");
