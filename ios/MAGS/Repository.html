@@ -33,6 +33,16 @@ h3,pre,textarea,.result h3{font-family:ui-monospace,"SF Mono",Menlo,monospace}.r
 .mark.deleted{color:light-dark(#9f2e31,#ffadae)}.mark.modified{color:light-dark(#875200,#ffc274)}.mark.renamed{color:light-dark(#38488d,#a5bdfb)}
 .diffHeads{display:flex;flex-wrap:wrap;gap:4px 13px;justify-content:space-between;margin-bottom:12px}.diffHeads small{font: .82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
 .intro,.intro h2,.intro p{overflow-wrap:anywhere}.row button{max-width:100%;overflow-wrap:anywhere}
+
+.editing{font:16px/1.55 ui-monospace,Menlo,monospace;min-height:43vh;resize:vertical;padding:12px;margin:10px 0 0}
+textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.editorNote{font-size:.95rem;line-height:1.45;color:var(--sub)}
+.editorNote:empty{margin:8px 0}.overlap h3{margin:.4em 0 .8em}.overlap summary{color:var(--accent);cursor:pointer;padding:8px 0 12px}
+.editSides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:8px 0}
+.editSides>div{min-width:0}.overlap pre{margin:.5em 0;max-height:35vh;overflow-wrap:anywhere;white-space:pre-wrap;background:Canvas}.overlap textarea{margin:12px 0 0;min-height:7em;font-size:16px}
+button:disabled{opacity:.48;cursor:default}
+@media(max-width:600px){.editSides{grid-template-columns:100%;gap:8px}.overlap .row{gap:5px}.overlap .row button{font-size:.92rem}}
+
 </style></head><body><header><strong id="name">Repository</strong><select id="branches" aria-label="Branch"></select></header><nav id="nav"></nav><main id="content"></main><p id="status" role="status"></p><script>
 'use strict'
 const call=q=>window.webkit.messageHandlers.magsRepo.postMessage(q);
@@ -219,18 +229,222 @@ async function bytes(file,target,source,ref){let first,out,offset=0;for(let i=0;
  throw Error('File is incomplete.')}
 function code(s){const pre=e('pre');const tokens=/(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:class|struct|enum|fn|func|def|let|const|var|return|import|using|public|private|override|void|if|else|switch|case|true|false|null|async|await|int|float)\b)/g;let at=0;for(const m of s.matchAll(tokens)){pre.append(document.createTextNode(s.slice(at,m.index)));const n=e('span',m[0]);n.className=m[0].startsWith('//')?'comment':/^["']/.test(m[0])?'literal':'keyword';pre.append(n);at=m.index+m[0].length}pre.append(document.createTextNode(s.slice(at)));return pre}
 function markdown(s){const a=e('article');let fence=null;for(const line of s.split('\n')){if(line.startsWith('```')){if(fence!==null){a.append(code(fence));fence=null}else fence='';continue}if(fence!==null){fence+=line+'\n';continue}const h=/^(#{1,6})\s+(.*)/.exec(line);a.append(h?e('h'+h[1].length,h[2]):e('div',line||'\u00a0'))}if(fence!==null)a.append(code(fence));return a}
-async function readFile(file,target,review){const {raw,meta}=await bytes(file,target,review?.source,review?.ref);clear();nav();main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):btn('Back to folder',navigate(tree)),e('h2',review?review.label+' · '+file:file));scrollTo(0,0);main.append(e('small',target.slice(0,12)+' · '+raw.length.toLocaleString()+' bytes'));const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true}).decode(raw)}catch{}
+async function readFile(file,target,review){const {raw,meta}=await bytes(file,target,review?.source,review?.ref);clear();nav();main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):btn('Back to folder',navigate(tree)),e('h2',review?review.label+' · '+file:file));scrollTo(0,0);main.append(e('small',target.slice(0,12)+' · '+raw.length.toLocaleString()+' bytes'));const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw)}catch{}
  const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',ogg:'audio/ogg',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
  if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){const shown=text.slice(0,160000);main.append(ext==='md'?markdown(shown):code(shown));if(shown.length<text.length)main.append(e('small','Preview shows the first 160,000 characters.'))}
  main.append(btn('System preview',()=>call({...review?.source,action:review?.source?'previewRecovery':'preview',branch,...review?.ref,commit:target,path:file})));
  if(!review&&!commit&&meta.editable&&text!==undefined)main.append(btn('Edit file',()=>editor(file,target,meta.digest,text)));
 }
-function editor(file,base,hash,text){clear();nav();const area=e('textarea');area.value=text;area.spellcheck=false;const state={path:file,dirty:false};draft=state;area.oninput=()=>state.dirty=true;main.append(e('h2','Edit '+file),area);
- const commitBtn=btn('Commit and push',async()=>{if(!confirm('Commit your edit to '+branch+'?'))return;
- try{const r=await call({action:'edit',branch,commit:base,path:file,original:hash,text:area.value});draft=null;commit=null;await refresh();await readFile(file,r.commit);status.textContent='Commit pushed.'}
- catch(x){status.textContent='Your draft is here. Pull the current version to review before pushing.';compare.hidden=false}});
- const compare=btn('Compare with latest',async()=>{await refresh();const next=info.branches.find(r=>r.name===branch)?.commit;const newer=await bytes(file,next);const latest=new TextDecoder('utf-8',{fatal:true}).decode(newer.raw);main.append(e('h2','Current branch version'),code(latest),btn('Use reviewed version as base',async()=>{base=next;hash=newer.meta.digest;status.textContent='Edit your draft above and commit when ready.'}));compare.hidden=true});
- compare.hidden=true;main.append(commitBtn,compare,btn('Cancel',navigate(()=>readFile(file,base))))}
+// Retain line terminators. The empty file has no lines and a missing final
+// newline counts as a change. Large ambiguous edits stay together for review.
+function linesOf(text){return text.match(/[^\n]*\n|[^\n]+$/g)??[]}
+function editsFrom(a,b){
+ let start=0,tail=0
+ while(start<a.length&&start<b.length&&a[start]===b[start])start++
+ while(tail<a.length-start&&tail<b.length-start&&a[a.length-tail-1]===b[b.length-tail-1])tail++
+ const n=a.length-start-tail,m=b.length-start-tail,span=m+1
+ if(!n&&!m)return []
+ if(!n||!m||(n+1)*span>1000000)return [{from:start,to:start+n,insert:b.slice(start,start+m)}]
+ const dp=new Uint32Array((n+1)*span)
+ for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--){
+  const at=i*span+j
+  dp[at]=a[start+i]===b[start+j]?1+dp[at+span+1]:Math.max(dp[at+1],dp[at+span])
+ }
+ const edits=[];let i=0,j=0,current=null
+ while(i<n||j<m){
+  if(i<n&&j<m&&a[start+i]===b[start+j]){current=null;i++;j++;continue}
+  if(!current){current={from:start+i,to:start+i,insert:[]};edits.push(current)}
+  if(j===m||i<n&&dp[(i+1)*span+j]>=dp[i*span+j+1]){current.to++;i++}
+  else current.insert.push(b[start+j++])
+ }
+ return edits
+}
+function reconcileText(initial,draftText,branchText){
+ if(draftText===initial||draftText===branchText)return [branchText]
+ if(initial===branchText)return [draftText]
+ const base=linesOf(initial)
+ const edits=['draft','branch'].flatMap((side,index)=>editsFrom(base,linesOf(index?branchText:draftText)).map(x=>({...x,side})))
+ edits.sort((a,b)=>a.from-b.from||a.to-b.to)
+ let i=0,pos=0
+ const pieces=[]
+ while(i<edits.length){
+  const from=edits[i].from,first=i
+  let end=edits[i++].to
+  while(i<edits.length&&(edits[i].from<end||edits[i].from===from))end=Math.max(end,edits[i++].to)
+  const apply=side=>{
+   let last=from;const parts=[]
+   for(let j=first;j<i;j++){
+    const x=edits[j];if(x.side!==side)continue
+    parts.push(base.slice(last,x.from).join(''),x.insert.join(''));last=x.to
+   }
+   return parts.join('')+base.slice(last,end).join('')
+  }
+  if(pos!==from)pieces.push(base.slice(pos,from).join(''))
+  const original=base.slice(from,end).join(''),mine=apply('draft'),latest=apply('branch')
+  pieces.push(mine===latest||mine===original?latest:latest===original?mine:{from,end,original,mine,latest})
+  pos=end
+ }
+ pieces.push(base.slice(pos).join(''))
+ return pieces
+}
+function formatOf(s){
+ const bom=s.startsWith('\uFEFF')?'\uFEFF':''
+ const line=s.match(/\r\n|\r|\n/)?.[0]??'\n'
+ const content=s.slice(bom.length)
+ return {bom,line,mixed:content.replaceAll(line,'').match(/[\r\n]/)!==null,display:content.replace(/\r\n?/g,'\n')}
+}
+function updateText(s,value){
+ const fmt=formatOf(s)
+ if(value===fmt.display)return s
+ // Preserve existing terminators for mixed-EOL files, including CRLF.
+ if(!fmt.mixed)return fmt.bom+value.replaceAll('\n',fmt.line)
+ const rows=s.slice(fmt.bom.length).match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g)??[]
+ const changes=editsFrom(linesOf(fmt.display),linesOf(value))
+ let pos=0;const out=[fmt.bom]
+ for(const edit of changes){
+  out.push(rows.slice(pos,edit.from).join(''))
+  edit.insert.forEach((row,i)=>{
+   const line=edit.from+i<edit.to?rows[edit.from+i].match(/(\r\n|\r|\n)$/)?.[0]:null
+   out.push(row.replace(/\n$/,line||fmt.line))
+  })
+  pos=edit.to
+ }
+ return out.join('')+rows.slice(pos).join('')
+}
+function textInput(label,value){
+ const area=e('textarea');area.spellcheck=false;area.autocomplete='off'
+ area.setAttribute('autocapitalize','off');area.setAttribute('autocorrect','off')
+ area.setAttribute('aria-label',label);area.value=value;return area
+}
+function editor(file,base,hash,original){
+ const editingBranch=branch,origin=info.repository,workspace=ws
+ const state={path:file,dirty:false}
+ draft=state
+ let mine=original,oldDraft=null
+ const scope=()=>shortBranch(editingBranch)+' · '+base.slice(0,10)
+ const sameOrigin=()=>branch===editingBranch&&ws===workspace&&info.repository===origin
+ function start(){
+  clear();nav();scrollTo(0,0)
+  heading(file,scope())
+  const fmt=formatOf(mine),area=textInput('Edit file contents',fmt.display)
+  area.className='editing';area.wrap='off'
+  const position=e('small'),banner=e('p');banner.className='editorNote';banner.setAttribute('role','status')
+  const update=()=>{
+   const left=area.value.slice(0,area.selectionStart)
+   position.textContent='Line '+(1+(left.match(/\n/g)?.length??0))+' · Column '+(left.length-left.lastIndexOf('\n'))+' · '+(fmt.mixed?'Mixed':fmt.line==='\r\n'?'CRLF':fmt.line==='\r'?'CR':'LF')+(fmt.bom?' · UTF-8 BOM':'')
+  }
+  const current=()=>updateText(mine,area.value)
+  area.oninput=()=>{state.dirty=area.value!==formatOf(original).display||mine!==original;update()}
+  for(const k of ['onselect','onkeyup','onclick'])area[k]=update
+  const wrap=btn('Wrap lines',()=>{const on=area.wrap==='off';area.wrap=on?'soft':'off';wrap.setAttribute('aria-pressed',on)})
+  const indent=btn('Indent',()=>{area.setRangeText('    ',area.selectionStart,area.selectionStart,'end');area.oninput();area.focus()})
+  const check=btn('Review changes',async()=>{
+   const proposed=current()
+   if(!sameOrigin())throw Error('Reopen the original workspace and branch.')
+   if(proposed===original){banner.textContent='You have no changes to push.';return}
+   if(new TextEncoder().encode(proposed).length>262144||proposed.includes('\0')){banner.textContent='Edits must be text up to 256 KB.';return}
+   area.readOnly=true
+   try{
+    const head=await call({action:'info'})
+    const next=head.branches.find(r=>r.name===editingBranch)?.commit
+    if(!next||head.repository!==origin||head.workspace!==workspace){
+     banner.textContent='The branch or workspace is unavailable. Your draft stays here. Copy it before leaving.';return
+    }
+    mine=proposed
+    if(next===base){review();return}
+    const newer=await bytes(file,next,null,{branch:editingBranch})
+    if(!newer.meta.editable||newer.raw.includes(0))throw Error('The latest version is read-only or binary.')
+    const latest=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(newer.raw)
+    if(!sameOrigin())throw Error('The branch has changed.')
+    if(mine===latest){await accepted(next,'Your edit is already on this branch.');return}
+    merge(next,newer.meta.digest,latest)
+   }catch{
+    banner.textContent='Couldn’t verify the latest text. Check the connection and whether the file was moved, deleted or made read-only. Your draft stays here.'
+   }finally{area.readOnly=false}
+  });check.className='primary'
+  const actions=actionRow(check,btn('Cancel',navigate(()=>readFile(file,base))))
+  if(oldDraft)actions.append(btn('Restore earlier draft',()=>{
+   if(!confirm('Return to the original branch revision and discard your latest adjustments?'))return
+   ;({mine,base,hash,original}=oldDraft);oldDraft=null;state.dirty=true;start()
+  }))
+  main.append(actionRow(wrap,indent,position),area,banner,actions)
+  update()
+ }
+ async function accepted(next,message){
+  state.dirty=false;draft=null;commit=null
+  clear();nav();heading('Saved to '+shortBranch(editingBranch),message+' · '+next.slice(0,10))
+  main.append(btn('Open saved file',()=>readFile(file,next)),btn('Refresh files',load))
+  try{await refresh();if(branch===editingBranch)await readFile(file,next)}catch{}
+  status.textContent=message
+ }
+ function review(){
+  clear();nav();scrollTo(0,0);main.append(backButton('Back to editor',start))
+  heading('Review your changes',scope()).append(e('strong',file))
+  const notice=e('p');notice.setAttribute('role','status')
+  const send=btn('Commit and push',async()=>{
+   if(!sameOrigin()||draft!==state)throw Error('Reopen the original branch.')
+   if(!confirm('Commit '+file+' to '+shortBranch(editingBranch)+'? Other devices will see this change.'))return
+   let result
+   try{result=await call({action:'edit',branch:editingBranch,commit:base,path:file,original:hash,text:mine})}
+   catch{send.disabled=true;notice.textContent='Push unconfirmed. Return to the editor and review again. We’ll check whether this edit already arrived or a newer change needs your attention.';return}
+   await accepted(result.commit,'Commit pushed.')
+  });send.className='primary'
+  main.append(patch(original,mine),notice,actionRow(send,btn('Keep editing',start)))
+ }
+ function merge(next,digest,latest){
+  const pieces=reconcileText(original,mine,latest)
+  const conflicts=pieces.filter(x=>typeof x!=='string')
+  const selected=new Map()
+  clear();nav();scrollTo(0,0);main.append(backButton('Back to editor',start))
+  heading(conflicts.length?'Review overlapping edits':'Combine changes',file).append(e('small',shortBranch(editingBranch)+' · '+base.slice(0,8)+' → '+next.slice(0,8)))
+  main.append(e('p',conflicts.length?'Choose how to combine each overlapping section. Separate edits are included automatically.':'The branch moved ahead. Your edits and the latest changes fit together. Review the combined draft before publishing.'))
+  const progress=e('p');progress.setAttribute('role','status');progress.className='editorNote'
+  const preview=e('div')
+  const combined=()=>pieces.map(x=>typeof x==='string'?x:selected.get(x)).join('')
+  const apply=btn('Use combined draft',()=>{
+   if(conflicts.some(x=>!selected.has(x)))return
+   oldDraft={base,hash,original,mine}
+   mine=combined();base=next;hash=digest;original=latest;state.dirty=mine!==latest
+   start();status.textContent=state.dirty?'Combined draft ready. Review changes before pushing.':'Your choices already match the branch. Nothing to push.'
+  });apply.className='primary'
+  const update=()=>{
+   apply.disabled=selected.size!==conflicts.length
+   progress.textContent=apply.disabled?selected.size+' of '+conflicts.length+' resolved':'Changes to the latest version'
+   preview.replaceChildren()
+   if(!apply.disabled)preview.append(combined()===latest?e('p','No remaining changes to push.'):patch(latest,combined()))
+  }
+  let number=0
+  for(const c of conflicts){
+   const box=e('section');box.className='result overlap'
+   const label=c.from===c.end?'Insert at line '+(c.from+1):c.from+1===c.end?'Line '+c.end:'Lines '+(c.from+1)+'–'+c.end
+   box.append(e('small','Conflict '+(++number)+' of '+conflicts.length),e('h3',label))
+   const excerpt=(label,s)=>{
+    const p=e('div');p.append(e('strong',label))
+    if(!s)p.append(e('p','No text'))
+    else {p.append(code(s));if(!s.endsWith('\n'))p.append(e('small','No final newline'))}
+    return p
+   }
+   const prior=e('details');prior.append(e('summary','Original version'),excerpt('Common version',c.original));box.append(prior)
+   const sides=e('div');sides.className='editSides';sides.append(excerpt('My draft',c.mine),excerpt('Latest on branch',c.latest))
+   const custom=textInput('Custom text for conflict '+number,formatOf(c.mine).display)
+   custom.hidden=true
+   const buttons=actionRow()
+   const set=which=>{
+    custom.hidden=which!==2
+    selected.set(c,which===0?c.mine:which===1?c.latest:updateText(c.mine||c.latest,custom.value))
+    Array.from(buttons.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(which===i)))
+    update()
+   }
+   custom.oninput=()=>set(2)
+   for(const [i,label] of ['Keep mine','Use latest','Edit section'].entries())buttons.append(btn(label,()=>set(i)))
+   box.append(sides,buttons,custom);main.append(box)
+  }
+  main.append(progress,preview,actionRow(apply,btn('Cancel merge',start)))
+  update()
+ }
+ start()
+}
+
 const recover=q=>call({...q,action:'recovery'});
 function toolName(r){if(r.tool==='level_generate')return 'Generate level';return r.tool==='codex'?'Codex':r.tool.replaceAll('_',' ').replace(/^\w/,letter=>letter.toUpperCase())}
 async function savedResults(archive=false){
