@@ -7,7 +7,7 @@ const SURFACE: u32 = 0x202329;
 const SEAM: u32 = 0x111318;
 const BAR: u32 = 0x292c32;
 
-fn image_rect(bounds: Bounds<Pixels>) -> [f32; 4] {
+pub(super) fn image_rect(bounds: Bounds<Pixels>) -> [f32; 4] {
     let w = f32::from(bounds.size.width);
     let h = f32::from(bounds.size.height);
     let scale = (w / WIDTH as f32).min(h / HEIGHT as f32);
@@ -693,6 +693,7 @@ impl StudioApp {
                                         field,
                                         axis,
                                         origin: f32::from(ev.position.x),
+                                        handle: None,
                                         initial: value,
                                         value,
                                         token: None,
@@ -1001,7 +1002,11 @@ impl StudioApp {
             let camera_bounds = e.camera_bounds.clone();
             let paint_rate = e.paint_rate.clone();
             let ack = frame.camera_ack.unwrap_or_default();
+            let gizmo = e.gizmo(frame);
             let last_ack = e.last_camera_ack.clone();
+            #[cfg(debug_assertions)]
+            let comparison = (lab && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("sweep"))
+                .then(|| (e.lab_pixels.clone(), frame.image.clone()));
             let fps = paint_rate
                 .borrow()
                 .read(stream, Instant::now())
@@ -1049,6 +1054,14 @@ impl StudioApp {
                             e.dock.select_scene();
                             e.panel = Panel::Scene;
                             if e.start_camera(stream,event,(x,y)) {cx.notify();return;}
+                            if let (Some(overlay),Some(bounds))=(gizmo,e.camera_bounds.get()) {
+                                if let Some(handle)=overlay.hit(bounds,event.position) {
+                                    e.start_handle(handle,overlay.revision(),stream);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                    return;
+                                }
+                            }
                             e.object(
                                 "pick",
                                 json!({"x":x,"y":y,"sequence":seq,"stream":stream,"treeRevision":e.tree_revision}),
@@ -1065,8 +1078,9 @@ impl StudioApp {
                 .child(
                     canvas(
                         |_, _, _| {},
-                        move |bounds: Bounds<Pixels>, _, _, _| {
+                        move |bounds: Bounds<Pixels>, _, window, _| {
                             camera_bounds.set(Some(bounds));
+                            if let Some(overlay)=gizmo { overlay.paint(bounds,window); }
                             if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                                 activity.mark(None);
                                 paint_rate.borrow_mut().mark(stream,seq,Instant::now());
@@ -1075,6 +1089,17 @@ impl StudioApp {
                                     return;
                                 }
                                 let stamp = now();
+                                #[cfg(debug_assertions)]
+                                if let Some((saved,image))=&comparison {
+                                    let mut before=saved.borrow_mut();
+                                    if before.as_ref().is_none_or(|(old,prior,_)| (*old,*prior)!=(stream,seq)) {
+                                        let different=before.as_ref().is_some_and(|(old,_,last)|{
+                                            *old==stream && last.as_bytes(0).zip(image.as_bytes(0)).is_some_and(|(a,b)|a!=b)
+                                        });
+                                        println!("MAGS_DELTA {stream} {seq} {}",u8::from(different));
+                                        *before=Some((stream,seq,image.clone()));
+                                    }
+                                }
                                 if ack>0 && last_ack.replace(ack)!=ack {
                                     println!("MAGS_VIEW {stream} {seq} {ack} {stamp}");
                                 }
@@ -1726,8 +1751,12 @@ impl StudioApp {
                         }
                         let rotate = d.field == "rotation";
                         d.value = d.initial
-                            + f64::from(f32::from(ev.position.x) - d.origin)
-                                * if rotate { 0.5 } else { 0.02 };
+                            + if let Some(handle) = d.handle {
+                                handle.delta(ev.position)
+                            } else {
+                                f64::from(f32::from(ev.position.x) - d.origin)
+                                    * if rotate { 0.5 } else { 0.02 }
+                            };
                         if ev.modifiers.control || ev.modifiers.platform {
                             let increment = match d.field {
                                 "rotation" => &e.state["rotationSnap"],
@@ -1741,6 +1770,15 @@ impl StudioApp {
                             d.value = (d.value / snap).round() * snap;
                         }
                         e.preview_transform();
+                        // A fresh stream already schedules one paint per new image.
+                        // Pointer events can arrive hundreds of times a second.
+                        if e.still.is_none()
+                            && e.picture.as_ref().is_some_and(|p| {
+                                p.transform_preview && now().saturating_sub(p.capture) < 100
+                            })
+                        {
+                            return;
+                        }
                     } else {
                         return;
                     }

@@ -271,6 +271,56 @@ fn transform_packets_are_finite_and_gesture_bound() {
     assert!(TransformSample { axis: 3, ..sample }.packet().is_none());
 }
 
+/// Normalized top-down projection of the selected Transform, captured with
+/// the image. Position uses parent coordinates, rotation and scale use local axes.
+#[derive(Debug, Clone, Copy)]
+pub struct SelectionAxes {
+    pub revision: u64,
+    pub pivot: [f32; 2],
+    pub position: [[f32; 3]; 3],
+    pub local: [[f32; 2]; 3],
+}
+
+#[cfg(unix)]
+impl SelectionAxes {
+    fn decode(bytes: [u8; 76]) -> Option<Self> {
+        let revision = u64::from_le_bytes(bytes[..8].try_into().ok()?);
+        if revision == 0 {
+            return None;
+        }
+        let mut values = [0.; 17];
+        for (slot, bytes) in values.iter_mut().zip(bytes[8..].chunks_exact(4)) {
+            *slot = f32::from_le_bytes(bytes.try_into().ok()?);
+            if !slot.is_finite() || slot.abs() > 1e6 {
+                return None;
+            }
+        }
+        let [x, y, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] = values;
+        ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some(Self {
+            revision,
+            pivot: [x, y],
+            position: [[a, b, c], [d, e, f], [g, h, i]],
+            local: [[j, k], [l, m], [n, o]],
+        })
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_projection_does_not_attach_to_scene() {
+    let mut bytes = [0; 76];
+    assert!(SelectionAxes::decode(bytes).is_none());
+    bytes[0] = 7;
+    bytes[72..].copy_from_slice(&0.6f32.to_le_bytes());
+    let axes = SelectionAxes::decode(bytes).unwrap();
+    assert_eq!(axes.revision, 7);
+    assert_eq!(axes.local[2][1], 0.6);
+    bytes[12..16].copy_from_slice(&1.5f32.to_le_bytes());
+    assert!(SelectionAxes::decode(bytes).is_none());
+    bytes[12..16].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(SelectionAxes::decode(bytes).is_none());
+}
+
 /// Wire format v2 is fixed-size, little-endian BGRA8. On Metal the camera is bottom-up and Game is top-down.
 /// Never allocate from dimensions reported by the peer.
 #[derive(Debug)]
@@ -280,6 +330,7 @@ pub struct Frame {
     /// Some only on a negotiated navigation stream. Zero means no motion yet.
     pub camera_ack: Option<u64>,
     pub transform_preview: bool,
+    pub axes: Option<SelectionAxes>,
     pub sequence: u64,
     pub captured_ms: u64,
     pub dropped: u64,
@@ -423,6 +474,7 @@ impl EditorSession {
         let mut open = json!({"owner":owner});
         if navigation.is_some() {
             open["cameraNavigation"] = json!(1);
+            open["selectionAxes"] = json!(1);
         }
         let handshake = self.request("viewport_open", open).await?;
         let v3 =
@@ -482,6 +534,13 @@ impl EditorSession {
                     } else {
                         None
                     };
+                    let axes = if v3 && handshake["selectionAxes"] == 1 {
+                        let mut bytes = [0; 76];
+                        timeout(wait, stream.read_exact(&mut bytes)).await??;
+                        SelectionAxes::decode(bytes)
+                    } else {
+                        None
+                    };
                     let mut pixels = vec![0; SIZE];
                     timeout(wait, stream.read_exact(&mut pixels)).await??;
                     last = sequence;
@@ -490,6 +549,7 @@ impl EditorSession {
                         game: source == 1,
                         camera_ack,
                         transform_preview,
+                        axes,
                         input: handshake["input"] == true,
                         sequence,
                         captured_ms,

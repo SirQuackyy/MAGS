@@ -730,6 +730,15 @@ impl StudioApp {
                 e.tool = n;
                 e.message = match n {
                     0 => "View · camera preview",
+                    1 if e.picture.as_ref().is_some_and(|p| e.gizmo(p).is_some()) => {
+                        "Move · drag an arrow · hold Ctrl or Cmd to snap"
+                    }
+                    2 if e.picture.as_ref().is_some_and(|p| e.gizmo(p).is_some()) => {
+                        "Rotate · drag along a ring · Esc cancels"
+                    }
+                    3 if e.picture.as_ref().is_some_and(|p| e.gizmo(p).is_some()) => {
+                        "Scale · drag a square · Esc cancels"
+                    }
                     1 => "Move · drag Position in Inspector",
                     2 => "Rotate · drag Rotation in Inspector",
                     3 => "Scale · drag Scale in Inspector",

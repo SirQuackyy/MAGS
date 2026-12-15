@@ -10,6 +10,7 @@ use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
 mod activity;
 mod camera;
 mod floating;
+mod gizmo;
 mod hierarchy;
 #[cfg(debug_assertions)]
 mod input_check;
@@ -41,6 +42,7 @@ struct Picture {
     input: bool,
     camera_ack: Option<u64>,
     transform_preview: bool,
+    axes: Option<studio_core::editor_session::SelectionAxes>,
     stream: u64,
     seq: u64,
     capture: u64,
@@ -72,6 +74,7 @@ fn convert(frame: Frame, stream: u64) -> Picture {
         input: frame.input,
         camera_ack: frame.camera_ack,
         transform_preview: frame.transform_preview,
+        axes: frame.axes,
         stream,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
         seq: frame.sequence,
@@ -308,7 +311,7 @@ async fn work(
 }
 
 fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
-    if args["action"] == "pick" {
+    if args["action"] == "pick" || (args["action"] == "begin" && args.get("stream").is_some()) {
         ensure!(
             args["stream"] == stream,
             "Preview reconnected. Pick again on a fresh image."
@@ -352,6 +355,7 @@ struct Drag {
     field: &'static str,
     axis: usize,
     origin: f32,
+    handle: Option<gizmo::Grip>,
     initial: f64,
     value: f64,
     token: Option<String>,
@@ -387,6 +391,8 @@ pub(super) struct Editor {
     paint_rate: std::rc::Rc<std::cell::RefCell<activity::PaintRate>>,
     camera_drag: Option<camera::Drag>,
     last_camera_ack: std::rc::Rc<std::cell::Cell<u64>>,
+    #[cfg(debug_assertions)]
+    lab_pixels: std::rc::Rc<std::cell::RefCell<Option<(u64, u64, Arc<RenderImage>)>>>,
     camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,

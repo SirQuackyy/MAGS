@@ -51,6 +51,13 @@ namespace Studio.AgentBridge
 
         internal static bool PreviewOwnedBy(string owner) => owner!=null && owner==previewOwner;
 
+        // Tie overlays to the same selection and epoch as the last status.
+        // A changed selection is hidden until the next authoritative poll.
+        internal static long ProjectionRevision(GameObject go) =>
+            generation==Bridge.Epoch && go && go==lastSelection && go.scene.isLoaded &&
+            !EditorApplication.isPlayingOrWillChangePlaymode && PrefabStageUtility.GetCurrentPrefabStage()==null
+                ? revision : 0;
+
         internal static string Id(GameObject go)
         {
             if (!go) return "";

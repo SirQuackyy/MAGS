@@ -1,0 +1,281 @@
+//! Hit testing and drawing use the same projection carried by the painted Unity frame.
+//! No independent scene graph, writable Transform cache or synthetic motion.
+use super::*;
+use gpui::{point, PathBuilder, Point, Window};
+use studio_core::editor_session::SelectionAxes;
+
+type XY = [f32; 2];
+fn add([x, y]: XY, [u, v]: XY) -> XY {
+    [x + u, y + v]
+}
+fn sub([x, y]: XY, [u, v]: XY) -> XY {
+    [x - u, y - v]
+}
+fn mul([x, y]: XY, k: f32) -> XY {
+    [x * k, y * k]
+}
+fn dot([x, y]: XY, [u, v]: XY) -> f32 {
+    x * u + y * v
+}
+fn len([x, y]: XY) -> f32 {
+    x.hypot(y)
+}
+fn pt([x, y]: XY) -> Point<Pixels> {
+    point(px(x), px(y))
+}
+const COLORS: [u32; 3] = [0xff6961, 0x74e484, 0x55adff];
+const SEGMENTS: usize = 48;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Grip {
+    pub field: &'static str,
+    pub axis: usize,
+    start: XY,
+    // Project a mouse displacement onto the initial axis or ring tangent.
+    slope: XY,
+    depth: f32,
+}
+
+impl Grip {
+    pub(super) fn delta(&self, at: Point<Pixels>) -> f64 {
+        let raw = dot(sub([at.x.into(), at.y.into()], self.start), self.slope);
+        // Don't drag through the projection's vanishing point.
+        f64::from(raw / (1. - raw * self.depth).max(0.1))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Gizmo {
+    axes: SelectionAxes,
+    tool: usize,
+    active: Option<usize>,
+}
+impl Editor {
+    pub(super) fn gizmo(&self, frame: &Picture) -> Option<Gizmo> {
+        let axes = frame.axes?;
+        if self.state["revision"].as_u64() != Some(axes.revision)
+            || !self.state["selection"]["id"].is_string()
+            || !self.connected
+            || self.state["playing"] != false
+            || self.camera_drag.is_some()
+            || now().saturating_sub(frame.capture) >= 500
+            || self.still.is_some()
+            || self.capture
+        {
+            return None;
+        }
+        let tool = match self.drag.as_ref().map(|d| d.field) {
+            Some("position") => 1,
+            Some("rotation") => 2,
+            Some("scale") => 3,
+            Some(_) => return None,
+            None => self.tool,
+        };
+        (1..=3).contains(&tool).then_some(Gizmo {
+            axes,
+            tool,
+            active: self.drag.as_ref().map(|d| d.axis),
+        })
+    }
+
+    pub(super) fn start_handle(&mut self, handle: Grip, revision: u64, stream: u64) -> bool {
+        if !self.navigable(stream) || self.busy || self.state["revision"].as_u64() != Some(revision)
+        {
+            return false;
+        }
+        let Some(value) = self.state["selection"][handle.field][handle.axis].as_f64() else {
+            return false;
+        };
+        self.drag = Some(Drag {
+            field: handle.field,
+            axis: handle.axis,
+            origin: handle.start[0],
+            handle: Some(handle),
+            value,
+            initial: value,
+            token: None,
+            preview_since: None,
+            finish: None,
+        });
+        self.object("begin", json!({"stream":stream}));
+        true
+    }
+}
+
+impl Gizmo {
+    pub(super) fn revision(&self) -> u64 {
+        self.axes.revision
+    }
+    // The image rectangle includes the actual contain fit and letterboxing.
+    fn strokes(&self, bounds: Bounds<Pixels>, mut emit: impl FnMut(usize, &[XY], XY, f32)) {
+        let [x, y, w, h] = shell::image_rect(bounds);
+        if w < 130. || h < 80. {
+            return;
+        }
+        let projected = |u: f32, v: f32| [u * w, v * h];
+        let c = add([x, y], projected(self.axes.pivot[0], self.axes.pivot[1]));
+        let r = (h * 0.155).clamp(29., 55.);
+        let basis = self.axes.local.map(|[u, v]| projected(u, v));
+        let max = basis.iter().map(|p| len(*p)).fold(0., f32::max);
+        for i in 0..3 {
+            if self.tool == 2 {
+                if max < 0.01 {
+                    continue;
+                }
+                let a = mul(basis[(i + 1) % 3], r / max);
+                let b = mul(basis[(i + 2) % 3], r / max);
+                let path: [XY; SEGMENTS + 1] = std::array::from_fn(|j| {
+                    let t = std::f32::consts::TAU * j as f32 / SEGMENTS as f32;
+                    add(c, add(mul(a, t.cos()), mul(b, t.sin())))
+                });
+                emit(i, &path, [0., 0.], 0.);
+                continue;
+            }
+            let [u, v, depth] = self.axes.position[i];
+            let vector = if self.tool == 1 {
+                projected(u, v)
+            } else {
+                basis[i]
+            };
+            let n = len(vector);
+            if n < 0.5 {
+                continue;
+            }
+            let dir = mul(vector, 1. / n);
+            let side = [-dir[1], dir[0]];
+            let end = add(c, mul(dir, r));
+            let tip = |x, y| add(end, add(mul(dir, x), mul(side, y)));
+            if self.tool == 1 {
+                emit(
+                    i,
+                    &[add(c, mul(dir, 5.)), end, tip(-9., -4.), tip(-9., 4.), end],
+                    mul(dir, 1. / n),
+                    depth,
+                )
+            } else {
+                emit(
+                    i,
+                    &[
+                        add(c, mul(dir, 5.)),
+                        end,
+                        tip(0., -4.),
+                        tip(8., -4.),
+                        tip(8., 4.),
+                        tip(0., 4.),
+                        end,
+                    ],
+                    mul(dir, 0.01),
+                    0.,
+                )
+            }
+        }
+    }
+
+    pub(super) fn hit(&self, bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Grip> {
+        let p = [at.x.into(), at.y.into()];
+        let mut closest = 8.;
+        let mut grip = None;
+        self.strokes(bounds, |axis, path, slope, depth| {
+            for pair in path.windows(2) {
+                let dir = sub(pair[1], pair[0]);
+                let norm = dot(dir, dir);
+                if norm < 0.1 {
+                    continue;
+                }
+                let ratio = (dot(sub(p, pair[0]), dir) / norm).clamp(0., 1.);
+                let distance = len(sub(p, add(pair[0], mul(dir, ratio))));
+                if distance < closest {
+                    closest = distance;
+                    let slope = if self.tool == 2 {
+                        mul(
+                            dir,
+                            (360. / SEGMENTS as f32 / norm.sqrt()).min(2.) / norm.sqrt(),
+                        )
+                    } else {
+                        slope
+                    };
+                    grip = Some(Grip {
+                        field: ["", "position", "rotation", "scale"][self.tool],
+                        axis,
+                        start: p,
+                        slope,
+                        depth,
+                    });
+                }
+            }
+        });
+        grip
+    }
+    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        self.strokes(bounds, |i, path, _, _| {
+            let active = self.active == Some(i);
+            let color = if active { 0xffdf70 } else { COLORS[i] };
+            for (thickness, ink) in [(4.5, 0x17202d), (if active { 3. } else { 2. }, color)] {
+                let mut pb = PathBuilder::stroke(px(thickness));
+                pb.move_to(pt(path[0]));
+                for position in &path[1..] {
+                    pb.line_to(pt(*position));
+                }
+                if let Ok(shape) = pb.build() {
+                    window.paint_path(shape, rgb(ink));
+                }
+            }
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn test_handle(&self, bounds: Bounds<Pixels>, axis: usize) -> Option<(XY, XY)> {
+        let mut best = 0.;
+        let mut result = None;
+        self.strokes(bounds, |i, path, _, _| {
+            if axis != i {
+                return;
+            }
+            for p in path.iter().rev() {
+                let Some(hit) = self.hit(bounds, pt(*p)).filter(|h| h.axis == axis) else {
+                    continue;
+                };
+                let quality = if self.tool == 2 {
+                    hit.slope[0].abs() / len(hit.slope).max(0.001)
+                } else {
+                    1.
+                };
+                if quality > best {
+                    best = quality;
+                    result = Some((*p, mul(hit.slope, 1. / len(hit.slope))));
+                }
+            }
+        });
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn axes(tool: usize) -> Gizmo {
+        Gizmo {
+            tool,
+            active: None,
+            axes: SelectionAxes {
+                revision: 11,
+                pivot: [0.5, 0.5],
+                position: [[0.1, 0., 0.2], [0., -0.2, 0.], [0., 0., 0.]],
+                local: [[0.1, 0.], [0., -0.2], [0.05, 0.05]],
+            },
+        }
+    }
+    #[test]
+    fn drag_accounts_for_letterbox_and_perspective() {
+        let b = Bounds::new(pt([50., 30.]), gpui::size(px(400.), px(400.)));
+        let a = axes(1);
+        let g = a.hit(b, pt([275., 230.])).unwrap();
+        assert_eq!(g.axis, 0);
+        assert!((g.delta(pt([295., 230.])) - 0.5 / 0.9).abs() < 0.0001);
+        assert!(a.hit(b, pt([100., 50.])).is_none());
+        let g = axes(3).hit(b, pt([250., 200.])).unwrap();
+        assert_eq!(g.field, "scale");
+        assert_eq!(g.axis, 1);
+        assert!((g.delta(pt([250., 180.])) - 0.2).abs() < 0.0001);
+    }
+}

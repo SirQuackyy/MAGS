@@ -36,6 +36,7 @@ def measure(log):
     frames = {}
     for s, t in records(r'FRAME (\d+) \d+ (\d+)'):
         frames.setdefault(int(s), int(t))
+    exact = {int(seq): flag == '1' for seq, flag in records(r'DELTA 0 (\d+) ([01])')}
     changed = []
     prev = None
     last_ack = 0
@@ -43,13 +44,17 @@ def measure(log):
         ack, fingerprint = pixels.get(seq, (0, None))
         if (seq in rx and last_ack < ack <= rx[seq][0] <= painted
                 and (seq, ack, painted) in views and prev is not None
-                and fingerprint and fingerprint != prev):
+                and fingerprint and (exact.get(seq, False) if exact else fingerprint != prev)):
             changed.append((painted, ack))
         prev = fingerprint
         last_ack = max(last_ack, ack)
 
+    specs = PHASES.copy()
+    handles = 'MAGS_SWEEP_HANDLES' in log
+    if handles:
+        specs = dict(list(PHASES.items())[:2]+[('scale','MAGS_PROPOSAL 3 0')]+list(PHASES.items())[2:])
     phases = {}
-    for phase, prefix in PHASES.items():
+    for phase, prefix in specs.items():
         starts = records(r'SWEEP_BEGIN ' + phase + r' (\d+)')
         stops = records(r'SWEEP_END ' + phase + r' (\d+)')
         if len(starts) != 1 or len(stops) != 1:
@@ -77,16 +82,17 @@ def measure(log):
     # Clicking an already-selected row deliberately sends no selection command.
     if writes and writes[0] == 'select':
         writes.pop(0)
-    restored = (records(r'SWEEP_RESTORED (\w+)') == list(PHASES)
+    restored = (not (exact and set(exact) != set(frames))
+                and records(r'SWEEP_RESTORED (\w+)') == list(specs)
                 and records(r'SWEEP_COMPLETE') == ['MAGS_SWEEP_COMPLETE']
                 and 'MAGS_SWEEP_ABORT' not in log and 'interruption=' not in log
                 and len(records(r'CAMERA stream=0 connected')) == 1
                 and all(ok == 'true' for _, ok in receipts)
-                and writes == ['begin', 'commit', 'undo', 'begin', 'cancel']
-                and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(PHASES)
+                and writes == ['begin', 'commit', 'undo', 'begin', 'cancel'] + (['begin','cancel'] if handles else [])
+                and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(specs)
                 and records(r'DOCK lighting \d+ \d+ \d+') != [])
-    return {'phases': phases, 'restored': restored,
-            'pass': restored and len(phases) == len(PHASES)
+    return {'phases': phases, 'restored': restored, 'handles': handles, 'exact_pixels': bool(exact),
+            'pass': restored and len(phases) == len(specs)
             and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values())}
 
 

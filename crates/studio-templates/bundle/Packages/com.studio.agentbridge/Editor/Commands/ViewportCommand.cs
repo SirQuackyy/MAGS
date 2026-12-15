@@ -22,7 +22,7 @@ namespace Studio.AgentBridge
         static ViewportCommand active;
         readonly string owner;
         readonly Camera camera;
-        readonly bool navigation;
+        readonly bool navigation, axes;
         readonly int payloadOffset;
         readonly Vector3 homePosition;
         readonly Quaternion homeRotation;
@@ -83,8 +83,9 @@ namespace Studio.AgentBridge
             if (!source && SceneView.lastActiveSceneView) source = SceneView.lastActiveSceneView.camera;
             if (!source) throw new CliException("No camera available");
             bool navigation=(int?)args["cameraNavigation"]==1 && !EditorApplication.isPlayingOrWillChangePlaymode;
-            active = new ViewportCommand(id,source,navigation);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
+            bool axes=navigation && (int?)args["selectionAxes"]==1;
+            active = new ViewportCommand(id,source,navigation,axes);
+            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
         // Move only the hidden preview camera. Include every descendant
@@ -188,11 +189,12 @@ namespace Studio.AgentBridge
             return new JObject { ["closed"]=active==null };
         }
 
-        ViewportCommand(string id, Camera seed, bool navigation)
+        ViewportCommand(string id, Camera seed, bool navigation, bool axes)
         {
             owner=id;
             this.navigation=navigation;
-            payloadOffset=navigation ? 64 : 56;
+            this.axes=axes;
+            payloadOffset=axes ? 140 : navigation ? 64 : 56;
             homePosition=seed.transform.position;
             homeRotation=seed.transform.rotation;
             homeSize=seed.orthographicSize;
@@ -213,7 +215,7 @@ namespace Studio.AgentBridge
                     throw new CliException("URP rejected camera request");
                 if (!allocated)
                 {
-                    for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+64]);
+                    for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+140]);
                     allocated=true;
                 }
                 if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
@@ -499,6 +501,48 @@ namespace Studio.AgentBridge
             Capture(true);
         }
 
+        // Negotiated frame extension: revision, pivot, three position
+        // derivatives with perspective and three projected object axes.
+        // Keep all geometry in Unity. No scene traversal or IDs on the socket.
+        void Project(byte[] bytes)
+        {
+            Array.Clear(bytes,64,76);
+            var go=Selection.activeGameObject;
+            long rev=EditorObjects.ProjectionRevision(go);
+            if (rev==0) return;
+            var t=preview!=null ? preview.Handle : go.transform;
+            if (!t) return;
+            var p=t.position;
+            Vector3 c=camera.WorldToViewportPoint(p);
+            if (!(c.z>camera.nearClipPlane && c.z<camera.farClipPlane && c.x>=0 && c.x<=1 && c.y>=0 && c.y<=1))
+                return;
+            Field(bytes,64,rev);
+            Float(bytes,72,c.x);
+            Float(bytes,76,1-c.y);
+            var center=camera.WorldToViewportPoint(camera.transform.position+camera.transform.forward*c.z);
+            Vector3 Delta(Vector3 direction)
+            {
+                // Evaluate at constant depth, then account for perspective.
+                float dz=Vector3.Dot(camera.transform.forward,direction);
+                var offset=camera.WorldToViewportPoint(p+direction-dz*camera.transform.forward)-c;
+                float r=camera.orthographic ? 0 : dz/c.z;
+                return new Vector3(offset.x-(c.x-center.x)*r,-offset.y+(c.y-center.y)*r,r);
+            }
+            for (int i=0;i<3;i++)
+            {
+                var axis=i==0 ? Vector3.right : i==1 ? Vector3.up : Vector3.forward;
+                var step=Delta(t.parent ? t.parent.TransformVector(axis) : axis);
+                Float(bytes,80+i*12,step.x);
+                Float(bytes,84+i*12,step.y);
+                Float(bytes,88+i*12,step.z);
+                var unit=Delta(t.rotation*axis);
+                Float(bytes,116+i*8,unit.x);
+                Float(bytes,120+i*8,unit.y);
+            }
+        }
+        static void Float(byte[] bytes,int offset,float value) =>
+            Buffer.BlockCopy(BitConverter.GetBytes(value),0,bytes,offset,4);
+
         void Capture(bool game)
         {
             if (reading>=2 || !pool.TryDequeue(out var buffer)) { drops++; return; }
@@ -513,6 +557,7 @@ namespace Studio.AgentBridge
                 Field(buffer,40,Bytes);
                 Field(buffer,48,game ? 1 : 0);
                 if (navigation) Field(buffer,56,acknowledged);
+                if (axes) Project(buffer);
                 if (game)
                 {
                     int width=Screen.width, height=Screen.height;

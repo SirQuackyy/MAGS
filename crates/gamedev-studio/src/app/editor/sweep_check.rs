@@ -124,16 +124,25 @@ impl StudioApp {
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(8400)
                 .clamp(8400, 120000);
+            let handles = std::env::var_os("MAGS_SWEEP_HANDLES").is_some();
+            if handles {
+                println!("MAGS_SWEEP_HANDLES");
+            }
             for phase in [
                 "translate",
                 "rotate",
+                "scale",
                 "orbit",
                 "pan",
                 "look",
                 "fly",
                 "docked",
             ] {
-                let edit = matches!(phase, "translate" | "rotate");
+                if !handles && phase == "scale" {
+                    continue;
+                }
+                let edit = matches!(phase, "translate" | "rotate" | "scale");
+                let scaling = phase == "scale";
                 let rotating = phase == "rotate";
                 if !edit {
                     cx.update_window(window, |_, w, cx| click(402., 51., w, cx))
@@ -156,13 +165,45 @@ impl StudioApp {
                     .update(cx, |s, _| s.editor.camera_bounds.get())
                     .unwrap()
                     .unwrap();
-                let (x, y) = match phase {
-                    "translate" => (995., 178.),
-                    "rotate" => (1045., 210.),
-                    _ => (
-                        f32::from(bounds.origin.x + bounds.size.width * 0.5),
-                        f32::from(bounds.origin.y + bounds.size.height * 0.5),
-                    ),
+                let mut dir = [1., 0.];
+                let (x, y) = if edit && handles {
+                    cx.update_window(window, |_, w, cx| {
+                        key("ctrl-1", true, w, cx);
+                        key(
+                            if rotating {
+                                "e"
+                            } else if scaling {
+                                "r"
+                            } else {
+                                "w"
+                            },
+                            true,
+                            w,
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                    wait!(350);
+                    let geometry = this
+                        .update(cx, |s, _| {
+                            let e = &s.editor;
+                            let g = e.gizmo(e.picture.as_ref()?)?;
+                            g.test_handle(bounds, usize::from(rotating))
+                        })
+                        .unwrap();
+                    guard!(geometry.is_some(), "no projected handle");
+                    let (start, unit) = geometry.unwrap();
+                    dir = unit;
+                    (start[0], start[1])
+                } else {
+                    match phase {
+                        "translate" => (995., 178.),
+                        "rotate" => (1045., 210.),
+                        _ => (
+                            f32::from(bounds.origin.x + bounds.size.width * 0.5),
+                            f32::from(bounds.origin.y + bounds.size.height * 0.5),
+                        ),
+                    }
                 };
                 let button = match phase {
                     "look" | "fly" => MouseButton::Right,
@@ -182,7 +223,15 @@ impl StudioApp {
                         let valid = if edit {
                             e.drag.as_ref().is_some_and(|d| {
                                 d.token.is_some()
-                                    && d.field == if rotating { "rotation" } else { "position" }
+                                    && d.handle.is_some() == handles
+                                    && d.field
+                                        == if rotating {
+                                            "rotation"
+                                        } else if scaling {
+                                            "scale"
+                                        } else {
+                                            "position"
+                                        }
                                     && d.axis == usize::from(rotating)
                             })
                         } else {
@@ -201,18 +250,27 @@ impl StudioApp {
                 println!("MAGS_SWEEP_BEGIN {phase} {}", now());
                 let mut held = None;
                 let mut last = x;
+                let mut last_y = y;
                 while begin.elapsed() < Duration::from_millis(duration) {
                     wait!(8);
                     let t = begin.elapsed().as_secs_f32();
                     let swing = 1. - ((t * 1.5 + 1.).rem_euclid(4.) - 2.).abs();
-                    last = x + swing
-                        * if rotating {
+                    let offset = swing
+                        * if handles && edit {
+                            if rotating {
+                                36.
+                            } else {
+                                42.
+                            }
+                        } else if rotating {
                             88.
                         } else if edit {
                             58.
                         } else {
                             36.
                         };
+                    last = x + offset * dir[0];
+                    last_y = y + offset * dir[1];
                     cx.update_window(window, |_, w, cx| {
                         if phase == "fly" {
                             let k = if (t * 2.) as i32 % 2 == 0 { "w" } else { "s" };
@@ -224,20 +282,23 @@ impl StudioApp {
                                 held = Some(k);
                             }
                         } else {
-                            pointer(last, y, button, "move", alt, w, cx);
+                            pointer(last, last_y, button, "move", alt, w, cx);
                         }
                     })
                     .unwrap();
                 }
                 println!("MAGS_SWEEP_END {phase} {}", now());
+                let proposed = this
+                    .update(cx, |s, _| s.editor.drag.as_ref().map(|d| d.value))
+                    .unwrap();
                 cx.update_window(window, |_, w, cx| {
                     if let Some(k) = held {
                         key(k, false, w, cx);
                     }
-                    if rotating {
+                    if rotating || scaling {
                         key("escape", true, w, cx);
                     }
-                    pointer(last, y, button, "up", alt, w, cx);
+                    pointer(last, last_y, button, "up", alt, w, cx);
                 })
                 .unwrap();
                 wait!(850);
@@ -255,7 +316,12 @@ impl StudioApp {
                                     .as_f64()
                                     .zip(original["position"][0].as_f64())
                                     .is_some_and(|(v, base)| {
-                                        (v - base - f64::from(last - x) * 0.02).abs() < 0.001
+                                        (v - base).abs() > 0.0001
+                                            && proposed
+                                                .is_some_and(|target| (v - target).abs() < 0.001)
+                                            && (handles
+                                                || (v - base - f64::from(last - x) * 0.02).abs()
+                                                    < 0.001)
                                     })
                         })
                         .unwrap_or(false);

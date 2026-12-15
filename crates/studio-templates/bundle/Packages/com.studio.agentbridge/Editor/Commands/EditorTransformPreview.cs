@@ -17,6 +17,7 @@ namespace Studio.AgentBridge
         Transform handle;
         public readonly string token;
         public readonly long revision;
+        internal Transform Handle => handle;
         public long Stamp { get; private set; }
 
         public EditorTransformPreview(GameObject go,string gesture,long expected)
