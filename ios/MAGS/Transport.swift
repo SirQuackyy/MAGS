@@ -328,12 +328,13 @@ extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
         struct ListReply: Decodable { let devices:[DesktopDevice] }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1"])
+        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1","mergeReviews":"v1"])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
+                  (d.merges==nil || (d.online && d.supportsReview && d.merges?.valid==true)) &&
                   (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
@@ -343,11 +344,19 @@ extension Transport {
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
-                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil) async throws -> DesktopDevice.Receipt {
+                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
-        if let asset {
+        if let merge {
+            guard decision == .merge,device.supportsReview,device.merges?.items.contains(merge)==true,
+                  tool==nil,asset==nil,approve==nil,prompt==nil,feedback.isEmpty,let reviewed else{throw Issue.stale}
+            _=try merge.verified(reviewed)
+            payload["op"]=decision.rawValue
+            payload["idea"]=merge.id
+            payload["digest"]=merge.digest
+        } else if reviewed != nil || decision == .merge {throw Issue.invalid}
+        else if let asset {
             guard device.supportsReview,asset.detail != nil,device.assets?.items.contains(asset)==true,tool==nil,approve==nil,prompt==nil,
                   [.importAsset,.reviseAsset,.rejectAsset].contains(decision) else {throw Issue.stale}
             if decision != .importAsset {

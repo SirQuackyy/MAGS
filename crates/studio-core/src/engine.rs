@@ -66,6 +66,7 @@ pub mod devlog;
 pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
+mod phone_merge;
 /// Release manager: version, go/no-go checklist, release branch + tag, hotfix branches.
 pub mod release;
 /// Agent performance review: per-role stats, failure patterns, routing advice, AGENT.md proposals.
@@ -1487,6 +1488,11 @@ impl Studio {
                 let accepted = self.pending_tool().is_some_and(|request|
                     request.answer_from_companion(&idea, &revision, op == "allow-tool"));
                 self.db.meta_set(&ticket, if accepted { "started" } else { "stale" })?;
+            } else if op=="merge" {
+                anyhow::ensure!(prompt.is_empty() && revision.len()==64, "Unexpected merge arguments");
+                let live=self.clone();
+                let key=ticket.clone();
+                tokio::task::spawn_blocking(move||live.approve_phone_merge(&idea,&revision,&key)).await??;
             } else if matches!(op.as_str(),"asset-accept"|"asset-send-back"|"asset-reject") {
                 let item_id=idea.parse::<i64>()?;
                 anyhow::ensure!(item_id>0 && item_id.to_string()==idea && revision.len()==64,"Invalid asset ticket");
@@ -2194,6 +2200,7 @@ impl Studio {
         }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(mut r) => {
+                let before_checks=self.phone_pin(idea).ok();
                 self.code_health_gate(idea, &base, &mut r);
                 self.license_gate(idea, &base);
                 self.golden_gate(idea, &base, &mut r).await;
@@ -2209,7 +2216,11 @@ impl Studio {
                 );
                 self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
                 if ok {
-                    let _ = self.db.meta_set(&done_key, &crate::db::now_ms().to_string());
+                    let checked=crate::db::now_ms().to_string();
+                    if let Some(pin)=before_checks.filter(|pin|self.phone_pin(idea).as_ref().ok()==Some(pin)){
+                        let _=self.db.meta_set(&format!("phone-merge-pin:{idea}"),&format!("{checked}:{pin}"));
+                    }
+                    let _ = self.db.meta_set(&done_key, &checked);
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {

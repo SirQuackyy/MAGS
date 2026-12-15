@@ -705,6 +705,36 @@ impl Db {
         })
     }
 
+    /// Use the same lock as desktop and phone review decisions. A run that is
+    /// re-opened or superseded while a phone is reviewing it cannot be merged.
+    pub(crate) fn commit_phone_merge(&self, idea:&str, title:&str, checked:i64, ticket:&str,
+                                    apply:impl FnOnce()->Result<String>) -> Result<Option<String>> {
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
+        if exists(ticket)?.is_some(){return Ok(None)}
+        let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
+            exists(&format!("main-merge:{idea}"))?.is_none() &&
+            exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
+            exists(&format!("discarded:{idea}"))?.is_none() &&
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
+              AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
+              AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done')
+              AND NOT EXISTS(SELECT 1 FROM review_items WHERE idea_id=?1 AND status IN ('pending','sent-back'))",
+              [idea],|r|r.get::<_,bool>(0))?;
+        if !current {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
+            tx.commit()?;
+            return Ok(None)
+        }
+        let commit=apply()?;
+        let info=serde_json::json!({"commit":commit,"title":title,"at":now_ms()}).to_string();
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",params![format!("main-merge:{idea}"),info,ticket])?;
+        tx.commit()?;
+        Ok(Some(commit))
+    }
+
+
     /// Reserve a live phone ticket and re-read the complete offer while the
     /// pending row is protected from replacement by a second MCP process.
     pub(crate) fn phone_asset_decision(&self, root: &Path, id: i64, expected: &str, ticket: &str,

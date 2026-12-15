@@ -432,7 +432,7 @@ struct DesktopStatusLine:View {
                 Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
                     .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
                 if !pending.isEmpty {
-                    Label(pending.allSatisfy { ($0.tool==nil || $0.tool?.local==true) && ($0.assets?.items.isEmpty ?? true) } ? "Review on Mac" : "Review needed",systemImage:"hand.raised.fill")
+                    Label(pending.allSatisfy { ($0.tool==nil || $0.tool?.local==true) && ($0.assets?.items.isEmpty ?? true) && ($0.merges?.items.isEmpty ?? true) } ? "Review on Mac" : "Review needed",systemImage:"hand.raised.fill")
                         .font(.caption.bold()).foregroundStyle(.orange)
                 }
             }
@@ -468,6 +468,23 @@ private struct DesktopControlSection: View {
                     } label: { Label("Recent requests",systemImage:"clock.arrow.circlepath") }
                 }
                 if let scope=studio.space?.scope {
+                    if let merges=device.merges {
+                        ForEach(merges.items){offer in
+                            NavigationLink {
+                                MacMergeReview(feed:device.feed,scope:scope,session:device.session ?? "",offer:offer)
+                            } label:{
+                                VStack(alignment:.leading,spacing:5) {
+                                    Label("Review merge",systemImage:"arrow.triangle.merge").foregroundStyle(.orange)
+                                    Text(offer.id).font(.callout.bold())
+                                    Text("Inspect changes before merging on this Mac.").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if merges.local>0 {
+                            Label("Review on Mac · \(merges.local) pending. Check local edits, team approval and branch changes. Older or restricted reviews stay on the Mac.",systemImage:"lock.shield")
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                    }
                     if let assets=device.assets {
                         ForEach(assets.items) { asset in
                             if let detail=asset.detail {
@@ -936,5 +953,258 @@ private struct MacAssetReview: View {
             problem=nil
         } catch { problem="Couldn’t confirm the decision. Check Recent requests on this Mac before trying again." }
         await studio.pollDesktops()
+    }
+}
+
+// Only a complete, verified diff can enable a local merge. Source code travels
+// through the same immutable workspace object path as the synced project files.
+private struct MacMergeReview: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,session:String
+    let offer:MacMerge
+    @State private var detail:MacMerge.Detail?
+    @State private var reviewed:Data?
+    @State private var sending=false
+    @State private var confirmation=false
+    @State private var problem:String?
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var ticket=UUID()
+    @State private var search=""
+    @State private var status="all"
+    private var device:DesktopDevice? {
+        studio.space?.scope==scope ? studio.devices.first(where:{$0.feed==feed && $0.session==session}) : nil
+    }
+    private var current:Bool { device?.online==true && device?.merges?.items.contains(offer)==true }
+    private var enabled:Bool { current && device?.ready==true && reviewed != nil && !sending && receipt==nil }
+    var body:some View {
+        List {
+            if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
+            else if !current {
+                Label("This review expired. Check the Mac connection and open the latest changes.",systemImage:"clock").foregroundStyle(.orange)
+            }
+            if let problem {
+                Text(problem).foregroundStyle(.orange)
+                if current && reviewed==nil { Button("Load again"){Task{await load()}} }
+            }
+            if let d=detail {
+                Section {
+                    Label(device?.name ?? "Mac disconnected",systemImage:"desktopcomputer")
+                    Text(d.title).font(.headline).textSelection(.enabled)
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
+                        Label(d.branch+" · "+String(d.base.prefix(8)),systemImage:"arrow.turn.down.right").foregroundStyle(Color.signal)
+                    }.font(.caption.monospaced()).textSelection(.enabled)
+                    LabeledContent("Files changed",value:String(d.files.count))
+                    HStack {
+                        Text("+\(d.files.reduce(0){$0+$1.insertions})").foregroundStyle(Color.signal)
+                        Text("−\(d.files.reduce(0){$0+$1.deletions})").foregroundStyle(.red)
+                        Spacer()
+                        Text("\(d.tasks) tasks complete").foregroundStyle(.secondary)
+                    }.font(.callout.monospacedDigit())
+                    DisclosureGroup("Checks and revisions") {
+                        Text("Mac checks completed "+Date(timeIntervalSince1970:Double(d.checked)/1000).formatted(date:.abbreviated,time:.shortened))
+                        if d.qa.isEmpty {Text("This workflow has no separate QA task.").foregroundStyle(.secondary)}
+                        ForEach(d.qa.indices,id:\.self){i in Text(verbatim:d.qa[i]).textSelection(.enabled)}
+                        Text("Current\n"+d.base+"\n\nProposed\n"+d.head).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                files(d)
+                if receipt==nil {
+                    Section {
+                        Button {confirmation=true} label:{
+                            Label(sending ? "Sending to Mac…" : "Merge on Mac",systemImage:"arrow.triangle.merge").font(.headline)
+                        }.disabled(!enabled)
+                    } footer: {
+                        Text("Save open Unity scenes first. The Mac checks both branches again and creates one local merge commit. Push separately. You can use Undo merge on the Mac.")
+                    }
+                }
+            } else if problem==nil && current {ProgressView("Checking the reviewed changes…")}
+        }
+        .navigationTitle("Review merge")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+        .task(id:offer.digest){await load()}
+        .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on Mac?",isPresented:$confirmation,titleVisibility:.visible) {
+            Button("Merge reviewed changes"){Task{await decide()}}
+        } message: {
+            if let d=detail {
+                Text("Apply \(d.files.count) file changes from \(d.head.prefix(8)) to \(d.branch) at \(d.base.prefix(8)) on \(device?.name ?? "Mac")? This updates the local checkout. It won’t push to GitHub.")
+            }
+        }
+    }
+    @ViewBuilder private func files(_ d:MacMerge.Detail)->some View {
+        let shown=d.files.filter{(status=="all" || status==$0.status) && (search.isEmpty || $0.path.localizedCaseInsensitiveContains(search))}
+        Section {
+            if d.files.count>4 {
+                TextField("Filter by filename or path",text:$search).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Picker("Change",selection:$status){
+                    Text("All").tag("all")
+                    Text("Added").tag("added")
+                    Text("Edited").tag("modified")
+                    Text("Removed").tag("deleted")
+                }.pickerStyle(.segmented)
+            }
+            if shown.isEmpty {Text("No matching files").foregroundStyle(.secondary)}
+            ForEach(shown){file in
+                NavigationLink {
+                    MacMergeFile(change:file,plan:d,scope:scope)
+                } label: {
+                    VStack(alignment:.leading,spacing:6){
+                        Text(file.name).font(.callout.bold())
+                        Text(file.path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        HStack {
+                            Text(file.status.capitalized).foregroundStyle(file.status=="deleted" ? Color.red:Color.secondary)
+                            Spacer()
+                            if file.binary || file.lfsHash != nil {
+                                Label(file.lfsHash==nil ? "Binary":"Git LFS",systemImage:"doc.richtext")
+                            } else {
+                                Text("+\(file.insertions)").foregroundStyle(Color.signal)
+                                Text("−\(file.deletions)").foregroundStyle(.red)
+                            }
+                        }.font(.caption.monospacedDigit())
+                    }
+                }
+            }
+        } header:{Text("Changed files")} footer:{
+            if shown.count != d.files.count {Text("Showing \(shown.count) of \(d.files.count). A merge includes every file.")}
+        }
+    }
+    private func load() async {
+        guard current,reviewed==nil else{return}
+        problem=nil
+        do {
+            let link=try await studio.client()
+            let data=try await link.object(scope,offer.digest)
+            let value=try offer.verified(data)
+            try Task.checkCancellation()
+            guard current else{throw Issue.stale}
+            detail=value;reviewed=data
+        } catch {
+            if !Task.isCancelled {problem="Can’t verify these changes. Reconnect the same workspace or review them on the Mac."}
+        }
+    }
+    private func decide() async {
+        guard enabled,let mac=device,let base=studio.space,let reviewed else{return}
+        sending=true
+        defer {sending=false}
+        do {
+            let link=try await studio.client()
+            guard current,base.scope==studio.space?.scope else {throw Issue.stale}
+            receipt=try await link.runOnDesktop(mac,in:base,id:ticket,decision:.merge,merge:offer,reviewed:reviewed)
+            problem=nil
+        } catch {problem="Couldn’t confirm the merge. Check Recent requests on this Mac before trying again."}
+        await studio.pollDesktops()
+    }
+}
+
+
+private struct MacMergeFile:View {
+    @EnvironmentObject private var studio:Studio
+    let change:MacMerge.Change
+    let plan:MacMerge.Detail
+    let scope:String
+    @State private var result:JobArtifacts?
+    @State private var store:ArtifactFiles?
+    @State private var notice:String?
+    @State private var loading=false
+    @State private var search=""
+    @State private var showContext=true
+    private struct Line:Identifiable {
+        let id:Int
+        let text:String
+        var tint:Color {
+            if text.hasPrefix("@@") || text.hasPrefix("diff ") || text.hasPrefix("index ") {return .cyan}
+            if text.hasPrefix("+"){return .signal}
+            if text.hasPrefix("-"){return .red}
+            return .primary
+        }
+    }
+    @State private var rows:[Line]=[]
+    var body:some View {
+        List {
+            Section {
+                Text(change.path).font(.caption.monospaced()).textSelection(.enabled)
+                LabeledContent(change.status.capitalized,value:ByteCountFormatter.string(fromByteCount:Int64(change.bytes),countStyle:.file))
+                DisclosureGroup("Git file IDs"){
+                    if let before=change.before {Text("Before\n"+before).font(.caption.monospaced()).textSelection(.enabled)}
+                    if let after=change.after {Text("After\n"+after).font(.caption.monospaced()).textSelection(.enabled)}
+                }
+            }
+            if (change.binary || change.lfsHash != nil) && change.after != nil {
+                Section {
+                    if let result,let store,let item=result.items.first {
+                        NavigationLink {
+                            ArtifactDetail(item:item,catalog:result,files:store)
+                        } label:{Label("Open verified preview",systemImage:"eye")}
+                    } else if loading {ProgressView("Checking the integration copy…")}
+                    else {Button("Load proposed file"){Task{await preview()}}}
+                    if let notice {Text(notice).font(.callout).foregroundStyle(.orange)}
+                } footer:{Text("Only the version matching the proposed Git file can open here.")}
+            }
+            if let patch=change.patch {
+                Section {
+                    if patch.utf8.count>1100 {
+                        TextField("Find in diff",text:$search)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    Toggle("Show surrounding lines",isOn:$showContext)
+                    ForEach(rows){line in
+                        Text(verbatim:line.text).font(.system(.caption,design:.monospaced))
+                            .foregroundStyle(line.tint)
+                            .textSelection(.enabled).lineSpacing(2)
+                            .listRowInsets(EdgeInsets(top:3,leading:10,bottom:3,trailing:10))
+                            .listRowSeparator(.hidden)
+                    }
+                    if rows.isEmpty { Text("No matching lines").foregroundStyle(.secondary) }
+                } header:{
+                    Text("+\(change.insertions) added  −\(change.deletions) removed")
+                }
+                .task(id:search+(showContext ? "1":"0")) {
+                    let query=search
+                    let context=showContext
+                    let parsed=await Task.detached(priority:.userInitiated){
+                        let lines=patch.components(separatedBy:"\n")
+                        let start=lines.firstIndex(where:{$0.hasPrefix("@@")}) ?? 0
+                        return lines.enumerated().compactMap{offset,text -> Line? in
+                            guard offset>=start else{return nil}
+                            guard context || text.hasPrefix("+") || text.hasPrefix("-") || text.hasPrefix("@@") else {return nil}
+                            guard query.isEmpty || text.localizedCaseInsensitiveContains(query) else{return nil}
+                            return Line(id:offset,text:text)
+                        }
+                    }.value
+                    if !Task.isCancelled {rows=parsed}
+                }
+            } else if change.status=="deleted" {
+                Label("This binary file will be removed.",systemImage:"trash").foregroundStyle(.orange)
+            } else { Text("This file has no line diff.").foregroundStyle(.secondary) }
+        }
+        .navigationTitle(change.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .environment(\.defaultMinListRowHeight,24)
+    }
+    private func preview() async {
+        guard !loading,studio.space?.scope==scope else{return}
+        loading=true;notice=nil
+        defer {loading=false}
+        do {
+            let name=studio.workspaceName
+            guard try Workspace.scope(for:name)==scope else {throw Issue.stale}
+            let link=try await studio.client()
+            let tree=try await link.workspace(named:plan.treeName(project:name))
+            guard let entry=tree.visible.first(where:{$0.path==change.path}),let blob=entry.blob,
+                  blob.size<=268435456,(change.lfsHash.map{$0==blob.h} ?? (blob.size==change.bytes)) else{throw Issue.stale}
+            let file=ResultItem(id:entry.path,name:change.name,source:.project(entry),detail:entry.path)
+            let catalog=JobArtifacts(tool:nil,summary:nil,items:[file],deleted:[],scope:tree.scope,files:[entry.path:entry])
+            let cache=ArtifactFiles {
+                guard studio.space?.scope==scope else{throw Issue.stale}
+                return try await studio.client()
+            }
+            let url=try await cache.url(file,in:catalog)
+            let verified=try await Task.detached(priority:.userInitiated){
+                change.matches(try Data(contentsOf:url,options:.mappedIfSafe))
+            }.value
+            guard verified,studio.space?.scope==scope else{throw Issue.stale}
+            result=catalog;store=cache
+        } catch {notice="No matching copy is available. Let the Mac finish syncing or inspect this file on the Mac."}
     }
 }

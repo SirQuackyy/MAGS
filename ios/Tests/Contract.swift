@@ -145,6 +145,11 @@ func rejects(_ block:() throws -> Void) {
         let offerRaw:[String:Any]=["id":"12","idea":"idea-art","role":"2d-ui-design","kind":"sprite","head":String(repeating:"c",count:40),"notes":"Apple","revision":2,
             "files":[["path":imagePath,"destination":"Assets/_Project/Art/Sprites/idea-art/Apple.png","hash":imageHash,"size":4] as [String:Any]]]
         let offerBytes=try JSONSerialization.data(withJSONObject:offerRaw)
+        let change:[String:Any]=["status":"added","path":"Assets/UI/Badge.png","after":"8df35e50e47053078b426ac47707d0c117e4ebb1","bytes":4,"binary":true,"insertions":0,"deletions":0]
+        let changes:[String:Any]=["id":"idea-art","title":"Badge","source":"studio/idea-art/integration","branch":"main",
+            "base":String(repeating:"b",count:40),"head":String(repeating:"c",count:40),"checked":321,"tasks":2,"qa":["Passed"],"files":[change]]
+        let diff=try JSONSerialization.data(withJSONObject:changes)
+        let mobileMerge=["id":"idea-art","digest":diff.digest]
         let mobileAsset=["id":"12","body":String(decoding:offerBytes,as:UTF8.self),"digest":offerBytes.digest]
         let pending=["id":toolID,"body":toolText,"digest":Data(toolText.utf8).digest]
         api.send={req in
@@ -153,10 +158,13 @@ func rejects(_ block:() throws -> Void) {
             let query=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
             let value:[String:Any]
             if query["op"]=="devices" {
-                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending,"assets":["items":[mobileAsset],"local":0] as [String:Any]] as [String:Any]]]
+                check(query["mergeReviews"]=="v1" && query["assetReviews"]=="v1")
+                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending,"merges":["items":[mobileMerge],"local":0] as [String:Any],"assets":["items":[mobileAsset],"local":0] as [String:Any]] as [String:Any]]]
             } else {
                 check(query["session"]==session && url.lastPathComponent==screen)
-                if query["op"]=="approve" {
+                if query["op"]=="merge" {
+                    check(query["digest"]==diff.digest && query["idea"]=="idea-art" && query.count==5)
+                } else if query["op"]=="approve" {
                     check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]==nil)
                 } else if ["revise","reject"].contains(query["op"]) {
                     check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]=="Adjust QA")
@@ -172,6 +180,18 @@ func rejects(_ block:() throws -> Void) {
         }
         let devices=try await api.desktops(in:space)
         check(devices.count==1 && devices[0].ready)
+        let merge=devices[0].merges!.items[0]
+        let proposal=try merge.verified(diff)
+        check(proposal.files[0].matches(Data("icon".utf8)) && !proposal.files[0].matches(Data("Icon".utf8)))
+        check(devices[0].pendingReviews==3)
+        let confirmation=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff)
+        check(confirmation.op=="merge" && confirmation.state=="queued")
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff+Data([0]));fatalError() } catch Issue.stale {}
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge);fatalError() } catch Issue.stale {}
+        var bad=changes;bad["source"]="studio/another/integration"
+        let other=try JSONSerialization.data(withJSONObject:bad)
+        do { _=try MacMerge(id:merge.id,digest:other.digest).verified(other);fatalError() } catch Issue.invalid {}
+        print("PASS • reviewed Mac merges, Git blob checks, wrong branch, modified and absent review")
         let asset=devices[0].assets!.items[0]
         let art=asset.detail!
         let tree=try art.treeName(project:"cloud-orchard")

@@ -249,7 +249,8 @@ impl StudioApp {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
                                     let live=active.clone();
-                                    if let Ok(assets)=tokio::task::spawn_blocking(move||studio_core::phone_assets::pending(&live.paths.root,&live.db)).await {
+                                    if let Ok((assets,merges))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges())).await {
+                                        response["merges"]=merges;
                                         response["assets"]=assets;
                                     }
                                     if let Some(pending) = active.pending_tool() {

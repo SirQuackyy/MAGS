@@ -608,10 +608,75 @@ struct WorkspaceWorkflow: Identifiable {
 }
 
 enum DesktopDecision:String {
-    case approve,revise,reject
+    case approve,revise,reject,merge
     case allowTool="allow-tool",declineTool="decline-tool"
     case importAsset="asset-accept",reviseAsset="asset-send-back",rejectAsset="asset-reject"
 }
+struct MacMerge: Decodable,Identifiable,Equatable {
+    let id,digest:String
+    struct Change: Decodable,Identifiable {
+        let path,status:String
+        let before,after:String?
+        let bytes,insertions,deletions:Int
+        let patch:String?
+        let binary:Bool
+        var id:String { path }
+        var name:String { (path as NSString).lastPathComponent }
+        var valid:Bool {
+            guard path.utf8.count<=500,!path.contains("\\"),!path.contains("\0"),
+                  ["Assets","Packages","ProjectSettings","Docs","Design","Art","Tests"].contains(String(path.split(separator:"/").first ?? "")),
+                  !path.split(separator:"/",omittingEmptySubsequences:false).contains(where:{$0.isEmpty || $0.hasPrefix(".")}),
+                  (0...1099511627776).contains(bytes),(0...1500000).contains(insertions),(0...1500000).contains(deletions),
+                  binary ? patch==nil : patch?.isEmpty==false else {return false}
+            switch status {
+            case "added": return before==nil && after?.isRef==true
+            case "deleted": return before?.isRef==true && after==nil
+            case "modified": return before?.isRef==true && after?.isRef==true && before != after
+            default:return false
+            }
+        }
+        var lfsHash:String? {
+            guard let patch,patch.contains("+version https://git-lfs.github.com/spec/v1") else{return nil}
+            let marker="+oid sha256:"
+            guard let line=patch.split(separator:"\n").last(where:{$0.hasPrefix(marker)}) else{return nil}
+            let value=String(line.dropFirst(marker.count))
+            return value.isDigest ? value:nil
+        }
+        func matches(_ data:Data)->Bool {
+            guard let after else {return false}
+            if let h=lfsHash{return data.digest==h}
+            guard data.count==bytes else{return false}
+            var hash=Insecure.SHA1()
+            hash.update(data:Data("blob \(data.count)\0".utf8))
+            hash.update(data:data)
+            return hash.finalize().map {String(format:"%02x",$0)}.joined()==after
+        }
+    }
+    struct Detail:Decodable {
+        let id,title,source,branch,base,head:String
+        let checked:Int64
+        let tasks:Int
+        let qa:[String]
+        let files:[Change]
+        func treeName(project:String) throws ->String {
+            guard project.matches("[a-zA-Z0-9_-]{3,80}"),id.matches("[a-zA-Z0-9_-]{1,128}"),source=="studio/"+id+"/integration" else {throw Issue.invalid}
+            let data=try JSONSerialization.data(withJSONObject:[project,"ref: refs/heads/"+source],options:[.withoutEscapingSlashes])
+            return "tree-"+data.digest
+        }
+    }
+    func verified(_ data:Data)throws ->Detail {
+        guard data.count<=1500000,data.digest==digest,id.matches("[a-zA-Z0-9_-]{1,128}") else{throw Issue.stale}
+        let d=try JSONDecoder().decode(Detail.self,from:data)
+        guard d.id==id,d.source=="studio/"+id+"/integration",d.base.isRef,d.head.isRef,d.base != d.head,
+              !d.branch.isEmpty,d.branch.utf8.count<=180,!d.branch.hasPrefix("studio/"),!d.title.isEmpty,d.title.utf8.count<=400,
+              d.checked>0,d.checked<32503680000000,d.tasks>0,d.qa.count<=d.tasks,
+              (1...600).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,d.files.allSatisfy(\.valid)
+        else{throw Issue.invalid}
+        return d
+    }
+}
+
+
 struct MacAsset: Decodable, Identifiable, Equatable {
     let id,body,digest:String
     struct Detail: Decodable {
@@ -667,8 +732,22 @@ struct DesktopDevice: Decodable, Identifiable {
             (0...100000).contains(local) && items.count<=12 && Set(items.map(\.id)).count==items.count && items.allSatisfy { $0.detail != nil }
         }
     }
+    struct Merges:Decodable {
+        let items:[MacMerge]
+        let local:Int
+        var valid:Bool {
+            (0...1000).contains(local) && items.count<=6 && Set(items.map(\.id)).count==items.count &&
+                items.allSatisfy{$0.digest.isDigest && $0.id.matches("[a-zA-Z0-9_-]{1,128}")}
+        }
+    }
+    var merges:Merges? = nil
     var assets:Assets? = nil
-    var pendingReviews:Int { online ? (tool==nil ? 0:1) + (assets?.items.count ?? 0) + (assets?.local ?? 0) : 0 }
+    var pendingReviews:Int {
+        guard online else{return 0}
+        let art=(assets?.items.count ?? 0)+(assets?.local ?? 0)
+        let ready=(merges?.items.count ?? 0)+(merges?.local ?? 0)
+        return art+ready+(tool==nil ? 0:1)
+    }
     struct ToolPrompt:Decodable,Equatable {
         let local:Bool?
         let id,body,digest:String?
@@ -695,6 +774,7 @@ struct DesktopDevice: Decodable, Identifiable {
         }
         var action:String {
             switch op {
+            case "merge":return "Merge on Mac"
             case "asset-accept": return "Import asset"
             case "asset-reject": return "Reject asset"
             case "asset-send-back": return "Request asset changes"
@@ -711,6 +791,7 @@ struct DesktopDevice: Decodable, Identifiable {
             case "queued": return "Sent · waiting for the Mac to confirm"
             case "started":
                 switch op {
+                case "merge":return "Mac merged the reviewed changes locally"
                 case "asset-accept": return "Mac imported the asset on the agent’s branch"
                 case "asset-reject": return "Mac rejected the asset"
                 case "asset-send-back": return "Mac received the revision request"
@@ -724,6 +805,7 @@ struct DesktopDevice: Decodable, Identifiable {
             case "failed": return "Couldn’t start. Check Activity on the Mac."
             case "expired": return "No confirmation received. Check workflows before resending."
             default:
+                if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
                 return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }
