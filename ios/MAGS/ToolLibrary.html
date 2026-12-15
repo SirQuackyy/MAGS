@@ -191,7 +191,7 @@ function draw(){
     group.append(el('h2',key))
     for(const {name,rows,ready} of sections.get(key).sort((a,b)=>key==='Common tasks'?featured.indexOf(a.name)-featured.indexOf(b.name):Number(b.ready)-Number(a.ready)||title(a.name).localeCompare(title(b.name)))){
       const entry=button('',()=>openTool(rows),'entry'),text=el('span')
-      text.append(el('strong',title(name)),el('small',ready?title(rows.find(r=>r.available).role):'Worker setup needed'))
+      text.append(el('strong',title(name)),el('small',ready?(name==='studio_job'&&rows.length>1?'Build, test, translate or draft':title(rows.find(r=>r.available).role)):'Worker setup needed'))
       entry.append(text)
       group.append(entry)
     }
@@ -504,6 +504,19 @@ function textInput(host,key,s,required){
   const prompt=current.tool==='model_from_text'?'A squat teal teapot with a curved spout and a brass handle…':current.tool==='codex'?'What should Codex do in this project?':'Describe the result…'
   input.placeholder=s.default!==undefined?String(s.default):({prompt,voiceId:'ElevenLabs voice ID',name:'Name',output:'Project-relative output path',filter:'Test or namespace',query:'Search terms',text:'Enter text',brief:'Describe the design',toml:'Write or import TOML'})[key]??(required?title(key):'Optional')
   if(key==='save'&&s.type==='string')input.placeholder='Project-relative output path'
+  if(current.tool==='studio_job'&&['name','replay'].includes(key)){
+    const saved=[...new Set(paths.map(p=>/^Tests\/Replays\/([^/]+)\//.exec(p)?.[1]).filter(Boolean))].sort()
+    input.placeholder='Recording name'
+    if(saved.length){
+      const recordings=el('select')
+      recordings.setAttribute('aria-label','Saved recordings')
+      option(recordings,'','Choose a saved recording…')
+      for(const v of saved)option(recordings,v,v)
+      recordings.onchange=()=>{input.value=recordings.value}
+      input.addEventListener('input',()=>{recordings.value=saved.includes(input.value)?input.value:''})
+      host.append(recordings)
+    }
+  }
   if(/color|background|emission/i.test(key)&&!long){
     const swatch=el('input')
     swatch.type='color'
@@ -593,12 +606,22 @@ function field(host,s,key,required=false,depth=0){
       const row=el('div',undefined,'field')
       group.append(row)
       const caption=el('label',title(k))
+      if(mandatory)caption.append(el('small','Required'))
       row.append(caption)
       if(spec.description||tips[k])row.append(el('small',spec.description||tips[k],'hint'))
       const get=field(row,spec,k,mandatory,depth+1)
       readers.push({row,key:()=>k,get})
     }
     for(const [k,spec] of Object.entries(s.properties??{}))member(k,spec,s.required?.includes(k))
+    if(current.tool==='studio_job'&&mode()==='soak'&&key==='args'){
+      const menu=group.querySelector('select[aria-label="Mode"]')
+      const replay=readers.find(row=>row.key()==='replay')?.row
+      if(menu&&replay){
+        const sync=()=>{replay.hidden=menu.value!=='replay'}
+        menu.addEventListener('change',sync)
+        sync()
+      }
+    }
     if(s.additionalProperties!==false){
       host.append(button('Add setting',()=>{
         const row=el('div',undefined,'item'),name=el('input')
@@ -612,7 +635,7 @@ function field(host,s,key,required=false,depth=0){
     }
     return ()=>{
       const result=Object.create(null)
-      for(const row of readers.filter(r=>r.row.isConnected)){
+      for(const row of readers.filter(r=>r.row.isConnected&&!r.row.hidden)){
         const key=row.key(),v=row.get()
         if(!key||Object.hasOwn(result,key)||['__proto__','prototype','constructor'].includes(key))fail('Enter a unique setting name.',row.row)
         if(v!==undefined)result[key]=v
@@ -650,7 +673,16 @@ function spriteSchema(op){
   }
   return {type:'object',properties}
 }
+const studioJobFields={
+  'playtest-regression':['name'],'ai-playtest':['goal'],soak:['mode','minutes','scene','replay'],
+  'devlog-draft':['tone','audience','length','focus','quick'],build:['target','development']
+}
 function adaptSchema(key,s){
+  if(current.tool==='studio_job'&&key==='args'){
+    const keys=studioJobFields[mode()]??[]
+    return {type:'object',properties:Object.fromEntries(keys.filter(k=>s.properties?.[k]).map(k=>[k,s.properties[k]])),
+      required:keys.filter(k=>['name','goal','target'].includes(k)),additionalProperties:false}
+  }
   if(key==='params'&&current.tool==='sprite_tool')return spriteSchema(mode())
   if(key==='save'&&current.tool==='level_sketch')return {...s,type:mode()==='export'?'string':'boolean'}
   if(key==='resolution'&&current.tool==='asset_library_fetch')return {...s,enum:['1k','2k','4k']}
@@ -661,6 +693,11 @@ function adaptSchema(key,s){
 }
 function showField(key,value){
   switch(current.tool){
+    case 'backlog':
+      if(['status','limit'].includes(key))return value==='list'
+      if(['prompt','kind','labels','priority'].includes(key))return value==='add'
+      break
+    case 'studio_job':if(key==='args')return !!studioJobFields[value];break
     case 'audio_generate':
       if(['text','voiceId','seed'].includes(key))return value==='voice'
       if(['prompt','durationSec'].includes(key))return value!=='voice'
@@ -684,6 +721,17 @@ function showField(key,value){
 function validate(args){
   const n=current.tool
   const requireKey=k=>{if(args[k]===undefined)fail('Provide '+title(k).toLowerCase()+'.',id('field-'+k)?.querySelector('input:not([hidden]),textarea,button,select'))}
+  if(n==='backlog'&&args.action==='add'){
+    requireKey('prompt')
+    if(args.labels?.some(l=>!/^[\w.:-]{1,32}$/.test(l)||/^(?:from:|agent$|studio-job$)/i.test(l)))fail('Use a short tag without spaces or reserved Studio labels.',id('field-labels'))
+  }
+  if(n==='studio_job'){
+    const a=args.args??{}
+    if(a.mode==='replay'&&!a.replay)fail('Choose a replay by its recording name.',id('field-args')?.querySelector('[aria-label="Replay"]'))
+    for(const k of ['name','replay'])if(a[k]&&(/[\\/]/.test(a[k])||a[k].includes('..')))fail('Enter a recording name without folders.',id('field-args'))
+    if(a.mode!=='replay')delete a.replay
+  }
+  if(n==='memory_append'&&new TextEncoder().encode(args.bullet).length>400)fail('Shorten this note to 400 bytes. Some characters take several bytes.',id('control-bullet'))
   if(n==='audio_generate'){
     if(args.kind==='voice'){requireKey('voiceId');requireKey('text')}
     else requireKey('prompt')
@@ -710,6 +758,8 @@ function order(key){
   return i<0?priority.length:i
 }
 function toolHelp(tool,key,source){
+  if(tool==='studio_job'&&key==='args')return 'Only settings for the selected job are shown.'
+  if(['studio_job','backlog','agent_stats','studio_status','memory_append','knowledge_remember','report_progress'].includes(tool))return source.description??tips[key]
   if(tool.startsWith('model_from_')&&key==='kind')return 'Sets the mesh budget. Props start at 3,000 triangles, environments at 10,000, characters at 20,000 and heroes at 50,000.'
   if(tool==='model_from_image'&&key==='image')return 'Choose a clear photo or illustration of one object, up to 20 MiB. A plain background helps preserve the outline.'
   if(tool==='model_from_image'&&key==='name')return 'Give the model a short file name, for example RustyLantern.'
@@ -719,6 +769,7 @@ function toolHelp(tool,key,source){
   return tips[key]??source.description
 }
 function sectionFor(key,s,required){
+  if(current.tool==='studio_job'&&key==='args')return 'Task'
   if(required||['action','op','recipe','mode','kind','source','prompt','text','input','inputs','image','voiceId','query','brief','name','file','references','albedo'].includes(key))return 'Task'
   if(fileType(current.tool,key)||['folder','paths','sources','material','shader','mesh'].includes(key))return 'Source files'
   if(['save','saveAs','output','outputDir','saveScene','saveBlend','lods','submit','replace','overwrite','dryRun','force','write','master','masterKind'].includes(key))return 'Output'
@@ -788,7 +839,7 @@ function drawForm(){
     if(r.tool==='model_from_image'&&key==='assetId'&&fixed.submit===false)continue
     const required=schema.required?.includes(key)??false
     const section=sections.get(sectionFor(key,source,required))
-    const wrap=el('div',undefined,'field'),label=el('label',title(key)),inner=el('div')
+    const wrap=el('div',undefined,'field'),label=el('label',r.tool==='studio_job'&&key==='args'?'Job settings':title(key)),inner=el('div')
     wrap.id='field-'+key
     if(required)label.append(el('small','Required'))
     wrap.append(label)
@@ -812,7 +863,8 @@ function drawForm(){
     for(const row of readers){
       const {key,inner,wrap}=row
       wrap.hidden=!showField(key,value)
-      if(rebuild&&((r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
+      if(r.routes&&key==='kind')wrap.querySelector('.hint').textContent='Queued by '+title(r.routes.get(value))+'. Choose a different role above to narrow the list.'
+      if(rebuild&&((r.tool==='studio_job'&&key==='args')||(r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
       inner.setBounds?.()
     }
     for(const box of sections.values())box.hidden=![...box.querySelectorAll(':scope > .field')].some(n=>!n.hidden)
@@ -834,7 +886,21 @@ function drawForm(){
     return args
   }
 }
+function withJobRouting(rows){
+  if(rows[0]?.tool!=='studio_job')return rows
+  const routes=new Map()
+  const preferred=['orchestrator','qa-telemetry','unity-systems','2d-ui-design','ideation-generalist']
+  for(const role of preferred){
+    const row=rows.find(r=>r.available&&r.role===role)
+    if(!row)continue
+    for(const kind of row.restrictions?.kind??row.schema.properties.kind.enum)if(!routes.has(kind))routes.set(kind,role)
+  }
+  if(new Set(routes.values()).size<2)return rows
+  const source=rows.find(r=>r.available)
+  return [{...source,role:'auto',routes,restrictions:{...source.restrictions,kind:[...routes.keys()].sort()}},...rows]
+}
 function openTool(rows){
+  rows=withJobRouting(rows)
   if(!rows.length)return
   current=rows.find(r=>r.available)??rows[0]
   scrollPosition=window.scrollY
@@ -843,7 +909,7 @@ function openTool(rows){
   if(rows.length>1){
     const menu=el('select')
     menu.setAttribute('aria-label','Tool role')
-    for(const r of rows)option(menu,r.role,title(r.role)+(r.available?'':' · Setup needed'))
+    for(const r of rows)option(menu,r.role,r.routes?'All jobs · choose role automatically':title(r.role)+(r.available?'':' · Setup needed'))
     menu.value=current.role
     menu.onchange=()=>{current=rows.find(r=>r.role===menu.value);drawForm()}
     roles.append(menu)
@@ -893,7 +959,9 @@ id('form').onsubmit=async event=>{
     }
     if(current!==row)return
     notify('')
-    await bridge({role:row.role,tool:row.tool,args,uploads:files})
+    const role=row.routes?row.routes.get(args.kind):row.role
+    if(!role)throw Error('Choose a job supported by this role.')
+    await bridge({role,tool:row.tool,args,uploads:files})
   }catch(err){
     notify(err.message??String(err))
     id('message').scrollIntoView({block:'center'})

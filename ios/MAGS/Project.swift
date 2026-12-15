@@ -401,6 +401,30 @@ struct SharedBacklog: Codable, Equatable {
         var status: String
         var workflow: String?
         var retryOf: String?
+        var labels: [String]?
+        var needsDesktop: Bool {
+            let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            return ["studio-job:","tests-generate:","deps-update:","remember:","/remember","quick:","/quick"].contains { text.hasPrefix($0) }
+        }
+        var jobSummary: String? {
+            let lines=prompt.split(separator:"\n",maxSplits:1)
+            guard let first=lines.first,first.hasPrefix("studio-job: ") else { return nil }
+            let parts=first.dropFirst("studio-job: ".count).split(separator:" ",maxSplits:1)
+            guard let kind=parts.first else { return nil }
+            var info=[kind.replacingOccurrences(of:"-",with:" ").capitalized]
+            if parts.count==2 {
+                guard let args=try? JSONSerialization.jsonObject(with:Data(parts[1].utf8)) as? [String:Any] else { return nil }
+                for key in args.keys.sorted() {
+                    let value=args[key]!
+                    let str:String
+                    if let n=value as? NSNumber,CFGetTypeID(n)==CFBooleanGetTypeID() { str=n.boolValue ? "On" : "Off" }
+                    else { str=String(describing:value) }
+                    info.append(key.capitalized+" · "+str)
+                }
+            }
+            if lines.count==2 { info.append(String(lines[1])) }
+            return info.joined(separator:"\n")
+        }
         var canRetry: Bool { ["failed","skipped","rejected","discarded"].contains(status) }
         var canRemove: Bool { canRetry || ["queued","done","applied"].contains(status) }
     }
@@ -409,7 +433,7 @@ struct SharedBacklog: Codable, Equatable {
         guard item.canRetry, let index=items.firstIndex(of:item) else { throw Issue.stale }
         items.remove(at:index)
         items.append(Item(id:UUID().uuidString.lowercased(),prompt:item.prompt,priority:item.priority,
-                          status:"queued",retryOf:item.id))
+                          status:"queued",retryOf:item.id,labels:item.labels))
     }
 
     mutating func remove(_ item: Item) throws {
@@ -423,6 +447,9 @@ struct SharedBacklog: Codable, Equatable {
                   (1...5).contains(item.priority), !item.prompt.isEmpty, item.prompt.utf8.count <= 6000,
                   item.retryOf.map({ UUID(uuidString:$0)?.uuidString.lowercased() == $0 && $0 != item.id }) ?? true,
                   item.status.isLabel, item.workflow.map(WorkflowRecord.isJob) ?? true else { throw Issue.invalid }
+            if let labels=item.labels {
+                guard labels.count<=12,labels.allSatisfy({ !$0.isEmpty && $0.utf8.count<=150 }) else { throw Issue.invalid }
+            }
             try WorkspaceNote.validate(item.prompt)
         }
         return self
@@ -450,6 +477,12 @@ struct WorkflowRecord: Decodable {
         let tasks: [TaskState]
         let changes: [Change]?
         let reviews: [AssetReview]?
+        let proposals: [Proposal]?
+        struct Proposal: Decodable {
+            let role,kind,text:String
+            let priority:Int?
+            let heading:String?
+        }
         struct AssetReview: Decodable, Identifiable {
             let id, revision: Int
             let assetId, role, kind, notes: String

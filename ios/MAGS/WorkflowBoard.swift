@@ -36,14 +36,20 @@ struct WorkflowBoard: View {
             Section("Backlog") {
                 ForEach(backlog.items) { item in
                     VStack(alignment:.leading,spacing:8) {
-                        Text(item.prompt)
+                        Text(item.jobSummary ?? item.prompt).textSelection(.enabled)
+                        if item.needsDesktop && item.status=="queued" {
+                            Label("Waiting in the Mac’s Studio backlog",systemImage:"desktopcomputer").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let labels=item.labels,!labels.isEmpty {
+                            Text(labels.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
+                        }
                         HStack {
                             Text("Priority \(item.priority) · \(item.status)").font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             if item.canRemove {
                                 Menu {
                                     if item.status=="queued" {
-                                        Button("Plan feature") { Task { await plan(item) } }
+                                        if !item.needsDesktop { Button("Plan feature") { Task { await plan(item) } } }
                                         Button("Move up") { Task { await move(item, by:-1) } }
                                         Button("Move down") { Task { await move(item, by:1) } }
                                     }
@@ -227,6 +233,20 @@ struct WorkflowDetail: View {
                             if let summary=state.summary, !summary.isEmpty { Text(summary).textSelection(.enabled) }
                         }
                     }
+                }
+            }
+            if let pending=data.execution?.proposals,!pending.isEmpty {
+                Section {
+                    ForEach(Array(pending.enumerated()),id:\.offset) { _,proposal in
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(proposal.kind=="memory" ? "Role memory" : "Backlog item").bold()
+                            Text(proposal.role+(proposal.priority.map { " · Priority "+String($0) } ?? "")).font(.caption)
+                            if let heading=proposal.heading,!heading.isEmpty { Text(heading).font(.subheadline) }
+                            Text(proposal.text).textSelection(.enabled)
+                        }
+                    }
+                } header: { Text("Follow-ups") } footer: {
+                    Text(data.gate=="applied" ? "Included in the applied result." : data.gate=="discarded" ? "Discarded with the result." : "Applying this workflow also saves these follow-ups. Discarding it leaves them out.")
                 }
             }
             if data.canRetry {

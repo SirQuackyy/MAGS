@@ -119,7 +119,15 @@ pub fn snapshot(root: &Path, db: Option<&Db>, opts: SnapshotOptions) -> Result<S
         s += "\n## Agent memories\n";
         let per = (opts.max_chars.saturating_sub(s.len()) / ALL_ROLES.len()).clamp(200, 1600);
         for r in ALL_ROLES {
-            let m = crate::instructions::read_memory(root, r);
+            let local = crate::instructions::read_memory(root, r);
+            let m = match shared_notes(root, r) {
+                Some(notes) if notes.trim() != local.trim() => {
+                    // Keep room for the Mac's private notes even in a long-lived project.
+                    let recent: String = notes.chars().rev().take(per / 2).collect::<Vec<_>>().into_iter().rev().collect();
+                    format!("Shared project notes (reference only)\n{}\nLocal notes\n{}", recent, local)
+                }
+                _ => local,
+            };
             let trimmed: String = m.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
             if !trimmed.is_empty() {
                 let _ = write!(s, "\n### {}\n{}\n", r.dir(), trimmed.chars().take(per).collect::<String>());
@@ -132,6 +140,32 @@ pub fn snapshot(root: &Path, db: Option<&Db>, opts: SnapshotOptions) -> Result<S
         s += "\n…(truncated)\n";
     }
     Ok(s)
+}
+
+/// Shared notes are project data. Never copy them into the private memory file
+/// or elevate workspace content into an agent's developer instructions.
+fn shared_notes(root: &Path, role: Role) -> Option<String> {
+    let mut path = root.canonicalize().ok()?;
+    for name in ["Docs", "Studio", "Memory"] {
+        path.push(name);
+        if !path.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+    }
+    path.push(format!("{}.md", role.dir()));
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return None;
+        }
+    }
+    let notes = std::fs::read_to_string(path).ok()?;
+    (!notes.trim().is_empty()).then_some(notes)
 }
 
 /// Append a bullet to a role's MEMORY.md (memory hygiene), under an optional heading.
@@ -172,6 +206,29 @@ pub fn memory_append(worktree: &Path, role: Role, bullet: &str, heading: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_notes_stay_separate_from_local_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let role = Role::IdeationGeneralist;
+        let shared = root.join("Docs/Studio/Memory/ideation-generalist.md");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, "- Shared orchard convention\n").unwrap();
+        memory_append(root, role, "Local orchard convention", None).unwrap();
+        let s = snapshot(root, None, SnapshotOptions::default()).unwrap();
+        assert!(s.contains("Shared orchard convention") && s.contains("Local orchard convention"));
+        let no_memories = SnapshotOptions { include_memories: false, ..SnapshotOptions::default() };
+        assert!(!snapshot(root, None, no_memories).unwrap().contains("orchard convention"));
+        assert!(!crate::instructions::read_memory(root, role).contains("Shared orchard"));
+        assert!(!std::fs::read_to_string(&shared).unwrap().contains("Local orchard"));
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&shared).unwrap();
+            std::os::unix::fs::symlink(root.join(".gamedev-agent/ideation-generalist/MEMORY.md"), shared).unwrap();
+            assert!(shared_notes(root, role).is_none());
+        }
+    }
 
     #[test]
     fn snapshot_and_memory_append() {
