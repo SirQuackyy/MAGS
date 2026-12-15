@@ -546,3 +546,26 @@ python3 tools/editor-lab/review_inputs.py "$e/SetLab" "$e/review36/next-run" \
 A read-only merge-tree check of the later peer found no textual conflicts. Its source bounds provider startup waits, uses a weak project handle, limits automatic note joining to append-only changes and filters known orphan test sidecars. Those changes require their own runtime checks before inclusion in this package.
 
 Next, test the newer peer's automatic merge and vault behavior against the scheduler lease, then run a disposable Studio workflow through Send back, corrected submission, explicit confirmation, held dependency and exactly one worker start. Verify the actual integration SHA. Keep cloud and signed-device proof separate.
+
+
+## 15 December 2026 · parallel submissions and corrected revisions
+
+The starting branch was `467550e695a00a3ce7c9becbc6b95348613b2c28`. The Mac preview binaries are built from `2b7d8d63097149be307584406c4c50e6597348cf`. The expanded MCP test suite is at `4ee36f4812d12519bf5aeeee9505e61c8e0225ed`. Only the stdio integration test changed between those two pins. Local working files and the evidence directory are separate. The handoff and current-sha.txt identify the subsequent documentation commit.
+
+The old revision query only matched an idea and relative path. A second task's first submission could silently supersede another task's pending or returned file. The old SQL and a failing two-worktree Rust test reproduced this in `review36/parallel/baseline.log` and `review36/scoped-red.log`. The write transaction now reserves the writer before revision lookup. Revisions and supersession match idea, role, worktree and path together. The new index is additive. Existing decisions remain unchanged. The fix cannot determine which previously superseded historical records deserve reopening. Those need human inspection.
+
+The native queue and preview show the submission number. The preview identifies the revision and manifest ID when supplied. Refresh can follow a correction in the original worktree even when an included file was selected. A new revision closes the previous confirmation and starts with empty feedback. Decisions still require the verified submission.
+
+| Scope | Result | Evidence |
+|---|---|---|
+| Database and selection | Three new regressions passed. Two SQLite connections raced on the same series for 20 additional runs. Only the correct role and task were released. The dependent reservation succeeded once. | `review36/scoped-green.log`, `review36/parallel/repeat.log` |
+| Local MCP over stdio | Separate audio servers mastered two different signals under one relative path. Send back, replacement server, shorter corrected sound, refusal of the stale plan, one verified Git receipt, no duplicate import and the other review still pending all passed. | `review36/audio38.log`, `crates/studio-mcp/tests/stdio.rs` |
+| Locked offline Mac | 1,514 passed before the additional stdio test. With that test 1,515 passed, none failed, 16 ignored. | `review36/integrated38.log`, `review36/integrated39.log` |
+| Native application | Four GPUI traces with unchanged file manifests. The decoder held at 1.49 s, resumed to 3.015 s and reset on switch. Studio and Legacy passed 280 paints across base, solo and workflow. | `review36/all38.log`, `review36/paint38.log`, `scene30/audiokeys38/input.log`, `scene30/variants38/input.log`, `scene30/received38/input.log`, `scene30/compared38/input.log` |
+| Development package | A new set of isolated projects passed the keyboard, media comparison and receipt replay. | `review36/parallel/replay.log`, `review36/parallel/package38.sha256` |
+
+Run the local process regression from the MAGS checkout with `cargo test --locked --offline --workspace --test stdio parallel_audio_worktrees`. The command uses disposable Git worktrees. The test drives submission through real local MCP binaries and decisions through the core API. No agent account, Unity project or remote service is needed. The GPUI fixture disables decisions. A reservation is separate from the start of a live worker.
+
+The cleanup record in `review36/parallel/cleanup.log` covers the temporary build tree and the superseded local package. Available volume space changed from 837,604 to 3,777,596 KiB over that interval. SHA-256 verification passed after cleanup.
+
+**Next**  Exercise these decisions through the desktop in a disposable attached workflow with a logged worker. Check the transition from queued to running and confirm no second worker after reconnect. Compare the precise integration commit before merging. Test later peer changes in isolation and keep sustained Scene measurements for the completed editor.

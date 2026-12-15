@@ -27,7 +27,7 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Image comparison, GLB geometry, WAV waveform, text, GIF frames, macOS video samples and imported Unity thumbnails were tested at different layers.
 - [x] A disposable review test kept an unrelated Git edit separate, rejected changed inputs and imported the corrected set once under competing decisions.
 - [x] All 66 stable destinations and eight roles are present in the inventory. The last full paint matrix exercised both shells. All 191 tool IDs were listed from the local MCP executable.
-- [x] The locked Rust workspace at e2612b7bd3f46566d44bae46f9ede62da7b9c853 ran 1,511 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
+- [x] The locked Rust workspace at 4ee36f4812d12519bf5aeeee9505e61c8e0225ed ran 1,515 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
 - [x] Project Find opened the requested prefab and its Unity thumbnail. Escape restored the search. Console Find opened an existing stack trace and left the scene clean.
 - [x] The merge fixture rejected invalidated review evidence and verified the resulting merge commit against its two expected parents.
 - [x] Native keyboard and pointer events played a saved storyboard, stepped over a cut and returned from a missing shot. Music mute, solo and all four intensity arrows were exercised with unlinked stems. The controls did not exercise physical audio playback.
@@ -44,8 +44,8 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] In native Mac Review, switched two GLBs at 72° and 1.15× zoom, checked the measured dimensions, compared 3.00 s and 0.70 s waveforms and returned to Scene with unchanged files.
 - [x] In a disposable Git worktree, kept unrelated staged edits separate, recovered a rejected commit and restored a lost SQLite confirmation without replay. Reopened the last import and its included file in a disconnected GPUI fixture.
 - [x] Verified 28 local Swift contracts, six JavaScript tests and an unsigned arm64 Companion 43 simulator build.
-
 - [x] Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
+- [x] Two independent audio MCP servers submitted the same filename in separate task worktrees. After Send back and a server restart, the old plan failed, the correction imported once and the other file stayed queued. A separate scheduler fixture allowed one reservation. The live worker start remains open.
 
 ## Stop conditions for rollout
 
@@ -253,7 +253,7 @@ A per-project scheduler lease now protects queued and running tasks across deskt
 
 **Partial** · Depends on M11 · Reference pages 05
 
-Review compares a submission to the exact role checkout. Use the image divider or switch between Current and Proposed for self-contained GLB models and audio. The Inspector lists bytes, hashes, replacements and GLB rest dimensions. Reopen Last import to see the branch, parent and commit, copy the SHA or inspect an included file. A rejected commit restores unchanged destinations. Restore receipt verifies an existing commit without making another one.
+Review compares a submission to the exact role checkout. Use the image divider or switch between Current and Proposed for self-contained GLB models and audio. The Inspector lists bytes, hashes, replacements and GLB rest dimensions. Reopen Last import to see the branch, parent and commit, copy the SHA or inspect an included file. A rejected commit restores unchanged destinations. Restore receipt verifies an existing commit without making another one. The queue, preview and confirmation identify the submission. Refresh follows the corrected revision in its original worktree. Separate audio MCP processes submitted the same filename from two task branches. Only the corrected submission was imported.
 
 - [ ] Extend A/B to linked dependencies, imported Unity properties and budget changes. Preserve direct access from each generating tool and its task.
 - [ ] Verify archived decisions and cloud revisions through the live review UI. Confirm a dependent worker starts exactly once after acceptance.
@@ -261,7 +261,7 @@ Review compares a submission to the exact role checkout. Use the image divider o
 
 **Acceptance**  Send back one variant. Reject stale approval. Accept the corrected asset once and verify downstream work unblocks.
 
-**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log · review36/integrated6.log · scene30/variants37/input.log · scene30/received37/input.log · scene30/compared37/input.log · review36/all37.log
+**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log · review36/integrated6.log · scene30/variants37/input.log · scene30/received37/input.log · scene30/compared37/input.log · review36/all37.log · review36/scoped-green.log · review36/audio38.log · review36/integrated39.log · review36/all38.log
 
 ### M13 · Merge and Quick Edit
 
@@ -419,7 +419,7 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-The locked workspace passed 1,511 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+The locked workspace passed 1,515 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
