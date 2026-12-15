@@ -39,6 +39,15 @@ struct JobOutputPanel:View {
             if let catalog,let files {
                 if let tool=catalog.tool {Text(tool.replacingOccurrences(of:"_",with:" ").capitalized).font(.headline)}
                 if let summary=catalog.summary { Text(summary).font(.subheadline) }
+                if let scope=catalog.scope {
+                    ForEach(Array(catalog.reviews.enumerated()),id:\.element){ n,source in
+                        NavigationLink {
+                            SubmittedAsset(scope:scope,source:source)
+                        } label: {
+                            Label(catalog.reviews.count==1 ? "Open asset review":"Open asset review \(n+1)",systemImage:"checklist")
+                        }
+                    }
+                }
                 if !catalog.listings.isEmpty {
                     NavigationLink {
                         ModelSearchResults(listings:catalog.listings)
@@ -77,6 +86,36 @@ struct JobOutputPanel:View {
     }
     private func row(_ item:ResultItem)->some View {
         VStack(alignment:.leading,spacing:3){Text(item.name);Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+    }
+}
+
+private struct SubmittedAsset:View {
+    @EnvironmentObject var studio:Studio
+    let scope:String
+    let source:String
+    @State private var flow:WorkspaceWorkflow?
+    @State private var error:String?
+    @State private var reload=0
+    var body:some View {
+        Group {
+            if studio.space?.scope != scope { Text("Return to this job’s workspace to view the review.") }
+            else if let flow { WorkflowDetail(flow:flow).id(flow.entry.blob?.h) }
+            else if let error {
+                VStack {Text(error);Button("Refresh"){reload+=1}}.padding()
+            } else { ProgressView("Loading review…") }
+        }
+        .task(id:(studio.space?.head.digest ?? "")+String(reload)) {
+            guard let base=studio.space, base.scope==scope else {return}
+            do {
+                error=nil
+                let index=try await studio.reviews(in:base)
+                try Task.checkCancellation()
+                guard let next=index.cloud.first(where:{$0.id==source}) else {throw Issue.stale}
+                flow=next
+            } catch {
+                if !Task.isCancelled {flow=nil;self.error=error.localizedDescription}
+            }
+        }
     }
 }
 
@@ -299,6 +338,12 @@ struct ArtifactDetail:View {
                         } else if QLPreviewController.canPreview(url as NSURL) {
                             NativeArtifactPreview(url:url).frame(height:440)
                         } else { FileInspection(url:url) }
+                        if let scope=catalog.scope,case .project(let file)=item.source,
+                           let selection=StagedReviewInput(scope:scope,entry:file) {
+                            NavigationLink {
+                                WorkerToolLibrary(initial:"submit_for_review",selection:selection)
+                            } label: { Label("Submit this asset for review",systemImage:"checklist") }.buttonStyle(.bordered)
+                        }
                         HStack { ShareLink(item:url){Label("Share original",systemImage:"square.and.arrow.up")}
                             Spacer()
                             if QLPreviewController.canPreview(url as NSURL) { Button("Quick Look"){systemPreview=url} }

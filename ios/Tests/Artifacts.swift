@@ -7,6 +7,29 @@ import Foundation
             let result:[String:Any]=["structuredContent":structured,"content":parts]
             return .inspect(try JSONSerialization.data(withJSONObject:["job":id,"input":"sha","tool":tool,"result":result]),job:job)
         }
+        let source="cloud-"+UUID().uuidString.lowercased()
+        let reviewJob=Job(id:source,state:"done",commit:"workspace",input:"sha",revision:1,index:0,plan:["project.run"],outputs:[])
+        func receipt(_ name:String,_ obj:[String:Any]) throws -> JobArtifacts {
+            return .inspect(try JSONSerialization.data(withJSONObject:["job":source,"input":"sha","tool":name,"result":obj]),job:reviewJob)
+        }
+        let accepted=try receipt("submit_for_review",["structuredContent":["queued":true,"source":source] as [String:Any]])
+        let unrelated=try receipt("submit_for_review",["structuredContent":["queued":true,"source":"cloud-"+UUID().uuidString.lowercased()] as [String:Any]])
+        let viaAgent=try receipt("codex",["_meta":["assetReviews":[["source":source],["source":"invalid"],["source":source]]]])
+        precondition(accepted.reviews==[source] && unrelated.reviews.isEmpty && viaAgent.reviews==[source])
+        let scope=String(repeating:"7",count:40),hash=String(repeating:"a",count:64)
+        let blob=Entry.Blob(h:hash,size:1,parts:[hash])
+        for (file,kind) in [("Track.ogg","audio"),("Animations/Fall.fbx","animation"),("Models/Prop.fbx","model"),("Badge.png","sprite"),("VFX/Glow.png","vfx"),("Panel.uxml","ui")] {
+            let part=Entry(path:"Art/"+file,blob:blob)
+            precondition(StagedReviewInput(scope:scope,entry:part)?.kind==kind)
+        }
+        let original="Art/Coin.png",dest="Assets/_Project/Art/Sprites/Cloud/Coin.png"
+        let frozen="_Staging/Workflows/"+source+"/"+dest
+        let asset=WorkflowRecord.StandaloneAsset(source:source,files:[.init(path:frozen,original:original,target:dest,hash:hash,bytes:1)],previews:[])
+        let inputs=[Entry(path:original,blob:blob),Entry(path:frozen,blob:blob)]
+        precondition(asset.matches(inputs,source:source) && StagedReviewInput(scope:scope,entry:inputs[1])==nil)
+        precondition(!asset.matches([inputs[1]],source:source) && !asset.matches(inputs,source:"other"))
+        precondition(!asset.matches(inputs+[Entry(path:dest.uppercased()+".meta",blob:blob)],source:source))
+        print("PASS • six review presets, exact job and Codex review references, source versions and destination collisions")
         let uid=String(repeating:"1",count:32)
         let thumbnail="https://media.sketchfab.com/models/\(uid)/thumbnails/\(uid)/\(uid).jpeg"
         let hit:[String:Any]=["source":"sketchfab","id":uid,"name":"Windmill","author":"MAGS","license":"CC0","verdict":["verdict":"allowed"],"thumbnail":thumbnail,"page":"https://other.invalid/"]

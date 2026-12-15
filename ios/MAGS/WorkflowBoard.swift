@@ -250,6 +250,23 @@ struct WorkflowDetail: View {
     @State private var working=false
     @State private var sent=false
     private var data: WorkflowRecord { flow.value }
+    private var currentAsset:Bool {
+        guard let proposal=data.standaloneAsset else {return true}
+        guard let base=studio.space,base.visible.contains(flow.entry) else {return false}
+        return proposal.matches(base.visible,source:flow.id)
+    }
+    private var hasFeedback:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    private var feedbackReady:Bool { hasFeedback && feedback.trimmingCharacters(in:.whitespacesAndNewlines).utf8.count<=4000 }
+    private var decisionPrompt:String {
+        if data.standaloneAsset==nil {return "Submit this decision for the displayed blueprint?"}
+        switch action {
+        case "asset-accept":return "Prepare these files for import? You’ll confirm before they’re added to the game."
+        case "asset-send-back":return "Add a revision request with your feedback to the shared backlog?"
+        case "asset-reject":return "Reject this asset and keep the staged source?"
+        case "apply":return "Add these verified files to the project? Unity will import them on refresh."
+        default:return "Discard this import and keep the staged source?"
+        }
+    }
     var body: some View {
         List {
             Section {
@@ -307,9 +324,29 @@ struct WorkflowDetail: View {
                     }
                 }
             }
+            if let offer=data.standaloneAsset,data.needsReview {
+                Section {
+                    if data.gate=="awaiting-asset-review" {
+                        ForEach(offer.files.indices,id:\.self) { index in
+                            let file=offer.files[index]
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(file.target).textSelection(.enabled)
+                                Text("From "+file.original).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("Accept prepares the listed files. Apply adds them to the game. Send back adds your feedback to the shared backlog.").font(.footnote)
+                    }
+                    if !currentAsset {
+                        Label("A source, preview or destination changed. Refresh Studio and check the latest review before importing.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                } header: { if data.gate=="awaiting-asset-review" {Text("Import destinations")} }
+            }
             if data.gate=="awaiting-asset-review", let reviews=data.execution?.reviews, !reviews.isEmpty {
                 Section("Assets for your review") {
                     TextField("Feedback for a revision or rejection",text:$feedback,axis:.vertical).lineLimit(2...6)
+                    if hasFeedback {
+                        Text(feedbackReady ? "Clear feedback to accept this asset." : "Shorten feedback to 4,000 bytes.").font(.caption)
+                    }
                     ForEach(reviews) { review in
                         VStack(alignment:.leading,spacing:8) {
                             Text(review.assetId).bold()
@@ -323,9 +360,9 @@ struct WorkflowDetail: View {
                                     }
                                 }
                             }
-                            Button("Accept asset") { reviewing=review; action="asset-accept" }
-                            Button("Send asset back") { reviewing=review; action="asset-send-back" }.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                            Button("Reject asset",role:.destructive) { reviewing=review; action="asset-reject" }.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            Button("Accept asset") { reviewing=review; action="asset-accept" }.disabled(!currentAsset || hasFeedback)
+                            Button(data.standaloneAsset == nil ? "Send asset back" : "Send back to backlog") { reviewing=review; action="asset-send-back" }.disabled(!feedbackReady)
+                            Button("Reject asset",role:.destructive) { reviewing=review; action="asset-reject" }.disabled(!feedbackReady)
                         }
                     }
                 }.disabled(working || sent)
@@ -343,8 +380,8 @@ struct WorkflowDetail: View {
                 }
             }
             if data.gate=="ready-for-review" {
-                Section("Merge decision") {
-                    Button("Apply changes to project") { action="apply" }
+                Section(data.standaloneAsset == nil ? "Merge decision" : "Import decision") {
+                    Button(data.standaloneAsset == nil ? "Apply changes to project" : "Apply verified files") { action="apply" }.disabled(!currentAsset)
                     Button("Discard proposed changes",role:.destructive) { action="discard" }
                 }.disabled(working || sent)
             }
@@ -358,8 +395,8 @@ struct WorkflowDetail: View {
             }
             if let message { Text(message).font(.callout) }
         }
-        .navigationTitle("Feature blueprint")
-        .confirmationDialog("Submit this decision for the displayed blueprint?",isPresented:Binding(get:{action != nil},set:{ if !$0 { action=nil } }),titleVisibility:.visible) {
+        .navigationTitle(data.standaloneAsset == nil ? "Feature blueprint" : "Asset review")
+        .confirmationDialog(decisionPrompt,isPresented:Binding(get:{action != nil},set:{ if !$0 { action=nil } }),titleVisibility:.visible) {
             if let choice=action { Button(confirmation(choice)) { Task { await decide(choice) } } }
         }
     }
@@ -384,6 +421,9 @@ struct WorkflowDetail: View {
             let api=try await studio.client()
             guard let latest=try await api.workflows(in:base).first(where:{$0.id==flow.id}),
                   latest.report==flow.report,latest.entry==flow.entry,latest.value.gate==data.gate else { throw Issue.stale }
+            if choice=="apply" || choice=="asset-accept" {
+                guard currentAsset,choice != "asset-accept" || !hasFeedback else {throw Issue.stale}
+            }
             let reason=choice=="approve" ? "Accept the displayed blueprint." : feedback
             let input: String
             if choice.hasPrefix("asset-") {

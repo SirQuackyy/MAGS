@@ -48,6 +48,34 @@ struct ModelListing:Identifiable {
     }
 }
 
+struct StagedReviewInput:Equatable {
+    let scope:String
+    let entry:Entry
+    let role:String
+    let kind:String
+    init?(scope:String,entry:Entry) {
+        let path=entry.path
+        guard scope.isRef,entry.blob != nil,!path.hasPrefix("_Staging/Workflows/") else {return nil}
+        self.entry=entry
+        self.scope=scope
+        let name=path.lowercased()
+        switch (name as NSString).pathExtension {
+        case "png" where name.contains("/vfx/"),"efk","efkefc": role="2d-ui-design"; kind="vfx"
+        case "png" where !name.contains("/models/"): role="2d-ui-design";kind="sprite"
+        case "uxml","uss":role="2d-ui-design";kind="ui"
+        case "wav","ogg","flac","mp3":role="audio-sound";kind="audio"
+        case "fbx","glb":
+            let animated=name.contains("/animations/") || name.contains("/animation/")
+            role=animated ? "animation-rigging":"3d-modeling"
+            kind=animated ? "animation":"model"
+        case "png","jpg","jpeg","tga","exr","hdr":role="3d-modeling";kind="model"
+        default:return nil
+        }
+    }
+    func matches(_ space:Workspace)->Bool {
+        scope==space.scope && space.visible.contains(entry)
+    }
+}
 struct JobArtifacts {
     let tool:String?
     let summary:String?
@@ -56,6 +84,7 @@ struct JobArtifacts {
     let scope:String?
     let files:[String:Entry]
     var listings:[ModelListing]=[]
+    var reviews:[String]=[]
 
     static func name(_ data:Data, mime:String? = nil, suggested:String? = nil) -> String {
         if let suggested, !suggested.isEmpty, !(suggested as NSString).pathExtension.isEmpty {
@@ -101,8 +130,21 @@ struct JobArtifacts {
             return Self(tool:nil,summary:nil,items:[single],deleted:[],scope:nil,files:[:])
         }
         var rows:[ResultItem]=[], summary:String?, matches:[ModelListing]=[]
+        let meta=result["_meta"] as? [String:Any]
+        var reviews:[String]=[]
+        if tool=="codex",let proposals=meta?["assetReviews"] as? [[String:Any]] {
+            var seen=Set<String>()
+            reviews=proposals.prefix(12).compactMap{$0["source"] as? String}.filter{WorkflowRecord.isJob($0) && seen.insert($0).inserted}
+        }
         if let obj=result["structuredContent"] as? [String:Any] {
-            if tool=="extmodels_search",let models=obj["models"] as? [[String:Any]] {
+            if tool=="submit_for_review" {
+                if obj["queued"] as? Bool==true,let source=obj["source"] as? String,source==job.id,WorkflowRecord.isJob(source) {
+                    reviews=[source]
+                    summary="Checks passed · Ready for your review"
+                } else if obj["queued"] as? Bool==false {
+                    summary="Needs changes · Open the check results before resubmitting."
+                }
+            } else if tool=="extmodels_search",let models=obj["models"] as? [[String:Any]] {
                 var seen=Set<String>()
                 matches=models.prefix(24).compactMap(ModelListing.init).filter{seen.insert($0.id).inserted}
                 summary="\(matches.count) Sketchfab results · \(matches.filter(\.allowed).count) pass the license check"
@@ -158,7 +200,7 @@ struct JobArtifacts {
             rows=prioritized+rows.filter{!groups.contains($0.detail)}
         }
         rows.append(ResultItem(id:"receipt",name:"Job receipt.json",source:.embedded(raw),detail:"Complete verified receipt"))
-        return Self(tool:tool,summary:summary,items:rows,deleted:[],scope:nil,files:[:],listings:matches)
+        return Self(tool:tool,summary:summary,items:rows,deleted:[],scope:nil,files:[:],listings:matches,reviews:reviews)
     }
 
     func atCheckpoint(raw:Data,job:Job,client:Transport) async throws -> Self {
@@ -219,7 +261,7 @@ struct JobArtifacts {
             return ResultItem(id:"file/"+path,name:(path as NSString).lastPathComponent,source:.project(entry),detail:path)
         }
         let previewFirst=["All views","Camera render","Turntable"].contains(items.first?.detail ?? "")
-        return Self(tool:tool,summary:summary,items:previewFirst ? items+rows : rows+items,deleted:deleted,scope:scope,files:all,listings:listings)
+        return Self(tool:tool,summary:summary,items:previewFirst ? items+rows : rows+items,deleted:deleted,scope:scope,files:all,listings:listings,reviews:reviews)
     }
 }
 

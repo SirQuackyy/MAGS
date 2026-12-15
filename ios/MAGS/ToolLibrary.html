@@ -96,6 +96,7 @@ function button(text,action,cls){
 function option(menu,value,text){const node=el('option',text);node.value=value;menu.append(node)}
 const bridge=value=>window.webkit.messageHandlers.magsTools.postMessage(value)
 const labels={
+  submit_for_review:'Submit an asset for review',
   blender_queue_lock:'Inspect or render in Blender',tool:'Inspection',extmodels_search:'Find models on Sketchfab',extmodels_import:'Import a Fab model',
   get_scene_info:'Scene overview',get_object_info:'Object details',get_material_info:'Materials and textures',
   get_rig_info:'Skeleton and bindings',get_animation_info:'Clips and facial shapes',render_model:'Render a frame',
@@ -269,7 +270,9 @@ const fileFields={
 }
 const projectOnly=new Set(['paths','scenes','scenePath','prefabFolders','folder','scene','prefab','prefabPath','targets','fromModel','assetRef'])
 const assetFields=new Set(['unity_sprite_slice','unity_sprite_animation','unity_import_settings','shader_preview','destructible_build','animator_inspect','spritesheet_import','input_rebind_ui_create'])
+const reviewTypes={model:'fbx glb png tga jpg jpeg exr hdr',animation:'fbx glb',sprite:'png',audio:'wav ogg flac mp3',ui:'uxml uss',vfx:'efkefc efk png tga'}
 function fileType(tool,key){
+  if(tool==='submit_for_review'&&key==='path')return reviewTypes[mode()??current.restrictions.kind]??'file'
   if(tool==='material_from_textures'&&['albedo','ao','height','metallic','normal','roughness'].includes(key))return 'image'
   if(tool==='data_table'&&key==='path'&&mode()==='import')return 'csv'
   if(key==='specPath')return 'toml'
@@ -332,7 +335,9 @@ function notify(text,error=false){id('message').textContent=text;id('message').c
 function fileInput(host,key,kind,multiple,required){
   const selected=[],list=el('div'),actions=el('div',undefined,'flex')
   const types=(extensions[kind]??kind).split(' ').filter(Boolean)
-  const matches=path=>!types.length||types.includes(path.toLowerCase().split('.').pop())
+  const review=current.tool==='submit_for_review'&&key==='path'
+  const matches=path=>(!review||!path.startsWith('_Staging/Workflows/'))&&(!types.length||types.includes(path.toLowerCase().split('.').pop()))
+  if(review)host.closest('.field').chooseReviewFile=p=>{if(matches(p))choose({path:p})}
   const unity=assetFields.has(current.tool)&&kind!=='json'
   const folder=kind==='folder',project=projectOnly.has(key)||current.tool==='rig_setup'&&key==='target'
   const path=el('input')
@@ -890,6 +895,10 @@ function adaptSchema(key,s){
 }
 function showField(key,value){
   switch(current.tool){
+    case 'submit_for_review':
+      if(key==='audioKind')return value==='audio'
+      if(key==='tier')return value==='model'
+      break
     case 'lipsync_map':
       if(key==='character')return value==='get'||value==='detect'
       if(key==='mapping')return value==='set'
@@ -932,6 +941,14 @@ function showField(key,value){
 function validate(args){
   const n=current.tool
   const requireKey=k=>{if(args[k]===undefined)fail('Provide '+title(k).toLowerCase()+'.',id('field-'+k)?.querySelector('input:not([hidden]),textarea,button,select'))}
+  if(n==='submit_for_review'){
+    requireKey('kind');requireKey('path')
+    const ref=args.path
+    if(!uploads.has(ref)&&(!/^(?:Assets|Art|Design|Docs|Tests|_Staging)\//.test(ref)||ref.startsWith('_Staging/Workflows/')||ref.split('/').some(f=>!f||f.startsWith('.'))||!reviewTypes[args.kind].split(' ').includes(ref.split('.').pop().toLowerCase())))
+      fail('Choose a matching project file or upload one. A frozen review cannot be submitted again.',id('field-path').querySelector('button'))
+    if(args.assetId&&!/^[A-Za-z0-9_-]{1,96}$/.test(args.assetId))fail('Use letters, numbers, dashes and underscores for the asset ID.',id('control-assetId'))
+    if(args.notes&&new TextEncoder().encode(args.notes).length>2000)fail('Shorten the review notes to 2,000 bytes.',id('control-notes'))
+  }
   if(n==='backlog'&&args.action==='add'){
     requireKey('prompt')
     if(args.labels?.some(l=>!/^[\w.:-]{1,32}$/.test(l)||/^(?:from:|agent$|studio-job$)/i.test(l)))fail('Use a short tag without spaces or reserved Studio labels.',id('field-labels'))
@@ -991,6 +1008,7 @@ function order(key){
   return i<0?priority.length:i
 }
 function toolHelp(tool,key,source){
+  if(tool==='submit_for_review')return source.description??tips[key]
   if(tool==='extmodels_import'&&key==='targetHeight')return 'Final height after Blender cleanup. Leave blank for automatic scale.'
   if(['blender_queue_lock','extmodels_import','extmodels_search'].includes(tool))return source.description??tips[key]
   if(tool==='rig_setup'&&key==='name')return 'Optional. Choose a spec under Design/animation if you have already defined a rig there.'
@@ -1108,7 +1126,7 @@ function drawForm(){
       const {key,inner,wrap}=row
       wrap.hidden=!showField(key,value)
       if(r.routes&&key==='kind')wrap.querySelector('.hint').textContent='Queued by '+title(r.routes.get(value))+'. Choose a different role above to narrow the list.'
-      if(rebuild&&((r.tool==='studio_job'&&key==='args')||(r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
+      if(rebuild&&((r.tool==='submit_for_review'&&key==='path')||(r.tool==='studio_job'&&key==='args')||(r.tool==='sprite_tool'&&key==='params')||(r.tool==='level_sketch'&&key==='save')||(r.tool==='data_table'&&key==='path')))row.build()
       inner.setBounds?.()
     }
     for(const box of sections.values())box.hidden=![...box.querySelectorAll(':scope > .field')].some(n=>!n.hidden)
@@ -1132,6 +1150,17 @@ function drawForm(){
   }
 }
 function withJobRouting(rows){
+  if(rows[0]?.tool==='submit_for_review'){
+    const active=rows.filter(r=>r.available)
+    if(active.length<2)return rows
+    const routes=new Map(),properties={}
+    for(const row of active){
+      Object.assign(properties,row.schema.properties)
+      for(const kind of [row.restrictions?.kind??row.schema.properties.kind.enum].flat())routes.set(kind,row.role)
+    }
+    const kind=Object.keys(reviewTypes).filter(k=>routes.has(k))
+    return [{...active[0],role:'auto',routes,restrictions:{kind},schema:{...active[0].schema,properties}},...rows]
+  }
   if(rows[0]?.tool!=='studio_job')return rows
   const routes=new Map()
   const preferred=['orchestrator','qa-telemetry','unity-systems','2d-ui-design','ideation-generalist']
@@ -1154,7 +1183,7 @@ function openTool(rows){
   if(rows.length>1){
     const menu=el('select')
     menu.setAttribute('aria-label','Tool role')
-    for(const r of rows)option(menu,r.role,r.routes?'All jobs · choose role automatically':title(r.role)+(r.available?'':' · Setup needed'))
+    for(const r of rows)option(menu,r.role,r.routes?(r.tool==='submit_for_review'?'Choose a specialist by asset type':'All jobs · choose role automatically'):title(r.role)+(r.available?'':' · Setup needed'))
     menu.value=current.role
     menu.onchange=()=>{current=rows.find(r=>r.role===menu.value);drawForm()}
     roles.append(menu)
@@ -1165,7 +1194,7 @@ function openTool(rows){
   window.scrollTo(0,0)
 }
 window.magsFiles=files=>{paths=files;window.dispatchEvent(new Event('mags-paths'))}
-window.magsLoad=(rows,initial='',phone=false)=>{
+window.magsLoad=(rows,initial='',phone=false,preset={})=>{
   all=rows
   mobile=phone
   const menu=id('role')
@@ -1176,6 +1205,16 @@ window.magsLoad=(rows,initial='',phone=false)=>{
   id('list').hidden=false
   draw()
   if(initial)openTool(rows.filter(r=>r.tool===initial))
+  if(initial==='submit_for_review'&&preset.path&&current?.tool===initial&&current.available){
+    const kind=id('control-kind')
+    if((current.routes?current.routes.get(preset.kind):current.role)!==preset.role)return
+    if(kind){
+      if(!Array.from(kind.options).some(o=>o.value===preset.kind))return
+      kind.value=preset.kind
+      kind.dispatchEvent(new Event('change'))
+    }else if(current.restrictions.kind!==preset.kind)return
+    id('field-path')?.chooseReviewFile?.(preset.path)
+  }
 }
 id('form').onsubmit=async event=>{
   event.preventDefault()
