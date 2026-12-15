@@ -193,9 +193,6 @@ impl StudioApp {
         if e.mode == Mode::Playtest {
             e.keys.fetch_or(64, Ordering::AcqRel);
         }
-        for old in e.retired.drain(..) {
-            let _ = w.drop_image(old);
-        }
         if !w.is_window_active() {
             e.finish(false);
             e.resizing = None;

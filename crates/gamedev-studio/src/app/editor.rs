@@ -244,7 +244,6 @@ pub(super) struct Editor {
     game: Option<Picture>,
     keys: Arc<AtomicU8>,
     capture: bool,
-    retired: Vec<Arc<RenderImage>>,
     still: Option<PathBuf>,
     drag: Option<Drag>,
     panel: Panel,
@@ -552,12 +551,11 @@ impl StudioApp {
             next.layouts = e.layouts;
             next.maximized = e.maximized;
             next.bottom = e.bottom;
-            next.retired = std::mem::take(&mut e.retired);
             if let Some(p) = e.picture.take() {
-                next.retired.push(p.image)
+                cx.drop_image(p.image, None)
             }
             if let Some(p) = e.game.take() {
-                next.retired.push(p.image);
+                cx.drop_image(p.image, None);
             }
             e.keys.store(0, Ordering::Release);
             *e = next;
@@ -622,9 +620,12 @@ impl StudioApp {
             e.received(update);
             cx.notify();
         }
+        // Hidden windows may not paint for minutes. Retire superseded frames
+        // here, never in Render. GPUI retains any currently painted atlas entry
+        // until it is safe to reap, and ignores images that never made it there.
         if let Ok(next) = e.link.as_ref().unwrap().game.try_recv() {
             if let Some(old) = e.game.replace(next) {
-                e.retired.push(old.image);
+                cx.drop_image(old.image, None);
             }
             cx.notify();
         }
@@ -633,7 +634,7 @@ impl StudioApp {
                 if e.mode != Mode::Playtest {
                     e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
                 }
-                e.retired.push(old.image);
+                cx.drop_image(old.image, None);
             }
             cx.notify();
         }
