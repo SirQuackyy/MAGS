@@ -29,6 +29,7 @@ pub enum Command {
     Find,
     Still,
     Console,
+    Playtests,
     Tests,
     Retry,
     Layout,
@@ -57,6 +58,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Save, "Save scene", "ctrl-s"),
     (Command::SaveAs, "Save scene as…", "ctrl-shift-s"),
     (Command::Play, "Play / Stop", "ctrl-p"),
+    (Command::Playtests, "Playtest events", ""),
     (Command::Pause, "Pause / Resume", "ctrl-shift-p"),
     (Command::Step, "Step", "ctrl-alt-p"),
     (Command::Panel(Panel::Scene), "Scene", "ctrl-1"),
@@ -175,7 +177,8 @@ pub fn install(cx: &mut gpui::App) {
             | Command::ToggleWindow
             | Command::Maximize
             | Command::Cycle(_)
-            | Command::Console => 3,
+            | Command::Console
+            | Command::Playtests => 3,
             _ => 4,
         };
         groups[group].push(MenuItem::action(label(cmd), EditorAction(cmd)));
@@ -259,7 +262,10 @@ impl StudioApp {
             return;
         }
         if let Some(bit) = movement(&ev.keystroke.key) {
-            self.editor.keys.fetch_and(!bit, Ordering::AcqRel);
+            if self.editor.keys.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+                self.editor.journal.input(bit, false);
+                cx.notify();
+            }
             cx.stop_propagation();
         }
     }
@@ -332,7 +338,10 @@ impl StudioApp {
                 Some(Command::Play | Command::Pause | Command::Step)
             ) {
                 if let Some(bit) = movement(&ev.keystroke.key) {
-                    self.editor.keys.fetch_or(bit, Ordering::AcqRel);
+                    if self.editor.keys.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+                        self.editor.journal.input(bit, true);
+                        cx.notify();
+                    }
                 }
                 cx.stop_propagation();
                 return;
@@ -425,6 +434,7 @@ impl StudioApp {
                 e.panel = p;
                 if matches!(p, Panel::Project | Panel::Console) {
                     e.lower = p;
+                    e.journal.browsing = true;
                 }
                 e.maximized = false;
                 if p == Panel::Game && e.mode != Mode::Playtest {
@@ -434,8 +444,20 @@ impl StudioApp {
                     e.switch_layout(Mode::Studio, false)
                 }
             }
+            Command::Playtests => {
+                self.tab = Tab::Home;
+                e.legacy = false;
+                e.maximized = false;
+                e.tool_detail = None;
+                if e.mode != Mode::Playtest {
+                    e.switch_layout(Mode::Playtest, false);
+                }
+                e.journal.browsing = false;
+                e.panel = Panel::Game;
+            }
             Command::Console => {
                 self.tab = Tab::Home;
+                e.journal.browsing = true;
                 e.maximized = false;
                 e.panel = Panel::Console;
                 e.lower = Panel::Console;
@@ -606,7 +628,10 @@ impl StudioApp {
             }
             _ => e.message = "Unavailable in this context".into(),
         }
-        if matches!(cmd, Command::Panel(_) | Command::Console | Page(_)) {
+        if matches!(
+            cmd,
+            Command::Panel(_) | Command::Console | Command::Playtests | Page(_)
+        ) {
             let e = &self.editor;
             let destination = if matches!(cmd, Page(_)) {
                 None

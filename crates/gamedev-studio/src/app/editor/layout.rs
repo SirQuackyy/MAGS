@@ -41,9 +41,9 @@ impl Default for Layouts {
                     bottom: 0.30,
                 },
                 Ratios {
-                    left: 0.15,
+                    left: 0.205,
                     right: 0.21,
-                    bottom: 0.19,
+                    bottom: 0.31,
                 },
                 Ratios {
                     left: 0.16,
@@ -63,8 +63,24 @@ impl Layouts {
         if std::fs::metadata(path).ok()?.len() > 16384 {
             return None;
         }
-        let file: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (file.version == 1 && file.ratios.iter().all(Ratios::valid)).then_some(file)
+        let mut file: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        if file.version != 1 || !file.ratios.iter().all(Ratios::valid) {
+            return None;
+        }
+        // Only the original, untouched Playtest preset reserved a right Inspector.
+        // Keep custom pane sizes and placements, including offscreen recovery data.
+        let slot = Mode::Playtest as usize;
+        if file.ratios[slot]
+            == (Ratios {
+                left: 0.15,
+                right: 0.21,
+                bottom: 0.19,
+            })
+            && file.windows[slot].iter().all(Option::is_none)
+        {
+            file.ratios[slot] = Self::default().ratios[slot];
+        }
+        Some(file)
     }
     pub fn read() -> Self {
         Self::path()
@@ -109,6 +125,7 @@ impl Editor {
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }
         self.mode = mode;
+        self.journal.browsing = false;
         self.layouts.active = mode;
         let r = self.layouts.current();
         self.split = r.left;
@@ -123,6 +140,24 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_untouched_playtest_preset_is_reflowed_without_writing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("layouts.json");
+        let mut previous = Layouts::default();
+        previous.ratios[1] = Ratios {
+            left: 0.15,
+            right: 0.21,
+            bottom: 0.19,
+        };
+        previous.write(&p).unwrap();
+        let before = std::fs::read(&p).unwrap();
+        assert_eq!(Layouts::load(&p).unwrap(), Layouts::default());
+        assert_eq!(before, std::fs::read(&p).unwrap());
+        previous.ratios[1].bottom = 0.26;
+        previous.write(&p).unwrap();
+        assert_eq!(Layouts::load(&p).unwrap(), previous);
+    }
     #[test]
     fn layout_round_trip_and_corrupt_preference_recovery() {
         let d = tempfile::tempdir().unwrap();

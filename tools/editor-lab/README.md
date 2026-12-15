@@ -94,3 +94,9 @@ python3 tools/editor-lab/idle.py "$P" --seconds 10 --cycles 1
 ```
 
 Each cycle has three phases. Record the Editor focus separately with --observer when comparing rates. Socket timing and presentation are different checks.
+
+### Split Playtest input regression
+
+Use the marked interactive North Pier lab at the default 1180 × 740 content size with an isolated preference directory and no other stream client. Start in Edit mode with a clean scene and the fixture in its original position. Set MAGS_EDITOR=1, MAGS_EDITOR_LAB to the absolute lab directory, MAGS_CHECK_INPUT=play and MAGS_TRACE_STREAM=1 for the debug desktop process. Capture standard output in a new log. Keep the GPUI window active and unobscured.
+
+Run `python3 tools/editor-lab/check_split.py "$log"` on the recorded output. The checker requires the margin click to leave capture off, an image click to acquire WASD, Escape to release keys, a selected event to survive Stop, one ordered reply for each Play control and a clean finish. It also requires matched socket arrivals and window paints for both surfaces. Inspect the trigger HUD and listener samples separately. The local input journal records observations only. It cannot replay commands or prove Unity consumed a key.

@@ -15,6 +15,7 @@ mod input_check;
 use floating::Group;
 mod layout;
 mod outputs;
+mod playtest;
 mod profile;
 pub(in crate::app) mod routes;
 mod shell;
@@ -268,10 +269,12 @@ pub(super) struct Editor {
     console: Vec<String>,
     picture: Option<Picture>,
     camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    game_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,
     keys: Arc<AtomicU8>,
     activity: Arc<activity::Activity>,
     capture: bool,
+    journal: playtest::Journal,
     still: Option<PathBuf>,
     drag: Option<Drag>,
     panel: Panel,
@@ -313,6 +316,9 @@ pub enum Panel {
 
 impl Editor {
     fn release(&mut self) {
+        if self.capture {
+            self.journal.capture(false);
+        }
         self.capture = false;
         self.keys.store(
             if self.mode == Mode::Playtest { 64 } else { 0 },
@@ -356,7 +362,11 @@ impl Editor {
             return;
         }
         if let Some(link) = &self.link {
+            let entering = matches!(op, Operation::Play("enter"));
             if link.send.try_send((op, Instant::now())).is_ok() {
+                if entering {
+                    self.journal.start();
+                }
                 self.busy = true;
                 self.message = "Awaiting Unity…".into();
             }
@@ -444,6 +454,9 @@ impl Editor {
             Reply::Result(op, result, start) => {
                 self.busy = false;
                 let ms = start.elapsed().as_millis();
+                if let Operation::Play(action) = &op {
+                    self.journal.receipt(action, result.is_ok(), ms);
+                }
                 if self.lab.is_some() {
                     println!(
                         "MAGS_RECEIPT {:?} ok={} ms={ms}",
@@ -599,6 +612,9 @@ impl StudioApp {
                 .is_some_and(|l| Some(&l.root) == root.as_ref())
             {
                 next.last_tests = e.last_tests.take();
+                e.release();
+                next.journal = std::mem::take(&mut e.journal);
+                next.panel = e.panel;
             }
             next.legacy = e.legacy;
             next.mode = e.mode;

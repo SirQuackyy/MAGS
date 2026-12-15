@@ -92,6 +92,19 @@ fn control(
             app.editor_command(cmd, cx);
         }))
 }
+fn divider(cx: &mut Context<StudioApp>, index: usize) -> impl IntoElement {
+    div()
+        .id(("editor-split", index))
+        .flex_none()
+        .bg(rgb(SEAM))
+        .when(index == 1, |d| d.h(px(5.)).cursor_ns_resize())
+        .when(index != 1, |d| d.w(px(5.)).cursor_ew_resize())
+        .hover(|d| d.bg(rgb(COBALT)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _, _, _| s.editor.resizing = Some(index)),
+        )
+}
 fn pane(title: &'static str) -> Div {
     strip().child(div().px_2().font_weight(FontWeight::SEMIBOLD).child(title))
 }
@@ -361,6 +374,8 @@ impl StudioApp {
                     self.output_page(width, height, cx).into_any_element()
                 });
         }
+        let split = main && self.tab == Tab::Home && e.mode == Mode::Playtest && !e.maximized;
+        let show_log = e.mode == Mode::Playtest && !e.journal.browsing && !e.maximized;
         let workspace = col()
             .flex_none()
             .border_t_1()
@@ -398,12 +413,15 @@ impl StudioApp {
         let solo_view = e.maximized && !solo_left && !solo_right && !solo_bottom;
         let tools_open = main && page.is_some();
         let left = col()
-            .w(px(if solo_left {
-                width
-            } else {
-                (width * e.split).clamp(155., 390.)
-            }))
-            .flex_none()
+            .when(split, |d| d.flex_1())
+            .when(!split, |d| {
+                d.w(px(if solo_left {
+                    width
+                } else {
+                    (width * e.split).clamp(155., 390.)
+                }))
+                .flex_none()
+            })
             .child(
                 strip()
                     .child(control(
@@ -463,7 +481,7 @@ impl StudioApp {
                 )
                 .child(tree)
             })
-            .child(workspace);
+            .when(!split, |d| d.child(workspace));
         if floating == Some(Group::Hierarchy) {
             return left.h_full();
         }
@@ -474,7 +492,7 @@ impl StudioApp {
             .or_else(|| selected["name"].as_str())
             .unwrap_or("Select an object")
             .to_owned();
-        let mut inspector = col().gap_2().p_2().flex_1().child(
+        let mut inspector = col().gap_2().p_2().when(split, |d| d.gap_1().p_1()).child(
             row()
                 .id("object-path")
                 .gap_2()
@@ -534,8 +552,9 @@ impl StudioApp {
                             .h(px(23.))
                             .rounded_sm()
                             .bg(rgb(SEAM))
-                            .cursor_ew_resize()
-                            .hover(|d| d.bg(rgb(COBALT)))
+                            .when(!playing && e.connected && e.modern, |d| {
+                                d.cursor_ew_resize().hover(|d| d.bg(rgb(COBALT)))
+                            })
                             .child(label(letter))
                             .child(format!("{shown:.2}"))
                             .on_mouse_down(
@@ -569,7 +588,9 @@ impl StudioApp {
                 }
                 inspector = inspector.child(line);
             }
-            inspector = inspector.child(label("Drag a value   ·   Esc cancels"));
+            if !playing && e.modern && e.connected && !split {
+                inspector = inspector.child(label("Drag a value   ·   Esc cancels"));
+            }
             if let Some(light) = selected["light"]
                 .as_f64()
                 .filter(|_| e.state["propertyEditing"] != true)
@@ -579,86 +600,162 @@ impl StudioApp {
                     .child(format!("☀   Light        Intensity  {light:.2}"));
             }
         }
-        let inspector = tool_inspector.unwrap_or(inspector);
-        let right = col()
-            .w(px(if solo_right {
-                width
-            } else {
-                (width * e.right).clamp(240., 540.)
-            }))
-            .flex_none()
-            .child(pane("Inspector").child(div().flex_1()).child(control(
-                cx,
-                "float-inspector",
-                if main { "↗" } else { "Dock" },
-                Command::Float(Group::Inspector),
-                false,
-            )))
-            .child(inspector)
-            .child(
-                strip()
-                    .child(control(
-                        cx,
-                        "agent",
-                        "Agent",
-                        Command::Page(Tab::Activity),
-                        false,
-                    ))
-                    .child(control(
-                        cx,
-                        "workflows",
-                        "Workflows",
-                        Command::Page(Tab::Workflows),
-                        false,
-                    ))
-                    .child(control(
-                        cx,
-                        "reviews",
-                        "Review",
-                        Command::Page(Tab::Review),
-                        false,
-                    ))
-                    .when(width > 1240., |d| {
-                        d.child(control(
-                            cx,
-                            "blueprint",
-                            "Blueprint",
-                            Command::Page(Tab::Blueprint),
-                            false,
-                        ))
-                    }),
+        let inspector = tool_inspector.unwrap_or_else(|| {
+            col().flex_1().child(
+                div()
+                    .id("inspector-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(inspector),
             )
+        });
+        let inspection = col()
+            .flex_1()
             .child(
-                col()
-                    .h(px((height * 0.34).max(150.)))
-                    .gap_2()
-                    .p_3()
+                pane("Inspector")
+                    .when(playing, |d| d.child(label("Read only")))
+                    .child(div().flex_1())
+                    .child(control(
+                        cx,
+                        "float-inspector",
+                        if main { "↗" } else { "Dock" },
+                        Command::Float(Group::Inspector),
+                        false,
+                    )),
+            )
+            .child(inspector);
+        let mut agent = col().child(
+            strip()
+                .child(control(
+                    cx,
+                    "agent",
+                    "Agent",
+                    Command::Page(Tab::Activity),
+                    false,
+                ))
+                .child(control(
+                    cx,
+                    "workflows",
+                    "Workflows",
+                    Command::Page(Tab::Workflows),
+                    false,
+                ))
+                .child(control(
+                    cx,
+                    "reviews",
+                    if split { "Approvals" } else { "Review" },
+                    Command::Page(Tab::Review),
+                    false,
+                ))
+                .when(width > 1240. || split, |d| {
+                    d.child(control(
+                        cx,
+                        "blueprint",
+                        "Blueprint",
+                        Command::Page(Tab::Blueprint),
+                        false,
+                    ))
+                }),
+        );
+        let idea = self
+            .model
+            .selected_idea
+            .as_ref()
+            .and_then(|key| self.model.ideas.get(key));
+        let mut composer = col().gap_2().p_3().flex_1();
+        if split {
+            if let Some(v) = idea {
+                use studio_core::dag::TaskStatus;
+                let count = |status| v.nodes.iter().filter(|n| n.status == status).count();
+                let gate = if v.quick {
+                    "Quick Edit".to_owned()
+                } else {
+                    v.gate
+                        .as_ref()
+                        .map(|g| format!("{g:?}"))
+                        .unwrap_or_else(|| "No decision".into())
+                };
+                composer = composer
+                    .child(
+                        row()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .flex_1()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(v.title.clone()),
+                            )
+                            .child(label(gate)),
+                    )
+                    .child(label(format!(
+                        "{} of {} done     {} running     {} for review     {} failed",
+                        count(TaskStatus::Done),
+                        v.nodes.len(),
+                        count(TaskStatus::Running),
+                        count(TaskStatus::AwaitingReview),
+                        count(TaskStatus::Failed)
+                    )));
+            } else {
+                composer =
+                    composer
+                        .child("No workflow selected")
+                        .child(label(if e.lab.is_some() {
+                            "Codex is offline in this test project."
+                        } else {
+                            "Open Workflows to follow a task while you play."
+                        }));
+            }
+        } else {
+            composer =
+                composer
                     .child("◈   Codex   ·   Orchestrator")
                     .child(label(if e.lab.is_some() {
                         "Disconnected in disposable lab"
                     } else {
                         "Use Workflows for active tasks"
-                    }))
-                    .child(div().flex_1())
-                    .child(self.prompt.clone())
-                    .child(
-                        row().child(div().flex_1()).child(
-                            div()
-                                .id("send")
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(COBALT))
-                                .cursor_pointer()
-                                .child("Send   ↵")
-                                .on_click(
-                                    cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::Send, cx)),
-                                ),
-                        ),
-                    ),
+                    }));
+        }
+        let send = div()
+            .id("send")
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(COBALT))
+            .cursor_pointer()
+            .child("Send   ↵")
+            .on_click(cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::Send, cx)));
+        if !split || e.lab.is_none() {
+            composer = composer
+                .child(div().flex_1())
+                .child(self.prompt.clone())
+                .child(row().child(div().flex_1()).child(send));
+        } else {
+            composer = composer.child(div().flex_1()).child(
+                row()
+                    .child(control(
+                        cx,
+                        "playtest-tools",
+                        "Browse tools",
+                        Command::Page(Tab::Tools),
+                        false,
+                    ))
+                    .child(control(
+                        cx,
+                        "playtest-outputs",
+                        "Inspect outputs",
+                        Command::Page(Tab::Review),
+                        false,
+                    )),
             );
+        }
+        agent = agent.child(composer);
         if floating == Some(Group::Inspector) {
-            return Self::editor_pointer(right.h_full(), width, height, cx);
+            let right = col().child(inspection).when(e.mode != Mode::Playtest, |d| {
+                d.child(agent.h(px((height * 0.34).max(150.))))
+            });
+            return Self::editor_pointer(right.size_full(), width, height, cx);
         }
         let mut bar = strip()
             .child(control(
@@ -853,19 +950,38 @@ impl StudioApp {
         } else {
             "No frames · choose Still or Retry".into()
         };
-        let views = row()
-            .flex_1()
-            .min_h_0()
-            .items_stretch()
-            .child(viewport)
-            .when(e.mode == Mode::Playtest, |d| {
-                let mut game = col().flex_1().border_l_1().border_color(rgb(SEAM));
+        let mut bar = Some(bar);
+        let scene = if split {
+            col()
+                .flex_1()
+                .child(bar.take().unwrap())
+                .child(viewport)
+                .child(
+                    row()
+                        .h(px(23.))
+                        .flex_none()
+                        .px_2()
+                        .child(label(single.clone()).truncate()),
+                )
+        } else {
+            viewport
+        };
+        let views = row().flex_1().min_h_0().items_stretch().child(scene).when(
+            e.mode == Mode::Playtest,
+            |d| {
+                let mut game = col()
+                    .flex_1()
+                    .bg(rgb(0x14171c))
+                    .border_l_1()
+                    .border_color(rgb(SEAM));
                 if let Some(frame) = &e.game {
                     let age = now().saturating_sub(frame.capture);
                     let seq = frame.seq;
                     let capture = frame.capture;
                     let trace = e.lab.is_some();
                     let activity = e.activity.clone();
+                    let painted_bounds = e.game_bounds.clone();
+                    let hit_bounds = painted_bounds.clone();
                     game = game
                         .child(pane(if paused {
                             "Game · paused"
@@ -890,6 +1006,7 @@ impl StudioApp {
                                     canvas(
                                         |_, _, _| {},
                                         move |bounds: Bounds<Pixels>, _, w, _| {
+                                            painted_bounds.set(Some(bounds));
                                             if bounds.size.width > px(0.)
                                                 && bounds.size.height > px(0.)
                                             {
@@ -906,11 +1023,29 @@ impl StudioApp {
                                         },
                                     )
                                     .absolute()
+                                    .top_0()
+                                    .left_0()
                                     .size_full(),
                                 )
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    if s.editor.game_ready() {
+                                .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
+                                    let gpui::ClickEvent::Mouse(click) = ev else {
+                                        return;
+                                    };
+                                    if s.editor.lab.is_some(){println!("MAGS_GAME_CLICK at={:?} bounds={:?} active={} ready={}",click.up.position,hit_bounds.get(),w.is_window_active(),s.editor.game_ready());}
+                                    let Some(bounds) = hit_bounds.get() else {
+                                        return;
+                                    };
+                                    if pick_point(bounds, click.down.position).is_none()
+                                        || pick_point(bounds, click.up.position).is_none()
+                                    {
+                                        return;
+                                    }
+                                    if w.is_window_active()
+                                        && s.editor.game_ready()
+                                        && !s.editor.capture
+                                    {
                                         w.focus(&s.pane_focus(w), cx);
+                                        s.editor.journal.capture(true);
                                         s.editor.capture = true;
                                         s.editor.keys.store(192, Ordering::Release);
                                         s.editor.panel = Panel::Game;
@@ -918,16 +1053,21 @@ impl StudioApp {
                                     }
                                 })),
                         )
-                        .child(label(format!(
-                            "{age} ms   {}",
-                            if e.capture {
-                                "WASD · Esc releases"
-                            } else if e.game_ready() {
-                                "Click to capture WASD"
-                            } else {
-                                "Use Unity Game"
-                            }
-                        )));
+                        .child(
+                            row().flex_none().h(px(23.)).px_2().bg(rgb(SURFACE)).child(
+                                label(format!(
+                                    "{age} ms   {}",
+                                    if e.capture {
+                                        "WASD · Esc releases"
+                                    } else if e.game_ready() {
+                                        "Click to capture WASD"
+                                    } else {
+                                        "Use Unity Game"
+                                    }
+                                ))
+                                .truncate(),
+                            ),
+                        );
                 } else {
                     game = game
                         .child(pane("Game"))
@@ -938,8 +1078,11 @@ impl StudioApp {
                         })));
                 }
                 d.child(game)
-            });
-        let bottom = if e.lower == Panel::Console {
+            },
+        );
+        let bottom = if show_log {
+            e.journal.panel(cx).into_any_element()
+        } else if e.lower == Panel::Console {
             col()
                 .id("unity-console")
                 .flex_1()
@@ -988,29 +1131,51 @@ impl StudioApp {
         let lower = col()
             .child(
                 strip()
+                    .when(e.mode == Mode::Playtest, |d| {
+                        d.child(control(
+                            cx,
+                            "playtest-log-tab",
+                            "Playtests",
+                            Command::Playtests,
+                            show_log,
+                        ))
+                    })
                     .child(control(
                         cx,
                         "project",
                         "Project",
                         Command::Panel(Panel::Project),
-                        e.lower != Panel::Console,
+                        !show_log && e.lower != Panel::Console,
                     ))
-                    .child(control(
-                        cx,
-                        "forge",
-                        "Asset Forge",
-                        Command::Page(Tab::Forge),
-                        false,
-                    ))
+                    .when(e.mode != Mode::Playtest, |d| {
+                        d.child(control(
+                            cx,
+                            "forge",
+                            "Asset Forge",
+                            Command::Page(Tab::Forge),
+                            false,
+                        ))
+                    })
                     .child(control(
                         cx,
                         "console",
                         "Console",
                         Command::Console,
-                        e.lower == Panel::Console,
+                        !show_log && e.lower == Panel::Console,
                     ))
                     .child(div().flex_1())
-                    .child(control(cx, "edit-tests", "EditMode", Command::Tests, false))
+                    .when(e.mode == Mode::Playtest, |d| {
+                        d.child(control(
+                            cx,
+                            "test-workspace",
+                            "Workspace",
+                            Command::Page(Tab::Workspace),
+                            false,
+                        ))
+                    })
+                    .when(e.mode != Mode::Playtest, |d| {
+                        d.child(control(cx, "edit-tests", "EditMode", Command::Tests, false))
+                    })
                     .child(control(
                         cx,
                         "float-bottom",
@@ -1023,80 +1188,95 @@ impl StudioApp {
         if floating == Some(Group::Assets) {
             return lower.size_full();
         }
-        let center = col()
-            .flex_1()
-            .child(bar)
-            .when_some(page, |d, p| d.child(p))
-            .when(self.tab == Tab::Home, |d| {
-                d.when(!solo_bottom, |d| {
-                    d.child(tools)
-                        .child(views)
-                        .child(row().h(px(23.)).px_2().child(label(single)))
-                })
-                .when(!solo_view && !e.detached(Group::Assets), |d| {
+        let body = if split {
+            let dock_tree = !e.detached(Group::Hierarchy);
+            let dock_inspector = !e.detached(Group::Inspector);
+            let upper = row()
+                .items_stretch()
+                .min_h_0()
+                .flex_1()
+                .gap_0()
+                .when(dock_tree || dock_inspector, |d| {
                     d.child(
-                        div()
-                            .id("horizontal-split")
-                            .h(px(5.))
-                            .bg(rgb(SEAM))
-                            .cursor_ns_resize()
-                            .hover(|d| d.bg(rgb(COBALT)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, _, _| s.editor.resizing = Some(1)),
-                            ),
+                        col()
+                            .w(px((width * e.split).clamp(234., 390.)))
+                            .flex_none()
+                            .when(dock_tree, |d| d.child(left))
+                            .when(dock_inspector, |d| d.child(inspection)),
                     )
-                    .child(
-                        lower
-                            .h(px(if solo_bottom {
-                                (height - 93.).max(60.)
-                            } else {
-                                height * e.bottom
-                            }))
-                            .flex_none(),
-                    )
+                    .child(divider(cx, 0))
                 })
-            });
-        let body = row()
-            .flex_1()
-            .min_h_0()
-            .gap_0()
-            .items_stretch()
-            .when(
-                (!e.maximized || solo_left) && !e.detached(Group::Hierarchy),
-                |d| d.child(left),
-            )
-            .when(!e.maximized && !e.detached(Group::Hierarchy), |d| {
-                d.child(
-                    div()
-                        .id("vertical-split")
-                        .w(px(5.))
-                        .cursor_ew_resize()
-                        .hover(|d| d.bg(rgb(COBALT)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, _| s.editor.resizing = Some(0)),
-                        ),
+                .child(views);
+            let lower_row = row()
+                .items_stretch()
+                .gap_0()
+                .h(px((height * e.bottom)
+                    .max(158.)
+                    .min((height - 260.).max(100.))))
+                .flex_none()
+                .child(agent.flex_1())
+                .when(!e.detached(Group::Assets), |d| {
+                    d.child(div().w(px(5.)).bg(rgb(SEAM))).child(lower.flex_1())
+                });
+            col()
+                .flex_1()
+                .bg(rgb(SEAM))
+                .child(upper)
+                .child(divider(cx, 1))
+                .child(lower_row)
+        } else {
+            let right = col()
+                .w(px(if solo_right {
+                    width
+                } else {
+                    (width * e.right).clamp(240., 540.)
+                }))
+                .flex_none()
+                .child(inspection)
+                .child(agent.h(px((height * 0.34).max(150.))).flex_none());
+            let center = col()
+                .flex_1()
+                .children(bar)
+                .when_some(page, |d, p| d.child(p))
+                .when(self.tab == Tab::Home, |d| {
+                    d.when(!solo_bottom, |d| {
+                        d.child(tools)
+                            .child(views)
+                            .child(row().h(px(23.)).px_2().child(label(single)))
+                    })
+                    .when(!solo_view && !e.detached(Group::Assets), |d| {
+                        d.child(divider(cx, 1)).child(
+                            lower
+                                .h(px(if solo_bottom {
+                                    (height - 93.).max(60.)
+                                } else {
+                                    height * e.bottom
+                                }))
+                                .flex_none(),
+                        )
+                    })
+                });
+            row()
+                .flex_1()
+                .min_h_0()
+                .gap_0()
+                .items_stretch()
+                .when(
+                    (!e.maximized || solo_left) && !e.detached(Group::Hierarchy),
+                    |d| d.child(left),
                 )
-            })
-            .when(!solo_left && !solo_right, |d| d.child(center))
-            .when(!e.maximized && !e.detached(Group::Inspector), |d| {
-                d.child(
-                    div()
-                        .id("right-split")
-                        .w(px(5.))
-                        .cursor_ew_resize()
-                        .hover(|d| d.bg(rgb(COBALT)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, _| s.editor.resizing = Some(2)),
-                        ),
+                .when(!e.maximized && !e.detached(Group::Hierarchy), |d| {
+                    d.child(divider(cx, 0))
+                })
+                .when(!solo_left && !solo_right, |d| d.child(center))
+                .when(!e.maximized && !e.detached(Group::Inspector), |d| {
+                    d.child(divider(cx, 2))
+                })
+                .when(
+                    (!e.maximized || solo_right) && !e.detached(Group::Inspector),
+                    |d| d.child(right),
                 )
-            })
-            .when(
-                (!e.maximized || solo_right) && !e.detached(Group::Inspector),
-                |d| d.child(right),
-            );
+        };
         let status = row()
             .h(px(25.))
             .px_2()

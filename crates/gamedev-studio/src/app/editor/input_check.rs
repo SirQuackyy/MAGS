@@ -50,7 +50,7 @@ impl StudioApp {
             } else if text {
                 &["prompt","q","w","e","r","t","y","shift-enter","compose","ctrl-z","ctrl-shift-z","cmd-a","delete","cmd-z","cmd-shift-z","ctrl-z","left","shift-left","z","ctrl-shift-z","finish"]
             } else if play {
-                &["select","ctrl-2","ctrl-p","activate","capture","down","up","escape","wait","ctrl-shift-p","ctrl-alt-p","ctrl-shift-p","ctrl-p","finish"]
+                &["ctrl-1","select","ctrl-2","ctrl-p","activate","letterbox","capture","down","up","escape","wait","event-row","ctrl-shift-p","ctrl-alt-p","ctrl-shift-p","ctrl-p","finish"]
             } else if matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(),Ok("edit"|"1")) { &["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"] } else {println!("MAGS_INPUT_GUARD unknown input sequence");cx.update(|app|app.quit());return};
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -61,7 +61,7 @@ impl StudioApp {
                 }).unwrap_or(false);
                 if !ready || start.elapsed()<Duration::from_millis(650){continue}
                 let step=steps[index];
-                if step=="capture" && !this.update(cx,|app,_|{
+                if matches!(step,"capture"|"letterbox") && !this.update(cx,|app,_|{
                     let e=&app.editor;
                     if !e.game_ready(){println!("MAGS_WAIT playing={} age={:?} available={:?}",e.state["playing"],e.game.as_ref().map(|f|now().saturating_sub(f.capture)),e.game.as_ref().map(|f|f.input));}
                     e.game_ready()
@@ -80,7 +80,7 @@ impl StudioApp {
                     }
                     if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={} detail={:?}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"],e.tool_detail);}
                     if panels || clipboard {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
-                    if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
+                    if play { println!("MAGS_JOURNAL step={step} events={} browsing={} detail={}",e.journal.len(),e.journal.browsing,e.journal.has_detail()); println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
                     (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
                 }).unwrap();
@@ -170,8 +170,8 @@ impl StudioApp {
                         "activate"=>{cx.activate(true);w.activate_window();},
                         "down"=>{w.dispatch_keystroke(Keystroke::parse("w").unwrap(),cx);},
                         "up"=>{w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:Keystroke::parse("w").unwrap()}),cx);},
-                        "capture"|"select"|"tests"|"still-click"=>{
-                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(692.,290.)}else if step=="still-click"{(777.,52.)}else{(823.,507.)};
+                        "capture"|"letterbox"|"event-row"|"select"|"tests"|"still-click"=>{
+                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(877.,246.)}else if step=="letterbox"{(877.,88.)}else if step=="event-row"{(755.,560.)}else if step=="still-click"{(777.,52.)}else{(823.,507.)};
                             w.dispatch_event(mov(x,y,None),cx);
                             w.dispatch_event(down(x,y),cx);
                             w.dispatch_event(up(x,y),cx);
