@@ -2,11 +2,13 @@
 //! never becomes a submission. Decisions always go through the existing gate.
 use super::shell::{col, label, row, strip};
 use super::*;
+use anyhow::Context as _;
 use gpui::{Div, MouseDownEvent, MouseMoveEvent, ObjectFit, RenderImage, ScrollEvent};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
+mod comparison;
 #[cfg(target_os = "macos")]
 mod movie;
 const BLUE: u32 = 0x305ece;
@@ -202,6 +204,7 @@ struct Photo {
     alpha: bool,
 }
 struct Loaded {
+    comparison: Option<comparison::Comparison>,
     path: PathBuf,
     sha: String,
     bytes: u64,
@@ -216,6 +219,11 @@ fn inspect(item: &Item) -> Result<Loaded> {
     inspect_active(item, || true)
 }
 fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
+    let mut data = decode_output(item, &active)?;
+    data.comparison = comparison::Comparison::load(item, &data, active)?;
+    Ok(data)
+}
+fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     let path = item.file()?;
     let mut file = std::fs::File::open(&path)?;
     let bytes = file.metadata()?.len();
@@ -265,6 +273,7 @@ fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
         }
     }
     let mut result = Loaded {
+        comparison: None,
         path,
         sha,
         bytes,
@@ -439,6 +448,9 @@ impl Browser {
             viewer.update(cx, |p, cx| p.clear(cx))
         }
         if let Some(mut output) = self.loaded.take() {
+            if let Some(current) = output.comparison.take().and_then(|v| v.current) {
+                cx.drop_image(current.image, None);
+            }
             if output.sequence.is_empty() {
                 if let Some(p) = output.photo.take() {
                     output.sequence.push((p, Duration::ZERO))
@@ -807,10 +819,14 @@ fn display(p: &Photo, area: (f32, f32), zoom: f32, offset: (f32, f32)) -> Div {
         )
 }
 fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioApp>) -> Div {
-    let compare = b
-        .reference
-        .as_ref()
-        .filter(|r| !Arc::ptr_eq(&r.image, &p.image));
+    let submission = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
+    let compare = match submission {
+        Some(v) => v.current.as_ref(),
+        None => b
+            .reference
+            .as_ref()
+            .filter(|r| !Arc::ptr_eq(&r.image, &p.image)),
+    };
     let split = b.split * w;
     let tag = |s: String| {
         div()
@@ -869,7 +885,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
         );
     }
     stage = stage.child(display(p, (w, h), b.zoom, b.offset));
-    if let Some(r) = compare {
+    if let Some(r) = compare.filter(|_| b.split > 0. && b.split < 1.) {
         stage = stage
             .child(
                 div()
@@ -906,10 +922,35 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                     .justify_center()
                     .child("◀ ▶"),
             )
-            .child(tag(format!("A   {}", r.name)).left(px(12.)))
-            .child(tag(format!("B   {}", p.name)).right(px(12.)));
+            .child(
+                tag(if submission.is_some() {
+                    "Current".to_owned()
+                } else {
+                    format!("A   {}", r.name)
+                })
+                .left(px(12.)),
+            )
+            .child(
+                tag(if submission.is_some() {
+                    "Proposed".to_owned()
+                } else {
+                    format!("B   {}", p.name)
+                })
+                .right(px(12.)),
+            );
     }
-    let comparing = compare.is_some();
+    if let Some(r) = compare.filter(|_| b.split >= 1.) {
+        stage = stage.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .size_full()
+                .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
+                .child(display(r, (w, h), b.zoom, b.offset)),
+        );
+    }
+    let comparing = compare.is_some() && b.split > 0. && b.split < 1.;
     div().w(px(w)).h(px(h)).flex_none().child(
         stage
             .on_mouse_down(
@@ -998,8 +1039,14 @@ impl StudioApp {
             .as_ref()
             .map(|p| p.read(cx).text.trim().to_string())
             .unwrap_or_default();
+        let plan = b
+            .loaded
+            .as_ref()
+            .filter(|d| d.sha == it.sha256)
+            .and_then(|d| d.comparison.as_ref())
+            .map(|v| v.plan.clone());
         let decision = match action {
-            0 if b.loaded.as_ref().is_some_and(|d| d.sha == it.sha256) && b.error.is_none() => {
+            0 if plan.is_some() && b.error.is_none() => {
                 if !b.confirm {
                     b.confirm = true;
                     cx.notify();
@@ -1013,10 +1060,15 @@ impl StudioApp {
         };
         b.pending = true;
         let root = studio.paths.root.clone();
-        let done = self
-            .backend
-            .rt
-            .spawn(async move { studio.review_decision(id, decision).await });
+        let done = self.backend.rt.spawn(async move {
+            if decision == ReviewDecision::Accept {
+                studio
+                    .accept_reviewed_output(id, plan.context("Missing destination comparison")?)
+                    .await
+            } else {
+                studio.review_decision(id, decision).await
+            }
+        });
         cx.spawn(async move |this, cx| {
             let ok = matches!(done.await, Ok(Ok(())));
             let _ = this.update(cx, |s, cx| {
@@ -1412,12 +1464,21 @@ impl StudioApp {
                     info = info.child(label(c.clone()))
                 }
             }
+            if let Some(change) = b.loaded.as_ref().and_then(|l| l.comparison.as_ref()) {
+                info = info.child(change.details());
+            }
             if item.parent_submission().is_some() {
                 info = info.child(label("Decisions apply to the full set."))
             } else if let Some(r) = &item.review {
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
                     info = info.child(section("INCLUDED IN IMPORT"));
                     for (i, file) in l.included.iter().enumerate() {
+                        let action = l
+                            .comparison
+                            .as_ref()
+                            .and_then(|c| c.plan.files.get(i + 1))
+                            .map(|v| v.action())
+                            .unwrap_or("Inspect");
                         let attachment = item.attachment(file);
                         info = info.child(
                             col()
@@ -1427,7 +1488,11 @@ impl StudioApp {
                                 .bg(rgb(0x303640))
                                 .cursor_pointer()
                                 .hover(|d| d.bg(rgb(0x405887)))
-                                .child(div().truncate().child(format!("›  {}", file.name)))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(format!("›  {action} · {}", file.name)),
+                                )
                                 .child(label(format!(
                                     "{:.1} KiB   ·   {}",
                                     file.bytes as f64 / 1024.,
@@ -1453,9 +1518,12 @@ impl StudioApp {
                             }),
                     )
                     .child(r.notes.clone());
-                if let Ok(dest) = studio_core::review::destination_for(r.kind, &r.idea_id, &r.path)
+                if let Some(dest) = r
+                    .destination
+                    .as_ref()
+                    .filter(|_| r.status == ReviewStatus::Imported)
                 {
-                    info = info.child(label("Import destination")).child(dest)
+                    info = info.child(label("Imported to")).child(dest.clone())
                 }
                 if self.editor.lab.is_some() {
                     info = info.child(label("Disposable review fixture · Decisions disabled"));
@@ -1480,7 +1548,9 @@ impl StudioApp {
                             .when(!has_note, |d| {
                                 d.child(label("Add a note to reject or send back."))
                             });
-                        if b.loaded.is_some() && b.error.is_none() {
+                        if b.loaded.as_ref().is_some_and(|l| l.comparison.is_some())
+                            && b.error.is_none()
+                        {
                             info = info
                                 .child(div().text_color(rgb(OK)).child("✓  Import files verified"))
                                 .child(
@@ -1558,8 +1628,35 @@ impl StudioApp {
                             cx.notify()
                         }),
                     ),
-                )
-                .child(
+                );
+            if let Some(change) = b.loaded.as_ref().and_then(|l| l.comparison.as_ref()) {
+                if change.current.is_some() {
+                    for (id, name, ratio) in [
+                        ("show-current", "Current", 1.),
+                        ("show-split", "Wipe", 0.5),
+                        ("show-proposed", "Proposed", 0.),
+                    ] {
+                        let selected = if ratio == 0.5 {
+                            b.split > 0. && b.split < 1.
+                        } else {
+                            b.split == ratio
+                        };
+                        controls = controls.child(tool(id, name, selected).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.editor.outputs.split = ratio;
+                                cx.notify()
+                            },
+                        )));
+                    }
+                } else {
+                    controls = controls.child(label(if change.selected().current.is_none() {
+                        "New file · Proposed"
+                    } else {
+                        "Proposed · See file comparison"
+                    }));
+                }
+            } else {
+                controls = controls.child(
                     tool(
                         "compare-output",
                         if b.reference.is_some() {
@@ -1588,6 +1685,7 @@ impl StudioApp {
                         cx.notify();
                     })),
                 );
+            }
             photographic(b, p, w, h, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
             let model = entry.is_some_and(|it| it.category() == "3D");
@@ -1698,7 +1796,13 @@ impl StudioApp {
             );
         }
         let hint = if photo.is_some() {
-            if b.reference.is_some() {
+            if let Some(change) = b.loaded.as_ref().and_then(|v| v.comparison.as_ref()) {
+                if change.current.is_some() {
+                    "Current and proposed · Drag the divider · Scroll to zoom both"
+                } else {
+                    "Proposed file · Inspect the complete set before import"
+                }
+            } else if b.reference.is_some() {
                 "A pinned   ·   Select another image to compare   ·   Drag the divider"
             } else {
                 "Scroll to zoom   ·   Drag to pan   ·   Double-click to fit"

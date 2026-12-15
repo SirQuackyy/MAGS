@@ -1,5 +1,8 @@
 //! Tier-2 per-asset review gate: accept & import, reject, send back.
 
+mod plan;
+pub use plan::{import_plan, ImportChange, ImportPlan};
+
 use crate::blueprint::AssetKind;
 use crate::db::{Db, ReviewItem, ReviewStatus};
 use crate::guard::resolve_in_root;
@@ -136,6 +139,15 @@ pub fn destination_for(kind: AssetKind, idea: &str, staged_rel: &str) -> Result<
 /// commit it on the role branch. Unity imports it on its next refresh (the
 /// engine also asks a live Editor to `asset_refresh`).
 pub fn accept(db: &Db, id: i64) -> Result<(ReviewItem, String)> {
+    accept_inner(db, id, None)
+}
+
+/// Bind the desktop decision to the role worktree contents shown in Review.
+pub fn accept_compared(db: &Db, id: i64, expected: &ImportPlan) -> Result<(ReviewItem, String)> {
+    accept_inner(db, id, Some(expected))
+}
+
+fn accept_inner(db: &Db, id: i64, expected: Option<&ImportPlan>) -> Result<(ReviewItem, String)> {
     let (item, src, files) = verified_pending(db, id)?;
     let dest_rel = destination_for(item.kind, &item.idea_id, &item.path)?;
     let (dest, _) = resolve_in_root(&item.worktree, &dest_rel)?;
@@ -149,6 +161,10 @@ pub fn accept(db: &Db, id: i64) -> Result<(ReviewItem, String)> {
         }
     }
     db.import_pending(&item, &dest_rel, || {
+        // Recheck the entire set inside the serialized decision, before the first move.
+        if let Some(shown) = expected {
+            anyhow::ensure!(&import_plan(&item)? == shown, "Import destination changed. Refresh the comparison.");
+        }
         std::fs::create_dir_all(dest.parent().context("invalid import directory")?)?;
         for (from, to, expected) in &moves {
             if !from.symlink_metadata()?.is_file() || sha256_file(from)? != *expected {

@@ -1,0 +1,180 @@
+//! Read-only snapshot for a human import decision. The current version lives
+//! in the role worktree, which can differ from the main project or HEAD.
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPlan {
+    pub files: Vec<ImportChange>,
+    id: i64,
+    revision: i64,
+    worktree: PathBuf,
+    staged: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportChange {
+    pub destination: String,
+    pub current: Option<IncludedFile>,
+    pub proposed: IncludedFile,
+}
+
+impl ImportChange {
+    pub fn action(&self) -> &'static str {
+        match &self.current {
+            None => "Add",
+            Some(c) if c == &self.proposed => "Identical",
+            Some(_) => "Replace",
+        }
+    }
+}
+
+fn current_file(root: &Path, relative: &str, name: &str) -> Result<Option<IncludedFile>> {
+    let (dest, normalized) = resolve_in_root(root, relative)?;
+    anyhow::ensure!(
+        normalized == relative && relative.starts_with("Assets/"),
+        "Invalid import path"
+    );
+    let mut path = crate::guard::dunce_canonical(root);
+    for part in Path::new(relative).components() {
+        path.push(part);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => bail!("Linked import destination"),
+            Ok(meta) if path == dest && meta.is_file() => {
+                return Ok(Some(IncludedFile {
+                    name: name.to_owned(),
+                    bytes: meta.len(),
+                    sha256: sha256_file(&path)?,
+                }));
+            }
+            Ok(meta) if meta.is_dir() && path != dest => {}
+            Ok(_) => bail!("Invalid import destination"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("Invalid import target")
+}
+
+pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
+    anyhow::ensure!(
+        item.status == ReviewStatus::Pending,
+        "Review no longer pending"
+    );
+    let (src, normalized) = resolve_in_root(&item.worktree, &item.path)?;
+    anyhow::ensure!(
+        normalized == item.path && src.symlink_metadata()?.is_file(),
+        "Invalid submission"
+    );
+    let primary = IncludedFile {
+        name: src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Invalid asset name")?
+            .to_owned(),
+        sha256: item.sha256.clone(),
+        bytes: src.metadata()?.len(),
+    };
+    let dest = destination_for(item.kind, &item.idea_id, &item.path)?;
+    let folder = dest.rsplit_once('/').context("Invalid destination")?.0;
+    let mut files = Vec::new();
+    for proposed in std::iter::once(primary).chain(included_files(item)?) {
+        let destination = format!("{folder}/{}", proposed.name);
+        let current = current_file(&item.worktree, &destination, &proposed.name)?;
+        files.push(ImportChange {
+            destination,
+            current,
+            proposed,
+        });
+    }
+    Ok(ImportPlan {
+        files,
+        id: item.id,
+        revision: item.revision.into(),
+        worktree: item.worktree.canonicalize()?,
+        staged: item.path.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roles::Role;
+    use std::fs;
+
+    #[test]
+    fn approval_is_bound_to_absence_and_every_existing_destination_before_any_move() {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let db = Db::open_in_memory().unwrap();
+        let staged = "_Staging/pier/models/lamp.glb";
+        let src = root.join(staged);
+        let companion = src.with_file_name("lamp_glow.png");
+        let dest = root.join("Assets/_Project/Art/Models/pier/lamp.glb");
+        let texture = dest.with_file_name("lamp_glow.png");
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&src, b"mesh").unwrap();
+        fs::write(&companion, b"cool").unwrap();
+        fs::write(&texture, b"warm").unwrap();
+        let id = db
+            .insert_review_item(
+                "pier",
+                Some("lamp"),
+                AssetKind::Model,
+                Role::Modeling3d,
+                root,
+                staged,
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                &sha256_file(&src).unwrap(),
+            )
+            .unwrap();
+        let item = db.review_item(id).unwrap().unwrap();
+        let first = import_plan(&item).unwrap();
+        assert_eq!(
+            first
+                .files
+                .iter()
+                .map(ImportChange::action)
+                .collect::<Vec<_>>(),
+            ["Add", "Replace"]
+        );
+        fs::write(&texture, b"edit").unwrap();
+        assert!(accept_compared(&db, id, &first).is_err());
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&texture).unwrap(), b"edit");
+        fs::write(&texture, b"warm").unwrap();
+        fs::write(&dest, b"new!").unwrap();
+        assert!(accept_compared(&db, id, &first).is_err());
+        let second = import_plan(&item).unwrap();
+        fs::remove_file(&texture).unwrap();
+        assert!(accept_compared(&db, id, &second).is_err());
+        assert!(src.is_file() && companion.is_file());
+        assert_eq!(
+            db.review_item(id).unwrap().unwrap().status,
+            ReviewStatus::Pending
+        );
+        fs::write(&texture, b"cool").unwrap();
+        let final_plan = import_plan(&item).unwrap();
+        assert_eq!(final_plan.files[1].action(), "Identical");
+        accept_compared(&db, id, &final_plan).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"mesh");
+        assert!(accept_compared(&db, id, &final_plan).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_or_blocked_destination_is_never_reported_as_new() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("Assets")).unwrap();
+        std::os::unix::fs::symlink(root.join("absent"), root.join("Assets/link")).unwrap();
+        assert!(current_file(root, "Assets/link/file.png", "file.png").is_err());
+        assert!(current_file(root, "Assets/link", "link").is_err());
+        fs::write(root.join("Assets/plain"), "x").unwrap();
+        assert!(current_file(root, "Assets/plain/child", "child").is_err());
+        assert!(current_file(root, "Assets/../x", "x").is_err());
+    }
+}

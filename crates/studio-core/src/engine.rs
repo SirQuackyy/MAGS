@@ -1524,7 +1524,7 @@ impl Studio {
                 let root=self.paths.root.clone();
                 let (key,action)=(ticket.clone(),decision.clone());
                 let imported=tokio::task::spawn_blocking(move||db.phone_asset_decision(&root,item_id,&revision,&key,&action)).await??;
-                if let Some(item)=imported {self.clone().review_decision_inner(item_id,decision,Some(item)).await?;}
+                if let Some(item)=imported {self.clone().review_decision_inner(item_id,decision,Some(item),None).await?;}
             } else if op == "start" {
                 anyhow::ensure!(!prompt.trim().is_empty() && prompt.len() <= 8192 && !prompt.contains('\0'), "Invalid feature brief");
                 let c = router::classify(&format!("Feature request: {prompt}"), &["feature".to_owned()]);
@@ -2049,10 +2049,14 @@ impl Studio {
 
     /// Tier-2 controls per item: Accept & Import / Reject / Send Back for Improvement.
     pub async fn review_decision(self: Arc<Self>, item_id: i64, decision: ReviewDecision) -> Result<()> {
-        self.review_decision_inner(item_id,decision,None).await
+        self.review_decision_inner(item_id,decision,None,None).await
     }
 
-    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, from_phone: Option<crate::db::ReviewItem>) -> Result<()> {
+    pub async fn accept_reviewed_output(self: Arc<Self>, item_id: i64, plan: review::ImportPlan) -> Result<()> {
+        self.review_decision_inner(item_id, ReviewDecision::Accept, None, Some(plan)).await
+    }
+
+    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, from_phone: Option<crate::db::ReviewItem>, comparison: Option<review::ImportPlan>) -> Result<()> {
         let item = self.db.review_item(item_id)?.context("review item not found")?;
         if from_phone.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
         match decision {
@@ -2061,6 +2065,8 @@ impl Studio {
                 let (item,dest)=if let Some(approved)=from_phone {
                     let destination=approved.destination.clone().context("Missing import destination")?;
                     (approved,destination)
+                } else if let Some(plan) = comparison {
+                    review::accept_compared(&self.db, item_id, &plan)?
                 } else {review::accept(&self.db,item_id)?};
                 let cfg = self.config();
                 // meshoptimizer capability: compress imported glTF meshes (the gate audited the uncompressed file).

@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 281, including 37 added, 93 covered, 99 human-only and 52 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+Engine action rows total 282, including 37 added, 93 covered, 100 human-only and 52 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -138,6 +138,7 @@ Engine action rows total 281, including 37 added, 93 covered, 99 human-only and 
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `resume_all` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | engine plumbing (startup, config, sessions, reports) | `resume_incomplete` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `review_decision` (engine.rs) | — | human-only | human gates |
+| Review · Confirm compared import | `accept_reviewed_output` (engine.rs) | — | human-only | Rechecks the staged set and the displayed role-worktree destinations before moving files. |
 | discard / undo merge / merge into project / rewind / save point | `rewind` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | engine plumbing (startup, config, sessions, reports) | `running_count` (engine.rs) | — | n/a | not a user action |
 | discard / undo merge / merge into project / rewind / save point | `save_point` (engine.rs) | — | human-only | destructive or commits on the user's branch |

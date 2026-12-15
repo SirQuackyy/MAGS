@@ -1,0 +1,190 @@
+//! The current side always comes from the exact import path in the role
+//! worktree. A manually pinned picture is never evidence for an approval.
+use super::*;
+use studio_core::review::{import_plan, ImportChange, ImportPlan};
+
+pub(super) struct Comparison {
+    pub(super) plan: ImportPlan,
+    selected: usize,
+    pub(super) current: Option<Photo>,
+}
+
+impl Comparison {
+    pub(super) fn load(
+        item: &Item,
+        output: &Loaded,
+        active: impl Fn() -> bool,
+    ) -> Result<Option<Self>> {
+        let Some(r) = item
+            .review
+            .as_deref()
+            .filter(|r| r.status == ReviewStatus::Pending)
+        else {
+            return Ok(None);
+        };
+        ensure!(active(), "Selection changed");
+        let plan = import_plan(r)?;
+        let selected = plan
+            .files
+            .iter()
+            .position(|change| {
+                change.proposed.name == item.name()
+                    && change.proposed.sha256 == output.sha
+                    && change.proposed.bytes == output.bytes
+            })
+            .context("Submission changed. Refresh Review.")?;
+        let change = &plan.files[selected];
+        let mut current = None;
+        if let Some(before) = &change.current {
+            // Do not feed imported movies, models or animations to a second
+            // decoder. Their file comparison is still available below.
+            if output.photo.is_some()
+                && output.sequence.is_empty()
+                && item.category() == "Image"
+                && item.extension() != "gif"
+            {
+                let target = Item {
+                    source: "Current",
+                    root: r.worktree.clone(),
+                    rel: change.destination.clone().into(),
+                    review: None,
+                };
+                let loaded = decode_output(&target, active)?;
+                ensure!(
+                    loaded.sha == before.sha256 && loaded.bytes == before.bytes,
+                    "Current file changed. Refresh Review."
+                );
+                current = loaded.photo;
+            }
+        }
+        Ok(Some(Self {
+            plan,
+            selected,
+            current,
+        }))
+    }
+
+    pub(super) fn selected(&self) -> &ImportChange {
+        &self.plan.files[self.selected]
+    }
+
+    pub(super) fn details(&self) -> Div {
+        let entry = self.selected();
+        let display = |f: &studio_core::review::IncludedFile| {
+            format!(
+                "{:.1} KiB  ·  {}",
+                f.bytes as f64 / 1024.,
+                f.sha256.chars().take(12).collect::<String>()
+            )
+        };
+        let current = entry
+            .current
+            .as_ref()
+            .map(display)
+            .unwrap_or_else(|| "No file at destination".into());
+        let mut panel = col()
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .rounded_md()
+            .bg(rgb(0x202838))
+            .child(
+                row()
+                    .child(div().text_color(rgb(0x96bbff)).child(entry.action()))
+                    .child(div().flex_1())
+                    .child(label("Role worktree")),
+            )
+            .child(entry.destination.clone())
+            .child(label("Current"))
+            .child(current)
+            .child(label("Proposed"))
+            .child(display(&entry.proposed));
+        if self.selected == 0 {
+            let mut added = 0;
+            let mut replaced = 0;
+            let mut delta = 0i128;
+            for f in &self.plan.files {
+                match &f.current {
+                    None => added += 1,
+                    Some(now) if now != &f.proposed => replaced += 1,
+                    _ => {}
+                }
+                delta += i128::from(f.proposed.bytes)
+                    - i128::from(f.current.as_ref().map_or(0, |v| v.bytes));
+            }
+            panel = panel
+                .child(label("Complete import set"))
+                .child(format!(
+                    "{added} new · {replaced} replaced · {} identical",
+                    self.plan.files.len() - added - replaced
+                ))
+                .child(format!("{:+.1} KiB on disk", delta as f64 / 1024.));
+        }
+        panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use studio_core::{db::Db, review::sha256_file};
+    #[test]
+    fn staged_companion_compares_the_role_destination_and_never_a_same_named_project_file() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let rel = "_Staging/pier/models/lamp.glb";
+        let path = root.join(rel);
+        let adjacent = path.with_file_name("lamp_main.png");
+        let dest = root.join("Assets/_Project/Art/Models/pier/lamp_main.png");
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"geometry").unwrap();
+        let make = |p: &Path, w: u32| {
+            image::RgbaImage::from_pixel(w, 4, image::Rgba([120, 12, 14, 255]))
+                .save(p)
+                .unwrap()
+        };
+        make(&adjacent, 17);
+        make(&root.join("Assets/lamp_main.png"), 32);
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .insert_review_item(
+                "pier",
+                Some("lamp"),
+                AssetKind::Model,
+                Role::Modeling3d,
+                &root,
+                rel,
+                &json!({}),
+                true,
+                "",
+                &[],
+                &sha256_file(&path).unwrap(),
+            )
+            .unwrap();
+        let item = Item {
+            root,
+            rel: rel.into(),
+            source: "Review",
+            review: db.review_item(id).unwrap().map(Box::new),
+        };
+        let parent = inspect(&item).unwrap();
+        let side = item.attachment(&parent.included[0]);
+        let new = inspect(&side).unwrap().comparison.unwrap();
+        assert!(new.current.is_none());
+        assert_eq!(new.selected().action(), "Add");
+        make(&dest, 7);
+        let before = sha256_file(&dest).unwrap();
+        let pair = inspect(&side).unwrap();
+        let compared = pair.comparison.unwrap();
+        assert_eq!(compared.current.as_ref().unwrap().width, 7);
+        assert_eq!(pair.photo.unwrap().width, 17);
+        assert_eq!(compared.selected().action(), "Replace");
+        assert_eq!(compared.selected().current.as_ref().unwrap().sha256, before);
+        assert_eq!(sha256_file(&dest).unwrap(), before);
+        assert!(side.decision_target().is_none());
+        assert!(side.parent_submission().unwrap().same(&item));
+        assert!(inspect_active(&side, || false).is_err());
+    }
+}
