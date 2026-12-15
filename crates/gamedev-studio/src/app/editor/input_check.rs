@@ -75,7 +75,7 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
-                    if lower {println!("MAGS_LOWER step={step} tab={:?} panel={:?} searching={} count={} project={:?} detail={} dirty={}",app.tab,e.panel,e.search.field.is_some(),e.lower_matches().len(),e.outputs.selected_project_file(),e.search.has_detail(),e.state["dirty"]);}
+                    if lower {println!("MAGS_LOWER step={step} tab={:?} panel={:?} searching={} count={} thumbnail={} project={:?} detail={} dirty={}",app.tab,e.panel,e.search.field.is_some(),e.lower_matches().len(),e.outputs.has_unity_thumbnail(),e.outputs.selected_project_file(),e.search.has_detail(),e.state["dirty"]);}
                     if hierarchy {
                         let selected=e.rows.iter().position(|r|r["id"]==e.state["selection"]["id"]);
                         println!("MAGS_HIERARCHY before={step} selected={selected:?} panel={:?} filtering={} clean={} query_len={}",

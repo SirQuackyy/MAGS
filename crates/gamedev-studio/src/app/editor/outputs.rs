@@ -42,6 +42,15 @@ impl Item {
         );
         Ok(path)
     }
+    fn unity_thumbnail(&self) -> bool {
+        self.source == "Project"
+            && self.review.is_none()
+            && self.rel.starts_with("Assets")
+            && matches!(
+                self.extension().as_str(),
+                "mat" | "prefab" | "anim" | "controller" | "asset"
+            )
+    }
     fn name(&self) -> String {
         self.rel
             .file_name()
@@ -403,6 +412,15 @@ pub(super) struct Browser {
 }
 impl Browser {
     #[cfg(debug_assertions)]
+    pub(super) fn has_unity_thumbnail(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| {
+            l.photo.is_some()
+                && l.caption
+                    .as_ref()
+                    .is_some_and(|c| c.starts_with("Unity thumbnail"))
+        })
+    }
+    #[cfg(debug_assertions)]
     pub(super) fn selected_project_file(&self) -> Option<String> {
         self.chosen
             .as_ref()
@@ -564,6 +582,7 @@ impl StudioApp {
                 b.files = list;
                 b.scan = false;
                 b.limited = limit;
+                let from_project = prefer.is_some();
                 let select = if let Some(p) = prefer {
                     // A Project card names an exact file. A same-path review from
                     // a role worktree must never replace the file the user chose.
@@ -594,7 +613,7 @@ impl StudioApp {
                         .cloned()
                 };
                 if let Some(it) = select {
-                    s.select_output(it, cx)
+                    s.open_output(it, from_project, cx)
                 } else {
                     b.release(cx);
                     b.chosen = None;
@@ -605,6 +624,9 @@ impl StudioApp {
         .detach();
     }
     fn select_output(&mut self, it: Item, cx: &mut Context<Self>) {
+        self.open_output(it, false, cx);
+    }
+    fn open_output(&mut self, it: Item, from_project: bool, cx: &mut Context<Self>) {
         let b = &mut self.editor.outputs;
         b.release(cx);
         b.reset();
@@ -659,6 +681,11 @@ impl StudioApp {
                             b.viewer = Some(viewer);
                         }
                         b.loaded = Some(data);
+                        // The user explicitly opened this asset from Project. Never ask
+                        // the Editor about a staged file or a list's default selection.
+                        if from_project && it.unity_thumbnail() && s.tab == Tab::Review {
+                            s.fetch_thumbnail(cx);
+                        }
                     }
                     Err(e) => {
                         b.error = Some(if e.downcast_ref::<std::io::Error>().is_some() {
@@ -1467,13 +1494,7 @@ impl StudioApp {
             && self.editor.connected
             && self.editor.state["playing"] == false
             && self.editor.state["assetThumbnails"] == true
-            && entry.is_some_and(|it| {
-                it.source == "Project"
-                    && matches!(
-                        it.extension().as_str(),
-                        "mat" | "prefab" | "anim" | "controller" | "asset"
-                    )
-            });
+            && entry.is_some_and(Item::unity_thumbnail);
         let body = if let Some(p) = photo {
             let ratio = (w / p.width as f32).min(h / p.height as f32);
             controls = controls
@@ -1810,7 +1831,7 @@ impl StudioApp {
         else {
             return;
         };
-        if item.source != "Project" || item.review.is_some() || !item.rel.starts_with("Assets") {
+        if !item.unity_thumbnail() || data.photo.is_some() {
             return;
         }
         let epoch = epoch.to_owned();
@@ -1910,7 +1931,7 @@ impl StudioApp {
                     if tick==2{s.show_outputs(Some("Assets/Lantern.prefab".into()),cx)}
                     let b=&s.editor.outputs;
                     let p=b.loaded.as_ref().and_then(|l|l.photo.as_ref());
-                    let click=tick==7 && s.editor.connected && b.chosen.as_ref().is_some_and(|it|it.rel==Path::new("Assets/Lantern.prefab"));
+                    let click=tick==7 && p.is_none() && !b.loading && s.editor.connected && b.chosen.as_ref().is_some_and(|it|it.rel==Path::new("Assets/Lantern.prefab"));
                     println!("MAGS_THUMB tick={tick} selected={:?} clicked={click} ready={} details={:?}",b.chosen.as_ref().map(Item::name),p.is_some(),b.loaded.as_ref().and_then(|d|d.caption.as_ref()));
                     (s.editor.windows.main.unwrap(),click,p.is_some())
                 }).unwrap();
@@ -2178,4 +2199,22 @@ fn project_list_preserves_directories_and_hides_metadata() {
             false
         )
     );
+}
+
+#[test]
+fn thumbnails_are_limited_to_imported_project_assets() {
+    let mut item = Item {
+        root: "lab".into(),
+        rel: "Assets/Props/Light.prefab".into(),
+        source: "Project",
+        review: None,
+    };
+    assert!(item.unity_thumbnail());
+    item.source = "Review";
+    assert!(!item.unity_thumbnail());
+    item.source = "Project";
+    item.rel = "_Staging/Light.prefab".into();
+    assert!(!item.unity_thumbnail());
+    item.rel = "Assets/Props/Light.png".into();
+    assert!(!item.unity_thumbnail());
 }
