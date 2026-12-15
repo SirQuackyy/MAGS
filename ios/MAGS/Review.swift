@@ -21,6 +21,16 @@ struct Detail:View {
             if let j=job {
                 Section {
                     LabeledContent("State",value:j.statusLabel)
+                    LabeledContent("Workspace",value:s.jobWorkspace(j))
+                    if let address=j.target {
+                        LabeledContent("Role",value:address.discipline)
+                        LabeledContent("Project checkpoint",value:String(address.revision))
+                    }
+                    if let date=j.submitted { LabeledContent("Submitted",value:date.formatted(date:.abbreviated,time:.shortened)) }
+                    if j.plan==["project.run"] && !j.belongs(to:s.space?.scope) {
+                        Label("Switch to the task’s original workspace before changing it.",systemImage:"folder.badge.questionmark")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                     LabeledContent("Revision",value:String(j.revision))
                     Text(j.id).font(.caption.monospaced()).textSelection(.enabled)
                 }
@@ -111,7 +121,7 @@ struct Detail:View {
                         bytes=result;verified=hash
                     } catch { if !Task.isCancelled { errorText=error.localizedDescription } }
                 }
-                if j.canCancel {
+                if j.canCancel && j.belongs(to:s.space?.scope) {
                     Button("Cancel job",role:.destructive){ cancelling=true }
                         .confirmationDialog("Cancel this job?",isPresented:$cancelling,presenting:j){ shown in
                             Button("Cancel job",role:.destructive) { decide(shown,false) }
@@ -119,7 +129,9 @@ struct Detail:View {
                 }
                 if let note=s.note { Text(note).foregroundStyle(.orange) }
             }
-        }.navigationTitle(job?.title ?? "Job").refreshable{ await s.sync() }
+        }.navigationTitle(job?.title ?? "Job")
+            .task(id:id) { if let job,job.target==nil { await s.identifyJobs([job]) } }
+            .refreshable{ await s.sync() }
     }
     @ViewBuilder
     private func layoutAction(_ j:Job,_ bytes:Data,_ verified:String)->some View {

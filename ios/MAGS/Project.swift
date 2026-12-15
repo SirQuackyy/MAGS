@@ -85,12 +85,46 @@ struct WorkerRecovery: Codable, Equatable {
         && expected>0 && (outcome==nil || ["applied","dismissed","unchanged"].contains(outcome ?? ""))
     }
 }
+// Only display metadata. Arguments remain in the authenticated object store.
+struct JobTarget: Codable, Equatable {
+    let scope,digest:String
+    let revision:Int
+    let role,tool:String
+    var valid:Bool { scope.isRef && digest.isDigest && revision>0 && role.isLabel && tool.isLabel }
+    var label:String { tool=="codex" ? "Codex" : tool.replacingOccurrences(of:"_",with:" ").capitalized }
+    var discipline:String { role.replacingOccurrences(of:"-",with:" ").capitalized }
+    static func verified(_ bytes:Data,for job:Job) throws -> Self {
+        guard job.plan==["project.run"],bytes.count<=65536,bytes.digest==job.input,
+              let keys=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+              Set(keys.keys)==["scope","digest","revision","tool","role","args"],keys["args"] is [String:Any] else { throw Issue.invalid }
+        let value=try JSONDecoder().decode(Self.self,from:bytes)
+        guard value.valid,job.target==nil || job.target==value,
+              job.recovery.map({ $0.scope==value.scope && $0.role==value.role && $0.tool==value.tool && $0.expected==value.revision && $0.parent==value.digest }) ?? true else { throw Issue.stale }
+        return value
+    }
+}
+
 struct Job: Codable, Identifiable, Equatable {
     let id, state, commit, input: String
     let revision, index: Int
     let plan, outputs: [String]
     var recovery:WorkerRecovery?=nil
     var reason:String?=nil
+    var target:JobTarget?=nil
+    var submittedAt:Int64?=nil
+    var projectScope:String? { target?.scope ?? recovery?.scope }
+    var submitted:Date? {
+        guard let submittedAt,submittedAt>0,submittedAt<253402300800000 else { return nil }
+        return Date(timeIntervalSince1970:Double(submittedAt)/1000)
+    }
+    func belongs(to scope:String?) -> Bool {
+        // Legacy layout previews are service-wide and have no project files.
+        plan != ["project.run"] || (scope != nil && projectScope==scope)
+    }
+    func matchesSearch(_ text:String) -> Bool {
+        let haystack=[id,title,target?.tool ?? "",target?.discipline ?? "",target?.role ?? "",statusLabel,reason ?? ""].joined(separator:" ")
+        return text.split(whereSeparator:\.isWhitespace).allSatisfy{haystack.localizedCaseInsensitiveContains(String($0))}
+    }
     var needsAttention:Bool { (state=="failed" || state=="uncertain") && recovery==nil }
     var statusLabel:String {
         switch recovery?.outcome {
@@ -126,7 +160,7 @@ struct Job: Codable, Identifiable, Equatable {
     var title: String {
         switch plan.first {
         case "level.preview": return plan.contains("dressing.preview") ? "Level & dressing" : "Level layout"
-        case "project.run": return "Cloud project task"
+        case "project.run": return target?.label ?? "Cloud project task"
         case "mesh.block": return "Block mesh"
         default: return plan.first?.replacingOccurrences(of: ".", with: " ").capitalized ?? "Project job"
         }
@@ -142,6 +176,8 @@ struct Job: Codable, Identifiable, Equatable {
         id.isLabel && commit.isRef && input.isDigest && revision > 0 && (1...32).contains(plan.count)
         && (0...plan.count).contains(index) && outputs.allSatisfy(\.isDigest)
         && (recovery == nil || (plan == ["project.run"] && state == "uncertain" && recovery?.valid == true))
+        && (target == nil || (plan == ["project.run"] && target?.valid==true && (recovery==nil ||
+            (target?.scope==recovery?.scope && target?.tool==recovery?.tool && target?.role==recovery?.role && target?.digest==recovery?.parent && target?.revision==recovery?.expected))))
     }
 }
 struct Event: Codable {
@@ -203,7 +239,13 @@ struct Snapshot: Codable {
         guard page.count <= 100 else { throw Issue.invalid }
         var next = self
         for event in page {
-            let j = event.job
+            var j = event.job
+            if let previous=next.jobs[j.id] {
+                guard previous.input==j.input,previous.commit==j.commit,previous.plan==j.plan,
+                      previous.target==nil || j.target==nil || previous.target==j.target else { throw Issue.invalid }
+                j.target=j.target ?? previous.target
+                j.submittedAt=j.submittedAt ?? previous.submittedAt
+            }
             guard next.cursor < Int64.max, event.seq == next.cursor+1, j.valid,
                   (next.jobs[j.id]?.revision ?? 0) == j.revision-1 else { throw Issue.invalid }
             next.cursor = event.seq

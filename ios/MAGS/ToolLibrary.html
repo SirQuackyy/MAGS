@@ -62,11 +62,26 @@ p{margin:.5em 0 .75em}
 .multi-info small{margin:0}
 .flip [aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--panel);box-shadow:0 1px 4px #0002}
 #count{font-size:.9rem;color:var(--muted)}[hidden]{display:none!important}
+#activity{margin:0 0 14px}#activity summary{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#activity summary::after{content:'+';font-weight:400;font-size:1.15rem}#activity[open] summary::after{content:'−'}
+#activity .job{border-top:1px solid var(--line);padding:12px 0 2px;overflow-wrap:anywhere}
+#activity .job strong{font-weight:600}#activity .job small{margin:5px 0}
+#activity .job .state{background:var(--bg);color:var(--accent);font-size:.84rem;font-weight:600;padding:5px 9px;border-radius:8px}
+#activity .job .attention{color:#c87233}#activity .job .link{font-size:.93rem;margin-right:12px}
+#activity .filters{flex-wrap:wrap}#activity .filters>*{flex-basis:135px}
+#activity .filters .short{flex:0 0 auto}#jobRows{max-height:48vh;overflow-y:auto}
 </style>
 </head>
 <body>
 <main>
 <section id="list">
+<details hidden class="panel" id="activity">
+<summary id="activityTitle">Workspace jobs</summary>
+<div class="flex filters"><input type="search" id="jobQuery" placeholder="Tool, role or ID" aria-label="Find a cloud job">
+<select aria-label="Filter jobs" id="jobState"><option value="">All states</option><option value="active">Active</option><option value="review">Review</option><option value="issues">Issues</option><option value="done">Finished</option></select>
+<button type="button" class="short" id="refreshActivity">Refresh</button></div>
+<small id="jobCount" aria-live="polite"></small>
+<div id="jobRows"></div></details>
 <input id="search" aria-label="Search tools" type="search" placeholder="Search by tool, task or file type">
 <div class="flex filters"><select id="role" aria-label="Discipline"></select><select id="filter" aria-label="Availability"><option value="">All tools</option><option value="on">Ready to run</option><option value="off">Setup needed</option></select></div>
 <div id="count" aria-live="polite"></div><div id="results"></div>
@@ -1200,6 +1215,44 @@ function openTool(rows){
   id('detail').hidden=false
   drawForm()
   window.scrollTo(0,0)
+}
+// Render only the native client's scoped job projection, never user prompts.
+window.magsHistory=(jobs,workspace,refreshed=false)=>{
+  const host=id('activity'),list=id('jobRows'),q=id('jobQuery'),state=id('jobState')
+  host.hidden=false
+  if(refreshed)host.open=true
+  id('activityTitle').textContent='Workspace jobs · '+workspace
+  id('refreshActivity').onclick=()=>bridge({refreshJobs:true})
+  function drawHistory(){
+    list.replaceChildren()
+    const text=q.value.trim().toLowerCase().split(/\s+/)
+    const categories={active:['running','queued'],review:['review-files','review'],issues:['failed','uncertain'],done:['done','applied','dismissed','unchanged','cancelled']}
+    const rows=jobs.filter(job=>(!state.value||categories[state.value]?.includes(job.state))&&
+      text.every(word=>[job.id,job.role,title(job.role),job.tool,title(job.tool),job.state].join(' ').toLowerCase().includes(word)))
+    id('jobCount').textContent=jobs.length?rows.length+' of '+jobs.length+' recent jobs · latest activity first':'New cloud jobs for this workspace will appear here.'
+    const hints={
+      'review-files':'Open Repository → Worker results to compare changes before publishing.',
+      uncertain:'Check the project and provider first. This task may have already produced files or used credits.',
+      failed:'Review the source files and required services before starting a new task.',
+      applied:'The reviewed files were published to this workspace.',
+      dismissed:'The worker result was dismissed. No files were applied.'
+    }
+    for(const job of rows){
+      const row=el('section',undefined,'job'),header=el('div',undefined,'flex')
+      const attention=[...categories.review,...categories.issues].includes(job.state)
+      const label=job.state==='uncertain'?'Check result':title(job.state)
+      header.append(el('strong',title(job.tool)),el('span',label,'state short'+(attention?' attention':'')))
+      const time=Number.isSafeInteger(job.submittedAt)?' · '+new Date(job.submittedAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):''
+      row.append(header,el('small',title(job.role)+' · r'+job.revision+time),el('small',job.id,'mono'))
+      if(Object.hasOwn(hints,job.state))row.append(el('p',hints[job.state],'hint'))
+      const match=all.find(item=>item.tool===job.tool&&item.role===job.role)
+      if(match)row.append(button('Open tool',()=>openTool([match]),'link'))
+      list.append(row)
+    }
+  }
+  q.oninput=drawHistory
+  state.onchange=drawHistory
+  drawHistory()
 }
 window.magsFiles=files=>{paths=files;window.dispatchEvent(new Event('mags-paths'))}
 window.magsLoad=(rows,initial='',phone=false,preset={})=>{

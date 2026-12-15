@@ -24,6 +24,28 @@ func rejects(_ block:() throws -> Void) {
         let decodedLate=try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(late))
         check(decodedLate==late)
         do {
+            let scope=try Workspace.scope(for:"studio-a")
+            let other=try Workspace.scope(for:"studio-b")
+            let raw=try JSONSerialization.data(withJSONObject:["scope":scope,"digest":savedHash,"revision":12,
+                "tool":"unity_run_tests","role":"unity-systems","args":["mode":"EditMode"]])
+            var historic=Job(id:"check-history",state:"running",commit:commit,input:raw.digest,revision:1,index:0,plan:["project.run"],outputs:[])
+            check(!historic.belongs(to:scope) && !historic.belongs(to:nil))
+            let verified=try JobTarget.verified(raw,for:historic)
+            rejects { _=try JobTarget.verified(raw+Data(" ".utf8),for:historic) }
+            historic.target=verified
+            historic.submittedAt=1700000000000
+            check(historic.submitted != nil && historic.valid && historic.belongs(to:scope) && !historic.belongs(to:other))
+            check(historic.matchesSearch("systems TESTS") && historic.matchesSearch("unity_run_tests") && !historic.matchesSearch("upload"))
+            let snap=try Snapshot().applying([Event(seq:1,type:"submit",job:historic)])
+            var done=Job(id:historic.id,state:"done",commit:commit,input:raw.digest,revision:2,index:1,plan:["project.run"],outputs:[savedHash])
+            let next=try snap.applying([Event(seq:2,type:"finish",job:done)])
+            check(next.jobs[historic.id]?.target==verified && next.jobs[historic.id]?.submittedAt==historic.submittedAt)
+            done.target=JobTarget(scope:other,digest:savedHash,revision:12,role:"unity-systems",tool:"unity_run_tests")
+            rejects { _=try snap.applying([Event(seq:2,type:"finish",job:done)]) }
+            rejects { _=try JobTarget.verified(raw,for:done) }
+            print("PASS • workspace-specific job history, search, old record migration, tamper checks and stable identity")
+        }
+        do {
             let old=Data("old".utf8).digest, editedHash=Data("Mac".utf8).digest, new=Data("new".utf8).digest
             let paths=["Assets/Sprite.png","Assets/Sprite.png.meta","Docs/report.md"]
             let changes=paths.enumerated().map { n,path in

@@ -200,7 +200,51 @@ import SwiftUI
             }
         }
     }
-    var jobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
+    var serviceJobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
+    var jobs:[Job] { serviceJobs.filter { $0.belongs(to:space?.scope) } }
+    var unidentifiedJobs:[Job] { serviceJobs.filter { $0.plan==["project.run"] && $0.target==nil } }
+    @Published private(set) var identifyingJobs=false
+    @Published private(set) var identificationError=false
+    var jobWorkspaceNames:[String:String] {
+        var names=[String:String]()
+        for name in recentWorkspaces+[workspaceName] {
+            if let scope=try? Workspace.scope(for:name) { names[scope]=name }
+        }
+        return names
+    }
+    func jobWorkspace(_ job:Job) -> String {
+        guard job.plan==["project.run"] else { return "Service preview" }
+        guard let scope=job.projectScope else { return "Workspace unverified" }
+        return jobWorkspaceNames[scope] ?? "Workspace "+String(scope.prefix(8))
+    }
+    // A bounded migration for pre-index jobs. Only keep verified labels. Never
+    // cache prompts, file contents or credentials in the journal's job list.
+    func identifyJobs(_ older:[Job]) async {
+        guard !identifyingJobs,paired,let file=journal?.file,!older.isEmpty else {return}
+        identifyingJobs=true
+        identificationError=false
+        defer {identifyingJobs=false}
+        do {
+            let api=try await client()
+            var labels=[String:JobTarget]()
+            for job in older.prefix(20) {
+                guard !Task.isCancelled,journal?.file==file,paired else {return}
+                guard job.plan==["project.run"],snapshot.jobs[job.id]?.target==nil else {continue}
+                do {
+                    let raw=try await api.object(job.commit,job.input)
+                    labels[job.id]=try JobTarget.verified(raw,for:job)
+                } catch { if Task.isCancelled {return};identificationError=true }
+            }
+            guard !Task.isCancelled,paired,journal?.file==file,!labels.isEmpty else {return}
+            var next=snapshot
+            for job in older.prefix(20) {
+                guard let label=labels[job.id],var current=next.jobs[job.id],current.input==job.input,current.commit==job.commit,current.target==nil else {continue}
+                current.target=label
+                if current.valid {next.jobs[job.id]=current}
+            }
+            try save(next)
+        } catch { if !Task.isCancelled { identificationError=true } }
+    }
     var ready:[Job] { jobs.filter { $0.state=="review" || ($0.recovery?.pending==true && $0.recovery?.scope==space?.scope) } }
     func importProfile(_ url:URL) throws {
         guard !paired,!busy else { throw Issue.busy }

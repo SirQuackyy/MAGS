@@ -82,7 +82,7 @@ private final class LibraryWindow: NSObject, NSApplicationDelegate, WKNavigation
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, browser.url?.standardizedFileURL == file,
               let body=message.body as? [String:Any], !busy else { return }
-        if body["ready"] as? Bool == true {
+        if body["ready"] as? Bool == true || body["refreshJobs"] as? Bool == true {
             busy=true
             Task { @MainActor in
                 defer { busy=false }
@@ -91,8 +91,11 @@ private final class LibraryWindow: NSObject, NSApplicationDelegate, WKNavigation
                     guard let data=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
                           let rows=data["rows"] as? [[String:Any]], let space=data["workspace"] as? String,
                           let route=data["session"] as? String else { throw LaunchError.unavailable }
+                    if body["refreshJobs"] as? Bool==true {
+                        guard session==route,workspace==space else { throw LaunchError.unavailable }
+                    }
                     workspace=space; session=route;window.title="MAGS · "+space+" · Tool library"
-                    browser.callAsyncJavaScript("window.magsLoad(rows)",arguments:["rows":rows],in:nil,in:.page,completionHandler:nil)
+                    browser.callAsyncJavaScript("window.magsLoad(rows); window.magsHistory(jobs, workspace, refreshed)",arguments:["rows":rows,"jobs":data["history"] as? [[String:Any]] ?? [],"workspace":space,"refreshed":body["refreshJobs"] as? Bool==true],in:nil,in:.page,completionHandler:nil)
                 } catch { show("Reconnect this project in MAGS, then reopen its tool library.") }
             }
             return

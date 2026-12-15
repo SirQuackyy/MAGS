@@ -234,7 +234,47 @@ struct Board:View {
     @State private var creating=false
     @State private var reviewOpen=false
     @State private var filter=0
-    var jobs:[Job] { filter==1 ? s.ready : filter==2 ? s.jobs.filter { ["queued","running"].contains($0.state) } : filter==3 ? s.jobs.filter { $0.state=="done" || $0.recovery?.pending==false } : filter==4 ? s.jobs.filter { $0.needsAttention } : s.jobs }
+    @State private var allWorkspaces=false
+    @State private var jobSearch=""
+    private var jobs:[Job] {
+        let items=allWorkspaces ? s.serviceJobs : s.jobs
+        return items.filter { job in
+            guard job.matchesSearch(jobSearch) || (!jobSearch.isEmpty && s.jobWorkspace(job).localizedCaseInsensitiveContains(jobSearch)) else {return false}
+            switch filter {
+            case 1:return job.state=="review" || job.recovery?.pending==true
+            case 2:return ["queued","running"].contains(job.state)
+            case 3:return job.state=="done" || job.recovery?.pending==false
+            case 4:return job.needsAttention
+            default:return true
+            }
+        }
+    }
+    @ViewBuilder private var jobFilters:some View {
+        HStack {
+            Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+            TextField("Find tool, role or job ID",text:$jobSearch)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+            if !jobSearch.isEmpty {
+                Button { jobSearch="" } label: { Image(systemName:"xmark.circle.fill") }
+                    .buttonStyle(.plain).accessibilityLabel("Clear job search")
+            }
+        }
+        Picker("Show jobs from",selection:$allWorkspaces) {
+            Text(s.workspaceName).tag(false)
+            Text("All workspaces").tag(true)
+        }
+        if s.identifyingJobs {
+            ProgressView("Checking older job records…")
+        } else if !s.unidentifiedJobs.isEmpty {
+            VStack(alignment:.leading,spacing:5) {
+                Text("\(s.unidentifiedJobs.count) older tasks still need workspace labels. All workspaces includes them.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(s.identificationError ? "Retry older records" : "Check more records") {
+                    Task { await s.identifyJobs(s.unidentifiedJobs) }
+                }.buttonStyle(.borderless)
+            }
+        }
+    }
     var body:some View {
         NavigationStack {
             List {
@@ -275,6 +315,7 @@ struct Board:View {
                     Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
                 }
                 Section("Service project jobs") {
+                    jobFilters
                     Picker("Filter",selection:$filter) {
                         Text("All").tag(0); Text("Review").tag(1); Text("Active").tag(2); Text("Done").tag(3); Text("Issues").tag(4)
                     }.pickerStyle(.segmented)
@@ -286,7 +327,16 @@ struct Board:View {
                                     .background(Color.signal.opacity(0.1),in:RoundedRectangle(cornerRadius:11))
                                 VStack(alignment:.leading,spacing:5){
                                     ServiceJobTitle(job:job).font(.headline)
-                                    Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    if let target=job.target {
+                                        Text(target.discipline+" · r"+String(target.revision)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if allWorkspaces || job.plan != ["project.run"] {
+                                        Text(s.jobWorkspace(job)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    HStack {
+                                        Text(String(job.id.suffix(8))).font(.caption.monospaced())
+                                        if let date=job.submitted { Text(date,style:.relative).font(.caption) }
+                                    }.foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(job.statusLabel).font(.caption.bold()).foregroundStyle(job.needsAttention ? Color.orange : (job.state=="review" || job.recovery?.pending==true ? Color.signal : Color.secondary))
@@ -295,6 +345,10 @@ struct Board:View {
                     }
                     if jobs.isEmpty { ContentUnavailableView("No matching jobs",systemImage:"tray",description:Text("New jobs appear here after the service confirms them.")) }
                 }
+            }
+            .task(id:s.space?.scope) {
+                allWorkspaces=false;jobSearch="";filter=0
+                await s.identifyJobs(s.unidentifiedJobs)
             }
             .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops(); await s.refreshReviewIndex() }
             .scrollContentBackground(.hidden).background(Color.ink)
