@@ -25,6 +25,8 @@ pub enum Command {
     CreateChild,
     FocusGame,
     Row(bool),
+    Branch(bool),
+    Find,
     Still,
     Console,
     Tests,
@@ -84,6 +86,9 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
+    (Command::Find, "Find in Hierarchy", "ctrl-f"),
+    (Command::Branch(false), "Collapse or select parent", "left"),
+    (Command::Branch(true), "Expand or select child", "right"),
     (Command::Row(false), "Next hierarchy row", "down"),
     (Command::Row(true), "Previous hierarchy row", "up"),
     (Command::FocusGame, "Focus Unity Game", ""),
@@ -362,6 +367,8 @@ impl StudioApp {
                     | Command::Paste
                     | Command::CreateChild
                     | Command::Duplicate
+                    | Command::Find
+                    | Command::Branch(_)
                     | Command::Row(_)
                     | Command::Frame
             )
@@ -506,25 +513,21 @@ impl StudioApp {
                     self.tab = e.outputs.previous.unwrap_or(Tab::Home);
                 }
             }
+            Command::Cancel if e.drag.is_none() && e.tree.search.is_some() => e.tree.close_search(),
             Command::Cancel => e.finish(false),
             Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
             Command::Refresh => e.object("snapshot", json!({})),
             Command::FocusGame if playing => e.object("focusGame", json!({})),
-            Command::Row(previous)
-                if self.tab == Tab::Home && e.panel == Panel::Hierarchy && !e.rows.is_empty() =>
+            Command::Find
+                if self.tab == Tab::Home && matches!(e.panel, Panel::Scene | Panel::Hierarchy) =>
             {
-                let i = e
-                    .rows
-                    .iter()
-                    .position(|r| r["id"] == e.state["selection"]["id"])
-                    .map_or(0, |i| {
-                        if previous {
-                            i.saturating_sub(1)
-                        } else {
-                            (i + 1).min(e.rows.len() - 1)
-                        }
-                    });
-                e.object("select", json!({"id":e.rows[i]["id"]}));
+                e.maximized = false;
+                e.find_object(cx);
+            }
+            Command::Row(_) | Command::Branch(_)
+                if self.tab == Tab::Home && e.panel == Panel::Hierarchy =>
+            {
+                e.tree_nav(cmd, cx);
             }
             Command::Frame
             | Command::Duplicate

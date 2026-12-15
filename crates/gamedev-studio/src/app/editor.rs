@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
 mod floating;
+mod hierarchy;
 #[cfg(debug_assertions)]
 mod input_check;
 use floating::Group;
@@ -16,8 +17,8 @@ mod outputs;
 mod profile;
 pub(in crate::app) mod routes;
 mod shell;
-mod tool_inspector;
 pub mod shortcuts;
+mod tool_inspector;
 use shortcuts::Command;
 
 pub(crate) fn enabled() -> bool {
@@ -248,6 +249,7 @@ pub(super) struct Editor {
     modern: bool,
     busy: bool,
     rows: Vec<Value>,
+    tree: hierarchy::Hierarchy,
     tree_revision: Value,
     reference: Option<Value>,
     state: Value,
@@ -390,6 +392,7 @@ impl Editor {
             }
             Reply::Snapshot(v) => {
                 self.rows = v["rows"].as_array().cloned().unwrap_or_default();
+                self.tree.rebuild(&self.rows, v["limited"] == true);
                 self.tree_revision = v["treeRevision"].clone();
                 self.state = v;
                 self.modern = true;
@@ -399,6 +402,7 @@ impl Editor {
             Reply::Legacy(v, mode) => {
                 self.state = json!({"playing":mode["isPlaying"],"paused":mode["isPaused"]});
                 self.rows = legacy_rows(&v["roots"]);
+                self.tree.rebuild(&self.rows, self.rows.len() >= 2048);
                 if let Some(scene) = v["scenes"]
                     .as_array()
                     .and_then(|scenes| scenes.iter().find(|s| s["isActive"] == true))
@@ -425,6 +429,7 @@ impl Editor {
             }
             Reply::Warning(s) => self.message = s,
             Reply::Lost(s) => {
+                self.tree.clear_requests();
                 self.connected = false;
                 self.busy = false;
                 self.drag = None;
@@ -450,6 +455,7 @@ impl Editor {
                 let v = match result {
                     Ok(v) => v,
                     Err(e) => {
+                        self.tree.clear_requests();
                         self.message = e
                             .to_string()
                             .lines()
@@ -469,9 +475,13 @@ impl Editor {
                     Operation::Objects(args) => {
                         if args["action"] == "snapshot" {
                             self.rows = v["rows"].as_array().cloned().unwrap_or_default();
+                            self.tree.rebuild(&self.rows, v["limited"] == true);
                             self.tree_revision = v["treeRevision"].clone();
                         }
                         self.state = v;
+                        if args["action"] == "select" {
+                            self.selection_receipt(&args);
+                        }
                         if args["action"] == "begin" {
                             if let Some(d) = self.drag.as_mut() {
                                 d.token = self.state["gesture"].as_str().map(str::to_owned);

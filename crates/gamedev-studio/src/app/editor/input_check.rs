@@ -30,7 +30,10 @@ impl StudioApp {
             let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
             let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
             let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
-            let steps:&[&str]=if routes {
+            let hierarchy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
+            let steps:&[&str]=if hierarchy {
+                &["ctrl-1","select","left","next-row","prev-row","right","right","left","ctrl-f","filter-lantern","next-row","enter","cmd-f","filter-lantern","escape","ctrl-5","ctrl-f","ctrl-4","select","double-click","wait","finish"]
+            } else if routes {
                 &["ctrl-1","browse-tools","world","lighting","ctrl-k","tool-query","enter","wait","ctrl-1","finish"]
             } else if clipboard {
                 &["ctrl-1","select","ctrl-c","ctrl-v","undo-duplicate","select","cmd-c","cmd-v","undo-duplicate","ctrl-5","ctrl-v","ctrl-1","finish"]
@@ -44,7 +47,7 @@ impl StudioApp {
                 &["prompt","q","w","e","r","t","y","shift-enter","compose","ctrl-z","ctrl-shift-z","cmd-a","delete","cmd-z","cmd-shift-z","ctrl-z","left","shift-left","z","ctrl-shift-z","finish"]
             } else if play {
                 &["select","ctrl-2","ctrl-p","activate","capture","down","up","escape","wait","ctrl-shift-p","ctrl-alt-p","ctrl-shift-p","ctrl-p","finish"]
-            } else { &["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"] };
+            } else if matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(),Ok("edit"|"1")) { &["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"] } else {println!("MAGS_INPUT_GUARD unknown input sequence");cx.update(|app|app.quit());return};
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 if start.elapsed()>Duration::from_secs(40){println!("MAGS_INPUT_TIMEOUT {index}");cx.update(|app|app.quit());break}
@@ -65,6 +68,12 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
+                    if hierarchy {
+                        let selected=e.rows.iter().position(|r|r["id"]==e.state["selection"]["id"]);
+                        println!("MAGS_HIERARCHY before={step} selected={selected:?} panel={:?} filtering={} clean={} query_len={}",
+                            e.panel,e.tree.search.is_some(),e.state["dirty"]==false,
+                            e.tree.search.as_ref().map_or(0,|q|q.read(cx).text.len()));
+                    }
                     if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={} detail={:?}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"],e.tool_detail);}
                     if panels || clipboard {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
@@ -101,7 +110,7 @@ impl StudioApp {
                     }).unwrap_or(false);
                     if !valid{println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
-                let prompt=this.update(cx, |app,_| if routes {app.palette_input.clone()} else {app.prompt.clone()}).unwrap();
+                let prompt=this.update(cx, |app,_| if routes {app.palette_input.clone()} else if hierarchy {app.editor.tree.search.clone().unwrap_or_else(||app.prompt.clone())} else {app.prompt.clone()}).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
                     let at=|x,y|point(px(x),px(y));
@@ -110,6 +119,20 @@ impl StudioApp {
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
                         "wait"=>{},
+                        "double-click"=>{
+                            let mut press=down(74.,183.);let mut release=up(74.,183.);
+                            if let PlatformInput::MouseDown(e)=&mut press{e.click_count=2;}
+                            if let PlatformInput::MouseUp(e)=&mut release{e.click_count=2;}
+                            w.dispatch_event(mov(74.,183.,None),cx);
+                            w.dispatch_event(press,cx);
+                            w.dispatch_event(release,cx);
+                        }
+                        "filter-lantern"=>{
+                            use gpui::EntityInputHandler;
+                            if prompt.read(cx).focus_handle().is_focused(w) {
+                                prompt.update(cx,|p,cx|p.replace_text_in_range(None,"Lantern",w,cx));
+                            }
+                        }
                         "tool-query"=>{
                             use gpui::EntityInputHandler;
                             prompt.update(cx,|p,cx|p.replace_text_in_range(None,"material_generate",w,cx));

@@ -192,6 +192,12 @@ impl StudioApp {
         };
         let page = (main && !reviewing && self.tab != Tab::Home)
             .then(|| self.workspace_content(cx).into_any_element());
+        let tree = self.hierarchy_tree(
+            w,
+            cx,
+            floating == Some(Group::Hierarchy)
+                || (main && self.tab == Tab::Home && !self.editor.detached(Group::Hierarchy)),
+        );
         let tool_inspector = self.tool_inspector(cx);
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
@@ -355,33 +361,6 @@ impl StudioApp {
                     self.output_page(width, height, cx).into_any_element()
                 });
         }
-        let tree = div()
-            .id("scene-tree")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_1()
-            .children(e.rows.iter().enumerate().map(|(i, r)| {
-                let id = r["id"].as_str().unwrap_or_default().to_owned();
-                let depth = r["depth"].as_u64().unwrap_or(0).min(16) as f32;
-                let title = r["name"].as_str().unwrap_or("Object").to_string();
-                row()
-                    .id(("object", i))
-                    .rounded_sm()
-                    .pl(px(6. + depth * 12.))
-                    .h(px(23.))
-                    .cursor_pointer()
-                    .when(active == Some(&id), |d| d.bg(rgb(COBALT)))
-                    .hover(|d| d.bg(rgb(0x394963)))
-                    .child(if r["prefab"] == true { "◇" } else { "▫" })
-                    .child(title)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.pane_focus(w), cx);
-                        s.editor.panel = Panel::Hierarchy;
-                        s.editor.object("select", json!({"id":id}));
-                        cx.notify();
-                    }))
-            }));
         let workspace = col()
             .flex_none()
             .border_t_1()
@@ -456,15 +435,31 @@ impl StudioApp {
             .when(!tools_open, |d| {
                 d.child(
                     strip()
-                        .child(label(
-                            e.state["activeScene"]
-                                .as_str()
-                                .unwrap_or("Loaded scenes")
-                                .trim_start_matches("Assets/")
-                                .to_owned(),
-                        ))
-                        .child(div().flex_1())
-                        .child(control(cx, "refresh", "↻", Command::Refresh, false)),
+                        .when_some(e.tree.search.clone(), |d, input| {
+                            d.child(div().min_w_0().flex_1().child(input))
+                                .child(control(cx, "end-find", "×", Command::Cancel, false))
+                        })
+                        .when(e.tree.search.is_none(), |d| {
+                            d.child(
+                                label(
+                                    e.state["activeScene"]
+                                        .as_str()
+                                        .unwrap_or("Loaded scenes")
+                                        .trim_start_matches("Assets/")
+                                        .to_owned(),
+                                )
+                                .truncate()
+                                .flex_1(),
+                            )
+                            .child(control(cx, "find-object", "⌕", Command::Find, false))
+                            .child(control(
+                                cx,
+                                "refresh",
+                                "↻",
+                                Command::Refresh,
+                                false,
+                            ))
+                        }),
                 )
                 .child(tree)
             })
@@ -472,15 +467,26 @@ impl StudioApp {
         if floating == Some(Group::Hierarchy) {
             return left.h_full();
         }
+        let path = e.tree.selected_path(&e.rows, active);
+        let title = path
+            .as_deref()
+            .and_then(|p| p.rsplit("  /  ").next())
+            .or_else(|| selected["name"].as_str())
+            .unwrap_or("Select an object")
+            .to_owned();
         let mut inspector = col().gap_2().p_2().flex_1().child(
-            row().gap_2().child("◇").child(
-                div().font_weight(FontWeight::SEMIBOLD).child(
-                    selected["name"]
-                        .as_str()
-                        .unwrap_or("Select an object")
-                        .to_owned(),
+            row()
+                .id("object-path")
+                .gap_2()
+                .when_some(path, |d, path| d.tooltip(crate::app::perf::tip(path)))
+                .child("◇")
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
                 ),
-            ),
         );
         if !selected.is_null() {
             inspector = inspector
