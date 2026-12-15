@@ -23,7 +23,12 @@ namespace Studio.AgentBridge
         readonly string owner;
         readonly Camera camera;
         readonly RenderTexture target;
-        readonly ConcurrentQueue<byte[]> pool = new ConcurrentQueue<byte[]>();
+        // Reconnect must not allocate another 11 MB before Mono collects
+        // the previous session. Each buffer belongs to exactly one readback,
+        // one queued frame, one writer or this pool. No cross-session pixels
+        // are published: both the header and the entire payload are replaced.
+        static readonly ConcurrentQueue<byte[]> pool = new ConcurrentQueue<byte[]>();
+        static bool allocated;
         readonly BlockingCollection<byte[]> pending = new BlockingCollection<byte[]>(1);
         readonly Socket socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         volatile bool lost;
@@ -98,7 +103,11 @@ namespace Studio.AgentBridge
             {
                 if (!target.Create() || !RenderPipeline.SupportsRenderRequest(camera,request))
                     throw new CliException("URP rejected camera request");
-                for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+56]);
+                if (!allocated)
+                {
+                    for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+56]);
+                    allocated=true;
+                }
                 if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
                 EditorApplication.update+=Tick;
                 EditorApplication.quitting+=Dispose;
@@ -131,8 +140,8 @@ namespace Studio.AgentBridge
                         Interlocked.Exchange(ref packet,state&191);
                     }
                     if (!pending.TryTake(out var bytes,15)) continue;
-                    output.Write(bytes,0,bytes.Length);
-                    pool.Enqueue(bytes);
+                    try { output.Write(bytes,0,bytes.Length); }
+                    finally { pool.Enqueue(bytes); }
                 }
             }
             catch (Exception) { lost=true; }
@@ -180,6 +189,7 @@ namespace Studio.AgentBridge
         void Capture(bool game)
         {
             if (reading>=2 || !pool.TryDequeue(out var buffer)) { drops++; return; }
+            bool submitted=false;
             try
             {
                 Field(buffer,0,++sequence);
@@ -211,17 +221,19 @@ namespace Studio.AgentBridge
                 {
                     reading--;
                     if (game) pendingGame--;
-                    if (disposed) { ReleaseIfIdle(); return; }
-                    if (r.hasError || r.GetData<byte>().Length != Bytes) { lost=true; return; }
+                    if (disposed) { pool.Enqueue(buffer); ReleaseIfIdle(); return; }
+                    if (r.hasError || r.GetData<byte>().Length != Bytes) { pool.Enqueue(buffer); lost=true; return; }
                     Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,56,Bytes);
                     if (!pending.TryAdd(buffer)) { drops++; pool.Enqueue(buffer); }
                 });
+                submitted=true;
                 reading++;
                 if (game) pendingGame++;
                 EditorApplication.QueuePlayerLoopUpdate();
             }
             catch (Exception e)
             {
+                if (!submitted) pool.Enqueue(buffer);
                 Debug.LogWarning("MAGS preview stopped: "+e.Message);
                 Dispose();
             }
@@ -238,6 +250,7 @@ namespace Studio.AgentBridge
             EditorApplication.playModeStateChanged-=OnPlayChange;
             keys.Release();
             pending.CompleteAdding();
+            while (pending.TryTake(out var frame)) pool.Enqueue(frame);
             socket.Dispose();
             if (camera) Object.DestroyImmediate(camera.gameObject);
             ReleaseIfIdle();
