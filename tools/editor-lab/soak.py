@@ -55,7 +55,11 @@ with path.open('x') as log:
                 assert pulse['pid']==ping['pid'] and not pulse['isPlaying']
                 assert pathlib.Path(pulse['projectPath']).resolve()==lab
                 now=time.time_ns()//1_000_000
-                assert -1000 <= now-pulse['utcMs'] < 5000, "stale Editor heartbeat"
+                heartbeat_age=now-pulse["utcMs"]
+                if not -1000 <= heartbeat_age < 5000:
+                    print(json.dumps(dict(elapsed_s=round(time.monotonic()-begin,1),
+                                          heartbeat_age_ms=heartbeat_age, invalid_heartbeat=True)),flush=True)
+                    raise RuntimeError("stale Editor heartbeat")
                 latest=all_frames[-1][2] if all_frames else pre_paint
                 memory=rss(proc.pid)
                 peak=max(peak,memory)
@@ -63,7 +67,7 @@ with path.open('x') as log:
                 if args.observer:
                     visibility=json.loads(subprocess.check_output([str(args.observer.resolve(strict=True)),
                                           str(proc.pid), str(ping['pid'])],timeout=5))
-                print(json.dumps(dict(elapsed_s=round(time.monotonic()-begin,1),gpui_kib=memory,
+                print(json.dumps(dict(elapsed_s=round(time.monotonic()-begin,1),gpui_kib=memory,heartbeat_age_ms=heartbeat_age,
                                       unity_kib=rss(ping['pid']),ms_since_paint=now-latest,
                                       visibility=visibility,**stats(update))),flush=True)
                 if memory > args.limit_mib*1024: raise RuntimeError("desktop exceeded diagnostic limit")
