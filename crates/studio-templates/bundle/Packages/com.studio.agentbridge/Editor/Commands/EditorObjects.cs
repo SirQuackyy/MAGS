@@ -81,7 +81,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             return new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
-                ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
+                ["assetThumbnails"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
@@ -99,6 +99,57 @@ namespace Studio.AgentBridge
             foreach (Transform child in go.transform) Walk(child.gameObject,depth+1,rows);
         }
 
+        // One-off Editor-generated thumbnails. Only already imported project
+        // assets qualify. Never copy staging files into Assets to preview them.
+        static JObject Thumbnail(JObject args)
+        {
+            var path=CliArgs.RequireStr(args,"path");
+            if (!path.StartsWith("Assets/",StringComparison.Ordinal) || path.Contains("\\") ||
+                path.Contains(":") || path.Split('/').Any(s=>s.Length==0 || s.StartsWith(".")))
+                throw new CliException("Only project assets can be previewed");
+            var ext=System.IO.Path.GetExtension(path).ToLowerInvariant();
+            if (ext!=".mat" && ext!=".prefab" && ext!=".anim" && ext!=".asset" && ext!=".controller")
+                throw new CliException("Unsupported preview type");
+            var guid=AssetDatabase.AssetPathToGUID(path,AssetPathToGUIDOptions.OnlyExistingAssets);
+            if (string.IsNullOrEmpty(guid) || AssetDatabase.GUIDToAssetPath(guid)!=path)
+                throw new CliException("Asset missing or moved");
+            var full=ProjectPaths.Full(path);
+            var current=ProjectPaths.RootForward;
+            foreach (var part in path.Split('/'))
+            {
+                current=System.IO.Path.Combine(current,part);
+                if ((System.IO.File.GetAttributes(current)&System.IO.FileAttributes.ReparsePoint)!=0)
+                    throw new CliException("Linked files cannot be previewed");
+            }
+            string hash;
+            using (var file=System.IO.File.OpenRead(full))
+            using (var hasher=System.Security.Cryptography.SHA256.Create())
+            {
+                if (file.Length>16*1024*1024) throw new CliException("Use Unity for large assets");
+                hash=BitConverter.ToString(hasher.ComputeHash(file)).Replace("-","").ToLowerInvariant();
+            }
+            if (hash!=(string)args["sha256"]) throw new CliException("Asset changed. Refresh first.");
+            var asset=AssetDatabase.LoadMainAssetAtPath(path);
+            if (!asset) throw new CliException("No imported asset");
+            var response=new JObject {["sha256"]=hash,["guid"]=guid,["type"]=asset.GetType().Name};
+            if (asset is GameObject go)
+            {
+                response["renderers"]=go.GetComponentsInChildren<Renderer>(true).Length;
+                response["colliders"]=go.GetComponentsInChildren<Collider>(true).Length;
+            }
+            if (asset is Material mat && mat.shader) response["shader"]=mat.shader.name;
+            var image=AssetPreview.GetAssetPreview(asset);
+            if (!image) {response["pending"]=true;return response;}
+            var dir=ProjectPaths.Full("Library/AgentBridge/thumbs");
+            System.IO.Directory.CreateDirectory(dir);
+            var name="editor-"+guid+"-"+AssetDatabase.GetAssetDependencyHash(path)+".png";
+            var output=System.IO.Path.Combine(dir,name);
+            if (!System.IO.File.Exists(output))
+                System.IO.File.WriteAllBytes(output,MaterialLibraryCommands.EncodeReadable(image));
+            response["image"]=name;
+            return response;
+        }
+
         [CliCommand("editor_objects",AllowWhilePlaying=true)]
         public static object Run(JObject args)
         {
@@ -108,6 +159,7 @@ namespace Studio.AgentBridge
             var state=State();
             var op=CliArgs.RequireStr(args,"action");
             if (op=="status") return state;
+            if (op=="thumbnail" && !EditorApplication.isPlaying) return Thumbnail(args);
             if (op=="focusGame" && EditorApplication.isPlaying)
             {
                 if (!EditorApplication.ExecuteMenuItem("Window/General/Game"))

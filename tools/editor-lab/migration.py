@@ -17,7 +17,7 @@ assert pkg.resolve()==pkg and pkg.is_dir()
 source=Path('crates/studio-templates/bundle/Packages/com.studio.agentbridge')
 base='7df7a9cfdf33e9c59448faa363b60816c11bc535'
 files=['package.json','CHANGELOG.md','Editor/Core/Bridge.cs']+[
-    'Editor/Commands/'+name+'.cs' for name in ['EditorKeys','EditorObjects','ViewportCommand','EvalCommand','SceneGraphCommand']]
+    'Editor/Commands/'+name+'.cs' for name in ['EditorKeys','EditorObjects','ViewportCommand','EvalCommand','SceneGraphCommand','MaterialLibraryCommands']]
 ping=call(root,'ping',{})
 assert not call(root,'play_mode',{'action':'status'})['isPlaying']
 if 'editor_objects' in ping['commands']:

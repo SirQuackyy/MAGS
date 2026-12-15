@@ -929,7 +929,11 @@ impl StudioApp {
                     info = info
                         .child(
                             row()
-                                .child(label("Dimensions"))
+                                .child(label(if item.category() == "Unity" {
+                                    "Thumbnail size"
+                                } else {
+                                    "Dimensions"
+                                }))
                                 .child(div().flex_1())
                                 .child(format!("{} × {}", p.width, p.height)),
                         )
@@ -1038,6 +1042,19 @@ impl StudioApp {
             info = info.child(div().text_color(rgb(WARN)).child(err.clone()))
         }
         detail = detail.child(info);
+        let thumbnail = photo.is_none()
+            && b.loaded.is_some()
+            && !b.loading
+            && self.editor.connected
+            && self.editor.state["playing"] == false
+            && self.editor.state["assetThumbnails"] == true
+            && entry.is_some_and(|it| {
+                it.source == "Project"
+                    && matches!(
+                        it.extension().as_str(),
+                        "mat" | "prefab" | "anim" | "controller" | "asset"
+                    )
+            });
         let body = if let Some(p) = photo {
             let ratio = (w / p.width as f32).min(h / p.height as f32);
             controls = controls
@@ -1124,7 +1141,9 @@ impl StudioApp {
                 .child(text.clone())
                 .into_any_element()
         } else {
-            let msg = if b.loading || b.scan {
+            let msg = if thumbnail {
+                "Use the attached Editor to preview this imported asset."
+            } else if b.loading || b.scan {
                 "Loading output…"
             } else if b.error.is_some() {
                 "Preview blocked · see Inspector"
@@ -1139,6 +1158,13 @@ impl StudioApp {
                 .justify_center()
                 .p_4()
                 .child(label(msg))
+                .gap_3()
+                .when(thumbnail, |d| {
+                    d.child(
+                        tool("unity-thumbnail", "Load Unity thumbnail", true)
+                            .on_click(cx.listener(|s, _, _, cx| s.fetch_thumbnail(cx))),
+                    )
+                })
                 .into_any_element()
         };
         let mut heading = row().px_3().h(px(44.)).flex_none().child(
@@ -1289,5 +1315,114 @@ mod tests {
         assert!(inspect(&item).is_ok());
         std::fs::write(path, b"later revision").unwrap();
         assert!(inspect(&item).is_err());
+    }
+}
+
+impl StudioApp {
+    fn fetch_thumbnail(&mut self, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        if !e.connected
+            || e.busy
+            || e.state["playing"] != false
+            || e.state["assetThumbnails"] != true
+        {
+            return;
+        }
+        let b = &mut e.outputs;
+        if b.loading {
+            return;
+        }
+        let (Some(item), Some(data), Some(epoch)) =
+            (&b.chosen, &b.loaded, e.state["epoch"].as_str())
+        else {
+            return;
+        };
+        if item.source != "Project" || item.review.is_some() || !item.rel.starts_with("Assets") {
+            return;
+        }
+        let epoch = epoch.to_owned();
+        let root = item.root.clone();
+        let path = item.rel.to_string_lossy().replace('\\', "/");
+        let name = item.name();
+        let digest = data.sha.clone();
+        let token = Arc::new(());
+        b.request = Some(token.clone());
+        b.loading = true;
+        let task = self.backend.rt.spawn(async move {
+            let session = EditorSession::attach(&root).await?;
+            ensure!(session.epoch.as_deref() == Some(&epoch), "Session changed");
+            for _ in 0..8 {
+                let r = session
+                    .request(
+                        "editor_objects",
+                        json!({"action":"thumbnail","path":path,"sha256":digest}),
+                    )
+                    .await?;
+                ensure!(r["sha256"] == digest, "Asset changed");
+                if r["pending"] == true {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    continue;
+                }
+                let file = r["image"].as_str().unwrap_or("");
+                ensure!(
+                    file.starts_with("editor-")
+                        && file.ends_with(".png")
+                        && file
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'),
+                    "Invalid thumbnail"
+                );
+                let thumb = Item {
+                    root,
+                    rel: PathBuf::from("Library/AgentBridge/thumbs").join(file),
+                    source: "Unity thumbnail",
+                    review: None,
+                };
+                let Some(mut photo) = inspect(&thumb)?.photo else {
+                    anyhow::bail!("Unreadable thumbnail")
+                };
+                photo.name = name;
+                let caption = if let Some(shader) = r["shader"].as_str() {
+                    format!("Unity thumbnail   ·   {shader}")
+                } else if r["renderers"].is_number() {
+                    format!(
+                        "Unity thumbnail   ·   {} renderers   ·   {} colliders",
+                        r["renderers"], r["colliders"]
+                    )
+                } else {
+                    format!(
+                        "Unity thumbnail   ·   {}",
+                        r["type"].as_str().unwrap_or("Asset")
+                    )
+                };
+                return anyhow::Ok((photo, caption));
+            }
+            anyhow::bail!("No preview available")
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let b = &mut s.editor.outputs;
+                if !b.request.as_ref().is_some_and(|t| Arc::ptr_eq(&token, t)) {
+                    return;
+                }
+                b.loading = false;
+                if let Some(data) = b.loaded.as_mut() {
+                    match result {
+                        Ok(Ok((photo, caption))) => {
+                            data.photo = Some(photo);
+                            data.caption = Some(caption);
+                        }
+                        _ => {
+                            data.caption =
+                                Some("Unity preview unavailable · refresh or open in Unity".into())
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
