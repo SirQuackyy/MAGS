@@ -65,6 +65,16 @@ impl StudioApp {
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let e = &mut self.editor;
+        if !w.is_window_active()
+            || !self.focus.is_focused(w)
+            || !e.game_ready()
+            || self.palette_open
+        {
+            e.release();
+        }
+        if e.mode == Mode::Playtest {
+            e.keys.fetch_or(64, Ordering::AcqRel);
+        }
         for old in e.retired.drain(..) {
             let _ = w.drop_image(old);
         }
@@ -501,14 +511,59 @@ impl StudioApp {
             .items_stretch()
             .child(viewport)
             .when(e.mode == Mode::Playtest, |d| {
-                d.child(
-                    col().flex_1().child(pane("Game  ·  Native Unity")).child(
-                        div()
-                            .p_3()
-                            .text_color(rgb(MUTED))
-                            .child("Final output and input require Unity Game view."),
-                    ),
-                )
+                let mut game = col().flex_1().border_l_1().border_color(rgb(SEAM));
+                if let Some(frame) = &e.game {
+                    let age = now().saturating_sub(frame.capture);
+                    game = game
+                        .child(pane(if paused {
+                            "Game · paused"
+                        } else if age > 1000 {
+                            "Game · stale"
+                        } else {
+                            "Game · final frame"
+                        }))
+                        .child(
+                            div()
+                                .id("game-screen")
+                                .min_h_0()
+                                .flex_1()
+                                .relative()
+                                .cursor_pointer()
+                                .child(
+                                    img(frame.image.clone())
+                                        .size_full()
+                                        .object_fit(gpui::ObjectFit::Contain),
+                                )
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if s.editor.game_ready() {
+                                        w.focus(&s.focus, cx);
+                                        s.editor.capture = true;
+                                        s.editor.keys.store(192, Ordering::Release);
+                                        s.editor.panel = Panel::Game;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(label(format!(
+                            "{age} ms   {}",
+                            if e.capture {
+                                "WASD · Esc releases"
+                            } else if e.game_ready() {
+                                "Click to capture WASD"
+                            } else {
+                                "Use Unity Game"
+                            }
+                        )));
+                } else {
+                    game = game
+                        .child(pane("Game"))
+                        .child(div().p_3().child(label(if playing {
+                            "Waiting for end of frame · show Unity Game"
+                        } else {
+                            "Enter Play to capture Game"
+                        })));
+                }
+                d.child(game)
             });
         let bottom = if e.panel == Panel::Console {
             col()

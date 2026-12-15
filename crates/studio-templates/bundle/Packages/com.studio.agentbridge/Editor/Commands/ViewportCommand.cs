@@ -1,7 +1,7 @@
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
 using System;
 using System.Collections.Concurrent;
-using System.IO;
+
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -30,7 +30,13 @@ namespace Studio.AgentBridge
         bool disposed;
         int reading;
         long sequence, drops;
-        double next;
+        double next, nextGame;
+        RenderTexture screen;
+        readonly EditorKeys keys = new EditorKeys();
+        int packet = -1;
+        volatile bool wantGame;
+        int pendingGame;
+
         readonly UniversalRenderPipeline.SingleCameraRequest request;
 
         [CliCommand("viewport_open", AllowWhilePlaying = true)]
@@ -47,7 +53,7 @@ namespace Studio.AgentBridge
             if (!source && SceneView.lastActiveSceneView) source = SceneView.lastActiveSceneView.camera;
             if (!source) throw new CliException("No camera available");
             active = new ViewportCommand(id,source);
-            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8" };
+            return new JObject { ["width"]=Width, ["height"]=Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=2, ["input"]=EditorKeys.Available };
         }
 
         [CliCommand("viewport_close", AllowWhilePlaying = true)]
@@ -75,7 +81,8 @@ namespace Studio.AgentBridge
             {
                 if (!target.Create() || !RenderPipeline.SupportsRenderRequest(camera,request))
                     throw new CliException("URP rejected camera request");
-                for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+48]);
+                for (int i=0;i<3;i++) pool.Enqueue(new byte[Bytes+56]);
+                if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
                 EditorApplication.update+=Tick;
                 EditorApplication.quitting+=Dispose;
                 AssemblyReloadEvents.beforeAssemblyReload+=Dispose;
@@ -97,8 +104,16 @@ namespace Studio.AgentBridge
                 socket.Connect(new UnixDomainSocketEndPoint("/tmp/mags-"+owner+"/frames"));
                 using var output=new NetworkStream(socket,false);
                 output.Write(Encoding.ASCII.GetBytes(owner),0,32);
-                foreach (var bytes in pending.GetConsumingEnumerable())
+                while (!pending.IsCompleted)
                 {
+                    while (output.DataAvailable)
+                    {
+                        int state=output.ReadByte();
+                        if (state<0) { lost=true; return; }
+                        wantGame=(state&64)!=0;
+                        Interlocked.Exchange(ref packet,state&191);
+                    }
+                    if (!pending.TryTake(out var bytes,15)) continue;
                     output.Write(bytes,0,bytes.Length);
                     pool.Enqueue(bytes);
                 }
@@ -112,10 +127,41 @@ namespace Studio.AgentBridge
         void Tick()
         {
             if (lost || !camera) { Dispose(); return; }
+            keys.Pump(Interlocked.Exchange(ref packet,-1));
             double now=EditorApplication.timeSinceStartup;
             if (now<next || EditorApplication.isCompiling || EditorApplication.isUpdating ||
                 JobStore.ExclusiveJob != null) return;
-            next=now+1.0/30;
+            next=now+1.0/(wantGame ? 15 : 30);
+            Capture(false);
+        }
+
+        async void CaptureAtEndOfFrame()
+        {
+            try
+            {
+                while (!disposed && EditorApplication.isPlaying)
+                {
+                    await Awaitable.EndOfFrameAsync();
+                    if (!disposed) Game();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e)
+            {
+                if (!disposed) Debug.LogWarning("MAGS Game preview stopped: "+e.Message);
+            }
+        }
+
+        void Game()
+        {
+            if (disposed || !wantGame || EditorApplication.isPaused || !EditorApplication.isPlaying ||
+                EditorApplication.timeSinceStartup<nextGame || pendingGame>0) return;
+            nextGame=EditorApplication.timeSinceStartup+1.0/30;
+            Capture(true);
+        }
+
+        void Capture(bool game)
+        {
             if (reading>=2 || !pool.TryDequeue(out var buffer)) { drops++; return; }
             try
             {
@@ -125,16 +171,36 @@ namespace Studio.AgentBridge
                 Field(buffer,24,Width);
                 Field(buffer,32,Height);
                 Field(buffer,40,Bytes);
-                RenderPipeline.SubmitRenderRequest(camera,request);
+                Field(buffer,48,game ? 1 : 0);
+                if (game)
+                {
+                    int width=Screen.width, height=Screen.height;
+                    if (width<1 || height<1 || width>4096 || height>4096)
+                    { pool.Enqueue(buffer); return; }
+                    if (!screen || width!=screen.width || height!=screen.height)
+                    {
+                        if (screen) { screen.Release(); Object.DestroyImmediate(screen); }
+                        screen=new RenderTexture(width,height,0,RenderTextureFormat.ARGB32)
+                            { hideFlags=HideFlags.HideAndDontSave };
+                        screen.Create();
+                    }
+                    ScreenCapture.CaptureScreenshotIntoRenderTexture(screen);
+                    var before=RenderTexture.active;
+                    try { Graphics.Blit(screen,target); }
+                    finally { RenderTexture.active=before; }
+                }
+                else RenderPipeline.SubmitRenderRequest(camera,request);
                 AsyncGPUReadback.Request(target,0,TextureFormat.BGRA32,r =>
                 {
                     reading--;
+                    if (game) pendingGame--;
                     if (disposed) { ReleaseIfIdle(); return; }
                     if (r.hasError || r.GetData<byte>().Length != Bytes) { lost=true; return; }
-                    Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,48,Bytes);
+                    Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,56,Bytes);
                     if (!pending.TryAdd(buffer)) { drops++; pool.Enqueue(buffer); }
                 });
                 reading++;
+                if (game) pendingGame++;
                 EditorApplication.QueuePlayerLoopUpdate();
             }
             catch (Exception e)
@@ -153,6 +219,7 @@ namespace Studio.AgentBridge
             EditorApplication.quitting-=Dispose;
             AssemblyReloadEvents.beforeAssemblyReload-=Dispose;
             EditorApplication.playModeStateChanged-=OnPlayChange;
+            keys.Release();
             pending.CompleteAdding();
             socket.Dispose();
             if (camera) Object.DestroyImmediate(camera.gameObject);
@@ -161,6 +228,7 @@ namespace Studio.AgentBridge
 
         void ReleaseIfIdle()
         {
+            if (reading==0 && screen) { screen.Release(); Object.DestroyImmediate(screen); }
             if (reading==0 && target) { target.Release(); Object.DestroyImmediate(target); }
         }
     }

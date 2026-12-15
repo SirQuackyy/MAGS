@@ -107,7 +107,31 @@ fn resolve(k: &gpui::Keystroke) -> Option<Command> {
         .map(|e| e.0)
 }
 
+fn movement(key: &str) -> Option<u8> {
+    match key {
+        "w" => Some(1),
+        "a" => Some(2),
+        "s" => Some(4),
+        "d" => Some(8),
+        _ => None,
+    }
+}
 impl StudioApp {
+    pub(in crate::app) fn game_key_up(
+        &mut self,
+        ev: &gpui::KeyUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.capture {
+            return;
+        }
+        if let Some(bit) = movement(&ev.keystroke.key) {
+            self.editor.keys.fetch_and(!bit, Ordering::AcqRel);
+            cx.stop_propagation();
+        }
+    }
+
     pub(in crate::app) fn editor_key(
         &mut self,
         ev: &KeyDownEvent,
@@ -125,6 +149,24 @@ impl StudioApp {
                 && (ev.keystroke.modifiers.alt || ev.keystroke.modifiers.control)
         {
             return;
+        }
+        if self.editor.capture {
+            if ev.keystroke.key == "escape" {
+                self.editor.release();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if !matches!(
+                resolve(&ev.keystroke),
+                Some(Command::Play | Command::Pause | Command::Step)
+            ) {
+                if let Some(bit) = movement(&ev.keystroke.key) {
+                    self.editor.keys.fetch_or(bit, Ordering::AcqRel);
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
         let Some(cmd) = resolve(&ev.keystroke) else {
             return;
@@ -147,6 +189,7 @@ impl StudioApp {
         if e.drag.is_some() && cmd != Command::Cancel {
             return;
         }
+        e.release();
         let playing = e.state["playing"] == true;
         let paused = e.state["paused"] == true;
         match cmd {

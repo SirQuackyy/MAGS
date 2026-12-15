@@ -11,7 +11,13 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this,cx|{
             let mut index=0;
             let mut start=Instant::now();
-            let steps=["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"];
+            let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
+            let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
+            let steps:&[&str]=if text {
+                &["prompt","q","w","e","r","t","y","shift-enter","compose","ctrl-z","ctrl-shift-z","cmd-a","delete","cmd-z","cmd-shift-z","ctrl-z","left","shift-left","z","ctrl-shift-z","finish"]
+            } else if play {
+                &["select","ctrl-2","ctrl-p","activate","capture","down","up","escape","wait","ctrl-shift-p","ctrl-alt-p","ctrl-shift-p","ctrl-p","finish"]
+            } else { &["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"] };
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 if start.elapsed()>Duration::from_secs(40){println!("MAGS_INPUT_TIMEOUT {index}");cx.update(|app|app.quit());break}
@@ -21,12 +27,22 @@ impl StudioApp {
                 }).unwrap_or(false);
                 if !ready || start.elapsed()<Duration::from_millis(650){continue}
                 let step=steps[index];
-                let info=this.update(cx,|app,_|{
+                if step=="capture" && !this.update(cx,|app,_|{
                     let e=&app.editor;
+                    if !e.game_ready(){println!("MAGS_WAIT playing={} age={:?} available={:?}",e.state["playing"],e.game.as_ref().map(|f|now().saturating_sub(f.capture)),e.game.as_ref().map(|f|f.input));}
+                    e.game_ready()
+                }).unwrap_or(false) {continue}
+                if step=="up" && start.elapsed()<Duration::from_millis(1750){continue}
+                if step=="wait" && start.elapsed()<Duration::from_secs(3){continue}
+                let info=this.update(cx,|app,cx|{
+                    if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
+                    let e=&app.editor;
+                    if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
                     (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
                 }).unwrap();
                 if step=="finish" || !info.1 || info.0!=Some(3) {cx.update(|app|app.quit());break}
+                let prompt=this.update(cx, |app,_| app.prompt.clone()).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
                     let at=|x,y|point(px(x),px(y));
@@ -34,8 +50,21 @@ impl StudioApp {
                     let up=|x,y|PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position:at(x,y),click_count:1,modifiers:Default::default()});
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
-                        "select"|"tests"=>{
-                            let (x,y)=if step=="select"{(74.,183.)}else{(823.,507.)};
+                        "wait"=>{},
+                        "compose"=>{
+                            use gpui::EntityInputHandler;
+                            prompt.update(cx,|p,cx|{
+                                p.replace_and_mark_text_in_range(None,"su",Some(2..2),w,cx);
+                                p.replace_and_mark_text_in_range(None,"水",Some(1..1),w,cx);
+                                p.replace_text_in_range(None,"水🌱",w,cx);
+                            });
+                        },
+                        "prompt"=>{let focus=prompt.read(cx).focus_handle();w.focus(&focus,cx);},
+                        "activate"=>{cx.activate(true);w.activate_window();},
+                        "down"=>{w.dispatch_keystroke(Keystroke::parse("w").unwrap(),cx);},
+                        "up"=>{w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:Keystroke::parse("w").unwrap()}),cx);},
+                        "capture"|"select"|"tests"=>{
+                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(692.,290.)}else{(823.,507.)};
                             w.dispatch_event(mov(x,y,None),cx);
                             w.dispatch_event(down(x,y),cx);
                             w.dispatch_event(up(x,y),cx);

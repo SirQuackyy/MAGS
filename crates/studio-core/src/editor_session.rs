@@ -145,10 +145,12 @@ mod tests {
     }
 }
 
-/// Wire format v1 is fixed-size, little-endian BGRA8, bottom row first.
+/// Wire format v2 is fixed-size, little-endian BGRA8. On Metal the camera is bottom-up and Game is top-down.
 /// Never allocate from dimensions reported by the peer.
 #[derive(Debug)]
 pub struct Frame {
+    pub game: bool,
+    pub input: bool,
     pub sequence: u64,
     pub captured_ms: u64,
     pub dropped: u64,
@@ -171,9 +173,17 @@ fn header(bytes: &[u8; 48], previous: u64) -> Result<(u64, u64, u64)> {
 
 #[cfg(unix)]
 impl EditorSession {
-    pub async fn frames(&self, sink: impl Fn(Frame) -> bool) -> Result<()> {
+    pub async fn frames(
+        &self,
+        keys: std::sync::Arc<std::sync::atomic::AtomicU8>,
+        sink: impl Fn(Frame) -> bool,
+    ) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
-        use tokio::{io::AsyncReadExt, net::UnixListener, time::timeout};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::UnixListener,
+            time::timeout,
+        };
         struct Endpoint(std::path::PathBuf);
         impl Drop for Endpoint {
             fn drop(&mut self) {
@@ -192,7 +202,8 @@ impl EditorSession {
             .await?;
         let outcome = async {
             ensure!(
-                handshake["format"] == "BGRA8"
+                handshake["wire"] == 2
+                    && handshake["format"] == "BGRA8"
                     && handshake["width"] == WIDTH
                     && handshake["height"] == HEIGHT,
                 "Unsupported camera stream format"
@@ -204,24 +215,42 @@ impl EditorSession {
             let mut token = [0; 32];
             timeout(wait, stream.read_exact(&mut token)).await??;
             ensure!(token == owner.as_bytes(), "Invalid preview owner");
-            let mut last = 0;
-            loop {
-                let mut meta = [0; 48];
-                timeout(wait, stream.read_exact(&mut meta)).await??;
-                let (sequence, captured_ms, dropped) = header(&meta, last)?;
-                let mut pixels = vec![0; SIZE];
-                timeout(wait, stream.read_exact(&mut pixels)).await??;
-                last = sequence;
-                if !sink(Frame {
-                    sequence,
-                    captured_ms,
-                    dropped,
-                    pixels,
-                }) {
-                    break;
+            let (mut stream, mut control) = stream.split();
+            let send = async {
+                loop {
+                    control
+                        .write_all(&[keys.load(std::sync::atomic::Ordering::Acquire)])
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-            }
-            Ok(())
+                #[allow(unreachable_code)]
+                Ok::<(), anyhow::Error>(())
+            };
+            let receive = async {
+                let mut last = 0;
+                loop {
+                    let mut meta = [0; 48];
+                    timeout(wait, stream.read_exact(&mut meta)).await??;
+                    let (sequence, captured_ms, dropped) = header(&meta, last)?;
+                    let source = timeout(wait, stream.read_u64_le()).await??;
+                    ensure!(source <= 1, "Invalid frame source");
+                    let mut pixels = vec![0; SIZE];
+                    timeout(wait, stream.read_exact(&mut pixels)).await??;
+                    last = sequence;
+                    if !sink(Frame {
+                        game: source == 1,
+                        input: handshake["input"] == true,
+                        sequence,
+                        captured_ms,
+                        dropped,
+                        pixels,
+                    }) {
+                        break;
+                    }
+                }
+                Ok(())
+            };
+            tokio::select! {r=receive=>r,r=send=>r}
         }
         .await;
         let _ = self.request("viewport_close", json!({"owner":owner})).await;

@@ -1827,6 +1827,7 @@ impl Render for StudioApp {
             .id("root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::editor_key))
+            .on_key_up(cx.listener(Self::game_key_up))
             .on_action(cx.listener(|this, _: &palette::TogglePalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &palette::RunGame, _, cx| this.run_cmd(palette::Cmd::RunGame, cx)))
             .on_action(cx.listener(|this, _: &palette::BuildDev, _, cx| this.run_cmd(palette::Cmd::Build, cx)))

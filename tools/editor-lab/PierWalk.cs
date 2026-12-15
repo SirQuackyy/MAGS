@@ -4,6 +4,22 @@ using UnityEngine.InputSystem;
 public sealed class PierWalk : MonoBehaviour
 {
     bool rang;
+    volatile bool audible;
+    bool logged;
+    // This setting belongs to our throwaway player only. The bridge must
+    // never override the attached project's background policy.
+    void Awake() => Application.runInBackground = true;
+    void OnAudioFilterRead(float[] samples, int channels)
+    {
+        if (audible) return;
+        foreach (var sample in samples)
+            if (sample > .001f || sample < -.001f) { audible = true; break; }
+    }
+    void Update()
+    {
+        if (audible && !logged) { logged = true; Debug.Log("MAGS_LAB_AUDIO nonzero"); }
+    }
+
     void FixedUpdate()
     {
         float movement = Keyboard.current?.wKey.isPressed == true ? 1 : 0;

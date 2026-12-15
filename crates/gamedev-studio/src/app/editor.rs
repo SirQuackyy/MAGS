@@ -4,6 +4,7 @@ use super::*;
 use anyhow::{ensure, Result};
 use gpui::{img, KeyDownEvent, MouseButton, RenderImage};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
 #[cfg(debug_assertions)]
@@ -22,6 +23,7 @@ pub(crate) fn lab() -> Option<PathBuf> {
 
 struct Picture {
     image: Arc<RenderImage>,
+    input: bool,
     seq: u64,
     capture: u64,
     drops: u64,
@@ -35,17 +37,21 @@ fn now() -> u64 {
 
 fn convert(frame: Frame) -> Picture {
     let mut pixels = frame.pixels;
-    // Unity readback starts at the bottom, GPUI expects top-down BGRA.
-    let (upper, lower) = pixels.split_at_mut(WIDTH * HEIGHT * 2);
-    for (a, b) in upper
-        .chunks_exact_mut(WIDTH * 4)
-        .zip(lower.chunks_exact_mut(WIDTH * 4).rev())
-    {
-        a.swap_with_slice(b);
+    // Metal camera requests are bottom-up. The end-of-frame blit already
+    // has the top-down order expected by GPUI.
+    if !frame.game {
+        let (upper, lower) = pixels.split_at_mut(WIDTH * HEIGHT * 2);
+        for (a, b) in upper
+            .chunks_exact_mut(WIDTH * 4)
+            .zip(lower.chunks_exact_mut(WIDTH * 4).rev())
+        {
+            a.swap_with_slice(b);
+        }
     }
     let image =
         image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels).expect("validated frame");
     Picture {
+        input: frame.input,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
         seq: frame.sequence,
         capture: frame.captured_ms,
@@ -69,7 +75,7 @@ enum Reply {
     Result(Operation, Result<Value>, Instant),
     Lost(String),
     Warning(String),
-    Legacy(Value),
+    Legacy(Value, Value),
 }
 
 struct Connection {
@@ -77,6 +83,7 @@ struct Connection {
     send: async_channel::Sender<(Operation, Instant)>,
     updates: async_channel::Receiver<Reply>,
     frames: async_channel::Receiver<Picture>,
+    game: async_channel::Receiver<Picture>,
 }
 
 async fn work(
@@ -84,6 +91,8 @@ async fn work(
     rx: async_channel::Receiver<(Operation, Instant)>,
     tx: async_channel::Sender<Reply>,
     pixels: async_channel::Sender<Picture>,
+    game: async_channel::Sender<Picture>,
+    keys: Arc<AtomicU8>,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
     let branch = std::process::Command::new("git")
@@ -117,6 +126,10 @@ async fn work(
             editor
                 .request("scene_graph", json!({"includeComponents":false}))
                 .await?,
+            editor
+                .request("play_mode", json!({"action":"status"}))
+                .await
+                .unwrap_or(Value::Null),
         ))
         .await?;
     }
@@ -126,7 +139,13 @@ async fn work(
         let tx = tx.clone();
         tokio::spawn(async move {
             if editor
-                .frames(|frame| pixels.force_send(convert(frame)).is_ok())
+                .frames(keys, |frame| {
+                    if frame.game {
+                        game.force_send(convert(frame)).is_ok()
+                    } else {
+                        pixels.force_send(convert(frame)).is_ok()
+                    }
+                })
                 .await
                 .is_err()
             {
@@ -166,7 +185,13 @@ async fn work(
                 if modern {
                     let state=editor.request("editor_objects",json!({"action":"status"})).await?;
                     tx.send(Reply::Poll(state)).await?;
-                } else {editor.validate()?;}
+                } else {
+                    let heartbeat=editor.validate()?;
+                    if editor.supports("play_mode") {
+                        let mode=editor.request("play_mode",json!({"action":"status"})).await?;
+                        tx.send(Reply::Poll(json!({"playing":heartbeat.is_playing,"paused":mode["isPaused"]}))).await?;
+                    }
+                }
             }
         }
     }
@@ -200,6 +225,9 @@ pub(super) struct Editor {
     message: String,
     console: Vec<String>,
     picture: Option<Picture>,
+    game: Option<Picture>,
+    keys: Arc<AtomicU8>,
+    capture: bool,
     retired: Vec<Arc<RenderImage>>,
     still: Option<PathBuf>,
     drag: Option<Drag>,
@@ -233,6 +261,24 @@ pub enum Panel {
 }
 
 impl Editor {
+    fn release(&mut self) {
+        self.capture = false;
+        self.keys.store(
+            if self.mode == Mode::Playtest { 64 } else { 0 },
+            Ordering::Release,
+        );
+    }
+    fn game_ready(&self) -> bool {
+        self.connected
+            && self.state["playing"] == true
+            && self.state["paused"] == false
+            && self.mode == Mode::Playtest
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|p| p.input && now().saturating_sub(p.capture) < 1000)
+    }
+
     pub(super) fn new() -> Self {
         Self {
             enabled: enabled(),
@@ -296,7 +342,8 @@ impl Editor {
                 self.connected = true;
                 self.message = self.last_tests.clone().unwrap_or_else(|| "Ready".into());
             }
-            Reply::Legacy(v) => {
+            Reply::Legacy(v, mode) => {
+                self.state = json!({"playing":mode["isPlaying"],"paused":mode["isPaused"]});
                 self.rows = v["roots"].as_array().cloned().unwrap_or_default();
                 self.connected = true;
                 self.message = "Legacy bridge · read only".into();
@@ -393,7 +440,7 @@ impl Editor {
                         );
                         self.last_tests = Some(self.message.clone());
                         self.connected = false;
-                        self.retry_at = Some(Instant::now()+Duration::from_millis(1500));
+                        self.retry_at = Some(Instant::now() + Duration::from_millis(1500));
                     }
                     Operation::Still => {
                         self.still = v["path"].as_str().map(PathBuf::from);
@@ -442,17 +489,25 @@ impl StudioApp {
             || e.retry_at.is_some_and(|at| Instant::now() >= at);
         if reset || (!visible && e.link.is_some()) {
             let mut next = Editor::new();
-            if e.link.as_ref().is_some_and(|l| Some(&l.root) == root.as_ref()) {
+            if e.link
+                .as_ref()
+                .is_some_and(|l| Some(&l.root) == root.as_ref())
+            {
                 next.last_tests = e.last_tests.take();
             }
             next.legacy = e.legacy;
             next.mode = e.mode;
+            next.release();
             next.split = e.split;
             next.bottom = e.bottom;
             next.retired = std::mem::take(&mut e.retired);
             if let Some(p) = e.picture.take() {
                 next.retired.push(p.image)
             }
+            if let Some(p) = e.game.take() {
+                next.retired.push(p.image);
+            }
+            e.keys.store(0, Ordering::Release);
             *e = next;
             cx.notify();
         }
@@ -464,15 +519,18 @@ impl StudioApp {
             let (send, rx) = async_channel::bounded(1);
             let (tx, updates) = async_channel::bounded(8);
             let (pixels, frames) = async_channel::bounded(1);
+            let (game_tx, game) = async_channel::bounded(1);
+            let keys = e.keys.clone();
             e.link = Some(Connection {
                 root: root.clone(),
                 send,
                 updates,
                 frames,
+                game,
             });
             e.message = "Connecting to Unity…".into();
             self.backend.rt.spawn(async move {
-                if let Err(error) = work(root, rx, tx.clone(), pixels).await {
+                if let Err(error) = work(root, rx, tx.clone(), pixels, game_tx, keys).await {
                     let _ = tx.send(Reply::Lost(error.to_string())).await;
                 }
             });
@@ -482,9 +540,17 @@ impl StudioApp {
             e.received(update);
             cx.notify();
         }
+        if let Ok(next) = e.link.as_ref().unwrap().game.try_recv() {
+            if let Some(old) = e.game.replace(next) {
+                e.retired.push(old.image);
+            }
+            cx.notify();
+        }
         if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
             if let Some(old) = e.picture.replace(next) {
-                e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
+                if e.mode != Mode::Playtest {
+                    e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
+                }
                 e.retired.push(old.image);
             }
             cx.notify();
