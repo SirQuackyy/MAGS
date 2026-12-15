@@ -46,6 +46,13 @@ class MotionChecks(unittest.TestCase):
         repeated = self.lines.replace('MAGS_FRAME', 'MAGS_FRAME 1 10 1\nMAGS_FRAME')
         self.assertEqual(measure(repeated)['phases']['pan']['changed'], 320)
 
+    def test_partial_or_frozen_exact_comparison_overrides_samples(self):
+        exact = ''.join(f'MAGS_DELTA 0 {s} 1\n' for s in range(1, 2242))
+        self.assertTrue(measure(exact+self.lines)['pass'])
+        self.assertFalse(measure(exact.split('\n', 1)[1]+self.lines)['pass'])
+        frozen = exact.replace(' 1\n', ' 0\n')
+        self.assertEqual(measure(frozen+self.lines)['phases']['orbit']['changed'], 0)
+
     def test_stall_across_second_boundary(self):
         times = [t for t in range(0, 2000, 25) if not 800 <= t < 1200]
         self.assertEqual(rolling_floor(times, 0, 2000), 24)

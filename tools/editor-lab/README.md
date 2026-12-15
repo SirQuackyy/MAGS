@@ -132,3 +132,21 @@ python3 tools/editor-lab/check_camera.py "$run/camera-input.log"
 ```
 
 Use separate clean preference directories, a 1180 × 740 content area, `MAGS_EDITOR=1`, `MAGS_EDITOR_LAB` pointing at the marked lab and `MAGS_TRACE_STREAM=1`. Set `MAGS_CHECK_INPUT=dock` or `MAGS_CHECK_INPUT=camera` for the two desktop input runs. The dock check verifies distinct picks, Frame, tool focus, divider movement, expanded Scene and both placements. The camera check pairs pointer timestamps with actual pixel changes, camera acknowledgements and first GPUI paints. The 100 ms response target is independent of frame age, throughput and object mutation latency. GPUI paint timestamps do not measure physical panel scan-out.
+
+### Measure movement in the foreground
+
+Use an interactive, marked, disposable North Pier project with the matching preview package, both saved scenes, 47 fixture objects, two lanterns and a 1180 × 740 GPUI content area. Keep the desktop window visible and avoid other work on the test machine while collecting timing evidence. This test **edits the disposable lantern**. It checks the target ID and translation, dispatches a single Undo, cancels the rotation and scale, then checks the selection and dirty flag after each phase. It stops on unexpected state. Inspect the fixture before rerunning an interrupted test.
+
+```sh
+test -f "$P/.mags-disposable" || exit 1
+run=$(mktemp -d)
+HOME="$run" MAGS_EDITOR=1 MAGS_EDITOR_LAB="$P" MAGS_TRACE_STREAM=1 \
+    MAGS_CHECK_INPUT=sweep MAGS_SWEEP_MS=15200 MAGS_SWEEP_HANDLES=1 \
+    MAGS_SWEEP_IMMEDIATE=1 target/debug/gamedev-studio > "$run/input.log" 2>&1
+python3 tools/editor-lab/check_motion.py "$run/input.log"
+python3 -m unittest discover -s tools/editor-lab -p 'test_motion.py'
+```
+
+With handles enabled the check dispatches W, E and R and presses the projected X arrow, Y ring and X square. Without that variable it scrubs Inspector position and rotation. Both modes exercise Alt-drag orbit, middle-button pan, right-button look, alternating held W and S and an orbit with Lighting docked. Immediate mode includes mouse-down in timing. Without that flag it waits for the gesture handshake. Record the mode alongside every result.
+
+The rolling floor tests **every** one-second window at millisecond resolution, including startup and direction reversals. Count only the first GPUI paint of a sequence with a fresh matching input receipt, valid timestamps and changed Unity image bytes. The comparison precedes GPUI overlays, so a moving handle alone cannot pass. A partial capture, unexpected receipt, failed restore or any rolling second below 30 fails. Older logs may use a sparse fingerprint. Require `exact_pixels`, `from_press` and `handles` for current direct input evidence. These timestamps measure GPUI paint callbacks, without a monitor scan-out or physical input latency measurement. Screen recording is a separate run. Keep negative results with the successful evidence.

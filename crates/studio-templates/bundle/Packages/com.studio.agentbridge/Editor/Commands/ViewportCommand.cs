@@ -464,6 +464,10 @@ namespace Studio.AgentBridge
                 // Preserve phase across jitter, never replay a backlog after a stall.
                 double period=1.0/rate;
                 next=(next<now-period ? now : next)+period;
+#if UNITY_EDITOR_OSX
+                if (axes && !slow && EditorPreviewClock.Running && preview==null)
+                    Bridge.PollPreviewControl(owner);
+#endif
                 if (navigation)
                 {
                     long previousAck=acknowledged;

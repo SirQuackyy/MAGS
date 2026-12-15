@@ -124,6 +124,10 @@ impl StudioApp {
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(8400)
                 .clamp(8400, 120000);
+            let immediate = std::env::var_os("MAGS_SWEEP_IMMEDIATE").is_some();
+            if immediate {
+                println!("MAGS_SWEEP_IMMEDIATE");
+            }
             let handles = std::env::var_os("MAGS_SWEEP_HANDLES").is_some();
             if handles {
                 println!("MAGS_SWEEP_HANDLES");
@@ -211,18 +215,27 @@ impl StudioApp {
                     _ => MouseButton::Left,
                 };
                 let alt = matches!(phase, "orbit" | "docked");
+                let clean_start = this
+                    .update(cx, |s, _| {
+                        clean(&s.editor) && s.editor.state["selection"]["id"] == original["id"]
+                    })
+                    .unwrap_or(false);
+                guard!(clean_start, "dirty or stale before press");
+                let press = now();
                 cx.update_window(window, |_, w, cx| {
                     pointer(x, y, button, "hover", alt, w, cx);
                     pointer(x, y, button, "down", alt, w, cx);
                 })
                 .unwrap();
-                wait!(550);
+                if !immediate {
+                    wait!(550);
+                }
                 let ok = this
                     .update(cx, |s, _| {
                         let e = &s.editor;
                         let valid = if edit {
                             e.drag.as_ref().is_some_and(|d| {
-                                d.token.is_some()
+                                (immediate || d.token.is_some())
                                     && d.handle.is_some() == handles
                                     && d.field
                                         == if rotating {
@@ -240,14 +253,19 @@ impl StudioApp {
                         println!(
                             "MAGS_SWEEP_READY {phase} drag={:?} clean={} active={valid}",
                             e.drag.as_ref().map(|d| (d.field, d.axis)),
-                            clean(e)
+                            if immediate { clean_start } else { clean(e) }
                         );
-                        valid && clean(e) && e.state["selection"]["id"] == original["id"]
+                        valid
+                            && (immediate || clean(e))
+                            && e.state["selection"]["id"] == original["id"]
                     })
                     .unwrap_or(false);
                 guard!(ok, phase);
                 let begin = Instant::now();
-                println!("MAGS_SWEEP_BEGIN {phase} {}", now());
+                println!(
+                    "MAGS_SWEEP_BEGIN {phase} {}",
+                    if immediate { press } else { now() }
+                );
                 let mut held = None;
                 let mut last = x;
                 let mut last_y = y;

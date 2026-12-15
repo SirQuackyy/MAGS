@@ -272,6 +272,27 @@ namespace Studio.AgentBridge
             catch (Exception) { return DateTime.MaxValue; }
         }
 
+        // Background Editors may call EditorApplication.update only a few
+        // times a second. The foreground preview timer can service a single
+        // read or begin on the main thread. Never advance a write, a job or a
+        // request ahead of another client's work from a render callback.
+        internal static void PollPreviewControl(string owner)
+        {
+            if (!s_serving || s_currentRequestId!=null || string.IsNullOrEmpty(owner) ||
+                JobStore.ExclusiveJob!=null || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isUpdating || EditorApplication.isCompiling) return;
+            try
+            {
+                var files=Directory.GetFiles(BridgePaths.Inbox,"*.json");
+                if (files.Length!=1) return;
+                var path=files[0];
+                if (new FileInfo(path).Length>4096) return;
+                TryHandle(path,SafeWriteTime(path),owner);
+            }
+            catch (IOException) { } // The normal update owns races and recovery.
+            catch (UnauthorizedAccessException) { }
+        }
+
         static void PumpInbox()
         {
             string[] files;
@@ -313,11 +334,12 @@ namespace Studio.AgentBridge
         }
 
         /// <summary>Returns true when the request was consumed (answered or started), false when deferred.</summary>
-        static bool TryHandle(string path, DateTime writeTime)
+        static bool TryHandle(string path, DateTime writeTime, string previewOwner=null)
         {
             string stem = Path.GetFileNameWithoutExtension(path);
             if (!BridgeRequest.IsSafeId(stem))
             {
+                if (previewOwner!=null) return false;
                 AtomicFile.TryDelete(path);
                 return true;
             }
@@ -345,6 +367,7 @@ namespace Studio.AgentBridge
                 }
                 catch (Exception e)
                 {
+                    if (previewOwner!=null) return false;
                     if (Take(path, out string taken))
                     {
                         WriteResponse(outPath, BuildResponse(stem, false, null, "malformed request: " + e.Message, null, 0));
@@ -356,6 +379,14 @@ namespace Studio.AgentBridge
                 s_parsed[path] = new CachedRequest { WriteTime = writeTime, Request = req };
             }
 
+            if (previewOwner!=null)
+            {
+                if (req.Command!="editor_objects" || req.Args?["editorEpoch"]?.Type!=JTokenType.String || (string)req.Args["editorEpoch"]!=Epoch) return false;
+                if (req.Args["action"]?.Type!=JTokenType.String) return false;
+                var action=(string)req.Args["action"];
+                if (action!="status" && !(action=="begin" && req.Args["owner"]?.Type==JTokenType.String && (string)req.Args["owner"]==previewOwner))
+                    return false;
+            }
             CommandEntry entry = CommandRegistry.Find(req.Command);
             if (entry == null)
             {

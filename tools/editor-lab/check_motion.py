@@ -73,6 +73,7 @@ def measure(log):
             'first_paints': sum(begin <= t < end for t in frames.values()),
             'changed': len(matched), 'fps': round(1000*len(times)/(end-begin), 2),
             'min_rolling_1s': rolling_floor(times, begin, end),
+            'first_ms': times[0]-begin if times else None,
             'max_gap_ms': max(y-x for x, y in zip(span, span[1:])),
             'p95_input_ms': percentile([t-a for t, a in matched], 95),
             'producer_drops': max(transport)-min(transport) if transport else None,
@@ -91,7 +92,7 @@ def measure(log):
                 and writes == ['begin', 'commit', 'undo', 'begin', 'cancel'] + (['begin','cancel'] if handles else [])
                 and records(r'SWEEP_READY (\w+) drag=.* clean=true active=true') == list(specs)
                 and records(r'DOCK lighting \d+ \d+ \d+') != [])
-    return {'phases': phases, 'restored': restored, 'handles': handles, 'exact_pixels': bool(exact),
+    return {'phases': phases, 'restored': restored, 'handles': handles, 'exact_pixels': bool(exact), 'from_press': 'MAGS_SWEEP_IMMEDIATE' in log,
             'pass': restored and len(phases) == len(specs)
             and all(v['min_rolling_1s'] >= 30 and v['fps'] >= 30 for v in phases.values())}
 
