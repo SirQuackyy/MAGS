@@ -317,7 +317,7 @@ impl StudioApp {
                                 let y=f32::from(b.origin.y+b.size.height*0.5);
                                 w.dispatch_event(mov(x,y,None),cx);
                                 w.dispatch_event(down(x,y),cx);
-                                w.dispatch_event(up(x,y),cx);
+                                println!("MAGS_PROFILE_PRESS {target} {x:.1} {y:.1}");
                             }
                         }
                         "event-row"=>{
@@ -350,6 +350,18 @@ impl StudioApp {
                     }
                 }).unwrap();
                 if build_keys && step.starts_with("target-") {
+                    // GPUI installs click handling across a pressed-state paint.
+                    // Keep separate frames between press, release and observation.
+                    if let Some(b)=profile {
+                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        cx.update_window(handle,|_,w,cx|{
+                            let position=point(b.origin.x+b.size.width*0.5,b.origin.y+b.size.height*0.5);
+                            w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{
+                                button:MouseButton::Left,position,click_count:1,modifiers:Default::default()
+                            }),cx);
+                        }).unwrap();
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                    }
                     let actual=this.update(cx,|app,_|app.editor.lab_target.map(|t|t.id())).ok().flatten();
                     println!("MAGS_PROFILE {step} {}",actual.unwrap_or("none"));
                 }
