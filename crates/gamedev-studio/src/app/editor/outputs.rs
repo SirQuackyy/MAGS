@@ -122,15 +122,29 @@ fn group_pending(files: &mut Vec<Item>, reviews: &[ReviewItem], root: &Path) {
 }
 
 fn catalog(root: &Path) -> (Vec<Item>, bool) {
+    scan_folders(
+        root,
+        &[
+            ("_Staging", "Staging"),
+            (".gamedev-studio/previews", "Tool preview"),
+            ("Design", "Design"),
+            ("Library/AgentBridge/shots", "Camera"),
+            ("Assets", "Project"),
+        ],
+    )
+}
+
+pub(super) fn project_files(root: &Path) -> (Vec<PathBuf>, bool) {
+    let (items, limited) = scan_folders(root, &[("Assets", "Project")]);
+    let mut paths: Vec<_> = items.into_iter().map(|it| it.rel).collect();
+    paths.sort();
+    (paths, limited)
+}
+
+fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bool) {
     let mut items = Vec::new();
     let mut visited = 0;
-    for (dir, source) in [
-        ("_Staging", "Staging"),
-        (".gamedev-studio/previews", "Tool preview"),
-        ("Design", "Design"),
-        ("Library/AgentBridge/shots", "Camera"),
-        ("Assets", "Project"),
-    ] {
+    for &(dir, source) in folders {
         let mut queue = std::collections::VecDeque::from([PathBuf::from(dir)]);
         while let Some(folder) = queue.pop_front() {
             let path = root.join(&folder);
@@ -388,6 +402,13 @@ pub(super) struct Browser {
     feedback: Option<Entity<TextInput>>,
 }
 impl Browser {
+    #[cfg(debug_assertions)]
+    pub(super) fn selected_project_file(&self) -> Option<String> {
+        self.chosen
+            .as_ref()
+            .filter(|it| it.source == "Project")
+            .map(|it| it.name())
+    }
     fn reset(&mut self) {
         self.zoom = 1.;
         self.offset = (0., 0.);
@@ -543,15 +564,35 @@ impl StudioApp {
                 b.files = list;
                 b.scan = false;
                 b.limited = limit;
-                let select = prefer
-                    .and_then(|p| b.files.iter().find(|it| it.rel.starts_with(&p)))
-                    .or_else(|| {
-                        b.chosen
-                            .as_ref()
-                            .and_then(|old| b.files.iter().find(|it| it.same(old)))
+                let select = if let Some(p) = prefer {
+                    // A Project card names an exact file. A same-path review from
+                    // a role worktree must never replace the file the user chose.
+                    let chosen = b
+                        .files
+                        .iter()
+                        .find(|it| it.source == "Project" && it.rel == p)
+                        .cloned();
+                    chosen.or_else(|| {
+                        let root = b.root.clone()?;
+                        if !p.starts_with("Assets") {
+                            return None;
+                        }
+                        let item = Item {
+                            root,
+                            rel: p,
+                            source: "Project",
+                            review: None,
+                        };
+                        b.files.insert(0, item.clone());
+                        Some(item)
                     })
-                    .or_else(|| b.files.iter().find(|it| b.filtered(it)))
-                    .cloned();
+                } else {
+                    b.chosen
+                        .as_ref()
+                        .and_then(|old| b.files.iter().find(|it| it.same(old)))
+                        .or_else(|| b.files.iter().find(|it| b.filtered(it)))
+                        .cloned()
+                };
                 if let Some(it) = select {
                     s.select_output(it, cx)
                 } else {
@@ -2109,4 +2150,32 @@ fn included_files_have_read_only_inspection_and_exact_return() {
     std::fs::write(&child, b"modified").unwrap();
     assert!(inspect(&second).is_err());
     assert!(inspect(&parent).is_err());
+}
+
+#[test]
+fn project_list_preserves_directories_and_hides_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Assets");
+    std::fs::create_dir_all(dir.join("Pier")).unwrap();
+    for name in [
+        "Pier/Lantern.png",
+        "Lantern.png",
+        "Lantern.png.meta",
+        ".hidden",
+    ] {
+        std::fs::write(dir.join(name), b"test").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let path = root.path().canonicalize().unwrap();
+    assert_eq!(
+        project_files(&path),
+        (
+            vec![
+                PathBuf::from("Assets/Lantern.png"),
+                PathBuf::from("Assets/Pier/Lantern.png")
+            ],
+            false
+        )
+    );
 }

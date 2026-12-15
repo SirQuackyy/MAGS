@@ -197,6 +197,7 @@ impl StudioApp {
         floating: Option<Group>,
     ) -> Div {
         let main = floating.is_none();
+        let pane_focus = self.pane_focus(w);
         let reviewing = main && self.tab == Tab::Review;
         let marker = if main && (self.tab == Tab::Home || reviewing) {
             self.paint_marker().map(|m| m.into_any_element())
@@ -316,6 +317,9 @@ impl StudioApp {
                 false,
             ));
         if reviewing {
+            if std::mem::take(&mut e.search.to_review) {
+                w.focus(&pane_focus, cx);
+            }
             let tabs = strip()
                 .child(control(
                     cx,
@@ -1082,52 +1086,20 @@ impl StudioApp {
             },
         );
         let bottom = if show_log {
-            e.journal.panel(cx).into_any_element()
-        } else if e.lower == Panel::Console {
-            col()
-                .id("unity-console")
-                .flex_1()
-                .overflow_y_scroll()
-                .p_2()
-                .gap_1()
-                .children(e.console.iter().cloned().map(label))
-                .into_any_element()
+            e.journal.panel(cx)
         } else {
-            row()
-                .id("assets")
-                .flex_1()
-                .overflow_x_scroll()
-                .px_2()
-                .gap_2()
-                .children(e.files.iter().enumerate().map(|(i, f)| {
-                    let path = PathBuf::from("Assets").join(f);
-                    col()
-                        .id(("open-output", i))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(COBALT)))
-                        .on_click(
-                            cx.listener(move |s, _, _, cx| s.show_outputs(Some(path.clone()), cx)),
-                        )
-                        .flex_none()
-                        .rounded_md()
-                        .w(px(96.))
-                        .h(px(76.))
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .bg(rgb(BAR))
-                        .child(div().text_color(rgb(0x93b4ff)).text_xl().child(
-                            if f.ends_with(".unity") {
-                                "◫"
-                            } else if f.ends_with(".prefab") {
-                                "◇"
-                            } else {
-                                "▤"
-                            },
-                        ))
-                        .child(div().max_w(px(88.)).truncate().child(f.clone()))
-                }))
-                .into_any_element()
+            e.lower_page(
+                floating == Some(Group::Assets)
+                    || (main
+                        && self.tab == Tab::Home
+                        && !e.detached(Group::Assets)
+                        && !solo_view
+                        && !solo_left
+                        && !solo_right),
+                &pane_focus,
+                w,
+                cx,
+            )
         };
         let lower = col()
             .child(
@@ -1172,6 +1144,15 @@ impl StudioApp {
                             "Workspace",
                             Command::Page(Tab::Workspace),
                             false,
+                        ))
+                    })
+                    .when(!show_log, |d| {
+                        d.child(control(
+                            cx,
+                            "lower-find",
+                            "⌕",
+                            Command::FindBelow,
+                            e.search.field.is_some(),
                         ))
                     })
                     .when(e.mode != Mode::Playtest, |d| {
@@ -1294,9 +1275,10 @@ impl StudioApp {
             .child(label(e.message.clone()))
             .child(div().flex_1())
             .when(playing, |d| d.child("Play Mode · temporary"))
-            .when(selected["dirty"] == true || e.state["dirty"] == true, |d| {
-                d.child("● Unsaved")
-            })
+            .when(
+                e.state["selection"]["dirty"] == true || e.state["dirty"] == true,
+                |d| d.child("● Unsaved"),
+            )
             .child(control(cx, "old-shell", "Legacy", Command::Legacy, false));
         let root = col()
             .flex_1()

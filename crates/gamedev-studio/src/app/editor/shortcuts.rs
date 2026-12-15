@@ -27,6 +27,7 @@ pub enum Command {
     Row(bool),
     Branch(bool),
     Find,
+    FindBelow,
     Still,
     Console,
     Playtests,
@@ -88,7 +89,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
-    (Command::Find, "Find in Hierarchy", "ctrl-f"),
+    (Command::Find, "Find in focused panel", "ctrl-f"),
+    (Command::FindBelow, "Find in Project or Console", ""),
     (Command::Branch(false), "Collapse or select parent", "left"),
     (Command::Branch(true), "Expand or select child", "right"),
     (Command::Row(false), "Next hierarchy row", "down"),
@@ -433,6 +435,9 @@ impl StudioApp {
                 e.legacy = false;
                 e.panel = p;
                 if matches!(p, Panel::Project | Panel::Console) {
+                    if p != e.lower && e.search.field.is_some() {
+                        e.search.clear();
+                    }
                     e.lower = p;
                     e.journal.browsing = true;
                 }
@@ -460,6 +465,9 @@ impl StudioApp {
                 e.journal.browsing = true;
                 e.maximized = false;
                 e.panel = Panel::Console;
+                if e.lower != Panel::Console && e.search.field.is_some() {
+                    e.search.clear();
+                }
                 e.lower = Panel::Console;
                 e.send(Operation::Console);
             }
@@ -535,11 +543,23 @@ impl StudioApp {
                     self.tab = e.outputs.previous.unwrap_or(Tab::Home);
                 }
             }
+            Command::Cancel
+                if e.drag.is_none() && e.search.field.is_some() && e.panel == e.lower =>
+            {
+                e.search.clear()
+            }
             Command::Cancel if e.drag.is_none() && e.tree.search.is_some() => e.tree.close_search(),
             Command::Cancel => e.finish(false),
             Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
             Command::Refresh => e.object("snapshot", json!({})),
             Command::FocusGame if playing => e.object("focusGame", json!({})),
+            Command::Find | Command::FindBelow
+                if self.tab == Tab::Home && (cmd == Command::FindBelow || e.panel == e.lower) =>
+            {
+                e.journal.browsing = true;
+                e.panel = e.lower;
+                e.find_below(cx);
+            }
             Command::Find
                 if self.tab == Tab::Home && matches!(e.panel, Panel::Scene | Panel::Hierarchy) =>
             {

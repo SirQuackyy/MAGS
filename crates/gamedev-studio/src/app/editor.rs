@@ -14,6 +14,7 @@ mod hierarchy;
 mod input_check;
 use floating::Group;
 mod layout;
+mod lower;
 mod outputs;
 mod playtest;
 mod profile;
@@ -81,7 +82,7 @@ enum Operation {
 }
 
 enum Reply {
-    Connected(String, Vec<String>),
+    Connected(String, Vec<PathBuf>, bool),
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
@@ -108,14 +109,10 @@ async fn work(
     activity: Arc<activity::Activity>,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
-    let mut files = std::fs::read_dir(root.join("Assets"))?
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|s| !s.ends_with(".meta") && !s.starts_with('.'))
-        .take(500)
-        .collect::<Vec<_>>();
-    files.sort();
-    tx.send(Reply::Connected(editor.version.clone(), files))
+    let project = root.clone();
+    let (files, limited) =
+        tokio::task::spawn_blocking(move || outputs::project_files(&project)).await?;
+    tx.send(Reply::Connected(editor.version.clone(), files, limited))
         .await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
@@ -346,7 +343,9 @@ pub(super) struct Editor {
     repo: Option<studio_core::gitops::inspection::RepositoryStatus>,
     repo_checked: Option<Instant>,
     repo_pending: bool,
-    files: Vec<String>,
+    files: Vec<PathBuf>,
+    files_limited: bool,
+    search: lower::Search,
     message: String,
     console: Vec<String>,
     picture: Option<Picture>,
@@ -483,7 +482,8 @@ impl Editor {
     }
     fn received(&mut self, update: Reply) {
         match update {
-            Reply::Connected(version, files) => {
+            Reply::Connected(version, files, limited) => {
+                self.files_limited = limited;
                 self.version = version;
                 self.files = files;
                 self.message = "Loading hierarchy…".into();
@@ -607,22 +607,20 @@ impl Editor {
                         }
                     }
                     Operation::Console => {
+                        self.search.fresh_console();
                         self.console = v["entries"]
                             .as_array()
                             .into_iter()
                             .flatten()
                             .rev()
                             .map(|r| {
-                                format!(
-                                    "{}   {}",
-                                    r["level"].as_str().unwrap_or(""),
-                                    r["message"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .lines()
-                                        .next()
-                                        .unwrap_or("")
-                                )
+                                let level = r["level"].as_str().unwrap_or("log");
+                                let message = r["message"].as_str().unwrap_or("");
+                                let stack = r["stack"].as_str().unwrap_or("");
+                                format!("{level}   {message}\n{stack}")
+                                    .chars()
+                                    .take(16000)
+                                    .collect()
                             })
                             .collect();
                     }

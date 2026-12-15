@@ -35,8 +35,11 @@ impl StudioApp {
             let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
             let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
             let hierarchy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
-            let steps:&[&str]=if hierarchy {
-                &["ctrl-1","select","left","next-row","prev-row","right","right","left","ctrl-f","filter-lantern","next-row","enter","cmd-f","filter-lantern","escape","ctrl-5","ctrl-f","ctrl-4","select","double-click","wait","finish"]
+            let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
+            let steps:&[&str]=if lower {
+                &["ctrl-1","ctrl-5","ctrl-f","filter-lantern","next-row","prev-row","enter","wait","escape","escape","ctrl-shift-c","cmd-f","filter-errors","enter","wait","escape","ctrl-1","finish"]
+            }else if hierarchy {
+                &["ctrl-1","select","left","next-row","prev-row","right","right","left","ctrl-f","filter-lantern","next-row","enter","cmd-f","filter-lantern","escape","ctrl-5","ctrl-f","escape","ctrl-4","select","double-click","wait","finish"]
             } else if routes {
                 &["ctrl-1","browse-tools","world","lighting","ctrl-k","tool-query","enter","wait","ctrl-1","finish"]
             } else if clipboard {
@@ -72,6 +75,7 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
+                    if lower {println!("MAGS_LOWER step={step} tab={:?} panel={:?} searching={} count={} project={:?} detail={} dirty={}",app.tab,e.panel,e.search.field.is_some(),e.lower_matches().len(),e.outputs.selected_project_file(),e.search.has_detail(),e.state["dirty"]);}
                     if hierarchy {
                         let selected=e.rows.iter().position(|r|r["id"]==e.state["selection"]["id"]);
                         println!("MAGS_HIERARCHY before={step} selected={selected:?} panel={:?} filtering={} clean={} query_len={}",
@@ -114,7 +118,7 @@ impl StudioApp {
                     }).unwrap_or(false);
                     if !valid{println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
-                let prompt=this.update(cx, |app,_| if routes {app.palette_input.clone()} else if hierarchy {app.editor.tree.search.clone().unwrap_or_else(||app.prompt.clone())} else {app.prompt.clone()}).unwrap();
+                let prompt=this.update(cx, |app,_| if lower {app.editor.search.field.clone().unwrap_or_else(||app.prompt.clone())} else if routes {app.palette_input.clone()} else if hierarchy {app.editor.tree.search.clone().unwrap_or_else(||app.prompt.clone())} else {app.prompt.clone()}).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
                     let at=|x,y|point(px(x),px(y));
@@ -131,10 +135,10 @@ impl StudioApp {
                             w.dispatch_event(press,cx);
                             w.dispatch_event(release,cx);
                         }
-                        "filter-lantern"=>{
+                        "filter-lantern"|"filter-errors"=>{
                             use gpui::EntityInputHandler;
                             if prompt.read(cx).focus_handle().is_focused(w) {
-                                prompt.update(cx,|p,cx|p.replace_text_in_range(None,"Lantern",w,cx));
+                                prompt.update(cx,|p,cx|p.replace_text_in_range(None,if step=="filter-errors"{"error"}else{"Lantern"},w,cx));
                             }
                         }
                         "tool-query"=>{
