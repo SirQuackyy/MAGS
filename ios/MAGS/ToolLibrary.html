@@ -85,6 +85,11 @@ function option(menu,value,text){const node=el('option',text);node.value=value;m
 const bridge=value=>window.webkit.messageHandlers.magsTools.postMessage(value)
 const labels={
   codex:'Ask Codex',model_from_text:'Text to 3D model',model_from_image:'Image to 3D model',model_postprocess:'Clean up a 3D model',
+  image_generate:'Create an image',material_generate:'Generate a surface material',voice_lines_generate:'Record project dialogue',
+  voice_dub:'Record translated dialogue',voice_dub_status:'Check translation recordings',
+  dryRun:'Preview only',regenerateUnknown:'Re-record untracked clips',lineIds:'Dialogue line IDs',sourceLocale:'Original language',
+  maxChars:'Character limit',fixSeams:'Repair repeating edges',tileable:'Make repeatable',aoStrength:'Crease shading',aoRadius:'Shading radius',
+  transparentBackground:'Transparent background',tiling:'Surface repeats',tts:'Text to speech',
   audio_generate:'Generate sound, music or speech',audio_batch_master:'Master audio files',sfx_generate:'Synthesize sound effects',
   unity_run_tests:'Unity Run Tests',shader_preview:'Preview a shader',triBudget:'Triangle budget',lods:'Levels of detail',
   targetHeight:'Height in metres',pbr:'Physically based materials',voiceId:'Voice ID',durationSec:'Duration in seconds',maxTexture:'Texture limit in pixels',
@@ -154,7 +159,7 @@ const workflows={
   'Implement and test':'Inspect the project context, implement the requested change, compile with unity_compile, run relevant EditMode and PlayMode tests, then report failures and changed files.'
 }
 let all=[],current,paths=[],mobile=false,readFields,cleanups=[],scrollPosition=0
-const featured=['codex','model_from_text','model_from_image','audio_generate','model_postprocess','unity_run_tests']
+const featured=['codex','model_from_text','image_generate','model_from_image','audio_generate','model_postprocess','unity_run_tests']
 function groupName(name,row){
   if(featured.includes(name))return 'Common tasks'
   if(/^(audio|voice|music|sfx|lipsync|surface_audio|reverb)/.test(name))return 'Sound and music'
@@ -487,7 +492,7 @@ function menuInput(host,key,s,required){
   if(!required)option(menu,'',s.default===undefined?'Use tool default':'Default · '+title(s.default))
   for(const v of s.enum)option(menu,String(v),title(v))
   if(required&&s.default!==undefined)menu.value=String(s.default)
-  if(['action','op','kind','recipe','mode'].includes(key)&&!id('fields').querySelector('[data-mode]'))menu.dataset.mode=key
+  if((['action','op','kind','recipe','mode'].includes(key)||key==='purpose'&&current.tool==='image_generate')&&!id('fields').querySelector('[data-mode]'))menu.dataset.mode=key
   host.append(menu)
   return ()=>menu.value===''?undefined:s.enum.find(v=>String(v)===menu.value)
 }
@@ -561,7 +566,23 @@ function textInput(host,key,s,required){
     return long?input.value:input.value.trim()
   }
 }
+function voicePicker(host,voices){
+  const menu=el('select'),custom=el('input')
+  menu.setAttribute('aria-label','Voice')
+  option(menu,'','Choose a voice…')
+  for(const entry of voices)option(menu,entry.id,entry.name)
+  option(menu,'custom','Use a different voice ID…')
+  custom.setAttribute('aria-label','Custom voice ID')
+  custom.autocapitalize='none';custom.spellcheck=false
+  custom.placeholder='Paste the voice ID from Voice list'
+  custom.hidden=true
+  menu.onchange=()=>{custom.hidden=menu.value!=='custom'}
+  host.append(menu,custom)
+  return ()=>(menu.value==='custom'?custom.value.trim():menu.value)||undefined
+}
 function field(host,s,key,required=false,depth=0){
+  if(key==='voiceId'&&current.tool==='audio_generate'&&current.voices?.length)return voicePicker(host,current.voices)
+  if(key==='dryRun'&&current.tool==='voice_lines_generate')return choices(host,[[true,'Free preview'],[false,'Record clips']],'Recording mode',true)
   if(depth>20)throw Error('Input nesting exceeds the worker limit.')
   if(Object.hasOwn(s,'const')){host.append(el('small',String(s.const)));return ()=>s.const}
   if(s.enum)return menuInput(host,key,s,required)
@@ -698,6 +719,11 @@ function showField(key,value){
       if(['prompt','kind','labels','priority'].includes(key))return value==='add'
       break
     case 'studio_job':if(key==='args')return !!studioJobFields[value];break
+    case 'image_generate':
+      if(['tileable','fixSeams'].includes(key))return value==='texture'
+      break
+    case 'voice_dub':if(key==='maxChars')return value==='run';break
+    case 'texture_upscale':if(key==='algo')return value==='pixel';break
     case 'audio_generate':
       if(['text','voiceId','seed'].includes(key))return value==='voice'
       if(['prompt','durationSec'].includes(key))return value!=='voice'
@@ -732,6 +758,7 @@ function validate(args){
     if(a.mode!=='replay')delete a.replay
   }
   if(n==='memory_append'&&new TextEncoder().encode(args.bullet).length>400)fail('Shorten this note to 400 bytes. Some characters take several bytes.',id('control-bullet'))
+  if(['image_generate','material_generate'].includes(n)&&new TextEncoder().encode(args.prompt).length>5000)fail('Shorten the image description to 5,000 bytes.',id('control-prompt'))
   if(n==='audio_generate'){
     if(args.kind==='voice'){requireKey('voiceId');requireKey('text')}
     else requireKey('prompt')
@@ -751,13 +778,15 @@ function validate(args){
   if(args.minPath>args.maxPath)throw Error('The shortest route must fit within the maximum path length.')
 }
 
-const priority=['action','op','recipe','mode','kind','source','prompt','image','text','voiceId','input','inputs','sources','target','albedo','material','shader','mesh','name','style','type','query','preset','path','output']
+const priority=['action','op','recipe','mode','kind','purpose','source','prompt','image','text','voiceId','input','inputs','sources','target','albedo','material','shader','mesh','name','style','type','query','preset','path','output']
 function order(key){
   if(current.tool.startsWith('model_from_')&&['prompt','image'].includes(key))return -1
   const i=priority.indexOf(key)
   return i<0?priority.length:i
 }
 function toolHelp(tool,key,source){
+  if(tool==='audio_generate'&&key==='voiceId'&&current.voices?.length)return 'Choose a premade voice or enter a voice ID from your account. Use the same voice for recurring characters.'
+  if(['voice_dub','voice_lines_generate','voice_dub_status','image_generate','material_generate','texture_upscale'].includes(tool))return source.description??tips[key]
   if(tool==='studio_job'&&key==='args')return 'Only settings for the selected job are shown.'
   if(['studio_job','backlog','agent_stats','studio_status','memory_append','knowledge_remember','report_progress'].includes(tool))return source.description??tips[key]
   if(tool.startsWith('model_from_')&&key==='kind')return 'Sets the mesh budget. Props start at 3,000 triangles, environments at 10,000, characters at 20,000 and heroes at 50,000.'
@@ -769,7 +798,8 @@ function toolHelp(tool,key,source){
   return tips[key]??source.description
 }
 function sectionFor(key,s,required){
-  if(current.tool==='studio_job'&&key==='args')return 'Task'
+  if(current.tool==='studio_job'&&key==='args'||current.tool==='voice_lines_generate'&&key==='dryRun'||current.tool==='image_generate'&&key==='purpose')return 'Task'
+  if(current.tool==='voice_dub'&&key==='maxChars')return 'Settings'
   if(required||['action','op','recipe','mode','kind','source','prompt','text','input','inputs','image','voiceId','query','brief','name','file','references','albedo'].includes(key))return 'Task'
   if(fileType(current.tool,key)||['folder','paths','sources','material','shader','mesh'].includes(key))return 'Source files'
   if(['save','saveAs','output','outputDir','saveScene','saveBlend','lods','submit','replace','overwrite','dryRun','force','write','master','masterKind'].includes(key))return 'Output'
@@ -839,7 +869,7 @@ function drawForm(){
     if(r.tool==='model_from_image'&&key==='assetId'&&fixed.submit===false)continue
     const required=schema.required?.includes(key)??false
     const section=sections.get(sectionFor(key,source,required))
-    const wrap=el('div',undefined,'field'),label=el('label',r.tool==='studio_job'&&key==='args'?'Job settings':title(key)),inner=el('div')
+    const wrap=el('div',undefined,'field'),label=el('label',r.tool==='studio_job'&&key==='args'?'Job settings':r.tool==='audio_generate'&&key==='voiceId'&&r.voices?.length?'Voice':r.tool==='voice_lines_generate'&&key==='dryRun'?'Recording mode':title(key)),inner=el('div')
     wrap.id='field-'+key
     if(required)label.append(el('small','Required'))
     wrap.append(label)
@@ -882,6 +912,7 @@ function drawForm(){
       const value=row.get()
       if(value!==undefined)args[row.key]=value
     }
+    if(current.tool==='image_generate'&&args.tileable===false)delete args.fixSeams
     validate(args)
     return args
   }

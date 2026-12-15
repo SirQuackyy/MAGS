@@ -333,7 +333,7 @@ extension Transport {
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
-                  !d.label.isEmpty && d.label.count<=80 && d.age>=0 &&
+                  !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }

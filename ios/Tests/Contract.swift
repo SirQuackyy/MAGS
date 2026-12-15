@@ -179,6 +179,20 @@ func rejects(_ block:() throws -> Void) {
         check(!stale.valid)
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.allowTool,tool:stale);fatalError() } catch Issue.stale {}
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea,decision:.revise,feedback:" ");fatalError() } catch Issue.invalid {}
+        let otherID=UUID().uuidString.lowercased()
+        let queued=DesktopDevice.Receipt(id:otherID,op:"approve",state:"queued")
+        var multiple=devices[0]
+        let first=DesktopDevice.Receipt(id:toolID,op:"allow-tool",state:"started",created:1797300001000)
+        let earlier=DesktopDevice.Receipt(id:otherID,op:"approve",state:"started",created:1797300000000)
+        multiple.recent=[first,earlier]
+        check(multiple.confirmed(queued).state=="started" && !multiple.validHistory)
+        let recent=DesktopDevice(reviewVersion:2,tool:nil,feed:screen,label:"Mac",session:session,online:true,age:1,last:first,recent:[first,earlier])
+        check(recent.validHistory && recent.confirmed(queued).id==otherID)
+        let different=DesktopDevice.Receipt(id:otherID,op:"reject",state:"queued")
+        check(recent.confirmed(different).state=="queued")
+        multiple.recent=[first,first]
+        check(!multiple.validHistory)
+        print("PASS • recent request history retains earlier decisions and matches exact operation and ticket")
         print("PASS • revision requests, rejection, one-time tool decisions, stale arguments and receipt identity")
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:mismatch);fatalError() } catch Issue.invalid {}
         print("PASS • paired desktop presence, feature starts and revision-bound approvals")

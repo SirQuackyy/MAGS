@@ -460,6 +460,11 @@ private struct DesktopControlSection: View {
                     }.font(.caption)
                     if let last=device.last { Text(last.message).font(.callout) }
                 }.padding(.vertical,4)
+                if !reviewsOnly && !device.history.isEmpty {
+                    NavigationLink {
+                        MacReceiptList(feed:device.id,scope:studio.space?.scope ?? "")
+                    } label: { Label("Recent requests",systemImage:"clock.arrow.circlepath") }
+                }
                 if let scope=studio.space?.scope {
                     if let prompt=device.tool {
                         if prompt.local==true {
@@ -484,6 +489,59 @@ private struct DesktopControlSection: View {
             }
         } header: { Text("Paired desktops") } footer: {
             Text("MAGS relays requests through your signed-in workspace. The selected Mac runs Codex with its own project and tools. Cloud tasks still run when the Mac is offline.")
+        }
+    }
+}
+
+private struct MacReceiptList: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope:String
+    var body:some View {
+        List {
+            if studio.space?.scope==scope,let device=studio.devices.first(where:{$0.feed==feed}) {
+                Section {
+                    ForEach(device.history) { item in
+                        VStack(alignment:.leading,spacing:6) {
+                            HStack {
+                                Image(systemName:item.state=="started" ? "checkmark.circle.fill" : item.state=="queued" ? "clock" : "exclamationmark.circle")
+                                    .foregroundStyle(item.state=="started" ? Color.signal : Color.orange)
+                                Text(item.action).font(.headline)
+                                Spacer()
+                                Text(String(item.id.prefix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                            Text(item.message).font(.callout)
+                            if let stamp=item.created {
+                                Text(Date(timeIntervalSince1970:Double(stamp)/1000).formatted(date:.abbreviated,time:.standard))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical,5)
+                    }
+                } header: { Text(device.name) } footer: {
+                    Text("Up to eight requests from the past week. A confirmation means the Mac received your decision. Check Live workflows for task results.")
+                }
+                NavigationLink("Live workflows and agent output") { LiveWorkflows() }
+            } else {
+                ContentUnavailableView("Mac history unavailable",systemImage:"desktopcomputer",description:Text("Open the same workspace and pull down to refresh."))
+            }
+        }
+        .navigationTitle("Recent requests")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+        .refreshable { await studio.pollDesktops() }
+    }
+}
+
+private struct DesktopReceiptLine: View {
+    let receipt:DesktopDevice.Receipt
+    let device:DesktopDevice?
+    var body:some View {
+        let result=device?.confirmed(receipt) ?? receipt
+        VStack(alignment:.leading,spacing:5) {
+            Text(result.message)
+            Text("Request "+String(result.id.prefix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
+            if result.state=="queued" && device?.online != true {
+                Text("The Mac is offline or status is unavailable. Check Recent requests before resending.").font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 }
@@ -516,7 +574,7 @@ private struct DesktopBrief:View {
             }
             if let receipt {
                 Section {
-                    Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
+                    DesktopReceiptLine(receipt:receipt,device:device)
                     NavigationLink("Live workflows and agent output") { LiveWorkflows() }
                 }
             } else {
@@ -565,7 +623,7 @@ private struct DesktopToolReview:View {
             Section {
                 Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
                 if let reply=outcome {
-                    Text(device?.last?.id==reply.id ? (device?.last?.message ?? reply.message) : reply.message)
+                    DesktopReceiptLine(receipt:reply,device:device)
                 } else if device?.tool != prompt {
                     Label("This call was answered, changed or closed. Return to Workflows to check the latest request.",systemImage:"clock")
                 } else if device?.ready != true {
@@ -646,14 +704,15 @@ private struct DesktopReview: View {
         }
         Section {
             if let receipt {
-                Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
+                DesktopReceiptLine(receipt:receipt,device:device)
             } else if let device, device.online {
                 Button("Approve and run on Mac") { choice = .approve }
                     .disabled(sending || !device.ready || !feedback.isEmpty)
                 if device.supportsReview {
                     DisclosureGroup("Request changes or reject") {
                         TextField("What should change, or why are you rejecting it?",text:$feedback,axis:.vertical)
-                            .lineLimit(3...12)
+                            .lineLimit(3...12).disabled(sending)
+                            .onChange(of:feedback) { _,_ in ticket=UUID();message=nil }
                         if !feedback.isEmpty {
                             Text(validNote ? "Clear the note to approve this version." : "Enter a reason up to 4,000 bytes.")
                                 .font(.caption).foregroundStyle(.secondary)

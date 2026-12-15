@@ -627,8 +627,25 @@ struct DesktopDevice: Decodable, Identifiable {
     let tool:ToolPrompt?
     var supportsReview:Bool { reviewVersion==2 }
 
-    struct Receipt: Decodable {
+    struct Receipt: Decodable, Identifiable {
         let id,op,state:String
+        var created:Int64? = nil
+        var valid:Bool {
+            UUID(uuidString:id)?.uuidString.lowercased()==id &&
+            ["queued","started","stale","failed","expired"].contains(state) &&
+            (op=="start" || DesktopDecision(rawValue:op) != nil) &&
+            (created.map { $0>0 && $0<32503680000000 } ?? true)
+        }
+        var action:String {
+            switch op {
+            case "approve": return "Approve plan"
+            case "revise": return "Request changes"
+            case "reject": return "Reject plan"
+            case "allow-tool": return "Allow once"
+            case "decline-tool": return "Decline tool"
+            default: return "Start planning"
+            }
+        }
         var message:String {
             switch state {
             case "queued": return "Sent · waiting for the Mac to confirm"
@@ -652,6 +669,15 @@ struct DesktopDevice: Decodable, Identifiable {
     let online:Bool
     let age:Int
     let last:Receipt?
+    var recent:[Receipt]? = nil
+    var history:[Receipt] { recent ?? last.map { [$0] } ?? [] }
+    var validHistory:Bool {
+        guard history.count<=8,history.allSatisfy(\.valid),Set(history.map(\.id)).count==history.count else { return false }
+        return history.first?.id==last?.id && history.first?.state==last?.state && history.first?.op==last?.op
+    }
+    func confirmed(_ ticket:Receipt)->Receipt {
+        history.first { $0.id==ticket.id && $0.op==ticket.op } ?? ticket
+    }
     var id:String { feed }
     var ready:Bool { online && session != nil && last?.state != "queued" }
     var name:String { label+" · "+String(feed.prefix(4)).uppercased() }
