@@ -323,3 +323,40 @@ extension Transport {
         }
     }
 }
+
+extension Transport {
+    func desktops(in space:Workspace) async throws -> [DesktopDevice] {
+        struct ListReply: Decodable { let devices:[DesktopDevice] }
+        guard space.scope.isRef else { throw Issue.invalid }
+        let body=try JSONEncoder().encode(["op":"devices"])
+        let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
+        let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
+        guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
+              rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
+                  !d.label.isEmpty && d.label.count<=80 && d.age>=0 &&
+                  (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
+        else { throw Issue.invalid }
+        return rows
+    }
+
+    func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,
+                      approve:DesktopActivity.Run?=nil) async throws -> DesktopDevice.Receipt {
+        guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
+              UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
+        var payload=["session":session,"id":id.uuidString.lowercased()]
+        if let run=approve, prompt==nil,run.plan != nil,let review=run.review {
+            payload["op"]="approve"
+            payload["idea"]=run.id
+            payload["digest"]=Data(review.utf8).digest
+        } else if let text=prompt?.trimmingCharacters(in:.whitespacesAndNewlines),approve==nil,
+                  !text.isEmpty,text.utf8.count<=8192,!text.contains("\0") {
+            payload["op"]="start"
+            payload["prompt"]=text
+        } else { throw Issue.invalid }
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST")
+        let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
+        guard receipt.id==payload["id"],receipt.op==payload["op"],["queued","started","failed","expired","stale"].contains(receipt.state)
+            else { throw Issue.invalid }
+        return receipt
+    }
+}

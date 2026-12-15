@@ -187,6 +187,7 @@ struct Board:View {
             List {
                 Section {
                     NavigationLink { WorkerToolLibrary(initial:"codex") } label: { Label("Ask Codex",systemImage:"text.bubble") }
+                    NavigationLink { WorkflowBoard() } label: { DesktopStatusLine() }
                     NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
                 }
 
@@ -237,7 +238,8 @@ struct Board:View {
                     if jobs.isEmpty { ContentUnavailableView("No matching jobs",systemImage:"tray",description:Text("New jobs appear here after the service confirms them.")) }
                 }
             }
-            .navigationTitle("Studio").refreshable { await s.sync() }
+            .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops() }
+            .modifier(DesktopMonitor())
             .scrollContentBackground(.hidden).background(Color.ink)
             .sheet(isPresented:$creating){ Composer() }
         }

@@ -46,6 +46,21 @@ The **service project** owns a job feed. The **pairing name** selects one worksp
 
 The **adapter** is a small program installed alongside Studio. It signs in, checks the project identity and branch, syncs allowed files and routes supported tool calls. The **cloud controller** claims a task and copies the selected version into a new work directory. A dedicated container runs the approved operation. The controller checks file changes and commits them with the job receipt. The phone and computer are clients. Neither serves as a cloud worker. The **checkpoint** records which file versions belong together. Preview jobs require review before adding files. Project tasks can publish changes as soon as they pass their version checks.
 
+## Starting work on a paired Mac
+
+Open the paired project in the Mac app and check **Setup → Project sync**. Choose **Reconnect** if needed. Both devices sign in to the same service account and select the same workspace. You can use different networks. The Mac makes outbound requests to the service. The phone needs no inbound port or remote desktop software.
+
+1. Open **Studio → Desktop** on the phone. Each Mac has a name and a short identifier. **Connected** means the service recently heard from the running Studio adapter after a successful sync. A saved workflow list alone cannot establish that the Mac is awake.
+2. Pick **Start workflow on Mac**, check the workspace, and describe the feature. Tap **Start planning on Mac → Send to Mac**. Sent means the service has the request. The Mac confirms startup separately. Keep Studio running and the Mac awake.
+3. Follow **Live workflows and agent output**. When the Mac publishes the blueprint, open **Workflows and backlog** and select it under the named Mac. Read the plan, dependencies, risks and complete blueprint. Select **Approve and run on Mac** and confirm to start implementation. A changed blueprint requires a fresh review. If the entire plan cannot be safely shared, use Studio on the Mac.
+4. Desktop agents use project branches from the last local Git commit. Save and commit the input changes you need. Worktree results still follow the desktop review and merge process.
+
+New starts and approvals target one active desktop session. They expire after 75 seconds without delivery. After an uncertain confirmation, check existing workflows before resending. If the Mac disconnects, reconnect that project and wait for a fresh status. Previously queued legacy retries can still resume on reconnect. A sync conflict pauses new desktop starts until the copies are reconciled. The cloud worker is available independently through **Ask Codex**.
+
+## Cloud Unity edits
+
+The cloud Editor opens an isolated copy of the selected checkpoint using the project's pinned version and embedded AgentBridge. Provide the path to the saved scene or prefab. The worker saves changes through Unity, collects changed project files and necessary metadata, and checks the original file hashes before applying the result. A successful project task publishes a Git checkpoint for the paired workspace. A connected desktop syncs that checkpoint subject to conflict checks. Save local Editor work before syncing. Unsaved changes and transient Play Mode state cannot move between devices. Workspace checkpoints and merges to the main development branch are separate operations.
+
 ## How a tool is chosen
 
 ```mermaid

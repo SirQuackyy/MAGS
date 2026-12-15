@@ -517,7 +517,14 @@ struct DesktopActivity: Decodable, Identifiable {
         let id, title, gate: String
         let updated: Int64
         let revision: String?
+        let review: String?
         let tasks: [Step]
+        var plan: DesktopCard? {
+            guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
+                  let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),
+                  record.idea==id,record.card.title==title,!record.card.tasks.isEmpty else { return nil }
+            return record
+        }
         var canRetry: Bool {
             gate=="approved" && revision?.isDigest==true && failed && tasks.allSatisfy { ["failed","done","cancelled"].contains($0.status) }
         }
@@ -548,4 +555,42 @@ struct WorkspaceWorkflow: Identifiable {
     let entry: Entry
     let value: WorkflowRecord
     var id: String { value.source ?? report }
+}
+
+struct DesktopDevice: Decodable, Identifiable {
+    struct Receipt: Decodable {
+        let id,op,state:String
+        var message:String {
+            switch state {
+            case "queued": return "Sent · waiting for the Mac to confirm"
+            case "started": return op=="approve" ? "Mac started the approved workflow" : "Mac started planning"
+            case "failed": return "Couldn’t start. Check Activity on the Mac."
+            case "expired": return "No confirmation received. Check workflows before resending."
+            default: return "The plan changed. Open the latest copy to review it."
+            }
+        }
+    }
+    let feed,label:String
+    let session:String?
+    let online:Bool
+    let age:Int
+    let last:Receipt?
+    var id:String { feed }
+    var ready:Bool { online && session != nil && last?.state != "queued" }
+    var name:String { label+" · "+String(feed.prefix(4)).uppercased() }
+}
+
+struct DesktopCard:Decodable {
+    let idea:String
+    let card:Card
+    struct Card:Decodable {
+        let title,summary:String
+        let tasks:[Step]
+        let risks:[String]?
+        let constraints:[String]?
+    }
+    struct Step:Decodable {
+        let id,title,role,detail:String
+        let deps:[String]
+    }
 }

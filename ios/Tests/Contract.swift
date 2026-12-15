@@ -127,6 +127,38 @@ func rejects(_ block:() throws -> Void) {
         do { _=try await api.saveNote("Device edit",entry:entry,in:space);fatalError() } catch Issue.conflict {}
         fail=true
         do { _=try await api.contents(entry,in:space);fatalError() } catch Issue.invalid {}
+        let screen=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
+        let card: [String:Any]=["title":"Test","summary":"Plan","tasks":[["id":"qa","title":"Test","role":"qa-telemetry","detail":"Run","deps":[]] as [String:Any]]]
+        let review=String(decoding:try JSONSerialization.data(withJSONObject:["idea":"idea-x","card":card]),as:UTF8.self)
+        let raw:[String:Any]=["id":"idea-x","title":"Test","updated":123,"gate":"awaiting-approval","tasks":[],"review":review]
+        let idea=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:raw))
+        check(idea.plan?.card.tasks.first?.id=="qa")
+        var changed=raw;changed["id"]="other"
+        let mismatch=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:changed))
+        check(mismatch.plan==nil)
+        api.send={req in
+            let url=req.url!
+            check(url.path.contains("/desktop-requests/"+space.scope+"/") && req.httpMethod=="POST")
+            let query=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
+            let value:[String:Any]
+            if query["op"]=="devices" {
+                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3] as [String:Any]]]
+            } else {
+                check(query["session"]==session && url.lastPathComponent==screen)
+                if query["op"]=="approve" {
+                    check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]==nil)
+                } else { check(query["op"]=="start" && query["prompt"]=="Brief" && query["digest"]==nil) }
+                value=["op":query["op"]!,"id":query["id"]!,"state":"queued"]
+            }
+            return (try JSONSerialization.data(withJSONObject:value),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        let devices=try await api.desktops(in:space)
+        check(devices.count==1 && devices[0].ready)
+        let planned=try await api.runOnDesktop(devices[0],in:space,id:UUID(),prompt:" Brief ")
+        let accepted=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea)
+        check(planned.state=="queued" && accepted.op=="approve")
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:mismatch);fatalError() } catch Issue.invalid {}
+        print("PASS • paired desktop presence, feature starts and revision-bound approvals")
         print("PASS • profile, input limits, durable replay, feed ordering, approvals, files, conflicts and digest checks")
     }
 }

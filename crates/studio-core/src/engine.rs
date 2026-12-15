@@ -1476,8 +1476,45 @@ impl Studio {
         Ok(())
     }
 
+    /// A paired phone can request feature planning or confirm one specific card.
+    /// Never pass arbitrary phone text through quick edit or local command routing.
+    pub async fn companion_request(self: Arc<Self>, id: String, op: String, prompt: String,
+                                   idea: String, revision: String) -> Result<()> {
+        let ticket = format!("mags-desktop-run:{id}");
+        if self.db.meta_get(&ticket)?.is_some() { return Ok(()); }
+        let result = async {
+            if op == "start" {
+                anyhow::ensure!(!prompt.trim().is_empty() && prompt.len() <= 8192 && !prompt.contains('\0'), "Invalid feature brief");
+                let c = router::classify(&format!("Feature request: {prompt}"), &["feature".to_owned()]);
+                anyhow::ensure!(c.kind == TaskKind::FullFeature, "Expected a feature plan");
+                let title = title_from(&prompt);
+                let Some(created) = self.db.create_idea_once(&title, &prompt, c.kind.label(), None, Some(&ticket))? else { return Ok(()); };
+                self.emit(StudioEvent::IdeaCreated { idea: created.clone(), title });
+                self.emit(StudioEvent::Classified { idea: Some(created.clone()), prompt, classification: c.clone() });
+                if let Err(e) = self.clone().plan(&created, &c).await {
+                    self.db.meta_set(&format!("mags-plan-error:{created}"), "failed")?;
+                    self.db.meta_set(&ticket, "failed")?;
+                    return Err(e);
+                }
+            } else {
+                anyhow::ensure!(op == "approve" && revision.len() == 64, "Invalid approval");
+                self.clone().decide_gate_checked(idea, GateDecision::Approve, Some((&ticket, &revision))).await?;
+            }
+            Ok(())
+        }.await;
+        if result.is_err() && self.db.meta_get(&ticket)?.is_none() {
+            self.db.meta_set(&ticket, "failed")?;
+        }
+        result
+    }
+
     /// Tier-1 controls: Approve Idea / Edit Constraints / Reject.
     pub async fn decide_gate(self: Arc<Self>, idea: String, decision: GateDecision) -> Result<()> {
+        self.decide_gate_checked(idea, decision, None).await
+    }
+
+    async fn decide_gate_checked(self: Arc<Self>, idea: String, decision: GateDecision,
+                                 approval: Option<(&str,&str)>) -> Result<()> {
         let row = self.db.idea(&idea)?.context("idea not found")?;
         let team_decision = decision.clone();
         match decision {
@@ -1492,9 +1529,18 @@ impl Studio {
                 let bp = row.blueprint.context("no blueprint to approve")?;
                 let dag = bp.to_dag()?;
                 let nodes: Vec<_> = dag.nodes().cloned().collect();
-                self.db.upsert_tasks(&idea, &nodes)?;
+                if let Some((_, expected)) = approval {
+                    use sha2::{Digest, Sha256};
+                    anyhow::ensure!(row.gate == GateState::AwaitingApproval &&
+                        Sha256::digest(serde_json::to_vec(&bp)?).iter().map(|b|format!("{b:02x}")).collect::<String>() == expected, "Refresh the changed blueprint");
+                }
                 self.worktrees.ensure_integration_branch(&idea)?;
-                self.set_gate(&idea, GateState::Approved)?;
+                self.db.save_tasks(&idea, &nodes, approval)?;
+                if approval.is_some() {
+                    self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });
+                } else {
+                    self.set_gate(&idea, GateState::Approved)?;
+                }
                 self.github_progress(&idea, crate::github_sync::Stage::Approved { title: bp.title.clone() });
                 self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
                 tokio::spawn(self.clone().execute(idea.clone()));
