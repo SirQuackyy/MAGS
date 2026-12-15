@@ -16,6 +16,7 @@ struct Connection {
     route: String,
     jobs: String,
     receipt: String,
+    tools: Vec<String>,
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
     connected: bool,
@@ -106,7 +107,7 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
-            workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or revision feedback", true)),
+            workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or review feedback", true)),
             cloud_confirmation: None,
             workspace: input(cx, "Pairing name from your desktop or phone", String::new()),
             cloud_action: input(cx, "role/tool", "studio/codex".into()),
@@ -152,9 +153,16 @@ impl StudioApp {
         if !self.backend.studio().is_some_and(|s| s.paths.root == root) { return; }
         let state = self.settings.connections.clone();
         let cfg = self.backend.config();
-        let Some(adapter) = cfg.harness.studio_mcp_exe.as_ref().filter(|path| {
-            studio_core::config::studio_config_dir().is_some_and(|dir| trusted_adapter(path, &dir))
-        }).cloned() else {
+        let adapter=studio_core::config::studio_config_dir().and_then(|dir|{
+            if let Some(path)=&cfg.harness.studio_mcp_exe {
+                return trusted_adapter(path,&dir).then(||path.clone());
+            }
+            // Older desktop versions can save the config without the paired adapter field.
+            let mut installed=std::fs::read_dir(&dir).ok()?.flatten().map(|e|e.path()).filter(|p|trusted_adapter(p,&dir));
+            let first=installed.next()?;
+            installed.next().is_none().then_some(first)
+        });
+        let Some(adapter)=adapter else {
             let msg = "Install the MAGS service adapter and restart the app to connect.";
             state.lock().unwrap().entry(root.to_owned()).or_default().message = msg.into();
             self.backend.log(Level::Warn, "sync", msg);
@@ -184,6 +192,13 @@ impl StudioApp {
                 let mut watching = false;
                 while let Some(line) = lines.next_line().await? {
                     if line == "MAGS_CONNECTED" { watching = true; }
+                    if let Some(raw)=line.strip_prefix("MAGS_TOOLS ") {
+                        let tools:Vec<&str>=raw.split(',').filter(|t| !t.is_empty()).collect();
+                        if tools.len()<=512 && tools.iter().all(|t| t.split_once('/').is_some_and(|(r,n)|valid_workspace(r)&&valid_workspace(n))) {
+                            state.lock().unwrap().entry(root.clone()).or_default().tools=tools.into_iter().map(str::to_owned).collect();
+                        }
+                        continue;
+                    }
                     if let Some((level, text)) = session_message(&line) {
                         let reports = if line.starts_with("MAGS_HEAD ") {
                             let path=root.clone();
@@ -318,8 +333,19 @@ impl StudioApp {
             .when(!view.phone.is_empty(), |d| d.child(div().text_sm().text_color(rgb(ACCENT)).child(view.phone)))
             .child(div().text_sm().text_color(rgb(TEXT)).child(if view.message.is_empty() { "Ready to check access".into() } else {view.message}))
             .child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
+        let mut tools=div().flex().flex_wrap().gap_2();
+        for (index, tool) in view.tools.iter().enumerate() {
+            let selected=self.settings.cloud_action.read(cx).text==*tool;
+            let id=tool.clone();
+            tools=tools.child(button(("choose-cloud-tool",index as u64), tool.clone(), if selected { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |this,_,_,cx|{
+                    this.settings.cloud_action.update(cx,|field,cx|{field.text=id.clone();cx.notify();});
+                })));
+        }
         panel
             .child(div().text_sm().text_color(rgb(TEXT)).child("Independent cloud task"))
+            .when(view.connected,|panel|panel.child(action("refresh-cloud-tools","Refresh available tools","catalog",cx)))
+            .child(tools)
             .child(div().text_xs().text_color(rgb(MUTED)).child("Uses the last synced version. Choose studio/codex with a prompt or enter an enabled role/tool with JSON arguments. The cloud may change files and consume credits. Keep this connection open until you see a receipt."))
             .child(self.settings.cloud_action.clone())
             .child(self.settings.cloud_request.clone())

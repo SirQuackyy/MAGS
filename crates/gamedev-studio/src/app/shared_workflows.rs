@@ -4,6 +4,15 @@ use gpui::{Context, div, prelude::*, rgb};
 use studio_core::events::Level;
 
 impl StudioApp {
+    fn reveal_cloud_file(&self, root: std::path::PathBuf, source: String, path: String, hash: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this,cx|{
+            let checked=cx.background_executor().spawn(async move { super::super::cloud_records::reviewed_file(&root,&source,&path,&hash) }).await;
+            let _=this.update(cx,|this,cx| match checked {
+                Ok(file)=>cx.reveal_path(&file),
+                Err(_)=>this.backend.log(Level::Warn,"sync","Sync this workspace to load the reviewed file."),
+            });
+        }).detach();
+    }
     pub(in crate::app) fn shared_workflows(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let root = self.backend.studio()?.paths.root.clone();
         let view = self.settings.connections.lock().ok()?.get(&root)?.clone();
@@ -81,8 +90,10 @@ impl StudioApp {
                     if !review.notes.is_empty() {
                         card = card.child(div().text_xs().child(review.notes.clone()));
                     }
-                    for file in std::iter::once(&review.asset).chain(&review.previews) {
-                        card = card.child(div().text_xs().child(file.path.clone()));
+                    for (k,file) in std::iter::once(&review.asset).chain(&review.previews).enumerate() {
+                        let (dir,source,path,hash)=(root.clone(),flow.source.clone(),file.path.clone(),file.hash.clone());
+                        card=card.child(button(format!("review-file-{i}-{n}-{k}"),format!("Show {}",file.path.rsplit('/').next().unwrap_or("file")),ACCENT)
+                            .on_click(cx.listener(move |this,_,_,cx|this.reveal_cloud_file(dir.clone(),source.clone(),path.clone(),hash.clone(),cx))));
                     }
                     if view.connected && flow.gate == "awaiting-asset-review" {
                         let mut decisions = div().flex().flex_wrap().gap_2();
@@ -115,8 +126,16 @@ impl StudioApp {
                         card = card.child(decisions);
                     }
                 }
-                for change in &exec.changes {
-                    card = card.child(div().text_xs().child(change.path.clone()));
+                for (k,change) in exec.changes.iter().enumerate() {
+                    if let Some(hash)=change.after.clone() {
+                        let (dir,source)=(root.clone(),flow.source.clone());
+                        let path=format!("_Staging/Workflows/{source}/{}",change.path);
+                        card=card.child(button(format!("workflow-file-{i}-{k}"),change.path.clone(),ACCENT).on_click(cx.listener(move |this,_,_,cx|{
+                            this.reveal_cloud_file(dir.clone(),source.clone(),path.clone(),hash.clone(),cx);
+                        })));
+                    } else {
+                        card=card.child(div().text_xs().child(format!("{} · removed",change.path)));
+                    }
                 }
             }
             let choices: &[(&str, &str)] = match (view.connected, flow.gate.as_str()) {

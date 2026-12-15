@@ -26,10 +26,12 @@ pub(super) struct TaskState {
 #[derive(Clone, Deserialize)]
 pub(super) struct Change {
     pub path: String,
+    pub after: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 pub(super) struct ReviewFile {
     pub path: String,
+    pub hash: String,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,4 +139,24 @@ pub(super) fn read(root: &Path) -> Result<Vec<CloudFlow>> {
             .then(a.source.cmp(&b.source))
     });
     Ok(rows)
+}
+
+
+pub(super) fn reviewed_file(root: &Path, source: &str, relative: &str, expected: &str) -> Result<std::path::PathBuf> {
+    use std::io::Read;
+    ensure!(valid_job(source) && relative.starts_with(&format!("_Staging/Workflows/{source}/")), "Invalid workflow preview");
+    ensure!(relative.split('/').all(|part|!part.is_empty() && part != "." && part != ".." && !part.contains('\\')), "Invalid preview path");
+    let path=root.canonicalize()?.join(relative);
+    ensure!(path.canonicalize()?==path && path.is_file(), "Invalid preview file");
+    let mut file=fs::File::open(&path)?;
+    ensure!(file.metadata()?.len()<=268435456, "Preview file exceeds workspace limit");
+    let mut hash=Sha256::new();
+    let mut buffer=[0_u8;65536];
+    loop {
+        let n=file.read(&mut buffer)?;
+        if n==0 {break}
+        hash.update(&buffer[..n]);
+    }
+    ensure!(format!("{:x}",hash.finalize())==expected, "Preview differs from reviewed revision");
+    Ok(path)
 }
