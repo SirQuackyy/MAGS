@@ -149,13 +149,30 @@ impl Dag {
             .collect()
     }
 
-    /// Select at most one worker per role. The running set also covers the
-    /// interval after a worker records its result but before it releases the worktree.
+    /// A task's reservation extends through its final checkpoint, even when its
+    /// database status has already changed. Roles can have independent workers.
     pub(crate) fn ready_workers(&self, accepted: &BTreeSet<String>, running: &std::collections::HashSet<String>) -> Vec<String> {
-        let mut busy: BTreeSet<Role> = self.nodes()
-            .filter(|n| n.status == TaskStatus::Running || running.contains(&n.id))
-            .map(|n| n.role).collect();
-        self.ready(accepted).into_iter().filter(|id| busy.insert(self.nodes[id].role)).collect()
+        self.ready(accepted).into_iter().filter(|id| !running.contains(id) &&
+            self.nodes[id].deps.iter().all(|dep| !running.contains(dep))).collect()
+    }
+
+    /// Isolate only roles with incomparable tasks. Sequential graphs keep
+    /// their existing branch layout and do not duplicate a Unity Library.
+    pub(crate) fn parallel_role(&self, role: Role) -> bool {
+        let mut prior = None;
+        for id in self.topo_order() {
+            if self.nodes[&id].role != role { continue; }
+            if let Some(ref previous) = prior {
+                let mut stack: Vec<_> = self.nodes[&id].deps.iter().collect();
+                let mut seen = BTreeSet::new();
+                while let Some(dep) = stack.pop() {
+                    if seen.insert(dep) { stack.extend(self.nodes[dep].deps.iter()); }
+                }
+                if !seen.contains(previous) { return true; }
+            }
+            prior = Some(id);
+        }
+        false
     }
 
     /// Mark every transitive dependent of a failed task as cancelled.

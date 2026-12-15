@@ -165,6 +165,12 @@ struct EditorTabs: View {
                     VStack(spacing:4) {
                         Image(systemName:tab.symbol).font(.system(size:19,weight:.medium)).frame(height:24)
                             .overlay(alignment:.topTrailing) {
+                                if tab == .workflows && s.runningTotal > 0 {
+                                    Text(s.runningTotal > 99 ? "99+" : String(s.runningTotal))
+                                        .font(.system(size:10,weight:.bold)).monospacedDigit()
+                                        .foregroundStyle(Color.chrome).frame(minWidth:16,minHeight:16)
+                                        .padding(.horizontal,1).background(Color.signal,in:Capsule()).offset(x:13,y:-5)
+                                }
                                 if tab == .review && s.reviewCount > 0 {
                                     Text(s.reviewCount > 99 ? "99+" : String(s.reviewCount))
                                         .font(.system(size:10,weight:.bold)).monospacedDigit()
@@ -176,7 +182,7 @@ struct EditorTabs: View {
                     }.foregroundStyle(editor.tab == tab ? Color.linkBlue : .quiet)
                         .frame(maxWidth:.infinity,minHeight:52).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(editor.tab == tab ? .isSelected : [])
-                    .accessibilityValue(tab == .review ? "\(s.reviewCount) pending" : "")
+                    .accessibilityValue(tab == .review ? "\(s.reviewCount) pending" : tab == .workflows ? "\(s.activeDesktopCount) desktop and \(s.cloudRunning) cloud running" : "")
                     .accessibilityIdentifier("editor.tab."+tab.rawValue)
             }
         }.padding(.top,5).padding(.bottom,2).background(Color.chrome)

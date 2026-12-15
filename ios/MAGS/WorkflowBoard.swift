@@ -25,8 +25,10 @@ struct WorkflowBoard: View {
         }
     }
     private func visibleRuns(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
+        let shadowed=overrides
         let rows=feed.items.filter {
             run in
+            if (filter == .all || filter == .active) && shadowed.contains("mac-"+feed.id+"/"+run.id) {return false}
             let failed=run.failed || run.mergeBlocked || run.gate=="planning-failed"
             let archived=run.allDone || ["cancelled","discarded","rejected"].contains(run.gate)
             switch filter {
@@ -39,6 +41,8 @@ struct WorkflowBoard: View {
             }
         }
         return rows.sorted { a,b in
+            let busyA=a.tasks.contains{$0.status=="running"},busyB=b.tasks.contains{$0.status=="running"}
+            if busyA != busyB {return busyA}
             if (a.gate=="awaiting-approval") != (b.gate=="awaiting-approval") { return a.gate=="awaiting-approval" }
             if a.failed != b.failed { return a.failed }
             return a.updated > b.updated
@@ -47,13 +51,22 @@ struct WorkflowBoard: View {
     private var shownJobs:[Job] {
         switch filter {
         case .review:return studio.ready
+        case .active:return studio.jobs.filter{["running","queued"].contains($0.state)}
         case .failed:return studio.jobs.filter { $0.needsAttention }
         default:return []
         }
     }
     @EnvironmentObject var studio: Studio
-    @State private var flows: [WorkspaceWorkflow] = []
-    @State private var desktop: [DesktopActivity] = []
+    private var flows:[WorkspaceWorkflow] { studio.verifiedReviews?.cloud ?? [] }
+    private var desktop:[DesktopActivity] { studio.verifiedReviews?.desktop ?? [] }
+    // A fresh live run can precede its checkpoint. Show it once until the
+    // verified detail row catches up, without exposing stale action controls.
+    private var ahead:[DesktopProgress] {
+        // List responses omit nodes. Checkpoint rows always have a node array.
+        studio.desktopProgress.filter { $0.row.nodes==nil }
+    }
+    private var overrides:Set<String> { Set(ahead.map(\.id)) }
+    private var liveOnly:[DesktopProgress] { ahead.filter{filter == .all || $0.running} }
     @State private var backlog = SharedBacklog()
     @State private var checkpoint: Pointer?
     @State private var newItem = ""
@@ -62,7 +75,7 @@ struct WorkflowBoard: View {
     @State private var priority = 3
     @State private var working = false
     @State private var message: String?
-    private var current: Bool { checkpoint != nil && checkpoint == studio.space?.head }
+    private var current: Bool { filter == .backlog ? checkpoint != nil && checkpoint == studio.space?.head : studio.verifiedReviews != nil }
 
     var body: some View {
         List {
@@ -71,6 +84,22 @@ struct WorkflowBoard: View {
             if filter != .backlog {
                 EditorStrip(labels:tabs.map(\.rawValue),index:Binding(get:{tabs.firstIndex(of:filter) ?? 0},set:{filter=tabs[$0]}))
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.chrome)
+                if filter == .all || filter == .active {
+                    RunningStrip(showRows:false)
+                    if studio.devices.contains(where:{!($0.pickups ?? []).isEmpty}){
+                        NavigationLink {InterruptedTasks(source:nil)} label:{Label("Interrupted tasks and cloud pickups",systemImage:"icloud.and.arrow.up")}
+                    }
+                    NavigationLink {ServiceActivity()} label:{Label("Recent activity",systemImage:"clock.arrow.circlepath")}
+                    ForEach(liveOnly) { item in
+                        NavigationLink { LiveRunView(initial:item.row) } label: {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(item.row.title).font(.headline)
+                                let state = item.running && !studio.onlineFeeds.contains(item.feed) ? "Last seen running" : item.row.state.capitalized
+                                Label(studio.desktopName(item.feed)+" · "+state,systemImage:"desktopcomputer").font(.caption)
+                            }
+                        }
+                    }
+                }
                 if filter == .all {
                     NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"waveform").foregroundStyle(Color.linkBlue) }
                 }
@@ -92,14 +121,14 @@ struct WorkflowBoard: View {
                 }
             }
             if current && filter != .all && filter != .backlog && shownFlows.isEmpty && shownJobs.isEmpty &&
-                desktop.allSatisfy({visibleRuns($0).isEmpty}) &&
+                desktop.allSatisfy({visibleRuns($0).isEmpty}) && (filter != .active || liveOnly.isEmpty) &&
                 (filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})) {
                 ContentUnavailableView(filter == .review ? "No pending decisions" : filter == .active ? "No active workflows" : filter == .history ? "No finished workflows" : "No failed runs",
                     systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
                     description:Text("Pull down to check again."))
             }
-            if filter == .all || !shownFlows.isEmpty { Section("Cloud workflows") {
-                if flows.isEmpty && current { Text("No feature plans yet.").foregroundStyle(.secondary) }
+            desktopList
+            if !shownFlows.isEmpty { Section("Cloud workflows") {
                 ForEach(shownFlows) { flow in
                     NavigationLink {
                         WorkflowDetail(flow: flow)
@@ -116,7 +145,6 @@ struct WorkflowBoard: View {
                     }
                 }
             } }
-            desktopList
             if filter == .all && !studio.jobs.isEmpty {
                 Section("Latest activity") {
                     ForEach(studio.jobs.prefix(4)) { job in
@@ -179,8 +207,8 @@ struct WorkflowBoard: View {
         .confirmationDialog("Remove this item from the shared backlog?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing) { item in
             Button("Remove from backlog",role:.destructive) { Task { await edit(item,retry:false) } }
         } message: { item in Text(item.prompt) }
-        .refreshable { await studio.sync(); await studio.pollDesktops(); await load() }
-        .task(id:studio.space?.head.digest) { await load() }
+        .refreshable { await studio.sync(); await studio.pollDesktops(); await studio.pollWorkflows(); await load() }
+        .task(id:(studio.space?.scope ?? "")+(studio.space?.head.digest ?? "")) { await load() }
     }
     private func nameFor(_ feed:DesktopActivity) -> String {
         studio.devices.first(where:{$0.id==feed.id})?.name ?? "Desktop · "+String(feed.id.prefix(4)).uppercased()
@@ -188,7 +216,7 @@ struct WorkflowBoard: View {
     private var desktopList: some View {
         ForEach(desktop) { feed in
             if !visibleRuns(feed).isEmpty {
-                Section(nameFor(feed)) {
+                Section(nameFor(feed)+(studio.deviceCheck == nil ? "" : studio.onlineFeeds.contains(feed.id) ? " · Online" : " · Offline")) {
                     ForEach(visibleRuns(feed)) { run in
                         NavigationLink {
                             desktopDetail(run,feed:feed)
@@ -212,9 +240,10 @@ struct WorkflowBoard: View {
         let key=feed.id+"/"+run.id
         let showRetry=Binding<Bool>(get:{desktopRetry==key},set:{if !$0 {desktopRetry=nil}})
         return List {
+            Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
             Text(run.stateLabel)
             Text(progress(run)).font(.subheadline)
-            if latest == nil || !studio.devices.contains(where: { $0.id == feed.id }) {
+            if latest == nil || !studio.onlineFeeds.contains(feed.id) {
                 Label("Last synced status. Reconnect the Mac for live updates.",systemImage:"clock")
             }
             Text("Updated " + Date(timeIntervalSince1970:Double(run.updated)/1000).formatted()).font(.caption)
@@ -248,6 +277,9 @@ struct WorkflowBoard: View {
                     Text(task.title)
                     Text(task.role+" · "+task.status.capitalized).font(.caption)
                     Text("Attempts: \(task.attempts) · Retries: \(task.retries)").font(.caption)
+                    if let offer=studio.devices.first(where:{$0.feed==feed.id})?.pickups?.first(where:{$0.attempt==task.attempt}){
+                        TaskPickup(feed:feed.id,run:run,task:task,offer:offer)
+                    }
                 }
             }
         }.navigationTitle(run.displayTitle)
@@ -255,13 +287,16 @@ struct WorkflowBoard: View {
     private func load() async {
         guard let base = studio.space else { checkpoint=nil; return }
         do {
-            let api = try await studio.client()
-            async let list = api.sharedBacklog(in:base)
-            let index=try await studio.reviews(in:base)
-            let items=try await list
+            if filter != .backlog {
+                _ = try await studio.reviews(in:base)
+                try Task.checkCancellation()
+                message=nil
+                return
+            }
+            let items=try await studio.client().sharedBacklog(in:base)
             try Task.checkCancellation()
             guard studio.space?.scope == base.scope, studio.space?.head == base.head else { return }
-            backlog=items; flows=index.cloud; desktop=index.desktop; checkpoint=base.head
+            backlog=items; checkpoint=base.head; message=nil
         } catch is CancellationError { }
         catch { if !Task.isCancelled { message=error.localizedDescription; checkpoint=nil } }
     }
@@ -1010,6 +1045,16 @@ struct DesktopControlSection: View {
                     }.font(.caption)
                     if let last=device.last { Text(last.message).font(.callout) }
                 }.padding(.vertical,4)
+                if !reviewsOnly {
+                    ForEach(studio.runningDesktops.filter{$0.feed==device.feed}) { progress in
+                        NavigationLink { LiveRunView(initial:progress.row) } label: {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(progress.row.title).font(.callout.weight(.medium))
+                                Text(device.online ? "Running" : "Last seen running").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 if !reviewsOnly && !device.history.isEmpty {
                     NavigationLink {
                         MacReceiptList(feed:device.id,scope:studio.space?.scope ?? "")
@@ -2308,5 +2353,100 @@ private struct LibraryPicker:View {
             }
             if assets.count>limit {Button("Show more"){limit+=60}}
         }.navigationTitle("Project files").searchable(text:$query,prompt:"Search folders and filenames")
+    }
+}
+
+/// Both the workflow row and an expanded notification open this same decision.
+struct TaskPickup:View {
+    @EnvironmentObject var studio:Studio
+    let feed:String
+    let run:DesktopActivity.Run
+    let task:DesktopActivity.Step
+    let offer:Pickup
+    @State private var working=false
+    @State private var message:String?
+    @State private var confirm=false
+    @State private var confirmReturn=false
+    private var job:Job? {offer.job.flatMap{studio.snapshot.jobs[$0]}}
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Label(studio.desktopName(feed),systemImage:"desktopcomputer").font(.caption)
+            if let job {
+                NavigationLink {Detail(id:job.id)} label:{Label("Cloud pickup · "+job.statusLabel,systemImage:"cloud")}
+                if ["done","failed","cancelled"].contains(job.state) && job.recovery?.pending != true {
+                    Button("Return to "+studio.desktopName(feed)){confirmReturn=true}
+                        .confirmationDialog("Have you reviewed the cloud result? The Mac will continue this task from its own checkout. Reconcile any changed files first.",isPresented:$confirmReturn,titleVisibility:.visible){
+                            Button("Return after review"){Task{await send(job)}}
+                        }
+                }
+            } else {
+                Text("Interrupted · cloud can use the last shared checkpoint. Changes only on this Mac are unavailable.").font(.footnote).foregroundStyle(.secondary)
+                if let brief=task.brief,!brief.isEmpty {DisclosureGroup("Task brief"){Text(brief).font(.callout)}}
+                Button(offer.id==nil ? "Pick up in cloud" : "Check cloud pickup"){confirm=true}
+                    .confirmationDialog("Continue only “"+task.title+"” in the cloud? Checkpoint "+String(studio.space?.head.revision ?? 0)+" will be used. Completed tasks stay complete.",isPresented:$confirm,titleVisibility:.visible){
+                        Button("Start cloud pickup"){Task{await send(nil)}}
+                    }
+            }
+            if working {ProgressView()}
+            if let message {Text(message).font(.footnote)}
+        }.buttonStyle(.borderless).disabled(working)
+    }
+    private func send(_ returning:Job?) async {
+        guard !working,let base=studio.space else{return}
+        working=true;defer{working=false}
+        do {
+            let api=try await studio.client()
+            let devices=try await api.desktops(in:base)
+            guard studio.space?.scope==base.scope,let offered=devices.first(where:{$0.id==feed})?.pickups?.first(where:{$0.attempt==offer.attempt}) else{throw Issue.stale}
+            if let returning {
+                try await api.returnPickup(offered,feed:feed,job:returning,in:base)
+                message="Returned. The Mac will continue when it syncs."
+            } else {
+                let latest=try await api.workspace(named:studio.workspaceName,previous:base)
+                guard latest.head==base.head,studio.space?.head==base.head,studio.space?.scope==base.scope else {throw Issue.stale}
+                _=try await api.pickup(offered,feed:feed,run:run,task:task,in:base)
+                message="Cloud pickup received."
+            }
+        } catch {message="Couldn’t confirm the handoff. Refresh this workflow and check its owner before retrying."}
+        await studio.sync();await studio.pollDesktops();await studio.refreshReviewIndex()
+    }
+}
+
+struct InterruptedTasks:View {
+    @EnvironmentObject var studio:Studio
+    let source:String?
+    private struct Item:Identifiable {
+        let feed:String
+        let run:DesktopActivity.Run
+        let step:DesktopActivity.Step
+        let offer:Pickup
+        var id:String { feed+"/"+offer.attempt }
+    }
+    private var rows:[Item] {
+        var result=[Item]()
+        for feed in studio.verifiedReviews?.desktop ?? [] {
+            if let source,source != feed.feed {continue}
+            guard let device=studio.devices.first(where:{$0.id==feed.id}),let offers=device.pickups else{continue}
+            for run in feed.items {
+                for step in run.tasks {
+                    guard let attempt=step.attempt,let offer=offers.first(where:{$0.attempt==attempt}) else{continue}
+                    result.append(Item(feed:feed.id,run:run,step:step,offer:offer))
+                }
+            }
+        }
+        return result
+    }
+    var body:some View {
+        List {
+            ForEach(rows) { row in
+                Section {
+                    Text(row.step.title).font(.headline)
+                    TaskPickup(feed:row.feed,run:row.run,task:row.step,offer:row.offer)
+                } header:{Text(row.run.displayTitle)}
+            }
+            Section {NavigationLink("Check all workflows"){WorkflowBoard()}}
+            footer:{Text("Only confirmed interruptions are listed. A sleeping or unreachable Mac keeps ownership until the interruption is verified.")}
+        }.navigationTitle("Task pickup")
+        .refreshable{await studio.sync();await studio.pollDesktops();await studio.refreshReviewIndex()}
     }
 }

@@ -90,6 +90,7 @@ struct AgentHome: View {
                 if let note=studio.note ?? studio.reviewError {
                     Label(note,systemImage:"exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
                 }
+                RunningStrip()
                 if let prompt=editor.lastPrompt { bubble(prompt) }
                 if let ticket=editor.receipt {
                     let mac=studio.devices.first { $0.feed==editor.receiptFeed }
@@ -165,7 +166,7 @@ struct AgentHome: View {
                         }.navigationTitle(run.displayTitle).navigationBarTitleDisplayMode(.inline)
                     } label: {
                         VStack(alignment:.leading,spacing:10) {
-                            StageLabel(title:"Mac · "+run.stateLabel,tone:.orange)
+                            StageLabel(title:studio.desktopName(feed.feed)+" · "+run.stateLabel,tone:.orange)
                             Text(run.displayTitle).font(.headline)
                             if let plan=run.plan { Text(plan.card.summary).lineLimit(3).foregroundStyle(Color.quiet) }
                             Label(run.plan == nil ? "Review on Mac" : "Review blueprint",systemImage:"square.stack.3d.up").foregroundStyle(Color.linkBlue)
@@ -251,7 +252,7 @@ struct AgentHome: View {
         } label: {
             HStack(spacing:5) {
                 Image(systemName:hasMac ? "desktopcomputer":"icloud")
-                Text(hasMac ? device?.label ?? "Mac":"Cloud").lineLimit(1).truncationMode(.middle)
+                Text(hasMac ? device?.name ?? "Mac":"Cloud").lineLimit(1).truncationMode(.middle)
                 Image(systemName:"chevron.down").font(.caption2)
             }.padding(.horizontal,9).padding(.vertical,6).foregroundStyle(.white)
                 .background(Color.panel,in:RoundedRectangle(cornerRadius:7)).frame(maxWidth:136,minHeight:38,alignment:.trailing)

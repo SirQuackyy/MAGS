@@ -73,6 +73,22 @@ impl WorktreeManager {
         self.ensure_named(&name, &branch, Some(&integration_branch(idea)), idea)
     }
 
+    pub fn task_name(idea: &str, role: Role, task: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(format!("{idea}\0{role}\0{task}").as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        format!("{}-task-{}",role.dir(), &digest[..24])
+    }
+
+    pub fn ensure_task(&self, role: Role, idea: &str, task: &str) -> Result<WorktreeInfo> {
+        let name = Self::task_name(idea, role, task);
+        let branch = format!("studio/{idea}/{name}");
+        let role_tree = self.ensure(role, idea)?;
+        let info = self.ensure_named(&name, &branch, Some(&role_tree.branch), idea)?;
+        anyhow::ensure!(git(&info.path,&["symbolic-ref","--short","HEAD"])?.trim()==branch,
+            "Task checkout changed for {task}. Restore its branch before resuming.");
+        Ok(info)
+    }
+
     /// Worktree on the integration branch itself (used by the merge queue).
     pub fn ensure_integration(&self, idea: &str) -> Result<WorktreeInfo> {
         let branch = self.ensure_integration_branch(idea)?;
@@ -339,8 +355,8 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
 
 /// Stage everything (respecting .gitignore) and commit if there are changes.
 pub fn commit_all(worktree: &Path, message: &str) -> Result<Option<String>> {
-    git(worktree, &["add", "-A"])?;
-    let status = git(worktree, &["status", "--porcelain"])?;
+    git(worktree, &["add", "-A", "--", ".", ":(exclude,glob)**/Library/MAGS-Team/**", ":(exclude,glob)**/.mags-workspace.json"])?;
+    let status = git(worktree, &["diff", "--cached", "--name-only"])?;
     if status.trim().is_empty() {
         return Ok(None);
     }
@@ -363,7 +379,7 @@ pub fn sweep(worktree: &Path, allowed: impl Fn(&str) -> bool) -> Result<Vec<Stri
         }
         let (xy, path) = line.split_at(3);
         let path = path.trim().trim_matches('"').to_owned();
-        if allowed(&path) {
+        if path == ".mags-workspace.json" || path.starts_with("Library/MAGS-Team/") || allowed(&path) {
             continue;
         }
         let abs = worktree.join(&path);

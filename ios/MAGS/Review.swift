@@ -52,6 +52,9 @@ struct Detail:View {
                         }
                     }
                 }
+                if j.mayTransfer && j.belongs(to:s.space?.scope) {
+                    Section {NavigationLink {DesktopTransfer(job:j)} label:{Label("Send to desktop",systemImage:"desktopcomputer")}}
+                }
                 if j.mayCopy && j.belongs(to:s.space?.scope) {
                     Section {
                         NavigationLink { ReopenTask(job:j) } label: {
@@ -528,5 +531,73 @@ struct NoteEditor:View {
             dismiss()
             if queued { Task { await s.sync() } }
         } catch { self.error=error.localizedDescription }
+    }
+}
+
+struct DesktopTransfer:View {
+    @EnvironmentObject private var studio:Studio
+    let job:Job
+    @State private var prompt:String?
+    @State private var base:Workspace?
+    @State private var selection:DesktopDevice?
+    @State private var sending=false
+    @State private var message:String?
+    @State private var ticket=UUID()
+    private var available:[DesktopDevice] {studio.devices.filter{$0.ready && $0.desktopFirst==true}}
+    var body:some View {
+        List {
+            Section("Source"){
+                Text(job.title)
+                Text(job.id).font(.caption.monospaced())
+                if let base {Text("Current checkpoint "+String(base.head.revision))}
+            }
+            if let prior=studio.devices.first(where:{$0.transfers?.contains(where:{$0.source==job.id})==true}){
+                Label("Sent to "+prior.name,systemImage:"desktopcomputer")
+            }
+            if let prompt {
+                Section("Review the request"){Text(prompt).font(.callout).textSelection(.enabled)}
+                Section {
+                    ForEach(available){device in
+                        Button {selection=device} label:{Label(device.name,systemImage:"desktopcomputer")}
+                    }
+                    if available.isEmpty { Text("No desktop-first Mac is ready. Connect a Mac in local-first mode or refresh when it finishes its pending request.") }
+                } header:{Text("Choose a desktop")} footer:{
+                    Text("This Mac prepares a plan for approval. It uses local tools first and can use configured cloud tools when unavailable. Costs and approvals still apply.")
+                }
+            }
+            if sending {ProgressView()}
+            if let message {Text(message).font(.callout)}
+        }
+        .navigationTitle("Send to desktop").disabled(sending)
+        .confirmationDialog("Send for planning on "+(selection?.name ?? "this Mac")+"?",isPresented:Binding(get:{selection != nil},set:{if !$0 {selection=nil}}),titleVisibility:.visible,presenting:selection){ device in
+            Button("Send to "+device.name){Task{await send(device)}}
+        }
+        .task {await load()}.refreshable{await load()}
+    }
+    private func load() async {
+        await studio.sync();await studio.pollDesktops()
+        guard job.mayTransfer,let space=studio.space,job.projectScope==space.scope else{return}
+        do {
+            let original=try await studio.client().previousTask(job,in:space)
+            guard original.differences.isEmpty,original.matches(space),studio.space?.scope==space.scope else{throw Issue.stale}
+            let args=try JSONSerialization.data(withJSONObject:original.args,options:[.sortedKeys,.withoutEscapingSlashes])
+            let text=original.args["prompt"] as? String ?? String(decoding:args,as:UTF8.self)
+            let brief="Continue cloud job "+job.id+" ("+original.source.role+"/"+original.source.tool+"). Inspect existing work first. Use this Mac first and configured cloud tools only when needed. Do not repeat completed work or paid requests without approval.\n"+text
+            guard brief.utf8.count<=8192 else{throw Issue.oversized}
+            base=space;prompt=brief;message=nil
+        } catch {base=nil;prompt=nil;message="Check the input and changed files. Start an edited copy if the original request can’t be transferred safely."}
+    }
+    private func send(_ device:DesktopDevice) async {
+        guard !sending,let base,let prompt else{return}
+        sending=true;defer{sending=false}
+        do {
+            let api=try await studio.client()
+            let current=try await api.workspace(named:studio.workspaceName,previous:base)
+            guard studio.space?.scope==base.scope,current.head==base.head,studio.snapshot.jobs[job.id]==job else{throw Issue.stale}
+            _=try await api.runOnDesktop(device,in:base,id:ticket,prompt:prompt,source:job)
+            message="Sent to "+device.name+". Watch Workflows for its plan."
+            self.prompt=nil
+        } catch {message="Couldn’t confirm delivery. Refresh and check the destination and request history."}
+        await studio.pollDesktops()
     }
 }

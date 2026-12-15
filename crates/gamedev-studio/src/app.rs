@@ -455,7 +455,11 @@ impl StudioApp {
         // 1 Hz tick for countdowns.
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-            if this.update(cx, |app, cx| if app.model.paused_until_ms.is_some() { cx.notify() }).is_err() {
+            if this.update(cx, |app, cx| {
+                // A network transition or wake need not produce an engine event.
+                app.resume_paired_folder();
+                if app.model.paused_until_ms.is_some() { cx.notify() }
+            }).is_err() {
                 break;
             }
         });

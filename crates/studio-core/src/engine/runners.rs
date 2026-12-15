@@ -612,8 +612,12 @@ impl Studio {
     /// Push the role branch to the runner and check it out there. Returns the runner worktree.
     pub(crate) async fn remote_sync_up(&self, runner: &str, idea: &str, role: Role, wt: &Path) -> Result<String> {
         let c = self.runner_client(runner)?;
-        let branch = worktree::role_branch(idea, role);
-        let dir = remote::worktree_dir(idea, role);
+        let branch=worktree::git(wt,&["symbolic-ref","--short","HEAD"])?.trim().to_owned();
+        let leaf=branch.strip_prefix(&format!("studio/{idea}/")).context("Unexpected worker branch")?;
+        let dir=if leaf==role.dir(){remote::worktree_dir(idea,role)}else{
+            anyhow::ensure!(leaf.starts_with(&format!("{}-task-",role.dir())) && leaf.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'),"Unexpected task branch");
+            leaf.to_owned()
+        };
         c.push(wt, "HEAD", &branch).await?;
         c.checkout(&dir, &branch).await?;
         self.log(Level::Info, &format!("runner:{runner}"), format!("{idea}/{}: working on the runner", role.dir()));
@@ -623,8 +627,12 @@ impl Studio {
     /// Commit on the runner and bring the result into the local role worktree.
     pub(crate) async fn remote_sync_down(&self, runner: &str, idea: &str, role: Role, wt: &Path, title: &str) -> Result<()> {
         let c = self.runner_client(runner)?;
-        let branch = worktree::role_branch(idea, role);
-        let dir = remote::worktree_dir(idea, role);
+        let branch=worktree::git(wt,&["symbolic-ref","--short","HEAD"])?.trim().to_owned();
+        let leaf=branch.strip_prefix(&format!("studio/{idea}/")).context("Unexpected worker branch")?;
+        let dir=if leaf==role.dir(){remote::worktree_dir(idea,role)}else{
+            anyhow::ensure!(leaf.starts_with(&format!("{}-task-",role.dir())) && leaf.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'),"Unexpected task branch");
+            leaf.to_owned()
+        };
         if let Some(head) = c.sync_down(&dir, &branch, wt, &format!("{role}: {title} ({idea}) [runner {runner}]")).await? {
             self.log(Level::Info, &format!("runner:{runner}"), format!("{idea}/{}: fetched {}", role.dir(), &head[..head.len().min(10)]));
         }
@@ -682,22 +690,22 @@ impl Studio {
 
     /// Agent session on the runner, working in `remote_wt`. The studio MCP server is attached only
     /// when the runner has `gamedev-studio-mcp`; project-local MCP servers are not.
-    pub(crate) async fn remote_session_for(&self, runner: &str, idea: &str, role: Role, remote_wt: &str) -> Result<SharedSession> {
-        let key = (idea.to_owned(), role, runner.to_owned());
+    pub(crate) async fn remote_session_for(&self, runner: &str, idea: &str, role: Role, remote_wt: &str, task:&str) -> Result<SharedSession> {
+        let key = (format!("{idea}\u{1f}{task}"), role, runner.to_owned());
         let cached = self.runners.sessions.lock().await.get(&key).cloned();
         if let Some(s) = cached {
             if s.lock().await.server().is_alive() { return Ok(s); }
         }
         let c = self.runner_client(runner)?;
         let server = self.remote_server(runner).await?;
-        let mut spec = self.spec(role, Some(idea), None, Path::new(remote_wt), SandboxMode::WorkspaceWrite, None);
+        let mut spec = self.spec(role, Some(idea), Some(task), Path::new(remote_wt), SandboxMode::WorkspaceWrite, None);
         spec.extra_mcp.clear();
         spec.mcp = c.runner.studio_mcp.clone().map(|exe| McpBinding { exe: exe.into(), project_root: remote_wt.into(), persona: None });
         if spec.mcp.is_none() {
             self.log(Level::Warn, &format!("runner:{runner}"), "gamedev-studio-mcp is not installed on the runner — the agent works without the studio's Unity tools there");
         }
         let s = AgentSession::start(server, spec.clone()).await?;
-        self.db.record_thread(&s.thread_id, Some(idea), None, role, Path::new(remote_wt), None)?;
+        self.db.record_thread(&s.thread_id, Some(idea), Some(task), role, Path::new(remote_wt), None)?;
         (self.sink(role, Some(idea.into()), None))(AgentEvent::ThreadStarted { thread_id: s.thread_id.clone() });
         let s = Arc::new(tokio::sync::Mutex::new(s));
         self.runners.sessions.lock().await.insert(key, s.clone());

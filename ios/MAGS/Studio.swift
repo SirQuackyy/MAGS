@@ -26,7 +26,48 @@ import SwiftUI
     }
     var reviewSummary:ReviewSummary { ReviewSummary(jobs:ready,devices:devices,index:verifiedReviews) }
     var reviewCount:Int { reviewSummary.total }
+    @Published private(set) var liveDesktop:[LiveRun]?
+    @Published private(set) var liveDelayed=false
+    private var liveProbe=UUID()
+    var desktopProgress:[DesktopProgress] {
+        DesktopProgress.rows(verifiedReviews?.desktop ?? [],live:liveDesktop ?? [])
+    }
+    var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
+    var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
+    var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
+    var activeDesktopCount:Int { DesktopProgress.activeCount(runningDesktops,online:onlineFeeds) }
+    var runningTotal:Int { activeDesktopCount + cloudRunning }
+    func desktopName(_ id:String)->String {
+        devices.first{$0.id==id}?.name ?? "Desktop · "+String(id.prefix(4)).uppercased()
+    }
+    func originName(_ source:String)->String {
+        source.hasPrefix("mac-") ? desktopName(String(source.dropFirst(4))) : "Cloud"
+    }
+    func pollWorkflows() async {
+        guard let scope=space?.scope else { return }
+        let probe=UUID()
+        liveProbe=probe
+        do {
+            let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
+            guard let runs=raw["runs"] as? [[String:Any]],runs.count<=250 else {throw Issue.invalid}
+            let rows=try JSONDecoder().decode([LiveRun].self,from:JSONSerialization.data(withJSONObject:runs))
+            guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
+            liveDesktop=rows.filter{$0.source.hasPrefix("mac-")}
+            liveDelayed=false
+        } catch {
+            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {liveDelayed=true}
+        }
+    }
+    func monitorWorkflows() async {
+        while !Task.isCancelled && space != nil {
+            await pollWorkflows()
+            do {try await Task.sleep(for:.seconds(liveDelayed ? 12 : 5))} catch {return}
+        }
+    }
     func suspendDesktops() {
+        liveProbe=UUID()
+        liveDesktop=nil
+        liveDelayed=false
         deviceProbe=UUID()
         devices=[]
         deviceCheck=nil

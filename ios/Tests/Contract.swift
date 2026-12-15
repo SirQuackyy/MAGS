@@ -261,6 +261,25 @@ func rejects(_ block:() throws -> Void) {
         let idea=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:raw))
         check(idea.plan?.card.tasks.first?.id=="qa")
         do {
+            let token=Data("attempt".utf8).digest
+            let offer=Pickup(attempt:token,id:nil,commitref:nil,input:nil)
+            let prior=DesktopActivity.Step(id:"saved",title:"Saved",role:"unity-systems",status:"done",deps:[],summary:nil,attempts:1,retries:0)
+            let active=DesktopActivity.Step(id:"qa",title:"Check",role:"qa-telemetry",status:"running",deps:["saved"],summary:nil,attempts:1,retries:0,attempt:token,brief:"Test only changes")
+            func workflow(_ steps:[DesktopActivity.Step])->DesktopActivity.Run {
+                DesktopActivity.Run(id:"qa-flow",title:"QA",gate:"approved",updated:1,revision:nil,review:nil,tasks:steps)
+            }
+            let text=try offer.prompt(workflow([prior,active]),active)
+            check(text.contains("Test only changes") && text.contains("Completed tasks • saved"))
+            rejects{_=try offer.prompt(workflow([active]),active)}
+            rejects{_=try offer.prompt(workflow([prior,active]),prior)}
+            let stale=Pickup(attempt:Data("other".utf8).digest,id:nil,commitref:nil,input:nil)
+            rejects{_=try stale.prompt(workflow([prior,active]),active)}
+            check(!Pickup(attempt:token,id:screen,commitref:nil,input:nil).valid)
+            let accepted=Pickup(attempt:token,id:session,commitref:commit,input:token)
+            check(accepted.valid && accepted.job=="cloud-"+session)
+            print("PASS • interrupted pickup requires the exact attempt, verified dependencies and a complete claim receipt")
+        }
+        do {
             var finished=raw
             finished["gate"]="approved"
             finished["tasks"]=[["id":"qa","title":"Test","role":"qa-telemetry","status":"done","attempts":1,"retries":0] as [String:Any]]
@@ -279,6 +298,29 @@ func rejects(_ block:() throws -> Void) {
             check(merged.stateLabel=="Merged" && merged.mergeCommit==commit && merged.displayTitle=="Test")
             finished["tasks"]=[["id":"qa","title":"Test","role":"qa-telemetry","status":"running","attempts":1,"retries":0] as [String:Any]]
             try check(latest().stateLabel=="Running")
+            let first=try latest()
+            let primary=DesktopActivity(v:1,feed:screen,items:[first])
+            let second=DesktopActivity(v:1,feed:session,items:[first])
+            func live(_ feed:String,_ state:String,_ stamp:Int64=125)->LiveRun {
+                let source="mac-"+feed
+                return LiveRun(id:source+"/"+first.id,title:first.title,state:state,source:source,stamp:stamp,nodes:nil)
+            }
+            let active=live(screen,"running")
+            let cloud=LiveRun(id:"cloud/x",title:"Cloud",state:"running",source:"cloud",stamp:125,nodes:nil)
+            let rows=DesktopProgress.rows([primary,second],live:[active,active,cloud])
+            check(rows.count==2 && rows.allSatisfy(\.running))
+            check(DesktopProgress.activeCount(rows,online:[screen,session])==2)
+            check(DesktopProgress.activeCount(rows,online:[screen])==1)
+            check(DesktopProgress.activeCount(rows,online:[])==0)
+            let mixed=DesktopProgress.rows([primary,second],live:[live(screen,"merged"),live(session,"running")])
+            check(DesktopProgress.activeCount(mixed,online:[screen,session])==1)
+            check(mixed.first?.feed==session && mixed.last?.row.state=="merged")
+            check(DesktopProgress.rows([],live:[active,cloud]).count==1)
+            check(DesktopProgress.rows([primary],live:[live(screen,"merged")]).filter(\.running).isEmpty)
+            check(DesktopProgress.rows([primary],live:[live(screen,"done",99)]).first?.running==true)
+            check(DesktopProgress.rows([DesktopActivity(v:1,feed:screen,items:[merged])],live:[active]).first?.running==false)
+            check(DesktopProgress.rows([],live:[live("invalid","running")]).isEmpty)
+            print("PASS • desktop progress reconciles live and checkpoint rows per Mac, excludes cloud jobs and preserves merges")
             print("PASS • legacy completion, blocked merge, merged commit and active work")
         }
         var changed=raw;changed["id"]="other"

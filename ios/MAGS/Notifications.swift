@@ -7,6 +7,8 @@ struct AlertDestination:Identifiable {
     let kind:String
     let scope:String
     let job:String?
+    let source:String?
+    let action:String
 }
 
 @MainActor final class PhoneAlerts:NSObject,UIApplicationDelegate,ObservableObject,UNUserNotificationCenterDelegate {
@@ -22,17 +24,26 @@ struct AlertDestination:Identifiable {
     @Published var reviews:Bool=UserDefaults.standard.object(forKey:"push.reviews") as? Bool ?? true
     @Published var failures:Bool=UserDefaults.standard.object(forKey:"push.failures") as? Bool ?? true
     @Published var completions:Bool=UserDefaults.standard.object(forKey:"push.completions") as? Bool ?? true
+    @Published var activity:Bool=UserDefaults.standard.object(forKey:"push.activity") as? Bool ?? true
     @Published var sound:Bool=UserDefaults.standard.object(forKey:"push.sound") as? Bool ?? true
     private var token:String?
-    private var device:String {
-        let defaults=UserDefaults.standard
-        if let id=defaults.string(forKey:"push.installation"){return id}
-        let id=UUID().uuidString.lowercased()
-        defaults.set(id,forKey:"push.installation")
-        return id
-    }
+    private var device:String {CompanionIdentity.installation}
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
-        UNUserNotificationCenter.current().delegate=self
+        let center=UNUserNotificationCenter.current()
+        center.delegate=self
+        func action(_ key:String,_ label:String)->UNNotificationAction{
+            UNNotificationAction(identifier:key,title:label,options:[.foreground,.authenticationRequired])
+        }
+        func category(_ key:String,_ first:UNNotificationAction)->UNNotificationCategory{
+            UNNotificationCategory(identifier:key,actions:[first,action("history","Recent activity")],intentIdentifiers:[],options:[])
+        }
+        center.setNotificationCategories([
+            category("MAGS_PICKUP",action("pickup","Pick up in cloud")),
+            category("MAGS_TRANSFER",action("transfer","Choose desktop")),
+            category("MAGS_REVIEW",action("review","Review request")),
+            category("MAGS_DEVICE",action("devices","View devices")),
+            category("MAGS_ACTIVITY",action("workflow","View progress"))
+        ])
         return true
     }
     func application(_ application:UIApplication,didRegisterForRemoteNotificationsWithDeviceToken data:Data){
@@ -50,9 +61,9 @@ struct AlertDestination:Identifiable {
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,
                                              withCompletionHandler completion:@escaping ()->Void){
         let data=response.notification.request.content.userInfo
-        if response.actionIdentifier==UNNotificationDefaultActionIdentifier,let scope=data["scope"] as? String,scope.isRef,
+        if [UNNotificationDefaultActionIdentifier,"pickup","transfer","review","devices","history","workflow"].contains(response.actionIdentifier),let scope=data["scope"] as? String,scope.isRef,
            let kind=data["kind"] as? String {
-            let link=AlertDestination(kind:kind,scope:scope,job:data["job"] as? String)
+            let link=AlertDestination(kind:kind,scope:scope,job:data["job"] as? String,source:data["source"] as? String,action:response.actionIdentifier)
             Task { @MainActor in self.destination=link;completion() }
         }else{completion()}
     }
@@ -72,6 +83,7 @@ struct AlertDestination:Identifiable {
     }
     func changed(){
         let d=UserDefaults.standard
+        d.set(activity,forKey:"push.activity")
         d.set(reviews,forKey:"push.reviews");d.set(failures,forKey:"push.failures")
         d.set(completions,forKey:"push.completions");d.set(sound,forKey:"push.sound")
         registered=nil;revision+=1
@@ -109,7 +121,7 @@ struct AlertDestination:Identifiable {
             let api=try await studio.client()
             try Task.checkCancellation()
             let state=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token,
-                                                          reviews:reviews,failures:failures,completions:completions,sound:sound)
+                                                          reviews:reviews,failures:failures,completions:completions,sound:sound,activity:activity)
             guard !Task.isCancelled,enabled,scope==studio.space?.scope,state=="on" else{return}
             UserDefaults.standard.set(false,forKey:"push.removePending")
             registered=scope;progress=nil
@@ -172,14 +184,16 @@ struct NotificationPreferences:View {
             }
             if alerts.enabled {
                 Section {
+                    Toggle("Devices, queues, starts and handoffs",isOn:$alerts.activity)
                     Toggle("Reviews and approvals",isOn:$alerts.reviews)
                     Toggle("Failures",isOn:$alerts.failures)
                     Toggle("Finished jobs and workflows",isOn:$alerts.completions)
                     Toggle("Play sound",isOn:$alerts.sound)
                 } header:{Text("Alert me about")} footer:{
-                    Text("Alerts use short descriptions. Prompts, source files and tool arguments stay off the lock screen. Tap to open MAGS and review before deciding.")
+                    Text("Touch and hold an alert for options. Actions open the current task for confirmation. Prompts, source files and tool arguments stay off the lock screen. Tap to open MAGS and review before deciding.")
                 }
-                .onChange(of:[alerts.reviews,alerts.failures,alerts.completions,alerts.sound]){_,_ in alerts.changed()}
+                .onChange(of:[alerts.reviews,alerts.failures,alerts.completions,alerts.sound,alerts.activity]){_,_ in alerts.changed()}
+                NavigationLink("Recent activity"){ServiceActivity()}
                 Section("Delivery") {
                     Button("Send test in 10 seconds"){Task{await alerts.test(studio)}}
                         .disabled(alerts.sendingTest || alerts.registered==nil || alerts.registered != studio.space?.scope)
@@ -209,10 +223,17 @@ struct AlertLanding:View {
                 if studio.space==nil {ProgressView("Loading workspace…")}
                 else if route.scope != studio.space?.scope {
                     ContentUnavailableView("Different workspace",systemImage:"folder",description:Text("Switch to the workspace that received this alert to review it."))
-                }else if route.kind=="test" { NotificationPreferences() }
-                else if ["macFailed","macDone"].contains(route.kind) {WorkflowBoard()}
-                else if ["failed","done"].contains(route.kind),let id=route.job {
-                    if let job=studio.snapshot.jobs[id],job.belongs(to:route.scope){ Detail(id:id) }
+                }else if route.action=="history" {ServiceActivity()}
+                else if route.action=="devices" || ["macOnline","macOffline","phoneOnline","phoneOffline"].contains(route.kind) {
+                    List {DesktopControlSection(reviewsOnly:false);NavigationLink("Recent activity"){ServiceActivity()}}.navigationTitle("Devices")
+                }else if route.kind=="interrupted" {InterruptedTasks(source:route.source)}
+                else if route.kind=="test" { NotificationPreferences() }
+                else if route.kind.hasPrefix("mac") || ["merged","mergeBlocked","returned","requestExpired","toDesktop"].contains(route.kind) {WorkflowBoard()}
+                else if let id=route.job,route.action != "review" {
+                    if let job=studio.snapshot.jobs[id],job.belongs(to:route.scope){
+                        if route.action=="transfer" && job.mayTransfer {DesktopTransfer(job:job)}
+                        else {Detail(id:id)}
+                    }
                     else {ContentUnavailableView("Waiting for the job",systemImage:"arrow.triangle.2.circlepath",description:Text("Check your connection and refresh Studio if this result hasn’t synced."))}
                 }else{ReviewCenter()}
             }
@@ -224,5 +245,60 @@ struct AlertLanding:View {
             await studio.pollDesktops()
             await studio.refreshReviewIndex()
         }
+    }
+}
+
+struct ServiceActivity:View {
+    @EnvironmentObject var studio:Studio
+    @State private var items=[ActivityNotice]()
+    @State private var error=false
+    @State private var loaded=false
+    private let names=[
+        "macOnline":"Desktop connected","macOffline":"Desktop offline","phoneOnline":"Companion connected",
+        "phoneOffline":"Companion inactive","macStarted":"Desktop work started","macDone":"Desktop workflow finished",
+        "macPaused":"Desktop work paused","macFailed":"Desktop workflow failed","macQueued":"Desktop work queued",
+        "macStopped":"Desktop work stopped","toCloud":"Picked up in cloud","toDesktop":"Sent to desktop",
+        "returned":"Returned to desktop","interrupted":"Work interrupted","requestExpired":"Check desktop request",
+        "mergeBlocked":"Merge blocked","merged":"Workflow merged","tool":"Tool approval requested",
+        "blueprint":"Plan ready","asset":"Asset review","recovery":"Review saved files","merge":"Merge review"
+    ]
+    var body:some View {
+        List {
+            if error {Label("Couldn’t refresh activity. Pull down to retry.",systemImage:"wifi.exclamationmark")}
+            if !loaded && !error {ProgressView()}
+            if loaded && items.isEmpty {Text("No recent activity in this workspace.")}
+            ForEach(Array(items.enumerated()),id:\.offset){ _,item in
+                NavigationLink {
+                    if let id=item.job,studio.snapshot.jobs[id]?.belongs(to:studio.space?.scope)==true {Detail(id:id)}
+                    else if item.kind=="interrupted" {InterruptedTasks(source:item.source)}
+                    else if item.kind.hasPrefix("phone") || ["macOnline","macOffline"].contains(item.kind){
+                        List {DesktopControlSection(reviewsOnly:false)}.navigationTitle("Devices")
+                    }else if ["asset","blueprint","tool","merge","review","recovery"].contains(item.kind){ReviewCenter()}
+                    else {WorkflowBoard()}
+                } label:{
+                    VStack(alignment:.leading,spacing:5){
+                        Text(names[item.kind] ?? item.kind.capitalized).font(.headline)
+                        Text(origin(item)).font(.caption).foregroundStyle(.secondary)
+                        Text(Date(timeIntervalSince1970:Double(item.created)/1000),format:.dateTime.month().day().hour().minute()).font(.caption2)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Recent activity")
+        .task(id:studio.space?.scope){items=[];loaded=false;await refresh()}
+        .refreshable{await refresh()}
+    }
+    private func origin(_ item:ActivityNotice)->String {
+        if item.source=="cloud" {return "Cloud · "+String(item.job?.suffix(8) ?? "")}
+        if item.kind.hasPrefix("phone"){return (item.source==CompanionIdentity.installation ? "This phone · " : "Phone · ")+item.source.prefix(4).uppercased()}
+        return studio.desktopName(item.source)
+    }
+    private func refresh() async {
+        guard let base=studio.space else{return}
+        do {
+            let latest=try await studio.client().history(in:base)
+            guard !Task.isCancelled,studio.space?.scope==base.scope else{return}
+            items=latest;loaded=true;error=false
+        }catch{if !Task.isCancelled {self.error=true}}
     }
 }

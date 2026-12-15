@@ -1,15 +1,5 @@
 import SwiftUI
 
-struct LiveNode: Codable, Identifiable {
-    let id,title,role,status:String
-    let deps:[String]
-    let summary:String?
-}
-private struct LiveRun: Decodable, Identifiable {
-    let id,title,state,source:String
-    let stamp:Int64
-    let nodes:[LiveNode]?
-}
 private struct LiveMessage: Decodable,Identifiable {
     let seq,stamp:Int64
     let key,role,kind,title,text,task:String
@@ -27,6 +17,52 @@ private func feed(_ studio:Studio,_ scope:String,run:String?=nil,after:Int64=0) 
     return try JSONDecoder().decode(LivePage.self,from:JSONSerialization.data(withJSONObject:row))
 }
 
+struct RunningStrip:View {
+    @EnvironmentObject var studio:Studio
+    var showRows=true
+    var body:some View {
+        let runs=studio.runningDesktops
+        let loaded=studio.liveDesktop != nil || studio.verifiedReviews != nil
+        VStack(alignment:.leading,spacing:8) {
+            if !loaded {
+                Label(studio.liveDelayed ? "Desktop status unavailable" : "Checking desktop workflows…",systemImage:"desktopcomputer")
+                    .foregroundStyle(Color.quiet)
+            } else {
+                let delayed=studio.liveDelayed || studio.deviceError || studio.deviceCheck==nil
+                let active=studio.activeDesktopCount
+                let offline=runs.count-active
+                HStack {
+                    Label(delayed ? "Last synced" : "Running",systemImage:delayed ? "clock" : "waveform")
+                        .font(.subheadline.bold()).foregroundStyle(delayed ? Color.orange : Color.signal)
+                    Spacer()
+                    Text("\(delayed ? runs.count : active) desktop · \(studio.cloudRunning) cloud").monospacedDigit().font(.footnote)
+                }
+                if offline>0 && !delayed {
+                    Text("\(offline) last seen running on offline desktops").font(.caption).foregroundStyle(Color.quiet)
+                }
+                if showRows {
+                    ForEach(runs) { progress in
+                        NavigationLink { LiveRunView(initial:progress.row) } label: {
+                            HStack {
+                                Image(systemName:"desktopcomputer").foregroundStyle(Color.linkBlue)
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(progress.row.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                                    let device=studio.devices.first{$0.id==progress.feed}
+                                    let label=device?.name ?? "Desktop · "+String(progress.feed.prefix(4)).uppercased()
+                                    Text(label+(device?.online==true && !studio.liveDelayed ? " · Running" : " · Last seen running"))
+                                        .font(.caption).foregroundStyle(Color.quiet)
+                                }
+                                Spacer()
+                                Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.quiet)
+                            }.frame(minHeight:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,5)
+    }
+}
+
 struct LiveWorkflows:View {
     @EnvironmentObject var studio:Studio
     @Environment(\.scenePhase) private var phase
@@ -41,7 +77,7 @@ struct LiveWorkflows:View {
                 NavigationLink { LiveRunView(initial:run) } label:{
                     VStack(alignment:.leading){
                         Text(run.title)
-                        Text((run.source=="cloud" ? "Cloud":"Paired Mac")+" · "+run.state.capitalized).font(.caption)
+                        Text(studio.originName(run.source)+" · "+run.state.capitalized).font(.caption)
                     }
                 }
             }
@@ -59,7 +95,7 @@ struct LiveWorkflows:View {
         }
     }
 }
-private struct LiveRunView:View {
+struct LiveRunView:View {
     @EnvironmentObject var studio:Studio
     @Environment(\.scenePhase) private var phase
     let initial:LiveRun
@@ -75,7 +111,7 @@ private struct LiveRunView:View {
                 HStack {
                     StageLabel(title:(run ?? initial).state.capitalized)
                     Spacer()
-                    Label(initial.source=="cloud" ? "Cloud" : "Paired Mac",systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
+                    Label(studio.originName(initial.source),systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
                 }
                 EditorStrip(labels:["Graph","Timeline","Output"],index:$mode).listRowInsets(EdgeInsets())
                     .onChange(of:mode) {_,value in if value==1 {selected=nil} }

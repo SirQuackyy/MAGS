@@ -789,7 +789,7 @@ impl crate::engine::Studio {
                     crate::local_models::mark_thread(&self.db, &s.thread_id, s.spec.model.as_deref())?;
                 }
                 self.log(Level::Info, "timeline", format!("{idea}: forked thread {thread} after turn {n} → {}", s.thread_id));
-                self.sessions.lock().await.insert((idea.clone(), role), Arc::new(tokio::sync::Mutex::new(s)));
+                self.sessions.lock().await.insert(Self::worker_session_key(&idea, role, &wt.path, None, Some(&task_id)), Arc::new(tokio::sync::Mutex::new(s)));
                 true
             }
             Err(e) => {

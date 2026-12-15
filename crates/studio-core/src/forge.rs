@@ -154,7 +154,7 @@ pub fn own_changes(wt: &Path, base: &str) -> Result<Vec<String>> {
 // carry_mac_packages copies pinned files from the user's saved project onto
 // older branches. Check both the resulting bytes and every own commit touching
 // the file. A matching subject alone must never grant package write access.
-fn saved_package_copy(wt: &Path, base: &str, path: &str) -> Result<bool> {
+pub(crate) fn saved_package_copy(wt: &Path, base: &str, path: &str) -> Result<bool> {
     use crate::capabilities::{JOLT_ARCHIVE, PREVIOUS_JOLT};
     const MANIFEST: &str = "Packages/manifest.json";
     let current = format!("Packages/{JOLT_ARCHIVE}");

@@ -21,9 +21,30 @@ struct Connection {
     flow_error: bool,
     connected: bool,
     resume_checked: bool,
-    last_reconnect: Option<std::time::Instant>,
+    watch_open: bool,
+    disconnected: bool,
+    retry_at: Option<std::time::SystemTime>,
+    failures: u8,
     activity_delayed: bool,
+    linked_paused: bool,
     pending_pair: Option<(&'static str, String)>,
+}
+impl Connection {
+    // Use wall time for backoff so time asleep counts towards the deadline.
+    fn claim_resume(&mut self, now: std::time::SystemTime) -> bool {
+        if self.watch_open || self.disconnected || self.connected { return false; }
+        if self.resume_checked && !self.retry_at.is_some_and(|at| now >= at) { return false; }
+        self.resume_checked = true;
+        self.retry_at = None;
+        true
+    }
+    fn retry_later(&mut self, now: std::time::SystemTime) {
+        if self.disconnected { return; }
+        let delay = (5u64 << self.failures.min(4)).min(60);
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Some(now + std::time::Duration::from_secs(delay));
+        self.message = format!("Connection interrupted. Retrying in {delay}s…");
+    }
 }
 type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
 
@@ -48,10 +69,14 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
         "MAGS_ACTIVITY_DELAYED" => warn("Companion activity is delayed. Retrying automatically."),
         "MAGS_ACTIVITY_CURRENT" => info("Companion activity is up to date."),
+        "MAGS_LINKED_PAUSED" => warn("A linked worktree needs its original pairing. Main project sync is still active."),
+        "MAGS_LINKED_CURRENT" => info("Linked worktrees verified."),
         "MAGS_UNPAIRED" => warn("Enter a pairing name to connect this folder."),
         "MAGS_ACTIVE" => info("Session already active. Disconnect to retest or switch mode."),
         "MAGS_FIRST_PAIR" => warn("Pairing stopped before file transfer. Open a new empty project folder for this cloud workspace, or pair this folder with a new workspace of its own."),
         "MAGS_LOCKED" => warn("The project’s pairing file belongs to a different workspace or could not be verified. Open the folder linked to the intended workspace."),
+        "MAGS_INVALID_PAIR" => warn("Check the saved folder, account and branch before reconnecting."),
+        "MAGS_RESUME_UNAVAILABLE" => warn("Unlock the Mac Keychain to keep this project signed in after relaunch."),
         "MAGS_MISMATCH" => warn("This folder already has a different pairing. Use its original name."),
         "MAGS_STORAGE_UNAVAILABLE" => warn("Signed in. Git storage for this workspace is unavailable. Check the gateway’s GitHub connection, then retry pairing."),
         "MAGS_SIGNIN_FAILED" => warn("Sign-in did not finish. Retry and complete the browser sign-in for this service account."),
@@ -64,7 +89,7 @@ fn session_message(line: &str) -> Option<(Level, String)> {
                 ["MAGS_QUEUED", id] if id.starts_with("cloud-") && valid_workspace(id) =>
                     info(&format!("Submitted to cloud · {id}")),
                 ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", rev.parse::<u64>().ok()?)),
-                ["MAGS_JOBS", active, review] => info(&format!("{} active · {} to review",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
+                ["MAGS_JOBS", active, review] => info(&format!("{} active cloud jobs · {} cloud reviews",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
                 ["MAGS_ROUTE", mode @ ("cloud" | "local"), name] if valid_workspace(name) =>
                     info(&format!("{} · {name}", if *mode == "cloud" { "Cloud project" } else { "Local first" })),
                 _ => None,
@@ -167,8 +192,7 @@ impl StudioApp {
         {
             let Ok(mut connections) = self.settings.connections.lock() else { return };
             let connection = connections.entry(root.clone()).or_default();
-            if connection.resume_checked { return; }
-            connection.resume_checked = true;
+            if !connection.claim_resume(std::time::SystemTime::now()) { return; }
         }
         let marker = root.join(".mags-workspace.json");
         if std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file() && m.len() <= 4096)
@@ -184,12 +208,17 @@ impl StudioApp {
 
     fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool) {
         let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
+        let watch = matches!(action, "watch" | "pair-cloud" | "pair-local");
+        let state = self.settings.connections.clone();
         if action == "stop" {
+            let mut map = state.lock().unwrap();
+            let view = map.entry(root.to_owned()).or_default();
+            view.disconnected = true;
+            view.retry_at = None;
             if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
                 self.backend.log(Level::Warn,"sync",format!("Could not save the disconnect preference: {error}"));
             }
         }
-        let state = self.settings.connections.clone();
         let cfg = self.backend.config();
         let adapter=studio_core::config::studio_config_dir().and_then(|dir|{
             if let Some(path)=&cfg.harness.studio_mcp_exe {
@@ -215,6 +244,15 @@ impl StudioApp {
             return;
         }
         let root = root.to_owned();
+        if watch {
+            let mut map = state.lock().unwrap();
+            let view = map.entry(root.clone()).or_default();
+            if view.watch_open || (automatic && view.disconnected) { return; }
+            view.watch_open = true;
+            view.resume_checked = true;
+            view.disconnected = false;
+            view.retry_at = None;
+        }
         let b = self.backend.clone();
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
         state.lock().unwrap().entry(root.clone()).or_default().message = start.into();
@@ -223,16 +261,20 @@ impl StudioApp {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             use std::process::Stdio;
             let mut reported_error = false;
+            let mut needs_user = false;
             let mut watching = false;
             let result: anyhow::Result<()> = async {
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
                 let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_HANDOFF_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_DESKTOP_REVIEW_V2", if reviews { "1" } else { "0" })
                     .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
                     .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() || reviews { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
-                    .kill_on_drop(true).spawn()?;
+                    // A watch observes this PID and parks unfinished attempts
+                    // before exiting. Other one-shot children die with the UI.
+                    .kill_on_drop(!reviews).spawn()?;
                 if let Some(input) = input {
                     let mut stdin = child.stdin.take().unwrap();
                     stdin.write_all(input.as_bytes()).await?;
@@ -245,7 +287,16 @@ impl StudioApp {
                 let mut next_report=std::time::Instant::now();
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 while let Some(line) = lines.next_line().await? {
+                    if matches!(line.as_str(), "MAGS_LOCKED" | "MAGS_UNPAIRED" | "MAGS_MISMATCH" |
+                        "MAGS_FIRST_PAIR" | "MAGS_SIGNIN_FAILED" | "MAGS_NO_REMOTE" | "MAGS_INVALID_PAIR") {
+                        needs_user = true;
+                        reported_error = true;
+                    }
                     if line == "MAGS_CONNECTED" {
+                        let mut map = state.lock().unwrap();
+                        let entry = map.entry(root.clone()).or_default();
+                        if entry.disconnected { return Ok(()); }
+                        entry.failures = 0;
                         watching = true;
                         if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
                             b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
@@ -329,9 +380,11 @@ impl StudioApp {
                         } else {None};
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
-                        if line=="MAGS_CONNECTED" {view.connected=true;}
+                        if line=="MAGS_CONNECTED" {view.connected=!view.disconnected;}
                         if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
                         if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
+                        if line=="MAGS_LINKED_PAUSED" {view.linked_paused=true;}
+                        if line=="MAGS_LINKED_CURRENT" {view.linked_paused=false;}
                         if line.starts_with("MAGS_QUEUED ") {
                             view.receipt = text.clone();
                             view.message = "Follow the job from either device.".into();
@@ -378,18 +431,22 @@ impl StudioApp {
                     _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
                 }}
             }
-            // A watch ending can be a successful process exit. Only retry an
-            // established session, once in five minutes, and respect Disconnect.
-            if watching && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref()==Some("no"))
-                && b.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &studio)) {
+            // Retry interrupted startup too, including a short-lived lock from
+            // the previous process. Never repeat pairing or submit an action.
+            if watch {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
+                entry.watch_open = false;
+                entry.connected = false;
+                entry.linked_paused = false;
+                entry.activity_delayed = false;
                 entry.head.clear();
-                if !reported_error && !entry.connected && !entry.message.starts_with("Conflicting")
-                    && entry.last_reconnect.is_none_or(|at| at.elapsed().as_secs() >= 300) {
-                    entry.last_reconnect = Some(std::time::Instant::now());
-                    entry.resume_checked = false;
-                    entry.message = "Connection interrupted. Reconnecting…".into();
+                entry.jobs.clear();
+                if entry.disconnected {
+                    entry.message = "Disconnected".into();
+                } else if !needs_user && (watching || action=="watch") && !entry.message.starts_with("Conflicting")
+                    && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref()!=Some("yes")) {
+                    entry.retry_later(std::time::SystemTime::now());
                 }
             }
             b.log(Level::Info, "sync", "Session request finished.");
@@ -401,8 +458,10 @@ impl StudioApp {
         let Some(studio) = self.backend.studio() else { return "Sync".into() };
         let map = self.settings.connections.lock().unwrap();
         let Some(view) = map.get(&studio.paths.root) else { return "Set up sync".into() };
+        if view.retry_at.is_some() || view.message.starts_with("Checkpoint incomplete") { return "Reconnecting…".into(); }
         if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") || view.message.starts_with("Sign-in did not finish") { return "Check sync".into(); }
         if view.connected && view.activity_delayed { return "Activity delayed".into(); }
+        if view.connected && view.linked_paused { return "Check worktree sync".into(); }
         if view.message.starts_with("Disconnected") { return "Reconnect".into(); }
         if view.head.is_empty() { return "Sync".into() }
         format!("Sync · {}", view.head)
@@ -441,7 +500,7 @@ impl StudioApp {
         let export_root = root.clone();
         let panel = panel
             .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Reconnect uses the workspace saved for this folder. For a new pairing, import your service profile and choose the workspace once."))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Paired projects reconnect after wake and when reopened. Disconnect stops automatic sync until you reconnect."))
             .child(div().flex().gap_2().items_center()
                 .child(button("sync-import", "Import profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
                     let folder = import_root.clone();
@@ -498,6 +557,7 @@ impl StudioApp {
                 })))
                 .child(action("sync-phone","Test iPhone","phone-test",cx)))
             .when(!view.phone.is_empty(), |d| d.child(div().text_sm().text_color(rgb(ACCENT)).child(view.phone)))
+            .when(view.linked_paused, |p| p.child(div().text_sm().text_color(rgb(WARN)).child("A linked worktree has a different pairing. Its files are paused. Main project sync remains active.")))
             .child(div().text_sm().text_color(rgb(TEXT)).child(if view.message.is_empty() { "Ready to check access".into() } else {view.message}))
             .child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
         let mut tools=div().flex().flex_wrap().gap_2();
@@ -706,6 +766,26 @@ fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> bool {
 #[cfg(test)]
 mod project_session_tests {
     use super::*;
+    #[test]
+    fn reconnect_retries_cold_start_after_sleep_without_duplicate_watches() {
+        use std::time::{Duration, SystemTime};
+        let mut c = Connection::default();
+        let start = SystemTime::now();
+        assert!(c.claim_resume(start));
+        assert!(!c.claim_resume(start));
+        c.retry_later(start);
+        assert!(!c.claim_resume(start + Duration::from_secs(4)));
+        let wake = start + Duration::from_secs(3600);
+        assert!(c.claim_resume(wake));
+        assert!(!c.claim_resume(wake));
+        for _ in 0..12 { c.retry_later(wake); }
+        assert_eq!(c.retry_at, Some(wake + Duration::from_secs(60)));
+        c.watch_open = true;
+        assert!(!c.claim_resume(wake + Duration::from_secs(61)));
+        c.watch_open = false;
+        c.disconnected = true;
+        assert!(!c.claim_resume(wake + Duration::from_secs(61)));
+    }
     #[test]
     fn desktop_status_never_relays_unstructured_text() {
         for line in ["Bearer test", "MAGS_HEAD -1", "MAGS_ROUTE local a/b", "MAGS_ROUTE cloud bad name", "MAGS_JOBS 1 key", "MAGS_HEAD 3 secret"] {
