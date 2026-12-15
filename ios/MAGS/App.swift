@@ -7,6 +7,7 @@ extension Color {
     static let panel=Color(red:0.095,green:0.121,blue:0.155)
 }
 @main struct Companion:App {
+    @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
     @StateObject var studio=Studio()
     @Environment(\.scenePhase) var phase
     var body:some Scene {
@@ -16,7 +17,12 @@ extension Color {
                     WorkspaceTabs().id(studio.workspaceName)
                 } else { Welcome() }
             }
-            .environmentObject(studio).preferredColorScheme(.dark).tint(.signal)
+            .environmentObject(studio).environmentObject(alerts)
+            .task(id:"\(phase == .active)-\(studio.space?.scope ?? "")-\(alerts.revision)"){
+                guard phase == .active,studio.paired else{return}
+                await alerts.refresh(studio)
+            }
+            .preferredColorScheme(.dark).tint(.signal)
             .onAppear { studio.monitor(phase == .active) }
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
         }
@@ -24,6 +30,7 @@ extension Color {
 }
 
 private struct WorkspaceTabs:View {
+    @EnvironmentObject var alerts:PhoneAlerts
     @EnvironmentObject private var studio:Studio
     @Environment(\.scenePhase) private var phase
     private enum Tab:Hashable {case studio,tools,review,files,sync}
@@ -41,6 +48,7 @@ private struct WorkspaceTabs:View {
             Files().tabItem { Label("Files",systemImage:"folder.fill") }.tag(Tab.files)
             Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }.tag(Tab.sync)
         }
+        .sheet(item:$alerts.destination) { route in AlertLanding(route:route) }
         .safeAreaInset(edge:.top,spacing:0) {
             if newCount>0 && summary.phone>0 && selected != .review && phase == .active {
                 HStack(spacing:14) {
@@ -63,7 +71,8 @@ private struct WorkspaceTabs:View {
         .onChange(of:summary.phone,initial:true) { _,count in
             defer {previous=count}
             if count==0 {newCount=0}
-            guard phase == .active,let previous,count>previous,selected != .review else{return}
+            guard phase == .active,let previous,count>previous,selected != .review,
+                  !alerts.enabled || alerts.registered==nil else{return}
             newCount=count;alertID=UUID()
         }
         .onChange(of:phase) { _,phase in
@@ -230,6 +239,7 @@ private struct WorkspaceSwitcher:View {
 }
 
 struct Board:View {
+    @EnvironmentObject var alerts:PhoneAlerts
     @EnvironmentObject var s:Studio
     @State private var creating=false
     @State private var reviewOpen=false
@@ -284,6 +294,9 @@ struct Board:View {
                     NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
                     NavigationLink { ProjectLibrary() } label: { Label("Project library",systemImage:"square.stack.3d.up") }
                     NavigationLink { ProjectReports() } label: { Label("Project reports",systemImage:"chart.bar.doc.horizontal") }
+                    if !alerts.enabled {
+                        NavigationLink { NotificationPreferences() } label: { Label("Set up lock screen alerts",systemImage:"bell.badge") }
+                    }
                 }
 
                 Section {
@@ -449,6 +462,7 @@ struct Composer:View {
     }
 }
 struct Account:View {
+    @EnvironmentObject var alerts:PhoneAlerts
     @State private var testCode=""
     @State private var removing=false
     @State private var discard:Draft?
@@ -456,6 +470,11 @@ struct Account:View {
     var body:some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink { NotificationPreferences() } label: {
+                        LabeledContent {Text(alerts.enabled ? "On":"Off")} label: {Label("Notifications",systemImage:"bell.badge")}
+                    }
+                }
                 Section("Connection"){
                     LabeledContent("Workspace",value:s.workspaceName)
                     WorkspaceSwitcherButton()
@@ -505,7 +524,15 @@ struct Account:View {
                             Button("Remove copies",role:.destructive){ s.clearSaved() }
                         }
                 }
-                Button("Sign out",role:.destructive){s.signOut()}.disabled(s.syncing || s.busy)
+                Button("Sign out",role:.destructive){
+                    s.monitor(false)
+                    Task {
+                        if alerts.enabled {await alerts.turnOff(s)}
+                        alerts.destination=nil
+                        s.signOut()
+                        if s.paired {s.monitor(true)}
+                    }
+                }.disabled(s.syncing || s.busy)
             }.navigationTitle("Sync")
         }
     }

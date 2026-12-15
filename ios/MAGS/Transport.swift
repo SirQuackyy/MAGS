@@ -35,6 +35,23 @@ struct Transport {
         guard data.count<=8388608 else { throw Issue.oversized }
         return data
     }
+    func notificationSettings(scope:String,device:String,op:String,token:String?=nil,
+                              reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true) async throws -> String {
+        guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status"].contains(op),
+              profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
+        var fields:[String:Any]=["op":op,"device":device]
+        if op=="register" {
+            guard let token,token.matches(#"([a-f0-9]{2}){16,128}"#) else { throw Issue.invalid }
+            fields["token"]=token
+            fields["reviews"]=reviews
+            fields["failures"]=failures
+            fields["completions"]=completions
+            fields["sound"]=sound
+        }
+        let reply=try await request("notifications/"+scope,body:try JSONSerialization.data(withJSONObject:fields),method:"POST")
+        guard let state=(try JSONSerialization.jsonObject(with:reply) as? [String:String])?["state"] else { throw Issue.invalid }
+        return state
+    }
     func events(after:Int64) async throws -> [Event] {
         let data=try await request("events?after=\(after)")
         return try JSONDecoder().decode([Event].self,from:data)

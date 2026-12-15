@@ -90,6 +90,29 @@ struct SignIn {
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        let provider=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:p.origin,clientId:p.clientId,commit:p.commit)
+        let device=UUID().uuidString.lowercased(),scope=try Workspace.scope(for:"notifications")
+        let token=String(repeating:"af",count:32)
+        let notifier=Transport(profile:provider,token:"fixture") { req in
+            let url=req.url!
+            precondition(req.httpMethod=="POST" && url.path=="/v1/projects/staging/notifications/"+scope)
+            precondition(req.value(forHTTPHeaderField:"Authorization")=="Bearer fixture" && !url.absoluteString.contains(token))
+            let fields=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            precondition(fields["device"] as? String==device)
+            if fields["op"] as? String=="register" {
+                precondition(fields["token"] as? String==token && fields["sound"] as? Bool==false && fields["reviews"] as? Bool==true)
+            }else {precondition(fields.count==2)}
+            return (Data(#"{"state":"on"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        for op in ["register","status","test","disable"] {
+            let state=try await notifier.notificationSettings(scope:scope,device:device,op:op,token:token,sound:false)
+            precondition(state=="on")
+        }
+        do{
+            _=try await Transport(profile:p,token:"fixture"){_ in fatalError("Untrusted push origin")}.notificationSettings(scope:scope,device:device,op:"register",token:token)
+            fatalError("Accepted unrelated service")
+        }catch Issue.invalid{}
+        print("PASS • notification scope, authorization, preference encoding and token isolation")
         try await reviewBoard(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)
