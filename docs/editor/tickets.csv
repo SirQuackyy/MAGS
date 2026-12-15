@@ -11,19 +11,19 @@ M07,Harden the live session,M04 M05,partial,ledger.md
 M08,Ship the local Scene workflow,M06 M07,partial,ledger.md
 M08K,Connect Unity history and Scene tool shortcuts,M05K M08,partial,ledger.md
 M09,Ship split Game and QA,M08,partial,ledger.md
-M10,Move Home and Codex into dock,M05 M06,pending,
-M11,Bind Blueprint and Workflows,M10,pending,
-M12,Bind asset approvals,M11,pending,
+M10,Move Home and Codex into dock,M05 M06,partial,ledger.md
+M11,Bind Blueprint and Workflows,M10,partial,ledger.md
+M12,Bind asset approvals,M11,partial,ledger.md
 M13,Integrate review and Quick Edit,M09 M12,pending,
 M14,Unify manual tool discovery,M05 M06,partial,ledger.md
-M15,Project browser and Asset Forge,M08 M12 M14,pending,
-M16,Lighting and Timeline,M09 M14 M15,pending,
-M17,Join Workspace status,M05 M06,pending,
+M15,Project browser and Asset Forge,M08 M12 M14,partial,ledger.md
+M16,Lighting and Timeline,M09 M14 M15,partial,ledger.md
+M17,Join Workspace status,M05 M06,partial,ledger.md
 M18,Add coordinated Workspace actions,M07 M17,pending,
 M19,Implement conflict resolution,M18,pending,
 M20,Surface service routes and receipts,M14 M17,pending,
-M21,Validate Companion compatibility,M12 M19 M20,pending,
-M22,"Complete build, settings and parity",M10 M14 M17,pending,
+M21,Validate Companion compatibility,M12 M19 M20,partial,ledger.md
+M22,"Complete build, settings and parity",M10 M14 M17,partial,ledger.md
 M09K,Verify shortcut coverage across the editor,M08K M09 M16 M22,partial,ledger.md
 M23,Run full acceptance matrix,M13 M16 M21 M22 M09K,partial,ledger.md
-M24,Stage reversible rollout,M23,pending,
+M24,Stage reversible rollout,M23,partial,ledger.md

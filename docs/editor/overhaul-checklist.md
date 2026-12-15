@@ -1,0 +1,839 @@
+# MAGS desktop overhaul checklist
+
+**14 December 2026 · engine-redesign · local development**
+
+The approved backlog has **28 milestones**. 24 have partial evidence and 4 await the redesigned implementation. **0 have full acceptance.** A partial milestone can have a single tested component or a working local flow. This is not a percentage of delivery.
+
+The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
+
+## What to do first
+
+Fix the 720p presentation gaps and protect the active edit. In parallel, make the tool and asset workflow coherent. The next complete demonstration starts with one selected lantern, opens the relevant tool, compares the result in context, verifies everything included, auditions the sound, tests one crossing and returns to the same selection. A local merge is a separate decision.
+
+1. **P0 · Stop stale frames and ambiguous changes** (M01–M04 · M07). Measure a visible 720p view and split Game separately. Record time to the next paint, dropped sequences and memory. Label stale output and disable mutations until state is reconciled. Reproduce Undo from Unity and from MAGS.
+2. **P0 · Make every proposed change inspectable** (M12 · M14–M16). Open the exact artifact from a tool, task, console or review. Preserve the source, recipe, role, destination, current revision, selected variant and verified files. Separate preview, staging, approval and applying the result.
+3. **P1 · Restore the reference layouts** (M05–M09 · M05K · M08K). Match the compact Studio proportions, reflow Playtest and provide a wide Review canvas. Stop moving controls under the pointer. Test keyboard-only and mouse-only operation at laptop and external-display sizes.
+4. **P1 · Finish one feature from request to revert** (M10–M13). Track one target from Home through a critiqued Blueprint, worktrees, reviewed variants, final QA, tested candidate and reversible local merge. Keep Quick Edit as the separate one-task path.
+5. **P1 · Expose specialist workflows without extra modes** (M14–M16 · M22). Offer task-based workspace presets and contextual tools. Keep the same selection and history when moving between modeling, audio, code and testing. Resolve capabilities before showing actions as available.
+6. **P1 · Protect work across devices** (M17–M21). Use one Workspace. Separate Git, archive, checkpoint, device and job receipts. Preview each write and provide conflict recovery. Preserve scope, budget and exactly-once handling across offline transitions.
+7. **P2 · Prove platform and migration parity** (M09K · M22–M24). Test every shortcut context, 66 destinations, 191 tool contracts, eight roles, physical displays, native platforms and a signed device. Rehearse install and rollback before switching defaults.
+
+## Checks already supported by evidence
+
+- [x] The MAGS branch was isolated from game projects. The original local head and two later Companion changes are retained.
+- [x] Batch EditMode, interactive EditMode and interactive PlayMode passed two fixture tests each. A live Console response also reached the desktop.
+- [x] In the disposable project, two identically named lanterns were picked separately. One drag produced one native Undo. Save and reopen, 100 direct edit/Undo cycles and 50 reconnects have evidence.
+- [x] Split Game captured the final HUD, one trigger and nonzero listener samples. Releasing input, pause, step, resume and stop were exercised.
+- [x] Image comparison, GLB geometry, WAV waveform, text, GIF frames, macOS video samples and imported Unity thumbnails were tested at different layers.
+- [x] A disposable review test kept an unrelated Git edit separate, rejected changed inputs and imported the corrected set once under competing decisions.
+- [x] All 66 stable destinations and eight roles are present in the inventory. The last full paint matrix exercised both shells. All 191 tool IDs were listed from the local MCP executable.
+- [x] The locked Rust workspace at fba832c2283168d2b41df639dbd4fa45e541a48e ran 1,405 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
+
+## Stop conditions for rollout
+
+The 20-minute run missed the presentation goal. It measured 1.16 unique painted frames/s overall, 455 ms p95 frame age and a 274 s gap. A memory correction improved a short repeat but a 75 s gap remained. Visibility was not reliably controlled. Do not promote the transport from these measurements. Only 34 of 74 shortcut rows have partial Mac input evidence and 40 are untested. Live cloud, a signed physical phone, native Windows and native Linux remain open.
+
+## All 28 work items
+
+Each empty box needs a demonstration. The acceptance line is the original handoff test. Later design proposals are separated below.
+
+### M00 · Baseline and preservation
+
+**Partial** · Depends on the initial read-only audit · Reference pages 01–16
+
+The Mac checkout, two local Companion updates, remote heads and sibling worktrees were checked. Disposable labs use signed Unity 6000.5.10f1 arm64, URP 17.5 and Input System 1.20. Batch and live evidence are separate.
+
+- [ ] Repeat the baseline on every target OS and preserve a clean candidate snapshot before migration.
+- [ ] Capture the remaining historical UI stalls with the same request traced across both processes.
+
+**Acceptance**  Clean baseline report, 66 tab comparison, tool/role inventory, failing tests separated from regressions.
+
+**Evidence**  baseline-live.ndjson · batch.xml · role-inventory.json
+
+### M01 · Connection diagnostics
+
+**Partial** · Depends on M00 · Reference pages 02,06
+
+Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reached the marked project. GPUI received Console and live EditMode responses.
+
+- [ ] Exercise wrong project, stale heartbeat, busy, unsupported command and reload through the actual window.
+- [ ] Keep partial request timelines and show the exact last confirmed step after a timeout.
+
+**Acceptance**  Show timestamps through UI receipt. Simulate stale heartbeat, busy and wrong project. No batch fallback on gestures.
+
+**Evidence**  input-c.log · legacy1.log
+
+### M02 · Live Scene frames
+
+**Partial** · Depends on M01 · Reference pages 02,06
+
+Hidden URP camera, render requests, bounded GPU readback, binary socket, BGRA display, frame age and fallback are working on the Mac fixture. The long run missed its target.
+
+- [ ] Measure visible, obscured and minimized windows separately. Fix paint gaps, pacing and stale-frame transitions.
+- [ ] Test color, orientation, sizing, Retina and project switches. Measure 720p presentation at 30 fps and p95 input to visible change under 100 ms.
+- [ ] Compare transports only on matched runs. Keep still and Open in Unity available.
+
+**Acceptance**  Record 720p timing, memory, color and orientation. Cover Unity, resize and switch tabs. Demonstrate a labeled fallback.
+
+**Evidence**  stream.log · soak.log · recheck.log
+
+### M03 · One reversible edit
+
+**Partial** · Depends on M01 M02 · Reference pages 02,11
+
+Two identically named non-collider prefabs were picked separately. Fifty pointer moves yielded one rotation and one Unity Undo. Cancellation, redo, prefab overrides, stale edits, external Light changes and save/reopen were exercised.
+
+- [ ] Verify a native Unity menu Undo updates the visible MAGS selection without reselection. Cover unsaved scenes, parent changes and reload during drag.
+- [ ] Check independent edits during the gesture and confirm foreign Undo groups are never collapsed.
+
+**Acceptance**  Selection matches. Exactly one Undo, correct redo, cancel, save, reopen, stale revision rejection and prefab override.
+
+**Evidence**  picking-final.log · persistence3.log · input-c.log
+
+### M04 · Real gameplay and transport decision
+
+**Partial** · Depends on M02 M03 · Reference pages 06
+
+A trigger fired once. Final Game frames included HUD and nonzero listener samples. W release, Escape, pause, step, resume and stop worked. Hidden Game severely reduced capture.
+
+- [ ] Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
+- [ ] Test physical sound, gamepad, mouse, blur, hidden Game, reattachment mid-play and unsupported input. Decide whether to promote the transport.
+
+**Acceptance**  Video, timings and play trace show one trigger and no input leaks. Set tested capability flags and revise estimates.
+
+**Evidence**  visibility2.log · audit-play.log · pier-play.mp4
+
+### M05 · Editor state and commands
+
+**Partial** · Depends on M00 · Reference pages 01–16
+
+The opt-in GPUI editor reuses StudioApp, project routing, Tokio and the existing scheduler. Legacy and live-stream switches remain independent.
+
+- [ ] Scope all asynchronous results to project, worktree, session and cloud binding. Change projects while calls are active.
+- [ ] Verify one scheduler, one account session and one delivery for each action. Retain selection and drafts during panel moves.
+
+**Acceptance**  Project switch drops stale results. Existing UI still works. No duplicate scheduler or account sign-in.
+
+**Evidence**  matrix5.log · set-workspace.log
+
+### M05K · Keyboard registry and editing
+
+**Partial** · Depends on M05 · Reference pages 01–16
+
+Menus, command search, tooltips and editor input use a shared registry. Text history, simulated composition, profile overrides and compatible read-only Unity bindings have local evidence.
+
+- [ ] Finish the remapping and conflict UI. Import only representable commands and explain skipped rows.
+- [ ] Exercise actual IMEs, non-US layouts, reserved chords, modal precedence and a second focused window on each OS.
+
+**Acceptance**  One invocation per key, correct field history, role and OS restrictions, discoverable shortcuts and profile persistence.
+
+**Evidence**  text1.log · profile-schema.log · test-float.log
+
+### M06 · Docking and layouts
+
+**Partial** · Depends on M05 M05K · Reference pages 02,06,15
+
+Studio, Playtest and Review support resizing and restore. Three groups detach, reattach and restore. Four-window recovery passed at 2× with a simulated missing display.
+
+- [ ] Support arbitrary tabs, splits, edge and center drop targets and separate Scene and Game windows.
+- [ ] Add existing-layout migration, named Save As, rename, reset, undo layout changes and keyboard moves.
+- [ ] Test corrupted preferences, per-project state, 1×, mixed DPI and physical display loss.
+
+**Acceptance**  Round-trip layouts. Reset corrupt data. Restore offscreen panels. Verify keyboard flow, 1x and 2x DPI and click targets.
+
+**Evidence**  dock2.log · recover3.log
+
+### M07 · Session recovery
+
+**Partial** · Depends on M04 M05 · Reference pages 02,06
+
+Old and new packages were swapped in the lab. Fifty reconnects preserved the session and selection. A wrong owner, stale epoch and lost commit receipt were exercised.
+
+- [ ] Add desktop reconciliation for every timed-out operation. Disable writes until the outcome is known.
+- [ ] Repeat under package import, compilation, teardown, domain reload and interrupted migration. Validate Windows IPC and authorization.
+
+**Acceptance**  Old bridge works with reduced features. Pass 50 reconnects, dropped acknowledgements, import, reload and unauthorized session tests.
+
+**Evidence**  reconnect2.log · lost-ack.log · migrate-old.log · migrate-new.log
+
+### M08 · Scene authoring
+
+**Partial** · Depends on M06 M07 · Reference pages 02,11
+
+The live hierarchy, mesh picking, Frame, transform fields, increment rotation, light intensity, creation, duplicate and explicit Save are partially wired. A direct bridge stress run restored 100 of 100 edits.
+
+- [ ] Add camera orbit, pan and fly, axis gizmos, selection outline, additive-scene grouping and multi-select.
+- [ ] Complete rename, reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As and unsupported handoff.
+- [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
+
+**Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
+
+**Evidence**  100-cycles-c.log · properties3.log · panels-final.log
+
+### M08K · Scene commands and native Undo
+
+**Partial** · Depends on M05K M08 · Reference pages 02,11,15
+
+Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session copy/paste and duplicate each have scoped evidence. Rect remains a fallback.
+
+- [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
+- [ ] Test both directions of native Undo and Redo, a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus.
+
+**Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
+
+**Evidence**  input-c.log · clip1.log · panels-final.log
+
+### M09 · Playtest and QA
+
+**Partial** · Depends on M08 · Reference pages 06
+
+Split camera and final Game output, explicit keyboard capture and temporary Play status are visible. Stop reconnects to the edit session.
+
+- [ ] Move Inspector under Hierarchy and give the lower area to workflow and test evidence. Add a replay ruler and failure markers.
+- [ ] Pair virtual devices, release on every exit path and distinguish camera fallback from final HUD.
+- [ ] Diff eligible temporary tweaks after Stop and apply chosen values through a fresh Undo group. Bind QA to the exact candidate.
+
+**Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
+
+**Evidence**  audit-play-small.png · split-final.log · visibility2.log
+
+### M10 · Home, project switching and Codex
+
+**Partial** · Depends on M05 M06 · Reference pages 01,02,16
+
+Current Home, project setup, composer and route entry points remain available. The isolated lab deliberately has no signed-in Codex session.
+
+- [ ] Build the project picker, recent scene, backlog, knowledge and health state in the dock. Add explicit scene, asset and diagnostic pins with a revision.
+- [ ] Run Ideation, CodeOnly, AssetOnly, FullFeature and QuickEdit. Switch projects mid-turn, restore threads, ordered modules and notes without duplicate submission.
+
+**Acceptance**  Route all five task classes. Change projects during a turn. Reopen in-progress thread without double submit.
+
+**Evidence**  matrix5.log · role-inventory.json
+
+### M11 · Blueprint and workflow
+
+**Partial** · Depends on M10 · Reference pages 03,04
+
+Current project engine, routing, eight lanes, tiered gates and existing workflow destinations are preserved. The redesigned end-to-end flow remains unverified.
+
+- [ ] Present versioned constraints, critiques, acceptance criteria, dirty source and exact agent HEAD. Test approve, revise and reject.
+- [ ] Link DAG, accessible task table, activity, files, cost and retries. Show actual dependency merges, QA last, pauses and recovery after restart.
+
+**Acceptance**  Change constraints, reject and approve. Show dependency and final QA order. Retry only eligible tasks after restart.
+
+**Evidence**  matrix5.log · set-workspace.log
+
+### M12 · Review before import
+
+**Partial** · Depends on M11 · Reference pages 05
+
+Image comparison, mesh orbit, waveform, text, GIF, sampled macOS video and imported Unity thumbnails have local evidence. A disposable SQLite and Git test sent a revision back, rejected stale content and imported its correction exactly once.
+
+- [ ] Bind automatic Current and Proposed views to actual revisions. Show visual property changes, budgets, destination, affected instances and next item.
+- [ ] Verify all companion files, archived decisions and cloud revisions through the live review UI. Confirm the dependent task actually starts once.
+- [ ] Exercise real role worktree recovery after a failed Git operation. Keep automated policy and explicit human decisions distinct.
+
+**Acceptance**  Send back one variant. Reject stale approval. Accept the corrected asset once and verify downstream work unblocks.
+
+**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log
+
+### M13 · Merge and Quick Edit
+
+**Pending** · Depends on M09 M12 · Reference pages 07,13
+
+No acceptance of the redesigned surfaces. Existing paths remain available.
+
+- [ ] Show property and text diffs, branch target and exact candidate SHA. Invalidate checks as soon as it changes.
+- [ ] Test failed checks, conflict recovery, a disposable local merge and revert. Publishing stays separate.
+- [ ] Route Quick Edit to one isolated Unity Systems task, show compile evidence and diff, then test Apply and Discard without the planning gate.
+
+**Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
+
+**Evidence**  No redesigned flow verified
+
+### M14 · Tool discovery and direct use
+
+**Partial** · Depends on M05 M06 · Reference pages 02,10,16
+
+Compiled tool listings match 191 unique IDs, eight role-specific grants and 66 stable destinations. Seven generator surfaces have direct links to inspect their output.
+
+- [ ] Build searchable aliases, favorites, recent tools, validated forms and disabled reasons. Keep every tool individually callable under its original grants.
+- [ ] Attach a preview or a clear read-only report to every result and run every eligible direct action with Codex offline.
+
+**Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
+
+**Evidence**  descriptions.json · describe.log · role-inventory.json
+
+### M15 · Project browser and Asset Forge
+
+**Partial** · Depends on M08 M12 M14 · Reference pages 05,10
+
+Project selection can open an output and a submission can be addressed by ID. Manual file sets, media previews and Unity material/prefab thumbnails are available.
+
+- [ ] Replace generic tiles with a searchable thumbnail tree/grid, breadcrumbs, favorites and missing-LFS state.
+- [ ] Move and rename through AssetDatabase. Test reference preservation, drag and drop, pivot, topology, textures, LOD, variant history, stage and approve.
+
+**Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
+
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log
+
+### M16 · Lighting and cutscene Timeline
+
+**Partial** · Depends on M09 M14 M15 · Reference pages 11,12
+
+Light intensity and Undo were verified on a prefab fixture. Storyboards and sheets can be inspected. Sampled video has a position strip and playback controls.
+
+- [ ] Preview presets with the same camera and exposure. Show linked instances, overrides, restore, explicit application and separate baking.
+- [ ] Implement shot list, scrub, trim, camera blends, animation, audio, signals and safe round-trip in cutscene.rs. Preserve unsupported clips and keep timeline.rs for Codex history.
+
+**Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
+
+**Evidence**  properties3.log · media3.log
+
+### M17 · One Workspace
+
+**Partial** · Depends on M05 M06 · Reference pages 08
+
+Local project identity, branch or detached HEAD, cached upstream, conflicts and LFS pointers have a read-only summary. An unknown checkpoint remains unknown.
+
+- [ ] Combine branch history, verified LFS objects, archive, checkpoint digest, devices, service health and jobs in one tab.
+- [ ] Show source and freshness of each fact. Verify local-only, unpaired, stale, behind and disconnected combinations across projects.
+
+**Acceptance**  One panel shows local-only, behind, unpaired and disconnected states without implying missing acknowledgements.
+
+**Evidence**  pick1-workspace-small.png · set-workspace.log
+
+### M18 · Workspace operations
+
+**Pending** · Depends on M07 M17 · Reference pages 08
+
+Redesigned writes are pending.
+
+- [ ] Preview each Fetch, Pull, Push, Sync and Restore operation with project, branch, changed files and data loss risk.
+- [ ] Guard dirty Unity state, branch head, binding and accepted digest. Keep ordinary Git and LFS history separate from the snapshot archive.
+- [ ] Prove independent outcomes and safe retry after a partial result.
+
+**Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
+
+**Evidence**  No live writes
+
+### M19 · Conflict resolution
+
+**Pending** · Depends on M18 · Reference pages 09
+
+Companion conflict fixtures provide supporting evidence. The desktop resolver remains pending.
+
+- [ ] Keep conflicts inside Workspace. Compare base, local and incoming hashes with text, binary and asset/meta previews.
+- [ ] Offer keep, merge and preserve-both choices where safe. Record recovery copies and journal stages before replacement.
+- [ ] Make conditional writes. Reopen a stale conflict, simulate crashes and reconcile a lost acknowledgement without replay.
+
+**Acceptance**  Resolve text and binary races without data loss. Recover after a lost reply and crash. Stale base reopens the conflict.
+
+**Evidence**  sync2.log covers Companion only
+
+### M20 · Service controls and cloud jobs
+
+**Pending** · Depends on M14 M17 · Reference pages 08,16
+
+Redesigned desktop service actions and live cloud validation are pending.
+
+- [ ] Show account and project scope, runtime, capability, lease, cost, budget, job identity, logs, cancel and review receipts.
+- [ ] Test desktop local-first and Companion cloud-first. Only eligible unavailability allows fallback. Query the original receipt after uncertainty.
+- [ ] Prove one independent cloud task with the desktop offline under separate authorization. Never rerun a denial or charge.
+
+**Acceptance**  Verified independent job, cancelled task, unavailable runtime and uncertain completion display accurately. No double billing or leaked credentials.
+
+**Evidence**  Live cloud untested
+
+### M21 · Companion compatibility
+
+**Partial** · Depends on M12 M19 M20 · Reference pages 04,05,08,09
+
+Two newer local Companion revisions were preserved. Offline drafts, multipart inputs, verified files, retries, conflicts and lost acknowledgements passed injected Swift checks. Two unsigned iOS targets built.
+
+- [ ] Pair a signed device in a disposable workspace. Verify browsing, attachment hashes, approvals, retries, disconnect and matching checkpoint after reconnect.
+- [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
+
+**Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
+
+**Evidence**  contract2.log · sync2.log · device2.log · xcode2.log · level2.log
+
+### M22 · Build Profiles, permissions and parity
+
+**Partial** · Depends on M10 M14 M17 · Reference pages 14,15,16
+
+The original destinations and roles remain discoverable. The Build Profiles chord reaches the existing shipping destination.
+
+- [ ] Build platform profiles with ordered scenes, modules, output, runner, signing diagnostics, logs and release evidence. Test Build and Run separately from Publish.
+- [ ] Complete setup, update, keys, local trust, budgets, per-role execution, model, tools, gates and autopilot. Audit every destination.
+
+**Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
+
+**Evidence**  matrix5.log · panels-final.log · describe.log
+
+### M09K · Keyboard acceptance
+
+**Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
+
+The row-by-row ledger has 34 partial Mac checks and 40 untested rows out of 74. There is no platform-wide pass.
+
+- [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
+- [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
+
+**Acceptance**  No wrong-context actions. Verify blur, repeats, profiles, IME, non-US keyboards, both Undo paths and all applicable desktop targets.
+
+**Evidence**  shortcut-evidence.csv
+
+### M23 · End-to-end acceptance
+
+**Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
+
+Local Rust, GPUI, Unity, package migration and mobile fixtures have evidence. The first long-run performance test failed.
+
+- [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
+- [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
+
+**Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
+
+**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log
+
+### M24 · Reversible rollout
+
+**Partial** · Depends on M23 · Reference pages 01–16
+
+The editor is opt-in. The legacy shell, still preview, reduced bridge path and isolated package rollback remain available.
+
+- [ ] Version and back up layouts and preferences. Rehearse install, upgrade, package diff, rollback and old-client compatibility without replacing custom files.
+- [ ] Require parity, performance and recovery evidence before promotion. Keep releases, deployment, publishing and spending separately authorized.
+
+**Acceptance**  Install, upgrade and roll back locally. Keep unverified surfaces disabled. No releases, pushes or deployments without separate authorization.
+
+**Evidence**  migrate-old.log · migrate-new.log · legacy1.log
+
+## Design review across all 16 approved screens
+
+The observed state is distinguished from the proposed interaction and the remaining acceptance test. The demo game, example statuses and PDF navigation footer are excluded from the application.
+
+### 01 · Home · M10 · M17
+
+**Reference**  Project list, one recent scene, backlog and a scoped composer.
+
+**Current evidence**  The fixture deliberately opens an active scene. The full redesigned Home has no current visual sign-off.
+
+- [ ] Resume the last safe context with scene, branch, local changes and work in progress. Put setup blockers beside Open. Show which files a request will use before sending.
+- [ ] Reopen a local-only project and resume a draft by keyboard. Switch projects during loading and verify the first project cannot populate the second.
+
+### 02 · Scene · M02 · M03 · M06 · M08
+
+**Reference**  Compact global bar, tree over Workspace, viewport over Project, Inspector over Agent.
+
+**Current evidence**  The live Studio capture has the right broad proportions. Identically named rows are hard to disambiguate, tool letters substitute for gizmos and the shelf mostly shows generic icons.
+
+- [ ] Keep the reference layout. Add searchable collapsible scene groups, a selection outline and a vertical tool strip with shortcuts. Pin Inspector to an object, reveal its path, and offer a typed alternative to any drag.
+- [ ] Pick the second lantern, inspect its parent, rotate once and undo from either app. Prove keyboard focus, snap and clear target identity at 1× and 2×.
+
+### 03 · Blueprint · M10 · M11
+
+**Reference**  Target look, task owners, dependencies, acceptance criteria and review.
+
+**Current evidence**  Existing gate routing is retained. The new versioned approval surface still needs a complete rehearsal.
+
+- [ ] Lead with what changes, what stays untouched and which revision agents see. Put critique beside the affected task. Show changes since the prior draft and a concise list alternative to the graph.
+- [ ] Revise one constraint without losing notes. Both the new version and the invalidated old approval must be obvious to a keyboard-only reviewer.
+
+### 04 · Workflow · M11 · M20
+
+**Reference**  Work queue, DAG, activity and role-specific deliverable.
+
+**Current evidence**  Live agent execution was intentionally excluded from the test lab. Paint coverage gives no evidence of retry correctness.
+
+- [ ] Keep Graph, Timeline and Changes synchronized to one task. Show owner, input revision, blocking dependency, last receipt and one safe next action. Open artifacts without leaving the task.
+- [ ] Test failure, pause, restart and one eligible retry. Offer a readable list and preserve the selected task after recovery.
+
+### 05 · Asset Review · M12 · M15
+
+**Reference**  Current/proposed split, property changes, checks, note, decision and next item.
+
+**Current evidence**  The viewer supports manual comparison. The first capture showed duplicate staged files and lost queue context. Grouping and parent highlighting now have GPUI evidence.
+
+- [ ] Open the exact submitted revision. Pair with a verified original, hold camera and exposure constant, show a property delta strip and keep the decision area visible. Keep companions grouped. Return to the same variant and note after inspection.
+- [ ] Review model, texture and chime together. Block a changed digest. Demonstrate send-back, a corrected version and precisely one receipt. Provide keyboard alternatives to dragging the divider.
+
+### 06 · Split Playtest · M04 · M09
+
+**Reference**  Scene and Game fill the upper area, Inspector moves left, workflow and replay fill the lower area.
+
+**Current evidence**  Current Playtest keeps a wide Inspector at right and project tiles below. Narrow views have substantial letterboxing. A final-frame HUD is visible, and hidden Game capture can stall.
+
+- [ ] Reflow into the page 6 arrangement on explicit Playtest selection. Put current input owner, Escape hint and freshness on the relevant viewport. Put event markers, timestamps and QA results directly below Game.
+- [ ] Measure usable pixels and latency at laptop and monitor sizes. Reproduce one crossing, a missed trigger, pause, step, focus loss, a hidden Game and Stop. Never conceal a stalled feed.
+
+### 07 · Merge · M13 · M23
+
+**Reference**  Before and after values, text diff, candidate checks and branch destination.
+
+**Current evidence**  The two local Companion integrations have exact-SHA test evidence. That evidence does not exercise the redesigned Merge screen.
+
+- [ ] Show base, candidate and target. Pair each check with a tested revision and provide a failure jump. Keep local merge, revert and remote publication separate.
+- [ ] Advance the branch during review. Expire previous checks, block the stale merge and test merge and revert in a disposable checkout.
+
+### 08 · Workspace · M17 · M18 · M20
+
+**Reference**  Branches and devices, history and checkpoints, services and cloud jobs.
+
+**Current evidence**  The prototype shows local repository facts. Remote LFS, accepted service revision, device progress and job execution need independent proof.
+
+- [ ] Use one Workspace tab. Select a change once to trace its Git commit, archive, checkpoint digest, device acknowledgements and job receipts. Show last observation and pending operations separately.
+- [ ] Disconnect a phone while a branch is current. Keep each status truthful. Test fetch without sync and sync without mutating the normal branch.
+
+### 09 · Conflict recovery · M18 · M19
+
+**Reference**  The same Workspace with base, local, remote and a proposed result.
+
+**Current evidence**  The Swift conflict test covers a fixture. No complete desktop recovery view is verified.
+
+- [ ] Keep project and service context while changing only the center pane. Let users compare both originals, preview the result and inspect the recovery copy. Keep assets and metadata together.
+- [ ] Resolve text and binary examples by keyboard, simulate a crash and lost acknowledgement, and reject publication after the accepted digest changes.
+
+### 10 · Project and Asset Forge · M14 · M15
+
+**Reference**  Asset tree, thumbnail shelf, large orbit preview and variant controls.
+
+**Current evidence**  The model viewer shows geometry and a metre grid. Generic Project tiles, an incomplete browser and absent material parity limit visual judgment.
+
+- [ ] Select a source once. Keep a variant strip, locked orbit, scale reference, triangle and texture budgets, pivot, materials and affected references visible. Stage from this view and return to the same source after a decision.
+- [ ] Move a referenced prefab through Unity, compare two variants under matched conditions, inspect a missing LFS object and stage the selected revision without touching the original.
+
+### 11 · Lighting · M08 · M16
+
+**Reference**  Viewport gizmos, light properties, overrides and time-of-day previews.
+
+**Current evidence**  Light intensity and Undo have evidence. The staged day/night and bake workflow is incomplete.
+
+- [ ] Provide temporary lighting presets using the selected camera, numeric time entry and before/after wipe. Show affected instances, then separate instance change, prefab application and bake.
+- [ ] Cancel a trial and verify the precise previous state. Test dirty scenes, overrides, locked exposure, unsupported renderers and keyboard adjustment.
+
+### 12 · Cutscenes · M16 · M09K
+
+**Reference**  Shot thumbnails, large monitor, Inspector, tracks, waveforms and playhead.
+
+**Current evidence**  Storyboard inspection and movie sampling work. A sampled clip is insufficient for frame-accurate authoring.
+
+- [ ] Use one playhead for shots, camera, animation, dialogue, audio and signals. Let users scrub a waveform to an exact event. Distinguish an editable source from rendered output and Codex history.
+- [ ] Round-trip a timed cue through Unity. Exercise frame stepping, keyboard trim, mixed-rate clips and unsupported tracks without changing them.
+
+### 13 · Quick Edit · M13 · M05K
+
+**Reference**  Selected object, isolated change, inline diff and Apply or Discard.
+
+**Current evidence**  Current routing is preserved. No verified redesigned isolated task or Apply/Discard run.
+
+- [ ] Keep the selected target and working revision fixed. Show scope, property or code delta and compile result beside the scene. Let users audition changes such as volume without changing the original clip.
+- [ ] Make a one-task edit, fail compilation, recover and discard. Then apply once on a fresh revision. Ensure no planning gate or merge is invoked accidentally.
+
+### 14 · Build Profiles · M22 · M23
+
+**Reference**  Platform, architecture, scene order, signing state, history and preflight.
+
+**Current evidence**  The keyboard path reaches Ship. The iOS Companion builds prove a different product path.
+
+- [ ] Show a single target summary and the first actionable blocker. Jump directly to missing module, license, scene or signing details. Keep build artifacts linked to their exact revision.
+- [ ] Build to a temporary folder. Separate Build, Build and Run, and Publish. Verify release actions cannot be triggered through a default selection.
+
+### 15 · Layouts · M06 · M09K
+
+**Reference**  Preset thumbnails, dock targets, density, scale and restoration.
+
+**Current evidence**  Three presets and three detachable groups are present. Free placement and physical mixed-display recovery remain incomplete.
+
+- [ ] Add live drop previews, a keyboard Move Panel menu and a one-step restore. Provide optional task layouts using the same panels. Remember zoom, scroll, pin, draft and focus for each project.
+- [ ] Move each panel without a mouse. Unplug a display, change scaling, corrupt a layout and restore the last valid version without losing a draft.
+
+### 16 · Agents and permissions · M10 · M14 · M20 · M22
+
+**Reference**  Eight roles, execution route, allowed tools and distinct approval gates.
+
+**Current evidence**  Role inventories match both executables. A role listing cannot establish local permission, installation or service readiness.
+
+- [ ] Show why an action is available, what it reads and writes, whether it leaves the device and whose policy controls it. Keep role settings and personal layout preferences independent.
+- [ ] Disable a grant, request a denied cloud action and verify no fallback or second charge. Ensure a project file cannot grant itself machine trust.
+
+## Professional workflows
+
+These are task layouts and entry points. They confer no extra tool permissions.
+
+### Level design and world building
+
+Select a scene object → Frame → adjust → Play here → return to selection
+
+- [ ] Scene outline, terrain, route and camera bookmarks, real scale and collision layers.
+- [ ] Keep the same object, view and Inspector pin after exiting Play. Expose changes since last save.
+
+### Game and systems design
+
+Select a mechanic → change a parameter → simulate → compare runs → keep a value
+
+- [ ] Editable table, distributions, curves, scenario, seed, affected objects and before/after values.
+- [ ] Make a temporary change and keep just one field through Undo. Preserve the baseline run.
+
+### Programming and technical design
+
+Open a diagnostic → jump to symbol or object → inspect diff → test candidate → return
+
+- [ ] File and symbol breadcrumbs, property diff, test output, thread context and exact worktree SHA.
+- [ ] One navigation action takes a failure to its source. A new commit expires the old result.
+
+### 3D modeling and technical art
+
+Pick a source → create variant → compare geometry and appearance → inspect references → stage
+
+- [ ] Synchronized orbit, wireframe, scale, pivot, UV, LOD, normals, materials, textures and actual Unity render when available.
+- [ ] Inspect the same camera angle on A and B. Flag missing dependencies and distinguish geometry from a final render.
+
+### 2D art, UI and accessibility
+
+Select a sprite or screen → preview sizes → inspect layout → compare → stage
+
+- [ ] Pixel grid, alpha, channel masks, nine-slice, atlas bleed, safe areas, localization stress and keyboard focus order.
+- [ ] Inspect smallest and largest supported sizes and a long translation. Confirm transparent edges and tab order.
+
+### Animation and rigging
+
+Load a rig → audition clip → scrub contacts → compare variants → send back
+
+- [ ] Skeleton, motion path, root motion, blend, loop seam, contact markers and exact-frame notes.
+- [ ] Select a footfall, attach feedback to the clip revision and recover the same frame after switching tabs.
+
+### Lighting, VFX and environment
+
+Select a light or effect → isolate → preview in context → compare exposure → apply
+
+- [ ] Matched camera and exposure, time-of-day strip, particle loop, overdraw, linked instances and clear bake cost.
+- [ ] Cancel restores prior values and does not bake. Explain whether an override affects the instance or prefab.
+
+### Sound and music
+
+Audition a candidate → compare with the current cue → loop → test in scene → decide
+
+- [ ] Transport, waveform, loudness, peak, loop seam, spatial falloff and event timing. Offer safe level matching without rewriting originals.
+- [ ] Switch samples without overlap or volume jumps. Stop reliably on blur and verify one in-game playback per trigger.
+
+### Narrative, localization and cinematics
+
+Select a line or shot → preview timing in context → change → scrub → round-trip
+
+- [ ] Story branch, speaker, subtitle wrapping, voice timing, camera tracks, waveforms and signals.
+- [ ] Retain unsupported tracks and translated text. Switch language at the same playhead position.
+
+### QA and accessibility testing
+
+Replay a route → select a failed event → inspect frame and log → reproduce → attach evidence
+
+- [ ] Candidate SHA, input ownership, test seed, HUD, expected and actual images, difference view, logs and frame age.
+- [ ] Reach the first divergence without searching a log. Mark missing frames and unexecuted checks explicitly.
+
+### Production and collaboration
+
+Find the next blocker → inspect dependencies → request changes → follow one receipt
+
+- [ ] Owner, why blocked, time, cost, task graph and table, affected files, approval status, device and service receipts.
+- [ ] Return to the same task and revision after a decision. No duplicate actions on reconnect.
+
+### Build, release and tools engineering
+
+Choose target → review preflight → run locally → inspect output → archive evidence
+
+- [ ] Target, scene list, module availability, signing identity status, footprint delta and revision-linked build log.
+- [ ] Explain the first blocker and how to recover. Publishing needs its own explicit action.
+
+## Preview standards for every output
+
+Preserve the original file, generation settings, project, worktree, stable object identity, digest, destination, affected dependencies and review revision. Show what can be proven. Unverified previews carry a capability label. A file opened manually never acquires an approval action.
+
+- [ ] **Images and textures · Partial**. Image wipe, pin, zoom, pan, 1:1 and backgrounds. Add channel and mip controls, tiling, texture memory and matching-camera material comparisons.
+- [ ] **Models and prefabs · Partial**. Interactive GLB geometry, grid and imported Unity reference thumbnail. Add matched material rendering, dependency graph, pivot and LOD overlays, collision and per-platform budgets.
+- [ ] **Materials, shaders and lighting · Partial**. Light edit and Undo, loaded Unity material thumbnail. Add shader errors, render pipeline compatibility, A/B on a neutral mesh and the real bound object.
+- [ ] **Sprites, UI and fonts · Partial**. Image inspection and sampled animation. Add atlas region, pixel alignment, scaling, safe areas, missing glyphs, focus order and screen-size previews.
+- [ ] **Rig and animation · Partial**. Viewer controls and GIF sequence stepping. Add rig validation, clip list, pose overlay, retargeting, root displacement, contact and loop checks.
+- [ ] **VFX and particles · Partial**. Output sets link to generated media. Add real-time preview, loop duration, spawn bounds, performance and fallback filmstrips for unsupported effects.
+- [ ] **Audio and music · Partial**. WAV waveform, loudness, peak, length and loop controls. Add synchronized A/B, seeking, solo/mute, spatial scene audition and verified playback on actual devices.
+- [ ] **Movies, shots and cutscenes · Partial**. Up to 32 silent macOS samples, timed jumps, Play, Pause and step. Add original-rate synchronized playback, exact frames and audio, editable track timing and non-Mac backends.
+- [ ] **Scenes, terrain and levels · Partial**. Local authoritative camera and split Game frames. Add placement ghosts, top-down map, collision, navigation and path overlays with seed and affected-area summaries.
+- [ ] **Code, data and configuration · Partial**. Bounded text excerpts, existing code and review destinations. Add syntax and property diffs, editable tables, diagnostics, unit labels, schema checks and a jump to source.
+- [ ] **Narrative and localization · Open**. Original tools remain accessible. Add flow preview, branches, dialogue playback, translated overflow checks and speaker timing.
+- [ ] **Tests, reports and performance · Partial**. Existing logs, separate command timings and trigger evidence. Add expected/actual/difference views, traces, selected events and budget regressions linked to the precise build.
+- [ ] **Builds, archives and sync · Open**. Build and sync fixtures are separate from the requested panel. Show manifest, additions, removals, hashes, LFS availability, footprint and recovery plan before write.
+- [ ] **Jobs, approvals and actions without a visual artifact · Open**. Role inventory and current controls remain available. Show requested inputs, target, affected files, dry-run diff when supported, estimate, route, permissions and terminal receipt. Display uncertainty without re-executing.
+- [ ] **Unsupported or proprietary files · Partial**. Unavailable feedback and manual file selection. Add safe metadata, verified companion render, capability reason and explicit handoff to an installed authoring tool. Never autoplay scripts or auto-import.
+
+## Research applied to MAGS
+
+These are workflow proposals informed by the cited product manuals. They are separate from the signed-off mockup and local verification results.
+
+- [Unity · Focused Inspectors](https://docs.unity3d.com/6000.0/Documentation/Manual/InspectorFocused.html). Unity lets a docked Inspector follow one target while selection changes elsewhere. Pin one object, component or asset. Give it a visible lock, exact scene path and Reveal. On project or epoch change, invalidate transient handles and explain why.
+- [Unreal Engine · Content Drawer](https://dev.epicgames.com/documentation/unreal-engine/unreal-editor-interface). A temporary asset browser can become part of the persistent layout. Keep Project docked in Studio. Offer a temporary browser over Scene or Timeline, then restore focus and selection on dismissal. Let it stay open when pinned.
+- [Unreal Engine · Reference Viewer](https://dev.epicgames.com/documentation/en-us/unreal-engine/reference-viewer-in-unreal-engine). The reference graph shows assets using a selection and assets it depends on. Show Used by and Requires on a variant before import. Make the graph optional and supply a navigable list with counts and missing references.
+- [Godot · Workspace and bottom panels](https://docs.godotengine.org/en/stable/getting_started/introduction/first_look_at_the_editor.html). Godot shares lower space between debugging, animation and other contextual editors. Keep one lower panel stack. Suggest the relevant tab on a compile failure or play event, without moving keyboard focus or destroying the previous tab.
+- [Blender · Task workspaces](https://docs.blender.org/manual/en/5.2/interface/window_system/workspaces.html). Blender groups editors into task-oriented layouts. Keep Studio, Playtest and Review as the primary presets. Let anyone save a task layout such as Rigging without changing their role, grants or the active project.
+- [VS Code · Breadcrumbs and navigation](https://code.visualstudio.com/docs/editing/editingevolved). Keyboard-accessible paths let users move between folders, files and symbols. Add a project, scene and object path above the working area, with direct sibling jumps. Back restores the prior selection, zoom, cursor and draft.
+- [Ableton Live · Browser and audition](https://www.ableton.com/en/live-manual/12/working-with-the-browser/). The browser supports filtering and auditioning content before choosing it. Audition sibling candidates at a safe level. Stop the previous sound on switching. Keep the current assignment unchanged until a separate decision.
+
+## Destination checklist
+
+Every row needs a real direct-use test, an authorized next step, disabled and missing-capability checks, a preview before writes and return-to-origin behavior. The mockup pages identify the intended home. A paint check is only evidence that GPUI could draw the destination.
+
+| Stable ID | Existing destination | Approved home | Pages | Work |
+|---|---|---|---|---|
+| home | Home | Home / Projects | 01 | M10 |
+| workflows | Workflows | Agent / Workflows | 03 04 | M11 |
+| activity | Activity | Agent / Workflows | 03 04 | M11 |
+| tools | All tools | Tools / Search | 02 10 | M14 |
+| blueprint | Workflow details | Agent / Workflows | 03 04 | M11 |
+| backlog | Backlog | Home / Projects | 01 | M10 |
+| pitches | Pitches & issues | Home / Projects | 01 | M10 |
+| design-doc | Design doc | Tools / Design | 01 04 | M14 M22 |
+| knowledge | Knowledge | Tools / Design | 01 04 | M14 M22 |
+| chat | Chat | Agent / Workflows | 03 04 | M11 |
+| jam | Game jam | Home / Projects | 01 | M10 |
+| narrative | Narrative | Tools / Design | 01 04 | M14 M22 |
+| progression | Progression | Tools / Design | 01 04 | M14 M22 |
+| ui-flow | UI flow | Tools / Design | 01 04 | M14 M22 |
+| tutorial | Tutorial | Tools / Design | 01 04 | M14 M22 |
+| balance | Balance | Tools / Design | 01 04 | M14 M22 |
+| items | Items | Tools / Design | 01 04 | M14 M22 |
+| abilities | Abilities | Tools / Design | 01 04 | M14 M22 |
+| difficulty | Difficulty | Tools / Design | 01 04 | M14 M22 |
+| checkpoints | Checkpoints | Workspace / Projects and history | 08 09 | M17 M19 |
+| code-health | Code health | Tools / Engineering | 04 07 | M14 M22 |
+| architecture | Architecture | Tools / Engineering | 04 07 | M14 M22 |
+| coverage | Coverage | Tools / Engineering | 04 07 | M14 M22 |
+| upgrades | Upgrades | Tools / Engineering | 04 07 | M14 M22 |
+| tweak | Tweak | Tools / Gameplay | 02 06 | M09 M14 |
+| feel-tuner | Feel tuner | Tools / Gameplay | 02 06 | M09 M14 |
+| review | Review queue | Agent / Reviews | 05 07 | M12 M13 |
+| forge | Asset Forge | Project / Asset Forge | 10 | M15 |
+| materials | Materials | Project / Asset Forge | 10 | M15 |
+| vfx | VFX | Project / Asset Forge | 10 | M15 |
+| animator | Animator | Tools / Animation and sound | 12 | M16 |
+| anim-2d | 2D animation | Tools / Animation and sound | 12 | M16 |
+| cutscenes | Cutscenes | Tools / Animation and sound | 12 | M16 |
+| physics-fx | Physics FX | Tools / Gameplay | 02 06 | M09 M14 |
+| scene-dressing | Scene dressing | Tools / World | 02 11 | M14 M16 |
+| music | Music | Tools / Animation and sound | 12 | M16 |
+| surface-audio | Surface audio | Tools / Animation and sound | 12 | M16 |
+| levels | Levels | Tools / World | 02 11 | M14 M16 |
+| sketch-level | Sketch level | Tools / World | 02 11 | M14 M16 |
+| terrain | Terrain | Tools / World | 02 11 | M14 M16 |
+| lighting | Lighting | Tools / World | 02 11 | M14 M16 |
+| environment | Environment | Tools / World | 02 11 | M14 M16 |
+| vehicles | Vehicles | Tools / Gameplay | 02 06 | M09 M14 |
+| cameras | Cameras | Tools / Gameplay | 02 06 | M09 M14 |
+| enemy-ai | Enemy AI | Tools / Gameplay | 02 06 | M09 M14 |
+| playtests | Playtests | Game / QA | 06 | M09 M22 |
+| heatmaps | Heatmaps | Game / QA | 06 | M09 M22 |
+| golden | Golden tests | Game / QA | 06 | M09 M22 |
+| soak | Soak tests | Game / QA | 06 | M09 M22 |
+| crashes | Crashes | Game / QA | 06 | M09 M22 |
+| performance | Performance | Game / QA | 06 | M09 M22 |
+| accessibility | Accessibility | Game / QA | 06 | M09 M22 |
+| devices | Devices | Game / QA | 06 | M09 M22 |
+| release | Release | Build / Release | 14 | M22 |
+| ship | Ship & publish | Build / Release | 14 | M22 |
+| store-kit | Store kit | Build / Release | 14 | M22 |
+| game-ci | Game CI | Build / Release | 14 | M22 |
+| licenses | Licenses | Build / Release | 14 | M22 |
+| devlog | Devlog | Build / Release | 14 | M22 |
+| localization | Localization | Build / Release | 14 | M22 |
+| workspace | Projects | Workspace / Projects and history | 08 09 | M17 M19 |
+| usage | Usage & budgets | Settings / System and tools | 15 16 | M22 |
+| agent-review | Agent review | Agent / Reviews | 05 07 | M12 M13 |
+| settings | Settings | Settings / System and tools | 15 16 | M22 |
+| setup | Setup | Settings / System and tools | 15 16 | M22 |
+| toolchain | Toolchain & keys | Settings / System and tools | 15 16 | M22 |
+
+## Keyboard checklist
+
+For every applicable platform record enabled, disabled and wrong-focus input, the active owner and exactly one action. Preserve Ctrl+Z and Ctrl+Shift+Z even on macOS alongside Cmd aliases. Ctrl+Y is the additional Windows and Linux redo alias. Unity Undo acts on the attached Editor. Git save points, jobs and decisions have separate operations.
+
+| ID | Context and action | Windows / Linux | macOS | Expected behavior | Mac evidence |
+|---|---|---|---|---|---|
+| K01 | Edit · Undo | Ctrl+Z | Cmd+Z | Use the focused document history or the attached Unity Undo stack exactly once. Never revert Git. | partial input-c.log, text1.log, picking-final.log, clip1.log |
+| K02 | Edit · Redo | Ctrl+Shift+Z | Cmd+Shift+Z | Required on all desktop platforms. A new edit invalidates the prior redo branch. | partial input-c.log and text1.log |
+| K03 | Edit · Redo alias | Ctrl+Y | — | Additional Windows and Linux alias. Respect an existing local override. | untested  |
+| K04 | Edit · Cut | Ctrl+X | Cmd+X | Only for supported text, object or asset targets. Asset cut is pending until paste succeeds. | untested  |
+| K05 | Edit · Copy | Ctrl+C | Cmd+C | Copy selected text, references or objects according to focus. | partial clip1.log · Ctrl and Cmd session reference |
+| K06 | Edit · Paste | Ctrl+V | Cmd+V | Prefer the focused field. Validate type, parent, overwrite, project and destination. | partial clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch |
+| K07 | Edit · Duplicate | Ctrl+D | Cmd+D | Duplicate the active selection through Unity. Preserve references and Undo where supported. | partial panels-final.log and duplicate3.log |
+| K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial text1.log field selection |
+| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | untested  |
+| K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial panels-final.log · scene Save only |
+| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | untested  |
+| K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | untested  |
+| K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | untested  |
+| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | untested  |
+| K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | untested  |
+| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | untested  |
+| K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | untested  |
+| K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | untested  |
+| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial panels-final.log · Up and Down only |
+| K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | untested  |
+| K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial input-c.log tool state |
+| K22 | Scene · Move tool | W | W | Show translation handles. Suspend while flying. | partial input-c.log tool state |
+| K23 | Scene · Rotate tool | E | E | Show rotation handles. Suspend while flying. | partial input-c.log tool state and Inspector drag |
+| K24 | Scene · Scale tool | R | R | Enable independent and uniform scale. | partial input-c.log tool state |
+| K25 | Scene · Rect tool | T | T | Operate on supported RectTransforms or supported 2D bounds. Show precise capability. | partial input-c.log Unity fallback only |
+| K26 | Scene · Combined transform tool | Y | Y | Expose move, rotate and scale in one gizmo. | partial input-c.log tool state |
+| K27 | Scene · Frame selection | F | F | Frame selected bounds, including a nested prefab. | partial panels-final.log and panels1-small.png |
+| K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | untested  |
+| K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | untested  |
+| K30 | Scene · Global / local | X | X | Toggle handle orientation. Never consume cut. | untested  |
+| K31 | Scene · Align selected to view | Ctrl+Shift+F | Cmd+Shift+F | Move the selected object to the editor camera pose. Undoable. Never modify a locked object. | untested  |
+| K32 | Scene · Pan | MMB drag | MMB drag | Support trackpad or one-button alternative. Remappable for accessibility. | untested  |
+| K33 | Scene · Pan alternate | Alt+Ctrl+LMB drag | Option+Cmd+LMB drag | Use Option+Cmd on macOS. | untested  |
+| K34 | Scene · Orbit | Alt+LMB drag | Option+LMB drag | Orbit around pivot. Respect 2D mode. | untested  |
+| K35 | Scene · Zoom / dolly | Wheel | Wheel | Two-finger zoom on trackpad. In fly mode change fly speed. | untested  |
+| K36 | Scene · Dolly alternate | Alt+RMB drag | Option+RMB drag | Hold modifier before starting drag. Do not enter fly. | untested  |
+| K37 | Scene · Look / fly | RMB drag | RMB drag | In perspective capture relative mouse. Orthographic orbits and 2D pans. | untested  |
+| K38 | Scene fly · Move forward / left / back / right | RMB+W/A/S/D | RMB+W/A/S/D | Track individual key states. Do not switch tools until release. | untested  |
+| K39 | Scene fly · Descend / ascend | RMB+Q/E | RMB+Q/E | Clear movement on blur, capture loss and focus switch. | untested  |
+| K40 | Scene fly · Boost movement | RMB+Shift | RMB+Shift | Return to prior speed on release. | untested  |
+| K41 | Scene drag · Increment snap | Hold Ctrl | Hold Cmd | Use the current position, rotation or scale increment. Show increment in toolbar. | partial panels-final.log · Ctrl 15 degree increments on Inspector |
+| K42 | Scene drag · Vertex snap | Hold V | Hold V | Use pointer-proximate source and destination vertices. End on key release. | untested  |
+| K43 | Scene drag · Toggle vertex snap | Shift+V | Shift+V | Show state. Clear transient state on tool switch. | untested  |
+| K44 | Scene drag · Surface snap | Ctrl+Shift+drag | Cmd+Shift+drag | Snap to a valid surface using supported hits. Never commit an invalid target. | untested  |
+| K45 | Context · Cancel / release | Escape | Escape | Topmost modal, gesture, text edit or Game capture only. No cascading cancellation. | partial input-c.log, split-final.log and panels-final.log |
+| K46 | Editor · Enter / stop Play Mode | Ctrl+P | Cmd+P | Use play_mode. Suppress repeats. Disable during transitions. | partial split-final.log |
+| K47 | Editor · Pause / resume | Ctrl+Shift+P | Cmd+Shift+P | Replace the old secondary command palette binding. Never toggle outside Play Mode. | partial split-final.log and panels-final.log disabled in Edit |
+| K48 | Editor · Step one frame | Ctrl+Alt+P | Cmd+Option+P | Only while paused. Await acknowledgement. Ignore repeat. | partial split-final.log |
+| K49 | Panel · Toggle maximize | Shift+Space | Shift+Space | Toggle only the focused dock and restore prior ratios. Respect Game and text focus. | partial panels-final.log maximize and restore |
+| K50 | Panel · Focus Scene | Ctrl+1 | Cmd+1 | Activate existing panel or reopen the tab. | partial picking-final.log and dock2.log |
+| K51 | Panel · Focus Game | Ctrl+2 | Cmd+2 | Focus the tab without implicitly entering Play Mode. | partial split-final.log |
+| K52 | Panel · Focus Inspector | Ctrl+3 | Cmd+3 | Respect a pinned Inspector. | partial dock2.log and panels-final.log |
+| K53 | Panel · Focus Hierarchy | Ctrl+4 | Cmd+4 | Reveal active selection. | partial dock2.log and panels-final.log |
+| K54 | Panel · Focus Project | Ctrl+5 | Cmd+5 | Preserve filter, size and scroll. | partial dock2.log and panels-final.log |
+| K55 | Panel · Focus Animation / Timeline | Ctrl+6 | Cmd+6 | Open the relevant animation tool. | partial panels-final.log · Cutscenes |
+| K56 | Panel · Focus Performance | Ctrl+7 | Cmd+7 | Open existing performance and profiler tools. | partial panels-final.log · Performance |
+| K57 | Panel · Focus Workspace | Ctrl+0 | Cmd+0 | Open the combined Workspace. Do not sync implicitly. | partial panels-final.log · Workspace |
+| K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial input-c.log and legacy1.log |
+| K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial panels-final.log |
+| K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | untested  |
+| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | untested  |
+| K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | untested  |
+| K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | untested  |
+| K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | untested  |
+| K65 | Build · Build Profiles | Ctrl+Shift+B | Cmd+Shift+B | Open the build profile chooser. | partial panels-final.log · Ship destination only |
+| K66 | Build · Build and Run | Ctrl+B | Cmd+B | Preview target and prerequisites. Require valid build destination. Legacy profile uses BuildDev. | untested  |
+| K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial panels-final.log · Ctrl and Cmd palette |
+| K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | untested  |
+| K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | untested  |
+| K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | untested  |
+| K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial text1.log |
+| K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | untested  |
+| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | untested  |
+| K74 | MAGS · Toggle autopilot | Unbound | Unbound | Explicit settings or palette action. Preserve old choice only in an opt-in legacy profile. | untested  |
+
+## Supporting records
+
+[Evidence ledger](ledger.md) · [Dependencies](tickets.csv) · [Shortcut test details](shortcut-evidence.csv) · [Tool and role schema digests](role-inventory.json) · [Fixture runbook](../../tools/editor-lab/README.md)
+
+[Detailed Studio placement, panel and tool handoffs](tool-workflows.md)

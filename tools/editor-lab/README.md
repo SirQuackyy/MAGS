@@ -1,0 +1,65 @@
+# Local MAGS verification
+
+The scripts operate only on disposable fixtures. Do not mark a real game as disposable. Never put login credentials into the fixture. The editor shell is opt-in. Existing Studio, cloud routing and approval policy remain the defaults.
+
+## Create a separate fixture
+
+From this worktree, build with the pinned Rust toolchain. The following macOS example assumes a licensed, signed Unity 6000.5.10f1 arm64 installation. The create script refuses existing directories and nested projects. The first import needs the pinned Unity packages in the local cache or normal package registry access.
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo build --locked -p gamedev-studio -p studio-mcp
+export E="$(mktemp -d)"
+export P="$E/Lab"
+export UNITY="/Applications/Unity/Hub/Editor/6000.5.10f1-arm64/Unity.app/Contents/MacOS/Unity"
+mkdir "$E/home"
+python3 tools/editor-lab/create.py "$P"
+"$UNITY" -batchmode -nographics -projectPath "$P" -runTests -testPlatform EditMode -testResults "$E/batch.xml" -logFile "$E/batch.log"
+"$UNITY" -projectPath "$P" -executeMethod PierLab.Create -logFile "$E/live.log"
+```
+
+Keep the interactive Editor open. Only in this fixture, use Unity's Player Settings to enable the new Input System and restart the fixture Editor if prompted. Check that North Pier is the active saved scene and Harbour is loaded additively. Use Game view for HUD testing. The preview camera has a separate render path. The Scene and Game probes cannot own the live stream simultaneously with a second desktop.
+
+## Run the app
+
+```sh
+env HOME="$E/home" MAGS_EDITOR=1 MAGS_EDITOR_LAB="$P" target/debug/gamedev-studio
+```
+
+The marked lab skips account startup and real project history. Use Legacy or launch with no MAGS_EDITOR to revert the shell. MAGS_DISABLE_STREAM=1 leaves protocol-1 control and still capture available. The keyboard profile reads local settings only. Use the Window menu for presets and reset. Ctrl+Shift+D detaches or returns Hierarchy, Inspector or Project/Console. Ctrl+Shift+I opens the shared preview page. On macOS the corresponding Cmd shortcuts work too.
+
+## Inspect outputs before deciding
+
+Choose Preview from the editor toolbar or a tool's inspection button. Open files displays a read-only set. Pin one image as A, choose another, then drag the divider. Drag elsewhere to pan, scroll to zoom, double-click to fit or choose 1:1. Try the dark, light and grid backgrounds. GIFs have separate Play, Pause and frame controls with a 64 MiB and 180-frame cap. Orbit 3D geometry, inspect the metre grid or skeleton, or audition WAV output and check loudness. Use Load Unity thumbnail for supported, already imported assets. Thumbnails are reference renders. Check actual scene lighting and final Game HUD separately.
+
+Pending submissions use their own review record. Inspect source, destination, automated result and notes. The preview displays a shortened SHA-256 after comparing the complete digest. A second click confirms the existing Accept and Import operation on the role branch. Feedback is required for Send back and Reject on this panel. An unconfirmed decision requires reconciling the database and worktree before doing anything further. Opening a file does not approve, stage or import it.
+
+A standalone media fixture uses two existing disposable screenshots and needs no Unity process.
+
+```sh
+mkdir "$E/MediaLab" "$E/gallery-home"
+touch "$E/MediaLab/.mags-disposable"
+python3 tools/editor-lab/outputs.py "$E/MediaLab" "$E/trigger0.png" "$E/trigger1.png"
+env HOME="$E/gallery-home" MAGS_EDITOR=1 MAGS_EDITOR_LAB="$E/MediaLab" MAGS_EDITOR_START=review MAGS_DISABLE_STREAM=1 target/debug/gamedev-studio
+```
+
+## Repeat targeted checks
+
+- Run probe.py with the Lab path for protocol 1 baseline queries and live EditMode. Use persistence.py for stale selection, save and reopen, cycles.py for edit stress, lost_ack.py for the dropped receipt, reconnect.py for stream ownership, thumbnails.py for hash-bound project previews, properties.py for child and light Undo. Check the preconditions in each script and wait for a clean, idle Editor. Run one at a time. A failed test can leave a changed scene. Reconcile before continuing.
+- Run play.py with the Lab path and --visibility for background and hidden Game behavior. This test needs Pillow. Run soak.py with the Lab path and built desktop executable for a 1,200-second Scene sample. Redirect stdout to a separate log. Archive soak-frames.log before another run. RSS and observed GPUI paints are sampled locally. These are not input-to-display measurements.
+- Debug-only MAGS_CHECK_INPUT accepts pick, panels, clipboard, play, thumb, text and legacy in the marked Lab. Use outputs in the standalone media fixture and floating with clean local preferences. Each sequence dispatches actual window events at the default 1180 × 740 content size. Check the transition logs and a finish marker. A process exit alone does not indicate success.
+- The old/new migration probe uses the recorded historical base and a file allowlist. Do not use it as an installer. Keep the old shell and explicit rollback until the outstanding acceptance matrix in the ledger passes.
+
+## Measure painting and window visibility on macOS
+
+Compile the observer outside the worktree. It reads the visibility and focus of the two named processes and the display sleep state. It does not collect window names or screen images. Use a fresh directory for every run.
+
+```sh
+run="$(mktemp -d "$E/soak.XXXXXXXX")"
+swiftc tools/editor-lab/visibility.swift -o "$run/visibility"
+caffeinate -i python3 -u tools/editor-lab/soak.py "$P" target/debug/gamedev-studio \
+  --seconds 1200 --interval 10 --observer "$run/visibility" \
+  --trace "$run/frames.log" > "$run/samples.log"
+```
+
+The guard stops its own desktop above 768 MiB sampled RSS. Compare the total rate with windows where the desktop was frontmost. The observer samples once per interval, so transitions within an interval are approximate. No-paint intervals at startup and shutdown are recorded separately. A successful exit checks identity and state preservation. Performance has separate acceptance criteria.
