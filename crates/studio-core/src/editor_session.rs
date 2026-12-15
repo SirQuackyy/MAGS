@@ -176,6 +176,54 @@ fn header(bytes: &[u8; 48], previous: u64) -> Result<(u64, u64, u64)> {
     Ok((field(0), field(1), field(2)))
 }
 
+/// Only a transport interruption after an authenticated frame and a confirmed
+/// close can be recovered without a user decision. Protocol errors fail closed.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+pub enum PreviewEnd {
+    Finished,
+    Interrupted(&'static str),
+}
+#[cfg(unix)]
+fn classify_end(outcome: Result<()>, delivered: bool, closed: bool) -> Result<PreviewEnd> {
+    match outcome {
+        Ok(()) => Ok(PreviewEnd::Finished),
+        Err(error) if delivered && closed => {
+            if error.is::<tokio::time::error::Elapsed>() {
+                return Ok(PreviewEnd::Interrupted("timeout"));
+            }
+            if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                use std::io::ErrorKind::*;
+                if matches!(
+                    io.kind(),
+                    UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted | TimedOut
+                ) {
+                    return Ok(PreviewEnd::Interrupted("disconnected"));
+                }
+            }
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn camera_recovery_requires_a_proven_connection_and_release() {
+    let disconnected = || Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    assert_eq!(
+        classify_end(disconnected(), true, true).unwrap(),
+        PreviewEnd::Interrupted("disconnected")
+    );
+    assert!(classify_end(disconnected(), true, false).is_err());
+    assert!(classify_end(disconnected(), false, true).is_err());
+    assert!(classify_end(Err(anyhow::anyhow!("Invalid frame format")), true, true).is_err());
+    assert_eq!(
+        classify_end(Ok(()), true, false).unwrap(),
+        PreviewEnd::Finished
+    );
+}
+
 #[cfg(unix)]
 impl EditorSession {
     pub async fn frames(
@@ -196,6 +244,26 @@ impl EditorSession {
         packet: impl Fn(bool) -> u8,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<()> {
+        match self.monitored_frames(packet, sink).await? {
+            PreviewEnd::Finished => Ok(()),
+            PreviewEnd::Interrupted(reason) => bail!("Camera interrupted ({reason})"),
+        }
+    }
+
+    /// Reuse the verified Editor identity, never the socket or its owner token.
+    /// In particular, a pick from an earlier stream must not bind to a reused sequence.
+    pub fn fresh_viewport(&self) -> Self {
+        Self {
+            stream_owner: uuid::Uuid::new_v4().simple().to_string(),
+            ..self.clone()
+        }
+    }
+
+    pub async fn monitored_frames(
+        &self,
+        packet: impl Fn(bool) -> u8,
+        sink: impl Fn(Frame) -> bool,
+    ) -> Result<PreviewEnd> {
         use std::os::unix::fs::DirBuilderExt;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -218,6 +286,7 @@ impl EditorSession {
         let handshake = self
             .request("viewport_open", json!({"owner":owner}))
             .await?;
+        let mut delivered = false;
         let outcome = async {
             ensure!(
                 handshake["wire"] == 2
@@ -254,6 +323,7 @@ impl EditorSession {
                     let mut pixels = vec![0; SIZE];
                     timeout(wait, stream.read_exact(&mut pixels)).await??;
                     last = sequence;
+                    delivered = true;
                     if !sink(Frame {
                         game: source == 1,
                         input: handshake["input"] == true,
@@ -270,8 +340,11 @@ impl EditorSession {
             tokio::select! {r=receive=>r,r=send=>r}
         }
         .await;
-        let _ = self.request("viewport_close", json!({"owner":owner})).await;
-        outcome
+        let closed = self
+            .request("viewport_close", json!({"owner":owner}))
+            .await
+            .is_ok_and(|reply| reply["closed"] == true);
+        classify_end(outcome, delivered, closed)
     }
 }
 

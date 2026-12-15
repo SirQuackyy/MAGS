@@ -58,12 +58,17 @@ def summarize(trace, samples=()):
     # Keep intervals with changes in visibility separate from stable samples.
     groups = {}
     previous, last = None, 0
+    longest_front_stall = 0
     for line in samples:
         if not line.startswith("{"):
             continue
         row = json.loads(line)
         if "total_s" in row:
             result["overall"] = row
+            if paints and arrivals and "trailing_gap_ms" in row:
+                last_paint = max(paints.values())
+                last_arrival = max(v[0] for v in arrivals.values())
+                result["trailing_arrival_gap_ms"] = max(0, last_paint + row["trailing_gap_ms"] - last_arrival)
             continue
         if "elapsed_s" not in row or "frames" not in row:
             continue
@@ -74,6 +79,8 @@ def summarize(trace, samples=()):
                  "offscreen" if not desktop.get("onscreen") else
                  "front" if desktop.get("front") else "background")
         key = group if group == previous else "transition"
+        if key == "front":
+            longest_front_stall = max(longest_front_stall, row.get("ms_since_paint", 0))
         info = groups.setdefault(key, dict(seconds=0, paints=0, zero_intervals=0))
         delta = row["elapsed_s"] - last
         if delta > 0:
@@ -84,14 +91,37 @@ def summarize(trace, samples=()):
         previous, last = group, row["elapsed_s"]
     if groups:
         result["sampled_intervals"] = groups
+        result["longest_sampled_front_stall_ms"] = longest_front_stall
     return result
+
+
+def flow_errors(report, limit_ms=12000):
+    """Continuity gate only. This does not set the editor frame-rate target."""
+    errors = []
+    scene = report.get("scene", {})
+    if report.get("invalid_timestamps_or_rows") or scene.get("matched", 0) < 2:
+        errors.append("not enough valid Scene samples")
+    if (scene.get("max_arrival_gap_ms") or 0) > limit_ms:
+        errors.append("binary stream interrupted")
+    if report.get("longest_sampled_front_stall_ms", 0) > limit_ms:
+        errors.append("stale foreground paint")
+    if "overall" not in report:
+        errors.append("missing final observation")
+    elif report.get("trailing_arrival_gap_ms", limit_ms + 1) > limit_ms:
+        errors.append("stream ended early")
+    return errors
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--samples", type=Path)
+    parser.add_argument("--require-flow", action="store_true",
+                        help="Fail for stale foreground paints or a long interruption of the binary stream")
     args = parser.parse_args()
     with args.trace.open() as trace:
         rows = args.samples.read_text().splitlines() if args.samples else []
-        print(json.dumps(summarize(trace, rows), indent=2))
+        report = summarize(trace, rows)
+        print(json.dumps(report, indent=2))
+        if args.require_flow and flow_errors(report):
+            parser.exit(1, ", ".join(flow_errors(report)) + "\n")

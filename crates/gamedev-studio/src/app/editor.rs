@@ -34,6 +34,7 @@ pub(crate) fn lab() -> Option<PathBuf> {
 struct Picture {
     image: Arc<RenderImage>,
     input: bool,
+    stream: u64,
     seq: u64,
     capture: u64,
     drops: u64,
@@ -45,7 +46,7 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-fn convert(frame: Frame) -> Picture {
+fn convert(frame: Frame, stream: u64) -> Picture {
     let mut pixels = frame.pixels;
     // Metal camera requests are bottom-up. The end-of-frame blit already
     // has the top-down order expected by GPUI.
@@ -62,6 +63,7 @@ fn convert(frame: Frame) -> Picture {
         image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels).expect("validated frame");
     Picture {
         input: frame.input,
+        stream,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
         seq: frame.sequence,
         capture: frame.captured_ms,
@@ -135,44 +137,95 @@ async fn work(
         ))
         .await?;
     }
+    let (camera_tx, camera_rx) = tokio::sync::watch::channel((0u64, editor.clone()));
     #[cfg(unix)]
     if editor.supports("viewport_open") && std::env::var_os("MAGS_DISABLE_STREAM").is_none() {
-        let editor = editor.clone();
         let trace =
             lab().as_ref() == Some(&root) && std::env::var_os("MAGS_TRACE_STREAM").is_some();
         let tx = tx.clone();
         tokio::spawn(async move {
-            if editor
-                .frames_with_control(
-                    move |supports_idle| activity.packet(&keys, supports_idle),
-                    |frame| {
-                        let surface = if frame.game { "game" } else { "scene" };
-                        let sink = if frame.game { &game } else { &pixels };
-                        let received = trace.then(now);
-                        let start = Instant::now();
-                        let picture = convert(frame);
-                        if let Some(at) = received {
-                            // Only the marked lab can opt into per-frame diagnostics.
-                            // No project paths, object names or pixel data in the trace.
-                            println!(
-                                "MAGS_RX {surface} {} {} {at} {} {}",
-                                picture.seq,
-                                picture.capture,
-                                start.elapsed().as_micros(),
-                                picture.drops
-                            );
+            use studio_core::editor_session::PreviewEnd;
+            let mut attempts = 0u64;
+            let mut started = Instant::now();
+            loop {
+                if camera_tx.is_closed() || tx.is_closed() || pixels.is_closed() {
+                    break;
+                }
+                let (stream, camera) = camera_tx.borrow().clone();
+                let first = std::sync::atomic::AtomicBool::new(true);
+                let outcome = camera
+                    .monitored_frames(
+                        |supports_idle| activity.packet(&keys, supports_idle),
+                        |frame| {
+                            if first.swap(false, Ordering::Relaxed) {
+                                if trace {
+                                    println!("MAGS_CAMERA stream={stream} connected");
+                                }
+                                if stream > 0 {
+                                    let _ = tx.try_send(Reply::Warning(
+                                        "Camera reconnected · check framing".into(),
+                                    ));
+                                }
+                            }
+                            let surface = if frame.game { "game" } else { "scene" };
+                            let sink = if frame.game { &game } else { &pixels };
+                            let received = trace.then(now);
+                            let start = Instant::now();
+                            let picture = convert(frame, stream);
+                            if let Some(at) = received {
+                                println!(
+                                    "MAGS_RX {surface} {} {} {at} {} {}",
+                                    picture.seq,
+                                    picture.capture,
+                                    start.elapsed().as_micros(),
+                                    picture.drops
+                                );
+                            }
+                            !camera_tx.is_closed() && sink.force_send(picture).is_ok()
+                        },
+                    )
+                    .await;
+                keys.fetch_and(64, Ordering::AcqRel);
+                match outcome {
+                    Ok(PreviewEnd::Finished) => break,
+                    Ok(PreviewEnd::Interrupted(reason)) => {
+                        if started.elapsed() >= Duration::from_secs(60) {
+                            attempts = 0;
                         }
-                        sink.force_send(picture).is_ok()
-                    },
-                )
-                .await
-                .is_err()
-            {
+                        if trace {
+                            println!("MAGS_CAMERA stream={stream} interruption={reason}");
+                        }
+                        if attempts < 3 && !camera_tx.is_closed() && !tx.is_closed() {
+                            attempts += 1;
+                            let _ = tx.try_send(Reply::Warning(format!(
+                                "Camera disconnected · reconnecting {attempts}/3"
+                            )));
+                            tokio::time::sleep(Duration::from_millis(400 << (attempts - 1))).await;
+                            if camera_tx.is_closed() || tx.is_closed() {
+                                break;
+                            }
+                            if camera.validate().is_ok()
+                                && camera_tx
+                                    .send((stream + 1, camera.fresh_viewport()))
+                                    .is_ok()
+                            {
+                                started = Instant::now();
+                                continue;
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if trace {
+                            println!("MAGS_CAMERA stream={stream} unavailable");
+                        }
+                    }
+                }
                 let _ = tx
                     .send(Reply::Warning(
-                        "Camera stream unavailable · use Still or Retry".into(),
+                        "Camera unavailable · use Still or Retry".into(),
                     ))
                     .await;
+                break;
             }
         });
     }
@@ -184,6 +237,12 @@ async fn work(
                 let Ok((op,start))=op else {break};
                 if rx.is_closed(){break}
                 let result=match &op {
+                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"))=>{
+                        let (generation,camera)=camera_rx.borrow().clone();
+                        let mut payload=args.clone();
+                        if let Err(error)=validate_camera_target(&mut payload,generation){Err(error)}
+                        else {camera.request("editor_objects",payload).await}
+                    }
                     Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
                     Operation::Play(action)=>editor.request("play_mode",json!({"action":action})).await,
                     Operation::Console=>editor.request("console",json!({"limit":60})).await,
@@ -215,6 +274,29 @@ async fn work(
         }
     }
     Ok(())
+}
+
+fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
+    if args["action"] == "pick" {
+        ensure!(
+            args["stream"] == stream,
+            "Preview reconnected. Pick again on a fresh image."
+        );
+        if let Some(fields) = args.as_object_mut() {
+            fields.remove("stream");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reused_frame_number_after_reconnect_never_redirects_a_pick() {
+    let mut args = json!({"action":"pick","sequence":10,"stream":1});
+    assert!(validate_camera_target(&mut args, 2).is_err());
+    assert!(validate_camera_target(&mut args, 1).is_ok());
+    assert!(args.get("stream").is_none());
+    assert!(validate_camera_target(&mut args, 0).is_err());
+    assert!(validate_camera_target(&mut json!({"action":"frame"}), 2).is_ok());
 }
 
 fn legacy_rows(roots: &Value) -> Vec<Value> {
@@ -726,7 +808,9 @@ impl StudioApp {
         }
         if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
             if let Some(old) = e.picture.replace(next) {
-                if e.mode != Mode::Playtest {
+                if e.picture.as_ref().is_some_and(|p| p.stream != old.stream) {
+                    e.missed = 0;
+                } else if e.mode != Mode::Playtest {
                     e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
                 }
                 cx.drop_image(old.image, None);

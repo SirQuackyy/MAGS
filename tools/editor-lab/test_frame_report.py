@@ -1,6 +1,6 @@
 import json
 import unittest
-from frame_report import summarize
+from frame_report import summarize, flow_errors
 
 
 class FrameReportTest(unittest.TestCase):
@@ -34,3 +34,23 @@ class FrameReportTest(unittest.TestCase):
         self.assertEqual(groups["front"]["fps"], 1)
         self.assertEqual(groups["offscreen"]["zero_intervals"], 1)
         self.assertEqual(groups["transition"]["seconds"], 10)
+
+    def test_a_live_heartbeat_cannot_hide_a_dead_socket(self):
+        trace = ["MAGS_RX scene 1 100 105 1 0", "MAGS_FRAME 1 7 107",
+                 "MAGS_RX scene 2 120 125 1 0", "MAGS_FRAME 2 7 127",
+                 "MAGS_FRAME 2 20000 20120"]
+        rows = [json.dumps(dict(total_s=20, trailing_gap_ms=19993))]
+        self.assertEqual(flow_errors(summarize(trace, rows)), ["stream ended early"])
+        trace.append("MAGS_RX scene 3 20090 20100 1 0")
+        self.assertEqual(flow_errors(summarize(trace, rows)), ["binary stream interrupted"])
+
+    def test_visible_freeze_fails_while_unpainted_background_is_distinct(self):
+        rx = [f"MAGS_RX scene {i} {i*1000} {i*1000+5} 2 0" for i in range(1, 23)]
+        trace = rx + ["MAGS_FRAME 1 8 1008", "MAGS_FRAME 2 8 2008"]
+        def result(front):
+            rows = [json.dumps(dict(elapsed_s=i, frames=0, ms_since_paint=20000,
+                         visibility=dict(desktop=dict(front=front, onscreen=True)))) for i in (10, 22)]
+            rows.append(json.dumps(dict(total_s=22, trailing_gap_ms=20000)))
+            return flow_errors(summarize(trace, rows))
+        self.assertEqual(result(True), ["stale foreground paint"])
+        self.assertEqual(result(False), [])

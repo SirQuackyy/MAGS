@@ -870,6 +870,7 @@ impl StudioApp {
             let age = now().saturating_sub(frame.capture);
             let live = e.connected && age < 1000;
             let seq = frame.seq;
+            let stream = frame.stream;
             let capture = frame.capture;
             let lab = e.lab.is_some();
             let camera_bounds = e.camera_bounds.clone();
@@ -902,7 +903,7 @@ impl StudioApp {
                             e.panel = Panel::Scene;
                             e.object(
                                 "pick",
-                                json!({"x":x,"y":y,"sequence":seq,"treeRevision":e.tree_revision}),
+                                json!({"x":x,"y":y,"sequence":seq,"stream":stream,"treeRevision":e.tree_revision}),
                             );
                             cx.notify();
                         }),
