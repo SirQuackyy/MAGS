@@ -9,8 +9,8 @@ use crate::coverage::opencover::{self, Measured, Platform};
 
 impl Studio {
     pub(super) fn guardrail_gates(&self, idea: &str, base: &str, report: &mut forge::MergeReport) {
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return };
-        match crate::code_health::guardrails::gate::check(&self.paths.root, &integ.path, base) {
+        let branch = crate::worktree::integration_branch(idea);
+        match crate::code_health::guardrails::gate::check_integration(&self.paths.root, base, &branch) {
             Ok(Some(g)) => {
                 let _ = self.db.meta_set(&format!("architecture-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
                 if !g.introduced.is_empty() {
@@ -21,8 +21,13 @@ impl Studio {
                 }
             }
             Ok(None) => {}
-            Err(e) => self.log(Level::Warn, "architecture", format!("{idea}: architecture gate skipped: {e:#}")),
+            Err(e) => {
+                let message = format!("architecture could not verify the integration snapshot: {e:#}");
+                self.log(Level::Error, "architecture", format!("{idea}: {message}"));
+                report.gate_violations.push(message);
+            }
         }
+        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return };
         match crate::coverage::gate::check(&self.paths.root, &integ.path, base) {
             Ok(g) => {
                 let _ = self.db.meta_set(&format!("coverage-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
@@ -80,5 +85,40 @@ impl Studio {
         let m = opencover::load(&root)?.context("the run finished but wrote no OpenCover results (is the Code Coverage package enabled?)")?;
         self.log(Level::Info, "coverage", format!("measured line coverage: {:.1}% ({} of {} lines)", m.pct(), m.lines_covered, m.lines_total));
         Ok(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_health::guardrails::ArchitectureConfig;
+
+    #[tokio::test]
+    async fn configured_architecture_failure_blocks_the_merge_report() {
+        let repo = crate::worktree::tests::init_repo();
+        let (events, _rx) = crate::events::channel();
+        let studio = Studio::open(repo.path(), StudioConfig::default(), events).await.unwrap();
+        let idea = "architecture-test";
+        let branch = crate::worktree::integration_branch(idea);
+        let mut report = forge::MergeReport {
+            integration_branch: branch,
+            merged: vec![],
+            conflicts: vec![],
+            gate_violations: vec![],
+        };
+        studio.worktrees.ensure_integration(idea).unwrap();
+
+        let policy = ArchitectureConfig::path(repo.path());
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        std::fs::write(&policy, "[").unwrap();
+        studio.guardrail_gates(idea, "main", &mut report);
+        assert_eq!(report.gate_violations.len(), 1, "{report:#?}");
+        assert!(report.gate_violations[0].contains("architecture could not verify"), "{report:#?}");
+
+        std::fs::remove_file(policy).unwrap();
+        report.gate_violations.clear();
+        studio.guardrail_gates(idea, "main", &mut report);
+        assert!(report.gate_violations.is_empty(), "{report:#?}");
+        studio.shutdown().await;
     }
 }
