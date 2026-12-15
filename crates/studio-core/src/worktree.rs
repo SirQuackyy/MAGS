@@ -132,6 +132,13 @@ impl WorktreeManager {
         opts.reference(Some(&reference));
         repo.worktree(name, &path, Some(&opts))
             .with_context(|| format!("git worktree add {} ({branch})", path.display()))?;
+        // libgit2 leaves LFS pointers in place. Restore cached Unity inputs before
+        // the first import. Never fetch, change the index or refill a reused tree.
+        if repo.commondir().join("lfs/objects").is_dir() {
+            if let Err(error) = git(&path, &["lfs", "checkout", "Assets/**", "Packages/**"]) {
+                tracing::warn!(%error, worktree = %path.display(), "Could not restore cached Unity LFS files");
+            }
+        }
         let linked = self.link_package_cache(&path).unwrap_or(false);
         Ok(WorktreeInfo { name: name.into(), path, branch: branch.into(), created: true, package_cache_linked: linked })
     }
@@ -452,6 +459,27 @@ pub(crate) mod tests {
         assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]).unwrap().trim(), "notes.txt");
         assert_eq!(std::fs::read_to_string(wt.join("Packages/manifest.json")).unwrap(), manifest.to_string());
         assert_eq!(std::fs::read(wt.join("Packages").join(crate::capabilities::JOLT_ARCHIVE)).unwrap(), b"archive");
+    }
+
+    #[test]
+    fn new_worktree_restores_local_lfs_but_reuse_preserves_edits() {
+        let dir = init_repo();
+        let root = dir.path();
+        if git(root, &["lfs", "version"]).is_err() { return; }
+        git(root, &["lfs", "install", "--local", "--skip-repo"]).unwrap();
+        std::fs::write(root.join(".gitattributes"), "*.png filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        const ICON: &str = "Packages/fixture/Icons/Light/icon.png";
+        std::fs::create_dir_all(root.join("Packages/fixture/Icons/Light")).unwrap();
+        std::fs::write(root.join(ICON), b"original cached bytes").unwrap();
+        commit_all(root, "cached icon").unwrap();
+        assert!(git(root, &["show", &format!("HEAD:{ICON}")]).unwrap().contains("oid sha256:"));
+        let manager = WorktreeManager::new(root);
+        let a = manager.ensure(Role::UnitySystems, "idea-0002-lfs").unwrap();
+        assert_eq!(std::fs::read(a.path.join(ICON)).unwrap(), b"original cached bytes");
+        assert!(git(&a.path, &["status", "--porcelain"]).unwrap().is_empty());
+        std::fs::write(a.path.join(ICON), b"edited").unwrap();
+        let b = manager.ensure(Role::UnitySystems, "idea-0002-lfs").unwrap();
+        assert_eq!(std::fs::read(b.path.join(ICON)).unwrap(), b"edited");
     }
 
     #[test]

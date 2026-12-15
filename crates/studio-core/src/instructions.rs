@@ -29,7 +29,7 @@ fn harness_contract(role: Role, idea: Option<&str>, worktree: &Path) -> String {
          You are the **{name}** agent (`{dir}`){idea_line}.\n\
          Working directory (your git worktree): `{wt}`. Never commit to main; the harness commits and merges for you.\n\
          \n\
-         **You may write only:** {allow}\n\
+         **You may write only:** {allow}{mailbox}\n\
          **Never write (raw Unity YAML / harness files):** {deny}\n\
          Scene, prefab, material, animator and ScriptableObject-asset changes go through `unity_prefab_wire` or `unity_live_eval`.\n\
          Writes outside the allowlist are reverted automatically and reported.\n\
@@ -47,6 +47,9 @@ fn harness_contract(role: Role, idea: Option<&str>, worktree: &Path) -> String {
         idea_line = idea.map(|i| format!(" working on idea `{i}`")).unwrap_or_default(),
         wt = worktree.display(),
         allow = guard.allow_patterns().iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", "),
+        mailbox = if role.needs_worktree() && idea.is_some() {
+            ". For local parallel work only, you may also write `Library/MAGS-Team/outbox.txt` when the scheduler assigns it. The inbox is read-only"
+        } else { "" },
         deny = GLOBAL_DENY.iter().take(8).map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", "),
         tools = tools.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", "),
         staging = idea.unwrap_or("<idea-id>"),
