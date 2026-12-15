@@ -27,7 +27,7 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Image comparison, GLB geometry, WAV waveform, text, GIF frames, macOS video samples and imported Unity thumbnails were tested at different layers.
 - [x] A disposable review test kept an unrelated Git edit separate, rejected changed inputs and imported the corrected set once under competing decisions.
 - [x] All 66 stable destinations and eight roles are present in the inventory. The last full paint matrix exercised both shells. All 191 tool IDs were listed from the local MCP executable.
-- [x] The locked Rust workspace at ed89413919e529aa2683c9c7bc45f413f42491c5 ran 1,486 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
+- [x] The locked Rust workspace at e2612b7bd3f46566d44bae46f9ede62da7b9c853 ran 1,511 passing tests with 0 failures and 16 ignored. The Companion contract and unsigned build checks are separate.
 - [x] Project Find opened the requested prefab and its Unity thumbnail. Escape restored the search. Console Find opened an existing stack trace and left the scene clean.
 - [x] The merge fixture rejected invalidated review evidence and verified the resulting merge commit against its two expected parents.
 - [x] Native keyboard and pointer events played a saved storyboard, stepped over a cut and returned from a missing shot. Music mute, solo and all four intensity arrows were exercised with unlinked stems. The controls did not exercise physical audio playback.
@@ -40,6 +40,12 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] New Companion request, sync and repository tests passed on the Mac. The unsigned arm64 simulator build succeeded. Physical delivery remains open.
 - [x] In the offline Mac fixture, Project showed thumbnails and a local Git LFS pointer. Review opened the staged model, its replacement image and a new sound, then returned to the submission with all source hashes unchanged.
 - [x] The core rejected an edited destination, a new file appearing after comparison, a missing companion and a repeated approval. Registered tool favorites and recent IDs passed local persistence checks.
+
+- [x] In native Mac Review, switched two GLBs at 72° and 1.15× zoom, checked the measured dimensions, compared 3.00 s and 0.70 s waveforms and returned to Scene with unchanged files.
+- [x] In a disposable Git worktree, kept unrelated staged edits separate, recovered a rejected commit and restored a lost SQLite confirmation without replay. Reopened the last import and its included file in a disconnected GPUI fixture.
+- [x] Verified 28 local Swift contracts, six JavaScript tests and an unsigned arm64 Companion 43 simulator build.
+
+- [x] Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
 ## Stop conditions for rollout
 
@@ -232,26 +238,30 @@ Current Home, project setup, composer and route entry points remain available. T
 
 Current project engine, routing, eight lanes, tiered gates and existing workflow destinations are preserved. The redesigned end-to-end flow remains unverified.
 
+Reviewed task completion now checks the owning role and worktree, remaining pending or sent-back items, the task state and cancellation in one SQLite update. Two database connections exercised a single completion, a held dependency, release and cancellation.
+
+A per-project scheduler lease now protects queued and running tasks across desktop instances. Process contention, release after exit and older paired-session ownership passed locally.
+
 - [ ] Present versioned constraints, critiques, acceptance criteria, dirty source and exact agent HEAD. Test approve, revise and reject.
 - [ ] Link DAG, accessible task table, activity, files, cost and retries. Show actual dependency merges, QA last, pauses and recovery after restart.
 
 **Acceptance**  Change constraints, reject and approve. Show dependency and final QA order. Retry only eligible tasks after restart.
 
-**Evidence**  matrix5.log · set-workspace.log
+**Evidence**  matrix5.log · set-workspace.log · review36/integrated6.log
 
 ### M12 · Review before import
 
 **Partial** · Depends on M11 · Reference pages 05
 
-Review compares the complete submitted set to its exact role worktree destinations. Static images can show Current, Proposed or a draggable divider. The Inspector lists additions, replacements, byte differences and hashes. Confirmation rechecks the destination set before the first move. The disposable UI sample disables decisions. Separate core fixtures exercised stale replacements and import.
+Review compares a submission to the exact role checkout. Use the image divider or switch between Current and Proposed for self-contained GLB models and audio. The Inspector lists bytes, hashes, replacements and GLB rest dimensions. Reopen Last import to see the branch, parent and commit, copy the SHA or inspect an included file. A rejected commit restores unchanged destinations. Restore receipt verifies an existing commit without making another one.
 
-- [ ] Extend comparison to models, audio, properties and linked instances. Show budgets, navigate to the next item and prove the accepted bytes on a real role branch.
-- [ ] Verify all companion files, archived decisions and cloud revisions through the live review UI. Confirm the dependent task actually starts once.
-- [ ] Exercise real role worktree recovery after a failed Git operation. Keep automated policy and explicit human decisions distinct.
+- [ ] Extend A/B to linked dependencies, imported Unity properties and budget changes. Preserve direct access from each generating tool and its task.
+- [ ] Verify archived decisions and cloud revisions through the live review UI. Confirm a dependent worker starts exactly once after acceptance.
+- [ ] Run the recovery controls in a disposable attached Studio with a live workflow. Check Send back, revision, automatic policy and explicit acceptance separately.
 
 **Acceptance**  Send back one variant. Reject stale approval. Accept the corrected asset once and verify downstream work unblocks.
 
-**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log
+**Evidence**  sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log · review36/integrated6.log · scene30/variants37/input.log · scene30/received37/input.log · scene30/compared37/input.log · review36/all37.log
 
 ### M13 · Merge and Quick Edit
 
@@ -259,13 +269,15 @@ Review compares the complete submitted set to its exact role worktree destinatio
 
 Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and queue proof. Disposable Git tests checked stale approvals, both resulting parents and Undo. The redesigned end-to-end review still needs verification.
 
+Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
+
 - [ ] Prove the on-screen diff and resulting commit match for text, assets and scene properties. Add explicit rechecking of superseded or missing review receipts.
 - [ ] Test conflicts, failed checks, branch movement and recovery through desktop input. Keep publication separate.
 - [ ] Show one isolated Unity Systems Quick Edit task, compile evidence and exact diff, then exercise Apply and Discard without a planning gate.
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  checked3-workspace.log · ledger.md
+**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log
 
 ### M14 · Tool discovery and direct use
 
@@ -366,14 +378,14 @@ A local SQLite record reserves each desktop request before dispatch. Tests cover
 
 **Partial** · Depends on M12 M19 M20 · Reference pages 04,05,08,09
 
-Companion 42 and the desktop reconnect and resume changes are integrated from b02b07c. Local Swift transport, scoped request, repository and tool-routing tests ran in isolation. The signed-device and live service cases remain unverified.
+Companion 43 at 861d6b3 adds durable workflow and task holds, cancellation and task outcomes. Local Swift contracts, repository and routing checks and an unsigned arm64 simulator build passed. Live service and signed-device cases remain open.
 
 - [ ] Pair a signed device in a disposable workspace. Verify browsing, attachment hashes, approvals, retries, disconnect and matching checkpoint after reconnect.
 - [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log
+**Evidence**  scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log
 
 ### M22 · Build Profiles, permissions and parity
 
@@ -394,25 +406,27 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 
 53 Mac rows have partial input evidence and 21 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
+Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
+
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
 
 **Acceptance**  No wrong-context actions. Verify blur, repeats, profiles, IME, non-US keyboards, both Undo paths and all applicable desktop targets.
 
-**Evidence**  shortcut-evidence.csv
+**Evidence**  shortcut-evidence.csv · scene30/audiokeys37/input.log
 
 ### M23 · End-to-end acceptance
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-The locked workspace passed 1,486 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+The locked workspace passed 1,511 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log
+**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log
 
 ### M24 · Reversible rollout
 
@@ -834,7 +848,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial input-c.log and legacy1.log |
 | K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial panels-final.log |
 | K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | untested  |
-| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples only. |
+| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. |
 | K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | partial final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples. |
 | K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | partial final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture. |
 | K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | partial final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture. |

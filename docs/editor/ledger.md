@@ -498,3 +498,51 @@ Andrew moved repeat Scene performance work to the final combined verification. P
 - The locked Rust workspace passed 1,486 tests with zero failures and 16 ignored (`components34-workspace.log`). The Python suite passed 28 (`scene30/python34.log`). The regenerated 66-destination, 191-tool and eight-role inventory matched the tracked files. Both shells painted 280 cases in total (`scene30/matrix34.log`). This is distinct from the tested input paths. The cumulative shortcut inventory remains 53 partial and 21 untested.
 - Source and packaged binaries were compared byte for byte. Their SHA-256 checks passed again after cleaning 4.0 GiB of generated Cargo files in the isolated worktree. Two owned simulator build directories were cleaned separately. Build logs, the fixture, launchers, checksums and screenshots are retained outside the repository.
 - Next component check is a complete proposed change across a tool, the review queue and the receiving workflow. Keep the exact role, revision, files and decision receipt through a successful handoff, a stale attempt and an interrupted Git operation. Extend direct results, release controls, layouts, shortcuts, device checks and workspace conflict recovery per the checklist. Leave the combined Scene performance and platform acceptance run until those components are integrated. Approval for default rollout remains open.
+
+## 15 December 2026 · Review, playback and scheduler recovery
+
+### Source and isolation
+
+- This pass started clean at `cb3ddc4f6980a3fc1c28910b4abef081d9c0f026` in the MAGS worktree on `engine-redesign`. Observed GitHub main was `5aa0403e60f6de47a86b1b1f68b065643dc7c09f`. The private sibling stayed at `c87aad475b10bf6a85d6aece66ade5f047cb95b7` with an existing modification.
+- The first committed Companion snapshot was `861d6b3282c0933394c2707693e469c17a623931`, integrated in `e3a4d293614e0779f2bed14ba53307726eb89d0a`. The second was `1267892739c423c3ad7401ca6bd68dc3df55bf15`, integrated in `dfca5d9e545a67b642a2e22d437b1a73e09b6394`. Search labeling and duplicate permissions rows were resolved locally. Later peer work at `34c78cdf40a217849f1cbdc743c83502307f85e3` changes vault recovery and automatic merges. That later commit is outside this tested build. The other worktree and its concurrent edits were left alone.
+- Desktop asset receipts and workflow completion are at `32ee91c2e9d0ec8b0edc99880020d1be908abed9`. Model and audio comparison landed at `9e72eee5e31573532e88211900eb9cc91b9ae473`. The tested desktop and MCP source pin is `e2612b7bd3f46566d44bae46f9ede62da7b9c853`. It also contains keyboard playback and the repeatable native input runner. The evidence folder stores the branch tip including documentation in `current-sha.txt` and the executable pin separately in `bin/source-sha`.
+
+### Local Git and task fixtures
+
+The single-use import reserves the pending revision in SQLite. It checks the worktree branch and base, destination hashes, companion set and overlapping staged edits. It uses an isolated index and keeps the original sources until it has verified the Git parent, tree and durable receipt. Desktop confirmation of a compared mesh preserves the reviewed bytes. A failed hook restores unchanged destinations. A competing edit leaves a recovery record in the role checkout's Git directory. If only the SQLite confirmation was lost, the human can restore it after a fresh check of the existing commit. Recovery does not issue a second Git commit. Unknown outcomes remain blocked.
+
+- The Git tests used a disposable linked role worktree with a tracked staged input and an unrelated staged change. They covered rejected commits, a simultaneous destination edit, changed branch and HEAD, local metadata deletion, an interrupted receipt transaction, reopening, superseded evidence, recovery and duplicate prevention.
+- Two SQLite connections exercised scoping to a role checkout, sent-back work, a single completion, a manual hold through completion, release, and cancellation. A subprocess test verified exclusive scheduler ownership and release after exit. The architecture gate checked separate Git snapshots and refused an unverifiable configured baseline. These checks did not dispatch a live worker.
+
+### Mac checks and limits
+
+All paths below refer to the local evidence folder. The development package was built offline with the lockfile and Rust 1.100.1. The local release profile disabled LTO, used optimization level 2 for dependencies and level 0 for the desktop, core and MCP, and enabled desktop debug assertions for the input lab. See `review36/fast.toml`. This build is unsuitable for final performance acceptance.
+
+| Check | Measured result | Evidence |
+|---|---|---|
+| Locked workspace | 1,511 passed, 0 failed, 16 ignored, twice | `review36/integrated6.log`, `review36/integrated7.log` |
+| Earlier failure | The GitHub CLI stub returned Unknown once. All six scan tests passed in isolation, then the entire workspace passed with two threads and again at default concurrency. The exact cause remains open. | `review36/integrated5.log`, `review36/toolscan5.log` |
+| Python and tool inventory | 28 passed. Regeneration matched both checked-in files for 66 destinations, 191 distinct tools and eight roles. | `review36/python1.log`, `review37-inventory.log`, `review37-inputs.tsv` |
+| Paint | 280 GPUI paints across Studio and Legacy, with 8 base, 66 solo and 66 workflow destinations per shell | `review36/paint37.log` |
+| Native input | Four offline GPUI traces covered 46 steps, with all four before and after file manifests unchanged. Earlier pointer attempts missed the Pending filter. The corrected run returned to the queued model and Scene. | `review36/all37.log`, `scene30/compared37`, `scene30/received37`, `scene30/variants37`, `scene30/audiokeys37` |
+| Model and sound | Geometry retained 72° orbit and 1.15× zoom. Rest heights were 1.2648 m and 1.8600 m. Waveforms measured 0.70 and 3.00 seconds. A separate silent decoder paused at 1.535 seconds, held, resumed to 3.015 and stopped on version switch. | `review36/variants37-check.log`, `review36/audiokeys37-check.log` |
+| Packaged replay | Fresh projects passed keyboard, geometry, audio and exact commit and receipt checks with the packaged executable | `review36/package-replay.log`, `review37.sha256` |
+| Companion 43 | 28 Swift contract checks and six JavaScript tests passed. Unsigned arm64 simulator build succeeded. | `review36/companion43/contracts.log`, `review36/companion43/build.log` |
+
+The paired media copies are private and bounded to 128 MiB combined. Self-contained GLBs use source metres. Linked assets and larger sets retain file details. The native Review samples disable decisions. The real import and rollback path ran separately in Git and SQLite. Audible quality, a live Studio approval to worker handoff, Unity import settings, a signed phone, hosted operations, Windows and Linux remain unverified. Sustained Scene measurements remain deferred until the component pass is complete.
+
+Generated files removed include simulator derived data, the marked and inactive pier fixture's rebuildable Unity caches, and the isolated Cargo target. The target included shared APFS blocks. Its removal changed observed volume free space by 1,284,316 KiB. The package and receipt helper hashes matched again afterward. The next Unity fixture launch must regenerate caches. No real game or shared infrastructure was modified.
+
+### Resume
+
+Reproduce the three offline native sequences with the saved helper and packaged desktop. Run from the isolated repository and use a fresh output path.
+
+```sh
+e=../engine-redesign-evidence
+python3 tools/editor-lab/review_inputs.py "$e/SetLab" "$e/review36/next-run" \
+  --binary "$e/bin/gamedev-studio" --receipt "$e/review36/review_receipt_lab"
+```
+
+A read-only merge-tree check of the later peer found no textual conflicts. Its source bounds provider startup waits, uses a weak project handle, limits automatic note joining to append-only changes and filters known orphan test sidecars. Those changes require their own runtime checks before inclusion in this package.
+
+Next, test the newer peer's automatic merge and vault behavior against the scheduler lease, then run a disposable Studio workflow through Send back, corrected submission, explicit confirmation, held dependency and exactly one worker start. Verify the actual integration SHA. Keep cloud and signed-device proof separate.
