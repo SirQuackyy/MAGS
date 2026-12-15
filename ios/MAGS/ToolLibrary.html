@@ -96,6 +96,7 @@ function button(text,action,cls){
 function option(menu,value,text){const node=el('option',text);node.value=value;menu.append(node)}
 const bridge=value=>window.webkit.messageHandlers.magsTools.postMessage(value)
 const labels={
+  unity_live_eval:'Inspect scene in Unity',inspect:'Inspect',
   submit_for_review:'Submit an asset for review',
   blender_queue_lock:'Inspect or render in Blender',tool:'Inspection',extmodels_search:'Find models on Sketchfab',extmodels_import:'Import a Fab model',
   get_scene_info:'Scene overview',get_object_info:'Object details',get_material_info:'Materials and textures',
@@ -168,6 +169,8 @@ const tips={
   fingers:'Generate finger bones for hand animation.',face:'Include controls for facial movement.',hdr:'Allow colors brighter than a standard display white.'
 }
 const notes={
+  unity_live_eval:'Open a saved scene in a temporary Unity Editor. Check objects, meshes and references without changing the project. Custom C# stays on the Mac.',
+  submit_for_review:'Check a finished file and its credits. Accept prepares the import. Apply adds the files to the game. Send back creates a backlog request.',
   cutscene_preview:'Pick a saved shot list to view the whole sequence and individual frames. Use the scene from the script, or choose where you built it.',
   rig_setup:'Pick a character prefab and add hand, foot or head controls. You can also use a saved animation spec. The character needs a Humanoid avatar and the Animation Rigging package.',
   items_build:'Create inventory items, recipes, loot tables and a database from the project’s item designs. Install the inventory starter kit first. Preview before writing assets.',
@@ -337,6 +340,7 @@ function fileInput(host,key,kind,multiple,required){
   const types=(extensions[kind]??kind).split(' ').filter(Boolean)
   const review=current.tool==='submit_for_review'&&key==='path'
   const matches=path=>(!review||!path.startsWith('_Staging/Workflows/'))&&(!types.length||types.includes(path.toLowerCase().split('.').pop()))
+  if(current.tool==='unity_live_eval'&&key==='scenePath')host.closest('.field').chooseScene=p=>{if(matches(p)&&p.startsWith('Assets/'))choose({path:p})}
   if(review)host.closest('.field').chooseReviewFile=p=>{if(matches(p))choose({path:p})}
   const unity=assetFields.has(current.tool)&&kind!=='json'
   const folder=kind==='folder',project=projectOnly.has(key)||current.tool==='rig_setup'&&key==='target'
@@ -941,6 +945,8 @@ function showField(key,value){
 function validate(args){
   const n=current.tool
   const requireKey=k=>{if(args[k]===undefined)fail('Provide '+title(k).toLowerCase()+'.',id('field-'+k)?.querySelector('input:not([hidden]),textarea,button,select'))}
+  if(n==='unity_live_eval'&&args.scenePath&&(!/^Assets\/[^\\:\x00-\x1f]+\.unity$/.test(args.scenePath)||args.scenePath.split('/').some(x=>!x||x.startsWith('.'))))
+    fail('Choose a Unity scene under Assets.',id('field-scenePath').querySelector('button'))
   if(n==='submit_for_review'){
     requireKey('kind');requireKey('path')
     const ref=args.path
@@ -1008,7 +1014,8 @@ function order(key){
   return i<0?priority.length:i
 }
 function toolHelp(tool,key,source){
-  if(tool==='submit_for_review')return source.description??tips[key]
+  if(tool==='submit_for_review'&&key==='path')return 'Pick a project file to include matching textures and credits, or upload one self-contained asset.'
+  if(tool==='unity_live_eval'||tool==='submit_for_review')return source.description??tips[key]
   if(tool==='extmodels_import'&&key==='targetHeight')return 'Final height after Blender cleanup. Leave blank for automatic scale.'
   if(['blender_queue_lock','extmodels_import','extmodels_search'].includes(tool))return source.description??tips[key]
   if(tool==='rig_setup'&&key==='name')return 'Optional. Choose a spec under Design/animation if you have already defined a rig there.'
@@ -1027,6 +1034,7 @@ function toolHelp(tool,key,source){
   return tips[key]??source.description
 }
 function sectionFor(key,s,required){
+  if(current.tool==='unity_live_eval'&&key==='focus')return 'Task'
   if(current.tool==='extmodels_import'&&key==='rightsConfirmed')return 'Output'
   if(current.tool==='blender_queue_lock')return 'Task'
   if(current.tool==='rig_setup'&&['target','rig'].includes(key)||key==='dryRun'&&['items_build','save_migration_scaffold','lipsync_generate'].includes(current.tool))return 'Task'
@@ -1135,7 +1143,7 @@ function drawForm(){
   if(selector)selector.addEventListener('change',()=>update(true))
   update(false)
   const settings=Object.entries(fixed).map(([k,v])=>title(k)+' '+(typeof v==='boolean'?(v?'on':'off'):title(v)))
-  if(settings.length)host.append(el('p','Worker settings · '+settings.join(' · '),'hint'))
+  if(settings.length&&r.tool!=='unity_live_eval')host.append(el('p','Worker settings · '+settings.join(' · '),'hint'))
   if(!readers.length)host.append(el('p','This action uses the current workspace.','hint'))
   readFields=()=>{
     const args=Object.assign(Object.create(null),fixed)
@@ -1205,6 +1213,15 @@ window.magsLoad=(rows,initial='',phone=false,preset={})=>{
   id('list').hidden=false
   draw()
   if(initial)openTool(rows.filter(r=>r.tool===initial))
+  if(initial==='codex'&&current?.tool===initial&&current.available&&preset.prompt){
+    const box=id('fields').querySelector('textarea')
+    if(box){box.value=preset.prompt;box.dispatchEvent(new Event('input'))}
+  }
+  if(initial==='unity_live_eval'&&current?.tool===initial&&current.available&&preset.path){
+    id('field-scenePath')?.chooseScene?.(preset.path)
+    const focus=id('control-focus')
+    if(focus&&preset.focus&&Array.from(focus.options).some(o=>o.value===preset.focus))focus.value=preset.focus
+  }
   if(initial==='submit_for_review'&&preset.path&&current?.tool===initial&&current.available){
     const kind=id('control-kind')
     if((current.routes?current.routes.get(preset.kind):current.role)!==preset.role)return

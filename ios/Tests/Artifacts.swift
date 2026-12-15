@@ -30,6 +30,21 @@ import Foundation
         precondition(!asset.matches([inputs[1]],source:source) && !asset.matches(inputs,source:"other"))
         precondition(!asset.matches(inputs+[Entry(path:dest.uppercased()+".meta",blob:blob)],source:source))
         print("PASS • six review presets, exact job and Codex review references, source versions and destination collisions")
+        var report:[String:Any]=["scene":"Assets/Scenes/Room.unity","compiler":"csc","focus":"all",
+            "findings":[["group":"audio","level":"warning","object":"Room/Speaker","note":"Two listeners"]],
+            "counts":["audio":1],"total":1,"metrics":["objects":20,"inspected":20],"truncated":false,"limited":false]
+        let editorMeta:[String:Any]=["runtime":"unity-agentbridge","editorExit":0,"savedFiles":0]
+        let scene=try receipt("unity_live_eval",["structuredContent":report,"_meta":editorMeta])
+        guard let check=scene.inspection else {preconditionFailure()}
+        precondition(check.total==1 && check.brief(check.findings[0]).contains("Room/Speaker"))
+        let noProof=try receipt("unity_live_eval",["structuredContent":report])
+        precondition(noProof.inspection==nil)
+        report["scene"]="Assets/../Room.unity"
+        precondition(SceneInspection.read(report)==nil)
+        report["scene"]="Assets/Room.unity"
+        report["total"]=2
+        precondition(SceneInspection.read(report)==nil)
+        print("PASS • scene inspection evidence, issue brief, scene path and summary checks")
         let uid=String(repeating:"1",count:32)
         let thumbnail="https://media.sketchfab.com/models/\(uid)/thumbnails/\(uid)/\(uid).jpeg"
         let hit:[String:Any]=["source":"sketchfab","id":uid,"name":"Windmill","author":"MAGS","license":"CC0","verdict":["verdict":"allowed"],"thumbnail":thumbnail,"page":"https://other.invalid/"]

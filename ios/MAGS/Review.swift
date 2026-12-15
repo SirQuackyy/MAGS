@@ -248,6 +248,11 @@ struct FileDetail:View {
         List {
             Section("Checkpoint \(space.head.revision)"){
                 Text(entry.path).font(.caption.monospaced()).textSelection(.enabled)
+                if SceneInspection.scenePath(entry.path),entry.blob != nil {
+                    NavigationLink {
+                        WorkerToolLibrary(initial:"unity_live_eval",scene:SceneTaskInput(scope:space.scope,entry:entry))
+                    } label: {Label("Inspect scene in Unity",systemImage:"checklist")}
+                }
                 if let data=content {
                     if entry.editable,let original=entry.blob?.h,data.count<=262144,let text=String(data:data,encoding:.utf8) {
                         NoteEditor(path:entry.path,original:original,text:text,previous:nil)

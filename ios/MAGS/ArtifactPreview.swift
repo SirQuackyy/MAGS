@@ -40,6 +40,11 @@ struct JobOutputPanel:View {
                 if let tool=catalog.tool {Text(tool.replacingOccurrences(of:"_",with:" ").capitalized).font(.headline)}
                 if let summary=catalog.summary { Text(summary).font(.subheadline) }
                 if let scope=catalog.scope {
+                    if let report=catalog.inspection,let entry=catalog.files[report.scene] {
+                        NavigationLink {
+                            UnityInspectionView(report:report,scope:scope,original:entry)
+                        } label: { Label("View scene inspection",systemImage:"list.bullet.clipboard") }
+                    }
                     ForEach(Array(catalog.reviews.enumerated()),id:\.element){ n,source in
                         NavigationLink {
                             SubmittedAsset(scope:scope,source:source)
@@ -86,6 +91,113 @@ struct JobOutputPanel:View {
     }
     private func row(_ item:ResultItem)->some View {
         VStack(alignment:.leading,spacing:3){Text(item.name);Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+    }
+}
+
+private struct UnityInspectionView:View {
+    @EnvironmentObject private var studio:Studio
+    let report:SceneInspection
+    let scope:String
+    let original:Entry
+    @State private var search=""
+    @State private var group="all"
+    @State private var errorsOnly=false
+    private var current:Entry? {
+        guard let space=studio.space,space.scope==scope else {return nil}
+        return space.visible.first{$0.path==original.path}
+    }
+    private var matches:[Int] {
+        report.findings.indices.filter{ i in
+            let f=report.findings[i]
+            return (group=="all" || f.group==group) && (!errorsOnly || f.level=="error") &&
+                (search.isEmpty || (f.object+" "+f.note+" "+f.group).localizedCaseInsensitiveContains(search))
+        }
+    }
+    private var groups:[String] { SceneInspection.groups.filter{(report.counts[$0] ?? 0)>0} }
+    private func stat(_ label:String,_ key:String)->some View {
+        LabeledContent(label,value:(report.metrics[key] ?? 0).formatted())
+    }
+    private func areaLabel(_ key:String) -> String {
+        let n=report.counts[key] ?? 0
+        return "\(key.capitalized) · \(n)"
+    }
+    private var overview:some View {
+        Section {
+            Text((report.scene as NSString).lastPathComponent).font(.title2.bold())
+            Text(report.scene).font(.caption.monospaced()).textSelection(.enabled)
+            Label(report.summary,systemImage:report.limited ? "exclamationmark.triangle" : report.total==0 ? "checkmark.circle":"list.bullet.clipboard")
+                .font(.subheadline.bold())
+            if report.focus != "all" { Text("Showing "+report.focus+" findings only.").font(.caption) }
+            if report.limited {Text("The scan stopped at a limit or could not read a component. Check the remaining objects in Unity.").foregroundStyle(.orange)}
+            if report.truncated { Text("Showing \(report.findings.count) of \(report.total) findings. Fix the issues shown and run another check.").foregroundStyle(.orange) }
+            if let latest=current {
+                if latest != original {Text("The scene has changed since this report. Inspect the latest version before investigating a finding.").foregroundStyle(.orange)}
+                NavigationLink {
+                    WorkerToolLibrary(initial:"unity_live_eval",scene:SceneTaskInput(scope:scope,entry:latest,focus:report.focus))
+                } label: { Label("Inspect current scene",systemImage:"arrow.clockwise") }
+            } else {
+                Text("This is a saved report. Open its workspace and sync the scene to run another check.").font(.footnote)
+            }
+        } footer: { Text("This checks saved scene content. PlayMode behavior and objects created at runtime need separate testing.") }
+    }
+    private var statistics:some View {
+        Section("Scene details") {
+            stat("Objects","objects")
+            stat("Active objects","active")
+            stat("Components","components")
+            stat("Missing scripts","missingScripts")
+            DisclosureGroup("Rendering, physics and audio") {
+                stat("Enabled cameras","enabledCameras")
+                stat("Enabled lights","enabledLights")
+                stat("Renderers","renderers")
+                stat("Unique materials","uniqueMaterials")
+                stat("Unique meshes","uniqueMeshes")
+                stat("Triangles across instances","triangles")
+                stat("Vertices across instances","vertices")
+                stat("Colliders","colliders")
+                stat("Rigid bodies","rigidbodies")
+                stat("Audio sources","audioSources")
+                stat("Enabled listeners","enabledListeners")
+                stat("Animators","animators")
+            }
+        }
+    }
+    @ViewBuilder private var issues:some View {
+        if !report.findings.isEmpty {
+            Section {
+                if report.focus=="all" && groups.count>1 {
+                    Picker("Area",selection:$group){
+                        Text("All areas").tag("all")
+                        ForEach(groups,id:\.self){ k in Text(areaLabel(k)).tag(k) }
+                    }
+                }
+                Toggle("Errors only",isOn:$errorsOnly)
+                if matches.isEmpty {Text("No findings match these filters.").foregroundStyle(.secondary)}
+                ForEach(matches,id:\.self){ index in
+                    let item=report.findings[index]
+                    VStack(alignment:.leading,spacing:8){
+                        Label(item.group.capitalized+" · "+item.level.capitalized,systemImage:item.level=="error" ? "xmark.octagon":"exclamationmark.triangle")
+                            .font(.subheadline.bold()).foregroundStyle(item.level=="error" ? Color.red : Color.orange)
+                        Text(item.object).font(.caption.monospaced()).textSelection(.enabled)
+                        Text(item.note).textSelection(.enabled)
+                        if current==original {
+                            NavigationLink {
+                                WorkerToolLibrary(initial:"codex",scene:SceneTaskInput(scope:scope,entry:original,prompt:report.brief(item)))
+                            } label: {Label("Investigate with Codex",systemImage:"text.bubble")}
+                        }
+                    }.padding(.vertical,4)
+                }
+            } header:{Text("Findings")} footer: {Text("Numbers in brackets identify sibling positions in Unity’s hierarchy. Investigate opens an editable request for your review.") }
+        }
+    }
+    var body:some View {
+        List {
+            overview
+            statistics
+            issues
+        }
+        .searchable(text:$search,prompt:"Find an object or issue")
+        .navigationTitle("Scene inspection").navigationBarTitleDisplayMode(.inline)
     }
 }
 
