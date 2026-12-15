@@ -48,6 +48,35 @@ struct SignIn {
         app.devices=[DesktopDevice(reviewVersion:2,tool:.init(local:true,id:nil,body:nil,digest:nil),
             feed:feed,label:"Mac",session:UUID().uuidString.lowercased(),online:true,age:1,last:nil)]
         precondition(app.reviewCount==3)
+        precondition(app.reviewSummary.phone==1 && app.reviewSummary.mac==2 && app.reviewSummary.waiting==0)
+        let step:[String:Any]=["id":"qa","role":"qa-telemetry","title":"Verify the route","detail":"Play a round.","deps":[] as [String]]
+        let plan=try JSONSerialization.data(withJSONObject:["idea":"idea-2","card":["title":"Orchard","summary":"Plan","tasks":[step]]])
+        let pending=DesktopActivity.Run(id:"idea-2",title:"Orchard",gate:"awaiting-approval",updated:1,revision:nil,review:String(decoding:plan,as:UTF8.self),tasks:[])
+        let monitor=ReviewIndex(scope:scope,entries:[],cloud:[],desktop:[DesktopActivity(v:1,feed:feed,items:[pending])])
+        precondition(monitor.containsPlan(pending,feed:feed,scope:scope))
+        precondition(!monitor.containsPlan(pending,feed:UUID().uuidString,scope:scope))
+        precondition(!monitor.containsPlan(pending,feed:feed,scope:String(repeating:"f",count:40)))
+        let edited=DesktopActivity.Run(id:pending.id,title:pending.title,gate:pending.gate,updated:2,revision:nil,review:pending.review?.replacingOccurrences(of:"Play a round.",with:"Play two rounds."),tasks:[])
+        precondition(edited.plan != nil && !monitor.containsPlan(edited,feed:feed,scope:scope))
+        func graph(_ deps:[String]) -> DesktopCard.Card {
+            .init(title:"Test",summary:"Graph",tasks:[.init(id:"qa",title:"Check",role:"qa-telemetry",detail:"Play",deps:deps)],risks:nil,constraints:nil)
+        }
+        precondition(graph([]).validGraph && !graph(["qa"]).validGraph && !graph(["missing"]).validGraph)
+        let noDevice=ReviewSummary(jobs:[],devices:[],index:monitor)
+        precondition(noDevice.waiting==1 && noDevice.phone==0 && noDevice.mac==0)
+        let body="Approve this one call"
+        let tool=DesktopDevice.ToolPrompt(local:false,id:UUID().uuidString.lowercased(),body:body,digest:Data(body.utf8).digest)
+        func device(_ last:DesktopDevice.Receipt?)->DesktopDevice {
+            DesktopDevice(reviewVersion:2,tool:tool,feed:feed,label:"Mac",session:UUID().uuidString.lowercased(),online:true,age:2,last:last)
+        }
+        let ready=ReviewSummary(jobs:[],devices:[device(nil)],index:monitor)
+        precondition(ready.phone==2 && ready.waiting==0 && ready.mac==0)
+        let busy=ReviewSummary(jobs:[],devices:[device(.init(id:UUID().uuidString.lowercased(),op:"start",state:"queued"))],index:monitor)
+        precondition(busy.phone==0 && busy.waiting==2)
+        app.suspendDesktops()
+        precondition(app.devices.isEmpty && app.deviceCheck==nil && app.reviewSummary.total==2)
+        app.devices=[device(nil)]
+        print("PASS • review routing separates ready, private, incomplete, disconnected and busy Mac decisions")
         app.space=workspace([],3)
         await app.refreshReviewIndex()
         precondition(app.reviewCount==1)

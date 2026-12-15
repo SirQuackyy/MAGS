@@ -13,17 +13,69 @@ extension Color {
         WindowGroup {
             Group {
                 if studio.paired {
-                    TabView {
-                        Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }
-                        CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }
-                        Files().tabItem { Label("Files",systemImage:"folder.fill") }
-                        Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }
-                    }.id(studio.workspaceName)
+                    WorkspaceTabs().id(studio.workspaceName)
                 } else { Welcome() }
             }
             .environmentObject(studio).preferredColorScheme(.dark).tint(.signal)
             .onAppear { studio.monitor(phase == .active) }
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
+        }
+    }
+}
+
+private struct WorkspaceTabs:View {
+    @EnvironmentObject private var studio:Studio
+    @Environment(\.scenePhase) private var phase
+    private enum Tab:Hashable {case studio,tools,review,files,sync}
+    @State private var selected:Tab = .studio
+    @State private var newCount=0
+    @State private var alertID=UUID()
+    @State private var previous:Int?
+    private var summary:ReviewSummary {studio.reviewSummary}
+    var body:some View {
+        TabView(selection:$selected) {
+            Board().tabItem { Label("Studio",systemImage:"square.grid.2x2.fill") }.tag(Tab.studio)
+            CloudTools().tabItem { Label("Tools",systemImage:"hammer.fill") }.tag(Tab.tools)
+            NavigationStack { ReviewCenter() }
+                .tabItem { Label("Review",systemImage:"checklist") }.badge(summary.total).tag(Tab.review)
+            Files().tabItem { Label("Files",systemImage:"folder.fill") }.tag(Tab.files)
+            Account().tabItem { Label("Sync",systemImage:"arrow.triangle.2.circlepath") }.tag(Tab.sync)
+        }
+        .safeAreaInset(edge:.top,spacing:0) {
+            if newCount>0 && summary.phone>0 && selected != .review && phase == .active {
+                HStack(spacing:14) {
+                    Button {
+                        selected = .review;newCount=0
+                    } label: {
+                        Label(summary.phone==1 ? "1 decision ready to review" : "\(summary.phone) decisions ready to review",systemImage:"checkmark.seal.fill")
+                            .font(.callout.weight(.semibold)).frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    Button { newCount=0 } label: { Image(systemName:"xmark").frame(width:44,height:44) }
+                        .accessibilityLabel("Dismiss review notice")
+                }.padding(.leading,16).padding(.trailing,4).background(Color.panel)
+            }
+        }
+        .task(id:alertID) {
+            guard newCount>0 else{return}
+            do { try await Task.sleep(for:.seconds(7));newCount=0 } catch {}
+        }
+        .onChange(of:selected) { _,tab in if tab == .review { newCount=0 } }
+        .onChange(of:summary.phone,initial:true) { _,count in
+            defer {previous=count}
+            if count==0 {newCount=0}
+            guard phase == .active,let previous,count>previous,selected != .review else{return}
+            newCount=count;alertID=UUID()
+        }
+        .onChange(of:phase) { _,phase in
+            if phase != .active { newCount=0;previous=nil;studio.suspendDesktops() }
+        }
+        .task(id:phase == .active ? studio.space?.scope : nil) {
+            guard phase == .active else { return }
+            await studio.monitorDesktops()
+        }
+        .task(id:phase == .active ? studio.space?.head.digest : nil) {
+            guard phase == .active else { return }
+            await studio.refreshReviewIndex()
         }
     }
 }
@@ -245,10 +297,8 @@ struct Board:View {
                 }
             }
             .navigationTitle("Studio").refreshable { await s.sync(); await s.pollDesktops(); await s.refreshReviewIndex() }
-            .task(id:(s.space?.scope ?? "")+(s.space?.head.digest ?? "")) { await s.refreshReviewIndex() }
-            .modifier(DesktopMonitor())
             .scrollContentBackground(.hidden).background(Color.ink)
-            .navigationDestination(isPresented:$reviewOpen) { WorkflowBoard(initial:.review) }
+            .navigationDestination(isPresented:$reviewOpen) { ReviewCenter() }
             .sheet(isPresented:$creating){ Composer() }
         }
     }

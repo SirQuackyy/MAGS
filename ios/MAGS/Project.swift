@@ -614,6 +614,37 @@ struct WorkflowRecord: Decodable {
 extension WorkflowRecord {
     var needsReview:Bool { ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
 }
+// A review can be visible while its Mac is asleep, busy, or unable to share
+// complete details. Count those separately from decisions available here.
+struct ReviewSummary:Equatable {
+    private(set) var phone=0
+    private(set) var mac=0
+    private(set) var waiting=0
+    var total:Int { phone+mac+waiting }
+
+    init(jobs:[Job],devices:[DesktopDevice],index:ReviewIndex?) {
+        phone=jobs.count
+        for device in devices where device.online {
+            let restricted=(device.tool?.local==true ? 1:0)+(device.assets?.local ?? 0)+(device.merges?.local ?? 0)
+            mac+=restricted
+            let available=device.pendingReviews-restricted
+            if device.ready { phone+=available } else { waiting+=available }
+        }
+        guard let index else { return }
+        for flow in index.cloud where flow.value.needsReview {
+            if flow.value.gate=="merge-needs-review" { waiting+=1 } else { phone+=1 }
+        }
+        for feed in index.desktop {
+            let device=devices.first { $0.feed==feed.feed }
+            for run in feed.items where run.gate=="awaiting-approval" {
+                if run.plan==nil { mac+=1 }
+                else if device?.ready==true { phone+=1 }
+                else { waiting+=1 }
+            }
+        }
+    }
+}
+
 struct ReviewIndex {
     let scope:String
     let entries:[Entry]
@@ -627,6 +658,12 @@ struct ReviewIndex {
         space.visible.filter { DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
     }
     func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
+    func containsPlan(_ run:DesktopActivity.Run,feed:String,scope currentScope:String)->Bool {
+        guard scope==currentScope,run.plan != nil else {return false}
+        return desktop.first(where:{$0.feed==feed})?.items.contains {
+            $0.id==run.id && $0.gate=="awaiting-approval" && $0.review==run.review && $0.title==run.title
+        } == true
+    }
 }
 struct DesktopActivity: Decodable, Identifiable {
     let v: Int
@@ -643,7 +680,7 @@ struct DesktopActivity: Decodable, Identifiable {
         var plan: DesktopCard? {
             guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
                   let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),
-                  record.idea==id,record.card.title==title,!record.card.tasks.isEmpty else { return nil }
+                  record.idea==id,record.card.title==title,record.card.validGraph else { return nil }
             return record
         }
         var canRetry: Bool {
@@ -909,6 +946,23 @@ struct DesktopCard:Decodable {
         let tasks:[Step]
         let risks:[String]?
         let constraints:[String]?
+        var validGraph:Bool {
+            guard !tasks.isEmpty,tasks.count<=512 else { return false }
+            let ids=Set(tasks.map(\.id))
+            guard ids.count==tasks.count,tasks.allSatisfy({ step in
+                !step.id.isEmpty && !step.role.isEmpty && !step.title.isEmpty &&
+                Set(step.deps).count==step.deps.count && step.deps.allSatisfy(ids.contains)
+            }) else { return false }
+            var complete=Set<String>()
+            while complete.count<tasks.count {
+                let before=complete.count
+                for task in tasks where !complete.contains(task.id) && task.deps.allSatisfy(complete.contains) {
+                    complete.insert(task.id)
+                }
+                if before==complete.count { return false }
+            }
+            return true
+        }
     }
     struct Step:Decodable {
         let id,title,role,detail:String

@@ -8,7 +8,7 @@ import SwiftUI
     @Published var space:Workspace? {
         didSet {
             if oldValue?.scope != space?.scope {
-                devices=[]; deviceCheck=nil; deviceError=false
+                suspendDesktops()
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
         }
@@ -20,9 +20,17 @@ import SwiftUI
     private var indexGeneration=UUID()
     private var indexLoad:Task<ReviewIndex,Error>?
     private var loadingEntries:[Entry]=[]
-    var reviewCount:Int {
-        let workflows = space.flatMap { base in reviewIndex.flatMap { $0.matches(base) ? $0.pending : nil } } ?? 0
-        return ready.count + devices.reduce(0) { $0 + $1.pendingReviews } + workflows
+    var verifiedReviews:ReviewIndex? {
+        guard let current=space,let reviewIndex,reviewIndex.matches(current) else { return nil }
+        return reviewIndex
+    }
+    var reviewSummary:ReviewSummary { ReviewSummary(jobs:ready,devices:devices,index:verifiedReviews) }
+    var reviewCount:Int { reviewSummary.total }
+    func suspendDesktops() {
+        deviceProbe=UUID()
+        devices=[]
+        deviceCheck=nil
+        deviceError=false
     }
     func reviews(in base:Workspace) async throws -> ReviewIndex {
         guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }
