@@ -46,6 +46,7 @@ fn control(
         .cursor_pointer()
         .when(selected, |d| d.bg(rgb(COBALT)))
         .hover(|d| d.bg(rgb(0x404858)))
+        .tooltip(crate::app::perf::tip(shortcuts::label(cmd)))
         .child(name.into())
         .on_click(cx.listener(move |app, _, w, cx| {
             w.focus(&app.focus, cx);

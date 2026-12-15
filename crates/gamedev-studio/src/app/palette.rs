@@ -23,11 +23,7 @@ pub fn bind_keys(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
     const K: [&str; 6] = ["ctrl-k", "ctrl-shift-p", "ctrl-b", "ctrl-shift-u", "ctrl-shift-s", "ctrl-shift-a"];
     if super::editor::enabled() {
-        cx.bind_keys([
-            KeyBinding::new(K[0], TogglePalette, None),
-            KeyBinding::new("f5", RunGame, None),
-            KeyBinding::new(K[3], OpenInUnity, None),
-        ]);
+        super::editor::shortcuts::install(cx);
         return;
     }
     cx.bind_keys([
@@ -228,10 +224,12 @@ impl StudioApp {
             })
             .collect();
         if super::editor::enabled() {
+            items.retain(|item| !matches!(item.cmd,Cmd::OpenUnity | Cmd::RunGame));
             for item in &mut items {
                 if matches!(item.cmd, Cmd::SavePoint|Cmd::Autopilot|Cmd::Build) { item.keys.clear(); }
             }
             for &(command, label, _) in super::editor::shortcuts::REGISTRY {
+                if matches!(command,super::editor::shortcuts::Command::Palette){continue}
                 items.push(search::Item { kind:search::Kind::Action, label:label.into(), detail:"Editor".into(),
                     keywords:"Unity".into(), keys:super::editor::shortcuts::key(command), cmd:Cmd::Editor(command) });
             }

@@ -2,6 +2,10 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
+    Palette,
+    OpenUnity,
+    RunBuild,
+    BuildPreview,
     Undo,
     Redo,
     Save,
@@ -32,6 +36,14 @@ pub enum Command {
 
 use Command::{Page, Tool};
 pub const REGISTRY: &[(Command, &str, &str)] = &[
+    (Command::Palette, "Find tool or command", "ctrl-k"),
+    (Command::OpenUnity, "Open project in Unity", "ctrl-shift-u"),
+    (Command::RunBuild, "Run last build", "f5"),
+    (
+        Command::BuildPreview,
+        "Review Build and Run settings",
+        "ctrl-b",
+    ),
     (Command::Undo, "Unity Undo", "ctrl-z"),
     (Command::Redo, "Unity Redo", "ctrl-shift-z"),
     (Command::Save, "Save scene", "ctrl-s"),
@@ -80,9 +92,61 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Cancel, "Cancel gesture", "escape"),
 ];
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace=studio, no_json)]
+pub struct EditorAction(pub Command);
+
+pub fn label(command: Command) -> String {
+    let name = REGISTRY.iter().find(|e| e.0 == command).map_or("", |e| e.1);
+    let chord = key(command);
+    if chord.is_empty() {
+        name.into()
+    } else {
+        format!("{name}    {chord}")
+    }
+}
+
+pub fn install(cx: &mut gpui::App) {
+    use gpui::{Menu, MenuItem};
+    let mut groups: [Vec<MenuItem>; 5] = Default::default();
+    for &(cmd, _, _) in REGISTRY {
+        let group = match cmd {
+            Command::Palette | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
+            Command::Save
+            | Command::SaveAs
+            | Command::Undo
+            | Command::Redo
+            | Command::Duplicate => 1,
+            Command::Play
+            | Command::Pause
+            | Command::Step
+            | Command::FocusGame
+            | Command::Tests
+            | Command::RunBuild
+            | Command::BuildPreview => 2,
+            Command::Panel(_)
+            | Page(_)
+            | Command::Preset(_)
+            | Command::Layout
+            | Command::ResetLayout
+            | Command::Maximize
+            | Command::Cycle(_)
+            | Command::Console => 3,
+            _ => 4,
+        };
+        groups[group].push(MenuItem::action(label(cmd), EditorAction(cmd)));
+    }
+    cx.set_menus(
+        ["MAGS", "Edit", "Play", "Window", "Scene"]
+            .into_iter()
+            .zip(groups)
+            .map(|(name, items)| Menu::new(name).items(items)),
+    );
+}
+
 pub fn key(command: Command) -> String {
     let raw = REGISTRY.iter().find(|e| e.0 == command).map_or("", |e| e.2);
-    let s = raw.replace(
+    let s = profile::binding(raw).replace(
         "ctrl",
         if cfg!(target_os = "macos") && !matches!(command, Command::Cycle(_)) {
             "Cmd"
@@ -127,7 +191,7 @@ fn resolve(k: &gpui::Keystroke) -> Option<Command> {
     }
     REGISTRY
         .iter()
-        .find(|e| !e.2.is_empty() && e.2 == name)
+        .find(|e| !e.2.is_empty() && profile::binding(e.2) == name)
         .map(|e| e.0)
 }
 
@@ -156,19 +220,47 @@ impl StudioApp {
         }
     }
 
+    fn editor_focus(&self, w: &Window) -> bool {
+        self.editor.enabled
+            && self.focus.is_focused(w)
+            && !self.palette_open
+            && !self.onboarding.open
+            && self.diff_review.is_none()
+            && self.scene_merge.open.is_none()
+            && self.balance.sheet.is_none()
+    }
+
+    pub(in crate::app) fn editor_action(
+        &mut self,
+        action: &EditorAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor_focus(w) {
+            return;
+        }
+        if self.editor.capture
+            && !matches!(
+                action.0,
+                Command::Play | Command::Pause | Command::Step | Command::Cancel
+            )
+        {
+            return;
+        }
+        if action.0 == Command::Palette {
+            self.open_palette(w, cx)
+        } else {
+            self.editor_command(action.0, cx)
+        }
+    }
+
     pub(in crate::app) fn editor_key(
         &mut self,
         ev: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.editor.enabled
-            || !self.focus.is_focused(w)
-            || self.palette_open
-            || self.onboarding.open
-            || self.diff_review.is_some()
-            || self.scene_merge.open.is_some()
-            || self.balance.sheet.is_some()
+        if !self.editor_focus(w)
             || ev.prefer_character_input
                 && (ev.keystroke.modifiers.alt || ev.keystroke.modifiers.control)
         {
@@ -195,7 +287,17 @@ impl StudioApp {
         let Some(cmd) = resolve(&ev.keystroke) else {
             return;
         };
-        if !self.editor_visible() && !matches!(cmd, Command::Panel(_) | Page(_) | Command::Console)
+        if !self.editor_visible()
+            && !matches!(
+                cmd,
+                Command::Panel(_)
+                    | Page(_)
+                    | Command::Console
+                    | Command::Palette
+                    | Command::OpenUnity
+                    | Command::RunBuild
+                    | Command::BuildPreview
+            )
         {
             return;
         }
@@ -216,7 +318,7 @@ impl StudioApp {
         }
         cx.stop_propagation();
         if !ev.is_held {
-            self.editor_command(cmd, cx);
+            self.editor_action(&EditorAction(cmd), w, cx);
         }
     }
 
@@ -232,6 +334,10 @@ impl StudioApp {
         let playing = e.state["playing"] == true;
         let paused = e.state["paused"] == true;
         match cmd {
+            Command::Palette => {}
+            Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
+            Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
+            Command::BuildPreview => self.go_tab(Tab::Ship),
             Page(t) => {
                 e.maximized = false;
                 self.go_tab(t);

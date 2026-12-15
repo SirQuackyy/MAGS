@@ -17,6 +17,8 @@ const SLIDER_CELLS: usize = 41;
 
 impl StudioApp {
     fn music_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let m = ev.keystroke.modifiers;
+        if m.control || m.platform || m.alt || m.shift || (ev.is_held && matches!(ev.keystroke.key.as_str(),"s"|"m"|"space")) {return}
         match ev.keystroke.key.as_str() {
             "space" => self.music_toggle_play(cx),
             "m" | "s" => {
@@ -36,6 +38,7 @@ impl StudioApp {
             "down" | "left" => self.music_set_intensity(self.music_ui.intensity - 0.05),
             _ => return,
         }
+        cx.stop_propagation();
         cx.notify();
     }
 

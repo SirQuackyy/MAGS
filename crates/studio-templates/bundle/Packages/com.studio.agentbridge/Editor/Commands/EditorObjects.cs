@@ -174,10 +174,13 @@ namespace Studio.AgentBridge
                     PrefabUtility.GetOutermostPrefabInstanceRoot(selected)!=selected)
                     throw new CliException("Duplicate the prefab root or open the prefab in Unity");
                 Undo.IncrementCurrentGroup();
+                var group=Undo.GetCurrentGroup();
                 var copy=GameObjectUtility.DuplicateGameObject(selected, true);
-                Undo.IncrementCurrentGroup();
                 if (!copy) throw new CliException("Unity could not duplicate the selection");
                 Selection.activeGameObject=copy;
+                Undo.FlushUndoRecordObjects();
+                Undo.CollapseUndoOperations(group);
+                Undo.IncrementCurrentGroup();
                 revision++;
                 treeRevision++;
                 return State();

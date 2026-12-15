@@ -10,6 +10,7 @@ use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
 #[cfg(debug_assertions)]
 mod input_check;
 mod layout;
+mod profile;
 mod shell;
 pub mod shortcuts;
 use shortcuts::Command;

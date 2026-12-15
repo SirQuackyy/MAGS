@@ -13,7 +13,10 @@ impl StudioApp {
             let mut start=Instant::now();
             let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
-            let steps:&[&str]=if text {
+            let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
+            let steps:&[&str]=if panels {
+                &["ctrl-1","select","next-row","prev-row","f","wait","ctrl-d","undo-duplicate","select","snap","undo-snap","ctrl-s","ctrl-4","ctrl-3","shift-space","shift-space","ctrl-5","ctrl-tab","ctrl-shift-tab","ctrl-1","ctrl-shift-p","ctrl-k","escape","cmd-k","escape","ctrl-6","ctrl-7","ctrl-0","ctrl-shift-b","ctrl-1","finish"]
+            } else if text {
                 &["prompt","q","w","e","r","t","y","shift-enter","compose","ctrl-z","ctrl-shift-z","cmd-a","delete","cmd-z","cmd-shift-z","ctrl-z","left","shift-left","z","ctrl-shift-z","finish"]
             } else if play {
                 &["select","ctrl-2","ctrl-p","activate","capture","down","up","escape","wait","ctrl-shift-p","ctrl-alt-p","ctrl-shift-p","ctrl-p","finish"]
@@ -37,11 +40,30 @@ impl StudioApp {
                 let info=this.update(cx,|app,cx|{
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
+                    if panels {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
                     (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
                 }).unwrap();
                 if step=="finish" || !info.1 || info.0!=Some(3) {cx.update(|app|app.quit());break}
+                if panels && matches!(step,"select"|"ctrl-s"|"snap") && !this.update(cx,|app,_|{
+                    let e=&app.editor;
+                    e.rows.len()==47 && e.state["dirty"]==false
+                }).unwrap_or(false) {
+                    println!("MAGS_INPUT_GUARD unexpected scene state before {step}");
+                    cx.update(|app|app.quit());break
+                }
+                if panels && step.starts_with("undo-") {
+                    let safe=this.update(cx, |app,_|{
+                        let e=&app.editor;
+                        e.state["dirty"]==true && (if step=="undo-duplicate" {
+                            e.state["selection"]["name"].as_str().is_some_and(|name| name.starts_with("Pier Lantern ("))
+                        } else {
+                            e.state["selection"]["name"]=="Pier Lantern" && e.state["selection"]["rotation"][1].as_f64().is_some_and(|n| n>0.)
+                        })
+                    }).unwrap_or(false);
+                    if !safe {println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
+                }
                 let prompt=this.update(cx, |app,_| app.prompt.clone()).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
@@ -69,14 +91,18 @@ impl StudioApp {
                             w.dispatch_event(down(x,y),cx);
                             w.dispatch_event(up(x,y),cx);
                         }
-                        "rotate"|"cancel"=>{
+                        "rotate"|"cancel"|"snap"=>{
                             w.dispatch_event(mov(1045.,210.,None),cx);
                             w.dispatch_event(down(1045.,210.),cx);
-                            for i in 1..=50{w.dispatch_event(mov(1045.+i as f32,210.,Some(MouseButton::Left)),cx);}
+                            for i in 1..=50{
+                                let mut event=mov(1045.+i as f32,210.,Some(MouseButton::Left));
+                                if step=="snap" {if let PlatformInput::MouseMove(ev)=&mut event {ev.modifiers.control=true;}}
+                                w.dispatch_event(event,cx);
+                            }
                             if step=="cancel"{w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),cx);}
                             w.dispatch_event(up(1095.,210.),cx);
                         }
-                        _=>{w.dispatch_keystroke(Keystroke::parse(if step=="scene"{"ctrl-1"}else{step}).unwrap(),cx);}
+                        _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"=>"ctrl-z",_=>step}).unwrap(),cx);}
                     }
                 }).unwrap();
                 start=Instant::now();
