@@ -210,7 +210,10 @@ impl Editor {
                             }));
                         }
                         subscriptions.push(cx.observe_window_bounds(w, move |this, w, cx| {
-                            let bounds = Placement::from_bounds(w.bounds());
+                            let bounds = Placement::from_bounds(Bounds::new(
+                                w.bounds().origin,
+                                w.viewport_size(),
+                            ));
                             let _ = this.owner.update(cx, |s, _| {
                                 let e = &mut s.editor;
                                 if e.windows.panes[i]
