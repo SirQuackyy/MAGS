@@ -58,6 +58,10 @@ def summarize(trace, samples=()):
     # Keep intervals with changes in visibility separate from stable samples.
     groups = {}
     previous, last = None, 0
+    # Require consecutive observations of MAGS in front with Unity behind it.
+    # Startup and transitions still count toward whole-run throughput.
+    paired = True
+    intervals = []
     longest_front_stall = 0
     for line in samples:
         if not line.startswith("{"):
@@ -78,11 +82,15 @@ def summarize(trace, samples=()):
                  "unknown" if not desktop else
                  "offscreen" if not desktop.get("onscreen") else
                  "front" if desktop.get("front") else "background")
+        paired &= (group == "front" and desktop.get("hidden") is False and
+                   vis.get("display_asleep") is False and vis.get("editor", {}).get("front") is False)
         key = group if group == previous else "transition"
         if key == "front":
             longest_front_stall = max(longest_front_stall, row.get("ms_since_paint", 0))
         info = groups.setdefault(key, dict(seconds=0, paints=0, zero_intervals=0))
         delta = row["elapsed_s"] - last
+        if key == "front" and delta >= 1:
+            intervals.append(row["frames"] / delta)
         if delta > 0:
             info["seconds"] = round(info["seconds"] + delta, 2)
             info["paints"] += row["frames"]
@@ -91,6 +99,8 @@ def summarize(trace, samples=()):
         previous, last = group, row["elapsed_s"]
     if groups:
         result["sampled_intervals"] = groups
+        result["mags_front_unity_background"] = paired
+        result["slowest_front_interval_fps"] = round(min(intervals), 2) if intervals else None
         result["longest_sampled_front_stall_ms"] = longest_front_stall
     return result
 
@@ -112,16 +122,37 @@ def flow_errors(report, limit_ms=12000):
     return errors
 
 
+def target_errors(report, fps=30):
+    """Require real 720p Scene trace pairs and the whole observed interval."""
+    errors = flow_errors(report)
+    scene = report.get("scene", {})
+    total = report.get("overall", {})
+    if not report.get("mags_front_unity_background") or "game" in report:
+        errors.append("requires foreground Scene with Unity in the background")
+    if total.get("total_s", 0) < 30 or not report.get("slowest_front_interval_fps"):
+        errors.append("requires at least 30 seconds and a stable foreground interval")
+    matching = min(scene.get("matched", 0), total.get("frames", 0))
+    if matching < fps * total.get("total_s", 0) or scene.get("matched") != scene.get("paints"):
+        errors.append("insufficient matched unique Scene paints")
+    if (report.get("slowest_front_interval_fps") or 0) < fps:
+        errors.append("foreground interval below target")
+    return errors
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--samples", type=Path)
     parser.add_argument("--require-flow", action="store_true",
                         help="Fail for stale foreground paints or a long interruption of the binary stream")
+    parser.add_argument("--require-scene-30", action="store_true",
+                        help="Require 30 unique Scene paints/s overall and per steady foreground interval")
     args = parser.parse_args()
     with args.trace.open() as trace:
         rows = args.samples.read_text().splitlines() if args.samples else []
         report = summarize(trace, rows)
         print(json.dumps(report, indent=2))
+        if args.require_scene_30 and target_errors(report):
+            parser.exit(1, ", ".join(target_errors(report)) + "\n")
         if args.require_flow and flow_errors(report):
             parser.exit(1, ", ".join(flow_errors(report)) + "\n")

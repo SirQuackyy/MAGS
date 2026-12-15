@@ -105,6 +105,7 @@ async fn work(
     tx: async_channel::Sender<Reply>,
     pixels: async_channel::Sender<Picture>,
     game: async_channel::Sender<Picture>,
+    ready: async_channel::Sender<()>,
     keys: Arc<AtomicU8>,
     activity: Arc<activity::Activity>,
 ) -> Result<()> {
@@ -178,7 +179,13 @@ async fn work(
                                     picture.drops
                                 );
                             }
-                            !camera_tx.is_closed() && sink.force_send(picture).is_ok()
+                            if camera_tx.is_closed() || sink.force_send(picture).is_err() {
+                                return false;
+                            }
+                            // One outstanding notification covers both latest-frame slots.
+                            // Never block the socket reader on a hidden window.
+                            let _ = ready.try_send(());
+                            true
                         },
                     )
                     .await;
@@ -674,6 +681,29 @@ impl StudioApp {
             }
         }));
     }
+    fn present_frames(&mut self, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        // Hidden windows may not paint for minutes. Retire superseded frames
+        // here, never in Render. GPUI retains any currently painted atlas entry
+        // until it is safe to reap, and ignores images that never made it there.
+        if let Ok(next) = e.link.as_ref().unwrap().game.try_recv() {
+            if let Some(old) = e.game.replace(next) {
+                cx.drop_image(old.image, None);
+            }
+            cx.notify();
+        }
+        if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
+            if let Some(old) = e.picture.replace(next) {
+                if e.picture.as_ref().is_some_and(|p| p.stream != old.stream) {
+                    e.missed = 0;
+                } else if e.mode != Mode::Playtest {
+                    e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
+                }
+                cx.drop_image(old.image, None);
+            }
+            cx.notify();
+        }
+    }
     fn editor_tick(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         let root = e
@@ -743,6 +773,23 @@ impl StudioApp {
             let (tx, updates) = async_channel::bounded(8);
             let (pixels, frames) = async_channel::bounded(1);
             let (game_tx, game) = async_channel::bounded(1);
+            let (ready, wake) = async_channel::bounded(1);
+            let session = e.keys.clone();
+            cx.spawn(async move |this, cx| {
+                while wake.recv().await.is_ok() {
+                    let current = this.update(cx, |app, cx| {
+                        if !Arc::ptr_eq(&session, &app.editor.keys) || app.editor.link.is_none() {
+                            return false;
+                        }
+                        app.present_frames(cx);
+                        true
+                    });
+                    if !matches!(current, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
             let keys = e.keys.clone();
             let activity = e.activity.clone();
             e.link = Some(Connection {
@@ -755,7 +802,7 @@ impl StudioApp {
             e.message = "Connecting to Unity…".into();
             self.backend.rt.spawn(async move {
                 if let Err(error) =
-                    work(root, rx, tx.clone(), pixels, game_tx, keys, activity).await
+                    work(root, rx, tx.clone(), pixels, game_tx, ready, keys, activity).await
                 {
                     let _ = tx.send(Reply::Lost(error.to_string())).await;
                 }
@@ -799,26 +846,6 @@ impl StudioApp {
         }
         while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
             e.received(update);
-            cx.notify();
-        }
-        // Hidden windows may not paint for minutes. Retire superseded frames
-        // here, never in Render. GPUI retains any currently painted atlas entry
-        // until it is safe to reap, and ignores images that never made it there.
-        if let Ok(next) = e.link.as_ref().unwrap().game.try_recv() {
-            if let Some(old) = e.game.replace(next) {
-                cx.drop_image(old.image, None);
-            }
-            cx.notify();
-        }
-        if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
-            if let Some(old) = e.picture.replace(next) {
-                if e.picture.as_ref().is_some_and(|p| p.stream != old.stream) {
-                    e.missed = 0;
-                } else if e.mode != Mode::Playtest {
-                    e.missed += e.picture.as_ref().unwrap().seq.saturating_sub(old.seq + 1);
-                }
-                cx.drop_image(old.image, None);
-            }
             cx.notify();
         }
         if e.last_refresh

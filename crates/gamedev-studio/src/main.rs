@@ -37,11 +37,18 @@ fn main() -> anyhow::Result<()> {
         let dimensions = if small { size(px(820.), px(620.)) } else if check && std::env::var_os("MAGS_CHECK_WIDE").is_some() { size(px(1360.), px(900.)) } else { size(px(1180.), px(740.)) };
         let bounds = Bounds::centered(None, dimensions, cx);
         let backend = b2.clone();
+        let mut options = WindowOptions::default();
+        if app::editor::enabled() {
+            // A hard 33 ms cap loses a whole display interval whenever the
+            // incoming camera frame narrowly misses a paint. Allow headroom
+            // for the foreground editor only, keeping thermal and idle caps.
+            options.low_power_frame_interval = Some(std::time::Duration::from_millis(22));
+        }
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some(SharedString::from("MAGS — Multi Agent Game Studio")), ..Default::default() }),
-                ..Default::default()
+                ..options
             },
             move |window, cx| {
                 let view = cx.new(|cx| app::StudioApp::new(backend, check, cx));

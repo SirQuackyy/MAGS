@@ -36,6 +36,15 @@ namespace Studio.AgentBridge
         int reading;
         long sequence, drops, cameraMovedAt;
         double next, nextGame;
+        bool pumping;
+#if UNITY_EDITOR_OSX
+        // Poll at most the two owned requests. Unity may also complete either
+        // callback during its player loop, which immediately clears the slot.
+        readonly AsyncGPUReadbackRequest[] reads = new AsyncGPUReadbackRequest[2];
+        readonly bool[] inFlight = new bool[2];
+        int rendering;
+        bool clockFailed;
+#endif
         RenderTexture screen;
         readonly EditorKeys keys = new EditorKeys();
         int packet = -1;
@@ -185,6 +194,10 @@ namespace Studio.AgentBridge
                     allocated=true;
                 }
                 if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
+#if UNITY_EDITOR_OSX
+                RenderPipelineManager.beginContextRendering+=BeginRender;
+                RenderPipelineManager.endContextRendering+=EndRender;
+#endif
                 EditorApplication.update+=Tick;
                 EditorApplication.quitting+=Dispose;
                 AssemblyReloadEvents.beforeAssemblyReload+=Dispose;
@@ -227,19 +240,70 @@ namespace Studio.AgentBridge
         static void Field(byte[] bytes,int offset,long value) =>
             Buffer.BlockCopy(BitConverter.GetBytes(value),0,bytes,offset,8);
 
+#if UNITY_EDITOR_OSX
+        void BeginRender(ScriptableRenderContext _, System.Collections.Generic.List<Camera> cameras) => rendering++;
+        void EndRender(ScriptableRenderContext _, System.Collections.Generic.List<Camera> cameras) => rendering=Math.Max(0,rendering-1);
+
+        void PreviewTick()
+        {
+            if (active!=this || disposed || pumping || idle || lost || rendering!=0 ||
+                EditorApplication.isPlayingOrWillChangePlaymode) return;
+            try { Pump(); }
+            catch (Exception)
+            {
+                clockFailed=true;
+                EditorPreviewClock.Stop();
+            }
+        }
+#endif
+
         void Tick()
         {
+            if (disposed || pumping) return;
             if (lost || !camera) { Dispose(); return; }
             keys.Pump(Interlocked.Exchange(ref packet,-1));
-            double now=EditorApplication.timeSinceStartup;
-            // Keep a low-rate camera heartbeat so the binary stream stays
-            // recoverable. Resume immediately when painting becomes visible.
-            bool slow=idle;
-            if (wasIdle!=slow) { next=0; wasIdle=slow; }
-            if (now<next || EditorApplication.isCompiling || EditorApplication.isUpdating ||
-                JobStore.ExclusiveJob != null) return;
-            next=now+1.0/(slow ? 1 : wantGame ? 15 : 30);
-            Capture(false);
+#if UNITY_EDITOR_OSX
+            if (idle || EditorApplication.isPlayingOrWillChangePlaymode)
+                EditorPreviewClock.Stop();
+            else if (!clockFailed && !EditorPreviewClock.Running)
+            {
+                EditorPreviewClock.Start(PreviewTick);
+                clockFailed=!EditorPreviewClock.Running;
+            }
+#endif
+            Pump();
+        }
+
+        void Pump()
+        {
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                JobStore.ExclusiveJob!=null || !camera) return;
+            pumping=true;
+            try
+            {
+                bool slow=idle;
+                int rate=slow ? 1 : wantGame ? 15 : 30;
+#if UNITY_EDITOR_OSX
+                if (EditorPreviewClock.Running && !slow)
+                {
+                    // Camera.current can remain assigned between render passes.
+                    // Track real render contexts instead of inferring activity from it.
+                    if (rendering!=0) return;
+                    for (int i=0;i<reads.Length;i++)
+                        if (inFlight[i]) reads[i].Update();
+                    if (disposed || lost) return;
+                    if (!wantGame) rate=36;
+                }
+#endif
+                double now=(double)System.Diagnostics.Stopwatch.GetTimestamp()/System.Diagnostics.Stopwatch.Frequency;
+                if (wasIdle!=slow) { next=0; wasIdle=slow; }
+                if (now<next) return;
+                // Preserve phase across jitter, never replay a backlog after a stall.
+                double period=1.0/rate;
+                next=(next<now-period ? now : next)+period;
+                Capture(false);
+            }
+            finally { pumping=false; }
         }
 
         async void CaptureAtEndOfFrame()
@@ -298,8 +362,14 @@ namespace Studio.AgentBridge
                     finally { RenderTexture.active=before; }
                 }
                 else RenderPipeline.SubmitRenderRequest(camera,request);
-                AsyncGPUReadback.Request(target,0,TextureFormat.BGRA32,r =>
+#if UNITY_EDITOR_OSX
+                int slot=inFlight[0] ? 1 : 0;
+#endif
+                var read=AsyncGPUReadback.Request(target,0,TextureFormat.BGRA32,r =>
                 {
+#if UNITY_EDITOR_OSX
+                    inFlight[slot]=false;
+#endif
                     reading--;
                     if (game) pendingGame--;
                     if (disposed) { pool.Enqueue(buffer); ReleaseIfIdle(); return; }
@@ -307,6 +377,10 @@ namespace Studio.AgentBridge
                     Unity.Collections.NativeArray<byte>.Copy(r.GetData<byte>(),0,buffer,56,Bytes);
                     if (!pending.TryAdd(buffer)) { drops++; pool.Enqueue(buffer); }
                 });
+#if UNITY_EDITOR_OSX
+                reads[slot]=read;
+                inFlight[slot]=true;
+#endif
                 submitted=true;
                 reading++;
                 if (game) pendingGame++;
@@ -325,6 +399,11 @@ namespace Studio.AgentBridge
             if (disposed) return;
             disposed=true;
             active=null;
+#if UNITY_EDITOR_OSX
+            EditorPreviewClock.Stop();
+            RenderPipelineManager.beginContextRendering-=BeginRender;
+            RenderPipelineManager.endContextRendering-=EndRender;
+#endif
             EditorApplication.update-=Tick;
             EditorApplication.quitting-=Dispose;
             AssemblyReloadEvents.beforeAssemblyReload-=Dispose;

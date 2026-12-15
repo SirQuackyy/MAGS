@@ -1,6 +1,6 @@
 import json
 import unittest
-from frame_report import summarize, flow_errors
+from frame_report import summarize, flow_errors, target_errors
 
 
 class FrameReportTest(unittest.TestCase):
@@ -54,3 +54,26 @@ class FrameReportTest(unittest.TestCase):
             return flow_errors(summarize(trace, rows))
         self.assertEqual(result(True), ["stale foreground paint"])
         self.assertEqual(result(False), [])
+
+    def test_target_rejects_duplicates_gaps_missing_visibility_and_mixed_game(self):
+        trace = []
+        for i in range(900):
+            t = i * 33
+            trace.extend([f"MAGS_RX scene {i} {t} {t+2} 20 0",
+                          f"MAGS_FRAME {i} 4 {t+4}", f"MAGS_FRAME {i} 5 {t+5}"])
+        def run(frames=(300, 300, 300), observed=True):
+            vis = dict(display_asleep=False, desktop=dict(front=True, onscreen=True, hidden=False),
+                       editor=dict(front=False))
+            rows = [json.dumps(dict(elapsed_s=i*10, frames=n, visibility=vis if observed else {}))
+                    for i,n in enumerate(frames,1)]
+            rows.append(json.dumps(dict(total_s=30, frames=sum(frames), trailing_gap_ms=6)))
+            return target_errors(summarize(trace, rows))
+        self.assertEqual(run(), [])
+        self.assertTrue(run(observed=False))
+        self.assertTrue(run((301, 299, 300)))
+        trace.pop()
+        trace.pop()
+        self.assertTrue(run())
+        trace.append("MAGS_FRAME 899 4 29671")
+        trace.append("MAGS_RX game 900 29900 29902 2 0")
+        self.assertTrue(run())
