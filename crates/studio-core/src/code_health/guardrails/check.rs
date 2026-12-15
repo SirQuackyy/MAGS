@@ -3,7 +3,7 @@
 //! sizes, plus assembly-definition references.
 
 use super::{rule_hint, Action, ArchitectureConfig, Layer};
-use crate::code_health::arch::{assembly_of, read_asmdefs, AsmdefJson};
+use crate::code_health::arch::{assembly_of, read_asmdefs, AsmdefEntry, AsmdefJson};
 use crate::code_health::lints::{children, collect_cs, descendants, line, parser, simple_type_name, text, CsFile};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -436,6 +436,15 @@ pub struct Model {
 impl Model {
     pub fn build(root: &Path, files: &[CsFile], cfg: &ArchitectureConfig) -> Self {
         let (asmdefs, guid_to_name) = read_asmdefs(root);
+        Self::from_asmdefs(files, cfg, asmdefs, guid_to_name)
+    }
+
+    pub(super) fn from_asmdefs(
+        files: &[CsFile],
+        cfg: &ArchitectureConfig,
+        asmdefs: Vec<AsmdefEntry>,
+        guid_to_name: HashMap<String, String>,
+    ) -> Self {
         let asm_dirs: Vec<(String, String)> = asmdefs.iter().map(|(d, j, _)| (d.clone(), j.name.clone())).collect();
         let editor_asms = asmdefs.iter().filter(|(_, j, _)| j.include_platforms.len() == 1 && j.include_platforms[0] == "Editor").map(|(_, j, _)| j.name.clone()).collect();
         let mut m = Model { asm_dirs, editor_asms, guid_to_name, asmdefs, types: HashMap::new(), layer_files: BTreeMap::new(), layer_types: BTreeMap::new() };
