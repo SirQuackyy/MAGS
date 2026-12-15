@@ -116,6 +116,7 @@ struct WorkflowDetail: View {
     let flow: WorkspaceWorkflow
     @State private var feedback=""
     @State private var action: String?
+    @State private var reviewing: WorkflowRecord.Execution.AssetReview?
     @State private var message: String?
     @State private var working=false
     @State private var sent=false
@@ -149,6 +150,29 @@ struct WorkflowDetail: View {
                     }
                 }
             }
+            if data.gate=="awaiting-asset-review", let reviews=data.execution?.reviews, !reviews.isEmpty {
+                Section("Assets for your review") {
+                    TextField("Feedback for a revision or rejection",text:$feedback,axis:.vertical).lineLimit(2...6)
+                    ForEach(reviews) { review in
+                        VStack(alignment:.leading,spacing:8) {
+                            Text(review.assetId).bold()
+                            Text("\(review.kind) · \(review.role) · Revision \(review.revision)").font(.caption)
+                            if !review.notes.isEmpty { Text(review.notes) }
+                            ForEach([review.asset]+review.previews,id:\.path) { file in
+                                if let base=studio.space,
+                                   let entry=base.visible.first(where:{$0.path==file.path && $0.blob?.h==file.hash}) {
+                                    NavigationLink { FileDetail(space:base,entry:entry) } label: {
+                                        Label(file.path.split(separator:"/").last.map(String.init) ?? "Preview",systemImage:"doc")
+                                    }
+                                }
+                            }
+                            Button("Accept asset") { reviewing=review; action="asset-accept" }
+                            Button("Send asset back") { reviewing=review; action="asset-send-back" }.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            Button("Reject asset",role:.destructive) { reviewing=review; action="asset-reject" }.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }.disabled(working || sent)
+            }
             if let changes=data.execution?.changes, !changes.isEmpty {
                 Section("Proposed changes") {
                     ForEach(changes) { change in
@@ -179,7 +203,19 @@ struct WorkflowDetail: View {
         }
         .navigationTitle("Feature blueprint")
         .confirmationDialog("Submit this decision for the displayed blueprint?",isPresented:Binding(get:{action != nil},set:{ if !$0 { action=nil } }),titleVisibility:.visible) {
-            if let choice=action { Button(choice=="approve" ? "Accept and queue workflow" : choice=="revise" ? "Send revision request" : choice=="apply" ? "Apply reviewed changes" : choice=="discard" ? "Discard changes" : "Reject blueprint") { Task { await decide(choice) } } }
+            if let choice=action { Button(confirmation(choice)) { Task { await decide(choice) } } }
+        }
+    }
+    private func confirmation(_ choice:String) -> String {
+        switch choice {
+        case "approve": return "Accept and queue workflow"
+        case "revise": return "Send revision request"
+        case "apply": return "Apply reviewed changes"
+        case "discard": return "Discard changes"
+        case "asset-accept": return "Accept reviewed asset"
+        case "asset-send-back": return "Request asset revision"
+        case "asset-reject": return "Reject reviewed asset"
+        default: return "Reject blueprint"
         }
     }
     private func decide(_ choice:String) async {
@@ -192,7 +228,14 @@ struct WorkflowDetail: View {
                   latest.report==flow.report,latest.entry==flow.entry,latest.value.gate==data.gate else { throw Issue.stale }
             let reason=choice=="approve" ? "Accept the displayed blueprint." : feedback
             let input: String
-            if ["apply","discard"].contains(choice) {
+            if choice.hasPrefix("asset-") {
+                guard data.gate=="awaiting-asset-review", let hash=flow.entry.blob?.h, hash.isDigest,
+                      let review=reviewing, let item=latest.value.execution?.reviews?.first(where:{$0.id==review.id}),
+                      item.revision==review.revision, item.asset.hash==review.asset.hash else { throw Issue.stale }
+                let verb=String(choice.dropFirst(6)), note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard ["accept","reject","send-back"].contains(verb), verb=="accept" || (!note.isEmpty && note.utf8.count<=4000) else { throw Issue.invalid }
+                input="review asset \(flow.id) \(hash) \(item.id) \(verb)"+(verb=="accept" ? "" : ": "+note)
+            } else if ["apply","discard"].contains(choice) {
                 guard data.gate=="ready-for-review", let hash=flow.entry.blob?.h, hash.isDigest else { throw Issue.stale }
                 input=choice+" workflow "+flow.id+" "+hash
             } else {

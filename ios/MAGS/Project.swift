@@ -433,6 +433,17 @@ struct WorkflowRecord: Decodable {
         let state: String
         let tasks: [TaskState]
         let changes: [Change]?
+        let reviews: [AssetReview]?
+        struct AssetReview: Decodable, Identifiable {
+            let id, revision: Int
+            let assetId, role, kind, notes: String
+            let asset: ReviewFile
+            let previews: [ReviewFile]
+        }
+        struct ReviewFile: Decodable, Hashable {
+            let path, hash: String
+            let bytes: Int
+        }
         struct Change: Decodable, Identifiable {
             let path: String
             let before, after: String?
@@ -457,6 +468,7 @@ struct WorkflowRecord: Decodable {
         case "awaiting-approval": return "Needs your approval"
         case "approved-queued": return "Approved · Queued for workers"
         case "ready-for-review": return "Ready to merge"
+        case "awaiting-asset-review": return "Waiting for asset review"
         case "merge-needs-review": return "Merge needs attention"
         case "applied": return "Applied to project"
         case "rejected": return "Rejected"
