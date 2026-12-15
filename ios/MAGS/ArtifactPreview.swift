@@ -39,6 +39,13 @@ struct JobOutputPanel:View {
             if let catalog,let files {
                 if let tool=catalog.tool {Text(tool.replacingOccurrences(of:"_",with:" ").capitalized).font(.headline)}
                 if let summary=catalog.summary { Text(summary).font(.subheadline) }
+                if !catalog.listings.isEmpty {
+                    NavigationLink {
+                        ModelSearchResults(listings:catalog.listings)
+                    } label: {
+                        Label("Browse models and credits",systemImage:"square.grid.2x2")
+                    }
+                }
                 ForEach(catalog.items.prefix(12)) { item in
                     NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label:{ row(item) }
                 }
@@ -70,6 +77,88 @@ struct JobOutputPanel:View {
     }
     private func row(_ item:ResultItem)->some View {
         VStack(alignment:.leading,spacing:3){Text(item.name);Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+    }
+}
+
+private struct ListingThumbnail:View {
+    let url:URL
+    @State private var image:UIImage?
+    @State private var failed=false
+    var body:some View {
+        Group {
+            if let image { Image(uiImage:image).resizable().scaledToFit() }
+            else if failed { Label("Preview unavailable",systemImage:"photo") }
+            else { ProgressView() }
+        }.frame(maxWidth:.infinity,minHeight:80,maxHeight:220)
+        .background(.quaternary,in:RoundedRectangle(cornerRadius:12))
+        .task(id:url) {
+            image=nil
+            failed=false
+            do {
+                let (bytes,response)=try await NoRedirect.session.bytes(for:URLRequest(url:url,timeoutInterval:12))
+                let limit=3*1024*1024
+                guard let http=response as? HTTPURLResponse,http.statusCode==200,http.url==url,
+                      http.expectedContentLength<=limit,http.mimeType?.hasPrefix("image/")==true else { throw Issue.invalid }
+                var data=Data()
+                for try await byte in bytes {
+                    guard data.count<limit else { throw Issue.invalid }
+                    data.append(byte)
+                }
+                try Task.checkCancellation()
+                guard let source=CGImageSourceCreateWithData(data as CFData,nil),
+                      let frame=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                          kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                          kCGImageSourceThumbnailMaxPixelSize:800] as CFDictionary) else { throw Issue.invalid }
+                image=UIImage(cgImage:frame)
+            } catch { if !Task.isCancelled { failed=true } }
+        }
+    }
+}
+
+private struct ModelSearchResults:View {
+    let listings:[ModelListing]
+    @State private var previews=false
+    @State private var compatible=false
+    @State private var search=""
+    var filtered:[ModelListing] {
+        listings.filter { model in
+            (!compatible || model.allowed) &&
+            (search.isEmpty || [model.name,model.creator,model.license].joined(separator:" ").localizedCaseInsensitiveContains(search))
+        }
+    }
+    var body:some View {
+        List {
+            Section {
+                Toggle("Passes project license check",isOn:$compatible)
+                Toggle("Load images from Sketchfab",isOn:$previews)
+            } footer: {
+                Text("Open the original listing to confirm the license and download options. Images load from Sketchfab when enabled.")
+            }
+            if filtered.isEmpty { Text("No matches. Try clearing a filter.").foregroundStyle(.secondary) }
+            ForEach(filtered) { model in
+                VStack(alignment:.leading,spacing:8){
+                    if previews,let thumbnail=model.thumbnail {
+                        ListingThumbnail(url:thumbnail)
+                    }
+                    Text(model.name).font(.headline).textSelection(.enabled)
+                    Text(model.creator).foregroundStyle(.secondary).textSelection(.enabled)
+                    Label(model.license,systemImage:model.allowed ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(model.allowed ? Color.green : Color.orange)
+                    if let count=model.triangles { Text("\(count.formatted()) triangles"+(model.animated ? " · Animated":"")).font(.caption) }
+                    if !model.allowed { Text("Blocked by project policy").font(.caption.bold()) }
+                    DisclosureGroup("Credit and license details") {
+                        VStack(alignment:.leading,spacing:10) {
+                            if !model.reason.isEmpty { Text(model.reason) }
+                            if !model.attribution.isEmpty { Text(model.attribution) }
+                            Text(model.id).font(.caption.monospaced())
+                        }.textSelection(.enabled).font(.footnote).frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    Link(destination:model.url){ Label("Open on Sketchfab",systemImage:"arrow.up.right.square") }.buttonStyle(.borderless)
+                }.padding(.vertical,8)
+            }
+        }
+        .searchable(text:$search,prompt:"Model, creator or license")
+        .navigationTitle("Model results")
     }
 }
 

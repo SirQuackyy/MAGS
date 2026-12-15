@@ -13,6 +13,41 @@ struct ResultItem: Identifiable {
     let detail:String
 }
 
+struct ModelListing:Identifiable {
+    let id:String
+    let name,creator,license,attribution:String
+    let url:URL
+    let thumbnail:URL?
+    let allowed:Bool
+    let reason:String
+    let triangles:Int?
+    let animated:Bool
+    init?(_ object:[String:Any]) {
+        guard object["source"] as? String == "sketchfab",
+              let id=object["id"] as? String, id.count==32,
+              id.utf8.allSatisfy({(48...57).contains($0) || (97...102).contains($0)}),
+              let url=URL(string:"https://sketchfab.com/3d-models/none-"+id),
+              let name=object["name"] as? String,let creator=object["author"] as? String,
+              let license=object["license"] as? String,let verdict=object["verdict"] as? [String:Any] else { return nil }
+        self.id=id
+        self.name=String(name.prefix(180))
+        self.creator=String(creator.prefix(160))
+        self.license=String(license.prefix(100))
+        self.url=url
+        let prefix="https://media.sketchfab.com/models/"+id+"/thumbnails/"
+        if let link=object["thumbnail"] as? String,link.hasPrefix(prefix),link.count<=200,
+           String(link.dropFirst(prefix.count)).range(of:#"\A[a-f0-9]{32}/[a-f0-9]{32}\.(jpg|jpeg|png|webp)\z"#,options:.regularExpression) != nil {
+            thumbnail=URL(string:link)
+        } else { thumbnail=nil }
+        attribution=String((object["attribution"] as? String ?? "").prefix(1200))
+        allowed=(verdict["verdict"] as? String)=="allowed"
+        let notes=(verdict["notes"] as? [String] ?? []).joined(separator:" ")
+        reason=String((verdict["reason"] as? String ?? notes).prefix(700))
+        triangles=object["triangles"] as? Int
+        animated=object["animated"] as? Bool ?? false
+    }
+}
+
 struct JobArtifacts {
     let tool:String?
     let summary:String?
@@ -20,6 +55,7 @@ struct JobArtifacts {
     let deleted:[String]
     let scope:String?
     let files:[String:Entry]
+    var listings:[ModelListing]=[]
 
     static func name(_ data:Data, mime:String? = nil, suggested:String? = nil) -> String {
         if let suggested, !suggested.isEmpty, !(suggested as NSString).pathExtension.isEmpty {
@@ -64,9 +100,22 @@ struct JobArtifacts {
               let tool=receipt["tool"] as? String,let result=receipt["result"] as? [String:Any] else {
             return Self(tool:nil,summary:nil,items:[single],deleted:[],scope:nil,files:[:])
         }
-        var rows:[ResultItem]=[], summary:String?
+        var rows:[ResultItem]=[], summary:String?, matches:[ModelListing]=[]
         if let obj=result["structuredContent"] as? [String:Any] {
-            if let passed=obj["passed"] as? Int,let failed=obj["failed"] as? Int,let mode=obj["mode"] as? String {
+            if tool=="extmodels_search",let models=obj["models"] as? [[String:Any]] {
+                var seen=Set<String>()
+                matches=models.prefix(24).compactMap(ModelListing.init).filter{seen.insert($0.id).inserted}
+                summary="\(matches.count) Sketchfab results · \(matches.filter(\.allowed).count) pass the license check"
+            } else if tool=="extmodels_import",let model=obj["model"] as? String {
+                summary="\((model as NSString).lastPathComponent) · \(obj["license"] as? String ?? "Check license") · Staged for review"
+            } else if tool=="blender_queue_lock" {
+                if let tris=obj["triangles"] as? Int, let meshes=obj["meshes"] as? Int {
+                    summary="\(meshes) meshes · \(tris.formatted()) triangles · \(obj["clips"] as? Int ?? 0) clips"
+                } else if let count=obj["count"] as? Int,let op=obj["tool"] as? String {
+                    let noun=["get_rig_info":"skeletons","get_animation_info":"animation clips","get_material_info":"materials"][op] ?? "items"
+                    summary="\(count) \(noun) in this model"
+                } else { summary=obj["name"] as? String }
+            } else if let passed=obj["passed"] as? Int,let failed=obj["failed"] as? Int,let mode=obj["mode"] as? String {
                 summary="\(mode) · \(passed) passed · \(failed) failed · \(obj["skipped"] as? Int ?? 0) skipped"
             } else if let frames=(obj["frames"] ?? obj["shots"]) as? [[String:Any]],obj["sheet"] is String {
                 let count=frames.count
@@ -91,7 +140,7 @@ struct JobArtifacts {
             if let encoded=(resource["data"] ?? resource["blob"]) as? String,let bytes=Data(base64Encoded:encoded) {
                 let file=name(bytes,mime:resource["mimeType"] as? String,suggested:label)
                 let isFrame=["cutscene_preview","lighting_snapshot","camera_rig_preview","vfx_preview"].contains(tool)
-                let detail=isFrame ? (file.hasSuffix("overview.jpg") ? "All views" : file.hasSuffix(".gif") ? "Animation" : "Single view") : "Embedded output"
+                let detail=tool=="blender_queue_lock" ? "Camera render" : tool=="extmodels_import" ? "Turntable" : isFrame ? (file.hasSuffix("overview.jpg") ? "All views" : file.hasSuffix(".gif") ? "Animation" : "Single view") : "Embedded output"
                 rows.append(ResultItem(id:key,name:file,source:.embedded(bytes),detail:detail))
             } else if let text=resource["text"] as? String {
                 let bytes=Data(text.utf8), json=(try? JSONSerialization.jsonObject(with:bytes)) != nil
@@ -105,10 +154,11 @@ struct JobArtifacts {
         }
         if ["cutscene_preview","lighting_snapshot","camera_rig_preview","vfx_preview"].contains(tool) {
             let groups=["All views","Animation","Single view"]
-            rows=rows.filter{groups.contains($0.detail)}+rows.filter{!groups.contains($0.detail)}
+            let prioritized=groups.flatMap { group in rows.filter { $0.detail==group } }
+            rows=prioritized+rows.filter{!groups.contains($0.detail)}
         }
         rows.append(ResultItem(id:"receipt",name:"Job receipt.json",source:.embedded(raw),detail:"Complete verified receipt"))
-        return Self(tool:tool,summary:summary,items:rows,deleted:[],scope:nil,files:[:])
+        return Self(tool:tool,summary:summary,items:rows,deleted:[],scope:nil,files:[:],listings:matches)
     }
 
     func atCheckpoint(raw:Data,job:Job,client:Transport) async throws -> Self {
@@ -168,11 +218,12 @@ struct JobArtifacts {
             guard let entry=all[path] else { return nil }
             return ResultItem(id:"file/"+path,name:(path as NSString).lastPathComponent,source:.project(entry),detail:path)
         }
-        let previewFirst=items.first?.detail=="All views"
-        return Self(tool:tool,summary:summary,items:previewFirst ? items+rows : rows+items,deleted:deleted,scope:scope,files:all)
+        let previewFirst=["All views","Camera render","Turntable"].contains(items.first?.detail ?? "")
+        return Self(tool:tool,summary:summary,items:previewFirst ? items+rows : rows+items,deleted:deleted,scope:scope,files:all,listings:listings)
     }
 }
 
+#if os(iOS)
 @MainActor
 final class ArtifactFiles:ObservableObject {
     let directory=FileManager.default.temporaryDirectory.appendingPathComponent("mags-job-"+UUID().uuidString,isDirectory:true)
@@ -213,4 +264,4 @@ final class ArtifactFiles:ObservableObject {
         return dest
     }
 }
-
+#endif
