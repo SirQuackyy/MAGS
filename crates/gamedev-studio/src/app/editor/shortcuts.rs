@@ -29,6 +29,8 @@ pub enum Command {
     Preset(Mode),
     ResetLayout,
     Maximize,
+    Float(Group),
+    ToggleWindow,
     Cycle(bool),
     Legacy,
     Cancel,
@@ -88,6 +90,26 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     ),
     (Command::Cycle(false), "Next panel", "ctrl-tab"),
     (Command::Cycle(true), "Previous panel", "ctrl-shift-tab"),
+    (
+        Command::ToggleWindow,
+        "Detach or dock focused group",
+        "ctrl-shift-d",
+    ),
+    (
+        Command::Float(Group::Hierarchy),
+        "Detach or dock Hierarchy",
+        "",
+    ),
+    (
+        Command::Float(Group::Inspector),
+        "Detach or dock Inspector",
+        "",
+    ),
+    (
+        Command::Float(Group::Assets),
+        "Detach or dock Project and Console",
+        "",
+    ),
     (Command::Legacy, "Switch desktop shell", ""),
     (Command::Cancel, "Cancel gesture", "escape"),
 ];
@@ -129,6 +151,8 @@ pub fn install(cx: &mut gpui::App) {
             | Command::Preset(_)
             | Command::Layout
             | Command::ResetLayout
+            | Command::Float(_)
+            | Command::ToggleWindow
             | Command::Maximize
             | Command::Cycle(_)
             | Command::Console => 3,
@@ -222,7 +246,7 @@ impl StudioApp {
 
     fn editor_focus(&self, w: &Window) -> bool {
         self.editor.enabled
-            && self.focus.is_focused(w)
+            && self.pane_focus(w).is_focused(w)
             && !self.palette_open
             && !self.onboarding.open
             && self.diff_review.is_none()
@@ -248,7 +272,17 @@ impl StudioApp {
             return;
         }
         if action.0 == Command::Palette {
-            self.open_palette(w, cx)
+            if let Some(main) = self.editor.windows.main.filter(|h| *h != w.window_handle()) {
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, w, cx| {
+                        w.activate_window();
+                        let _ = owner.update(cx, |s, cx| s.open_palette(w, cx));
+                    });
+                });
+            } else {
+                self.open_palette(w, cx)
+            }
         } else {
             self.editor_command(action.0, cx)
         }
@@ -350,6 +384,9 @@ impl StudioApp {
                 self.tab = Tab::Home;
                 e.legacy = false;
                 e.panel = p;
+                if matches!(p, Panel::Project | Panel::Console) {
+                    e.lower = p;
+                }
                 e.maximized = false;
                 if p == Panel::Game && e.mode != Mode::Playtest {
                     e.switch_layout(Mode::Playtest, false)
@@ -362,6 +399,7 @@ impl StudioApp {
                 self.tab = Tab::Home;
                 e.maximized = false;
                 e.panel = Panel::Console;
+                e.lower = Panel::Console;
                 e.send(Operation::Console);
             }
             Command::Cycle(reverse) => {
@@ -387,7 +425,26 @@ impl StudioApp {
                     cx,
                 );
             }
-            Command::Maximize => e.maximized = !e.maximized,
+            Command::Float(group) => e.toggle_window(group),
+            Command::ToggleWindow => {
+                if let Some(g) = Group::of(e.panel) {
+                    e.toggle_window(g)
+                } else {
+                    e.message = "Select Hierarchy, Inspector, Project or Console first".into();
+                }
+            }
+            Command::Maximize => {
+                if let Some(p) =
+                    Group::of(e.panel).and_then(|g| e.windows.panes[g as usize].as_ref())
+                {
+                    let handle = p.handle;
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, w, _| w.zoom_window());
+                    });
+                } else {
+                    e.maximized = !e.maximized;
+                }
+            }
             Command::Layout | Command::Preset(_) | Command::ResetLayout => {
                 let mode = match cmd {
                     Command::Preset(m) => m,
@@ -485,6 +542,27 @@ impl StudioApp {
                 );
             }
             _ => e.message = "Unavailable in this context".into(),
+        }
+        if matches!(cmd, Command::Panel(_) | Command::Console | Page(_)) {
+            let e = &self.editor;
+            let destination = if matches!(cmd, Page(_)) {
+                None
+            } else {
+                Group::of(e.panel)
+                    .and_then(|g| e.windows.panes[g as usize].as_ref())
+                    .filter(|p| p.mode == e.mode)
+            };
+            let target = destination
+                .map(|p| (p.handle, p.focus.clone()))
+                .or_else(|| e.windows.main.map(|h| (h, self.focus.clone())));
+            if let Some((h, f)) = target {
+                cx.defer(move |cx| {
+                    let _ = h.update(cx, |_, w, cx| {
+                        w.activate_window();
+                        w.focus(&f, cx);
+                    });
+                });
+            }
         }
         cx.notify();
     }

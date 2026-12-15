@@ -88,7 +88,7 @@ fn control(
         .tooltip(crate::app::perf::tip(shortcuts::label(cmd)))
         .child(name.into())
         .on_click(cx.listener(move |app, _, w, cx| {
-            w.focus(&app.focus, cx);
+            w.focus(&app.pane_focus(w), cx);
             app.editor_command(cmd, cx);
         }))
 }
@@ -174,28 +174,43 @@ impl StudioApp {
             && (self.editor.lab.is_some() || self.backend.studio().is_some())
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let marker = if self.tab == Tab::Home {
+        self.editor.windows.main = Some(w.window_handle());
+        self.editor_content(w, cx, None)
+    }
+    pub(super) fn editor_content(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        floating: Option<Group>,
+    ) -> Div {
+        let main = floating.is_none();
+        let marker = if main && self.tab == Tab::Home {
             self.paint_marker().map(|m| m.into_any_element())
         } else {
             None
         };
-        let page = (self.tab != Tab::Home).then(|| self.workspace_content(cx).into_any_element());
+        let page =
+            (main && self.tab != Tab::Home).then(|| self.workspace_content(cx).into_any_element());
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
-        if page.is_some()
-            || !w.is_window_active()
-            || !self.focus.is_focused(w)
-            || !e.game_ready()
-            || self.palette_open
-        {
-            e.release();
-        }
-        if e.mode == Mode::Playtest {
-            e.keys.fetch_or(64, Ordering::AcqRel);
-        }
-        if !w.is_window_active() {
-            e.finish(false);
-            e.resizing = None;
+        if main {
+            if page.is_some()
+                || !w.is_window_active()
+                || !self.focus.is_focused(w)
+                || !e.game_ready()
+                || self.palette_open
+            {
+                e.release();
+            }
+            if e.mode == Mode::Playtest {
+                e.keys.fetch_or(64, Ordering::AcqRel);
+            }
+            if !w.is_window_active() {
+                if !e.detached(Group::Inspector) {
+                    e.finish(false);
+                }
+                e.resizing = None;
+            }
         }
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
@@ -290,7 +305,7 @@ impl StudioApp {
                     .child(if r["prefab"] == true { "◇" } else { "▫" })
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus, cx);
+                        w.focus(&s.pane_focus(w), cx);
                         s.editor.panel = Panel::Hierarchy;
                         s.editor.object("select", json!({"id":id}));
                         cx.notify();
@@ -324,8 +339,10 @@ impl StudioApp {
                         "Codex    See Activity"
                     })),
             );
-        let solo_left = e.maximized && e.panel == Panel::Hierarchy && page.is_none();
-        let solo_right = e.maximized && e.panel == Panel::Inspector && page.is_none();
+        let solo_left = floating == Some(Group::Hierarchy)
+            || (e.maximized && e.panel == Panel::Hierarchy && page.is_none());
+        let solo_right = floating == Some(Group::Inspector)
+            || (e.maximized && e.panel == Panel::Inspector && page.is_none());
         let solo_bottom =
             e.maximized && matches!(e.panel, Panel::Project | Panel::Console) && page.is_none();
         let solo_view = e.maximized && !solo_left && !solo_right && !solo_bottom;
@@ -351,6 +368,14 @@ impl StudioApp {
                         "Tools",
                         Command::Page(Tab::Tools),
                         false,
+                    ))
+                    .child(div().flex_1())
+                    .child(control(
+                        cx,
+                        "float-tree",
+                        if main { "↗" } else { "Dock" },
+                        Command::Float(Group::Hierarchy),
+                        false,
                     )),
             )
             .child(
@@ -367,6 +392,9 @@ impl StudioApp {
             )
             .child(tree)
             .child(workspace);
+        if floating == Some(Group::Hierarchy) {
+            return left.h_full();
+        }
         let mut inspector = col().gap_2().p_2().flex_1().child(
             row().gap_2().child("◇").child(
                 div().font_weight(FontWeight::SEMIBOLD).child(
@@ -414,7 +442,7 @@ impl StudioApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                                    w.focus(&s.focus, cx);
+                                    w.focus(&s.pane_focus(w), cx);
                                     let e = &mut s.editor;
                                     if e.busy
                                         || !e.connected
@@ -456,7 +484,13 @@ impl StudioApp {
                 (width * e.right).clamp(240., 540.)
             }))
             .flex_none()
-            .child(pane("Inspector"))
+            .child(pane("Inspector").child(div().flex_1()).child(control(
+                cx,
+                "float-inspector",
+                if main { "↗" } else { "Dock" },
+                Command::Float(Group::Inspector),
+                false,
+            )))
             .child(inspector)
             .child(
                 strip()
@@ -520,6 +554,9 @@ impl StudioApp {
                         ),
                     ),
             );
+        if floating == Some(Group::Inspector) {
+            return Self::editor_pointer(right.h_full(), width, height, cx);
+        }
         let mut bar = strip()
             .child(control(
                 cx,
@@ -641,6 +678,7 @@ impl StudioApp {
                     d.cursor_pointer().on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, w, cx| {
+                            let focus = app.pane_focus(w);
                             let e = &mut app.editor;
                             if e.busy
                                 || e.drag.is_some()
@@ -658,7 +696,7 @@ impl StudioApp {
                             else {
                                 return;
                             };
-                            w.focus(&app.focus, cx);
+                            w.focus(&focus, cx);
                             e.release();
                             e.panel = Panel::Scene;
                             e.object(
@@ -738,7 +776,7 @@ impl StudioApp {
                                 )
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     if s.editor.game_ready() {
-                                        w.focus(&s.focus, cx);
+                                        w.focus(&s.pane_focus(w), cx);
                                         s.editor.capture = true;
                                         s.editor.keys.store(192, Ordering::Release);
                                         s.editor.panel = Panel::Game;
@@ -767,7 +805,7 @@ impl StudioApp {
                 }
                 d.child(game)
             });
-        let bottom = if e.panel == Panel::Console {
+        let bottom = if e.lower == Panel::Console {
             col()
                 .id("unity-console")
                 .flex_1()
@@ -806,6 +844,44 @@ impl StudioApp {
                 }))
                 .into_any_element()
         };
+        let lower = col()
+            .child(
+                strip()
+                    .child(control(
+                        cx,
+                        "project",
+                        "Project",
+                        Command::Panel(Panel::Project),
+                        e.lower != Panel::Console,
+                    ))
+                    .child(control(
+                        cx,
+                        "forge",
+                        "Asset Forge",
+                        Command::Page(Tab::Forge),
+                        false,
+                    ))
+                    .child(control(
+                        cx,
+                        "console",
+                        "Console",
+                        Command::Console,
+                        e.lower == Panel::Console,
+                    ))
+                    .child(div().flex_1())
+                    .child(control(cx, "edit-tests", "EditMode", Command::Tests, false))
+                    .child(control(
+                        cx,
+                        "float-bottom",
+                        if main { "↗" } else { "Dock" },
+                        Command::Float(Group::Assets),
+                        false,
+                    )),
+            )
+            .child(bottom);
+        if floating == Some(Group::Assets) {
+            return lower.size_full();
+        }
         let center = col()
             .flex_1()
             .child(bar)
@@ -816,7 +892,7 @@ impl StudioApp {
                         .child(views)
                         .child(row().h(px(23.)).px_2().child(label(single)))
                 })
-                .when(!solo_view, |d| {
+                .when(!solo_view && !e.detached(Group::Assets), |d| {
                     d.child(
                         div()
                             .id("horizontal-split")
@@ -830,46 +906,13 @@ impl StudioApp {
                             ),
                     )
                     .child(
-                        col()
+                        lower
                             .h(px(if solo_bottom {
                                 (height - 93.).max(60.)
                             } else {
                                 height * e.bottom
                             }))
-                            .flex_none()
-                            .child(
-                                strip()
-                                    .child(control(
-                                        cx,
-                                        "project",
-                                        "Project",
-                                        Command::Panel(Panel::Project),
-                                        e.panel != Panel::Console,
-                                    ))
-                                    .child(control(
-                                        cx,
-                                        "forge",
-                                        "Asset Forge",
-                                        Command::Page(Tab::Forge),
-                                        false,
-                                    ))
-                                    .child(control(
-                                        cx,
-                                        "console",
-                                        "Console",
-                                        Command::Console,
-                                        e.panel == Panel::Console,
-                                    ))
-                                    .child(div().flex_1())
-                                    .child(control(
-                                        cx,
-                                        "edit-tests",
-                                        "EditMode",
-                                        Command::Tests,
-                                        false,
-                                    )),
-                            )
-                            .child(bottom),
+                            .flex_none(),
                     )
                 })
             });
@@ -878,8 +921,11 @@ impl StudioApp {
             .min_h_0()
             .gap_0()
             .items_stretch()
-            .when(!e.maximized || solo_left, |d| d.child(left))
-            .when(!e.maximized, |d| {
+            .when(
+                (!e.maximized || solo_left) && !e.detached(Group::Hierarchy),
+                |d| d.child(left),
+            )
+            .when(!e.maximized && !e.detached(Group::Hierarchy), |d| {
                 d.child(
                     div()
                         .id("vertical-split")
@@ -893,7 +939,7 @@ impl StudioApp {
                 )
             })
             .when(!solo_left && !solo_right, |d| d.child(center))
-            .when(!e.maximized, |d| {
+            .when(!e.maximized && !e.detached(Group::Inspector), |d| {
                 d.child(
                     div()
                         .id("right-split")
@@ -906,7 +952,10 @@ impl StudioApp {
                         ),
                 )
             })
-            .when(!e.maximized || solo_right, |d| d.child(right));
+            .when(
+                (!e.maximized || solo_right) && !e.detached(Group::Inspector),
+                |d| d.child(right),
+            );
         let status = row()
             .h(px(25.))
             .px_2()
@@ -927,7 +976,7 @@ impl StudioApp {
                 d.child("● Unsaved")
             })
             .child(control(cx, "old-shell", "Legacy", Command::Legacy, false));
-        col()
+        let root = col()
             .flex_1()
             .bg(rgb(SEAM))
             .text_xs()
@@ -935,70 +984,73 @@ impl StudioApp {
             .children(marker)
             .child(top)
             .child(body)
-            .child(status)
-            .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
-                let e = &mut s.editor;
-                if ev.pressed_button != Some(MouseButton::Left) {
-                    return;
+            .child(status);
+        Self::editor_pointer(root, width, height, cx)
+    }
+    fn editor_pointer(root: Div, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        root.on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
+            let e = &mut s.editor;
+            if ev.pressed_button != Some(MouseButton::Left) {
+                return;
+            }
+            match e.resizing {
+                Some(0) => {
+                    e.split =
+                        (f32::from(ev.position.x) / width).clamp(0.12, 0.34_f32.min(0.68 - e.right))
                 }
-                match e.resizing {
-                    Some(0) => {
-                        e.split = (f32::from(ev.position.x) / width)
-                            .clamp(0.12, 0.34_f32.min(0.68 - e.right))
-                    }
-                    Some(2) => {
-                        e.right = (1. - f32::from(ev.position.x) / width)
-                            .clamp(0.17, 0.38_f32.min(0.68 - e.split))
-                    }
-                    Some(1) => {
-                        e.bottom =
-                            ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55)
-                    }
-                    _ => {
-                        if let Some(d) = &mut e.drag {
-                            if d.finish.is_some() {
-                                return;
-                            }
-                            let rotate = d.field == "rotation";
-                            d.value = d.initial
-                                + f64::from(f32::from(ev.position.x) - d.origin)
-                                    * if rotate { 0.5 } else { 0.02 };
-                            if ev.modifiers.control || ev.modifiers.platform {
-                                let increment = match d.field {
-                                    "rotation" => &e.state["rotationSnap"],
-                                    "scale" => &e.state["scaleSnap"],
-                                    _ => &e.state["moveSnap"][d.axis],
-                                };
-                                let snap = increment
-                                    .as_f64()
-                                    .filter(|s| s.is_finite() && *s > 0.)
-                                    .unwrap_or(if rotate { 15. } else { 0.5 });
-                                d.value = (d.value / snap).round() * snap;
-                            }
-                        } else {
+                Some(2) => {
+                    e.right = (1. - f32::from(ev.position.x) / width)
+                        .clamp(0.17, 0.38_f32.min(0.68 - e.split))
+                }
+                Some(1) => {
+                    e.bottom =
+                        ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55)
+                }
+                _ => {
+                    if let Some(d) = &mut e.drag {
+                        if d.finish.is_some() {
                             return;
                         }
+                        let rotate = d.field == "rotation";
+                        d.value = d.initial
+                            + f64::from(f32::from(ev.position.x) - d.origin)
+                                * if rotate { 0.5 } else { 0.02 };
+                        if ev.modifiers.control || ev.modifiers.platform {
+                            let increment = match d.field {
+                                "rotation" => &e.state["rotationSnap"],
+                                "scale" => &e.state["scaleSnap"],
+                                _ => &e.state["moveSnap"][d.axis],
+                            };
+                            let snap = increment
+                                .as_f64()
+                                .filter(|s| s.is_finite() && *s > 0.)
+                                .unwrap_or(if rotate { 15. } else { 0.5 });
+                            d.value = (d.value / snap).round() * snap;
+                        }
+                    } else {
+                        return;
                     }
                 }
+            }
+            cx.notify();
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|s, _, _, cx| {
+                if s.editor.resizing.take().is_some() {
+                    s.editor.save_layout();
+                }
+                s.editor.finish(true);
                 cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    if s.editor.resizing.take().is_some() {
-                        s.editor.save_layout();
-                    }
-                    s.editor.finish(true);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.editor.resizing = None;
-                    s.editor.finish(false);
-                    cx.notify();
-                }),
-            )
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|s, _, _, cx| {
+                s.editor.resizing = None;
+                s.editor.finish(false);
+                cx.notify();
+            }),
+        )
     }
 }

@@ -7,8 +7,10 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, HEIGHT, WIDTH};
+mod floating;
 #[cfg(debug_assertions)]
 mod input_check;
+use floating::Group;
 mod layout;
 mod profile;
 mod shell;
@@ -252,6 +254,8 @@ pub(super) struct Editor {
     split: f32,
     right: f32,
     layouts: layout::Layouts,
+    windows: floating::Windows,
+    lower: Panel,
     maximized: bool,
     bottom: f32,
     resizing: Option<usize>,
@@ -313,6 +317,7 @@ impl Editor {
             mode: layouts.active,
             layouts,
             tool: 2,
+            lower: Panel::Project,
             branch: "Checking Git…".into(),
             ..Default::default()
         }
@@ -549,6 +554,8 @@ impl StudioApp {
             next.split = e.split;
             next.right = e.right;
             next.layouts = e.layouts;
+            next.windows = std::mem::take(&mut e.windows);
+            next.lower = e.lower;
             next.maximized = e.maximized;
             next.bottom = e.bottom;
             if let Some(p) = e.picture.take() {
@@ -561,6 +568,7 @@ impl StudioApp {
             *e = next;
             cx.notify();
         }
+        e.reconcile(visible, cx);
         if !visible {
             return;
         }

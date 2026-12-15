@@ -24,12 +24,15 @@ pub(super) struct Layouts {
     version: u8,
     pub active: Mode,
     ratios: [Ratios; 3],
+    #[serde(default)]
+    pub(super) windows: [[Option<floating::Placement>; 3]; 3],
 }
 
 impl Default for Layouts {
     fn default() -> Self {
         Self {
             version: 1,
+            windows: Default::default(),
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -102,6 +105,7 @@ impl Editor {
     }
     pub(super) fn switch_layout(&mut self, mode: Mode, reset: bool) {
         if reset {
+            self.layouts.windows[mode as usize] = Default::default();
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }
         self.mode = mode;

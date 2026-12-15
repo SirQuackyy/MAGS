@@ -8,6 +8,10 @@ impl StudioApp {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("floating") {
+            self.check_floating(cx);
+            return;
+        }
         self._tasks.push(cx.spawn(async move |this,cx|{
             let mut index=0;
             let mut start=Instant::now();
@@ -136,6 +140,40 @@ impl StudioApp {
                 }).unwrap();
                 start=Instant::now();
                 index+=1;
+            }
+        }));
+    }
+}
+
+impl StudioApp {
+    fn check_floating(&mut self, cx: &mut Context<Self>) {
+        // Exercise the focused window, including the return to the main one.
+        // Runs without a Unity installation when given an empty marked lab.
+        self._tasks.push(cx.spawn(async move|this,cx|{
+            for (key, expected) in [
+                ("ctrl-4",1), ("ctrl-shift-d",1), ("resize",2), ("ctrl-3",2),
+                ("ctrl-shift-d",2), ("ctrl-5",3), ("ctrl-shift-d",3), ("check",4),
+                ("ctrl-4",4), ("ctrl-shift-d",4), ("ctrl-3",3), ("ctrl-shift-d",3),
+                ("ctrl-5",2), ("ctrl-shift-d",2), ("ctrl-1",1), ("finish",1)
+            ]{
+                cx.background_executor().timer(Duration::from_millis(900)).await;
+                let count=cx.update(|cx|cx.windows().len());
+                let (panel,prefs,active)=this.update(cx,|s,_|{
+                    let e=&s.editor;
+                    let target=Group::of(e.panel).and_then(|g|e.windows.panes[g as usize].as_ref()).map(|p|p.handle).or(e.windows.main);
+                    (e.panel,e.layouts.windows[e.mode as usize].iter().flatten().count(),target)
+                }).unwrap();
+                println!("MAGS_FLOAT before={key} windows={count} expected={expected} panel={panel:?} persisted={prefs}");
+                if count!=expected || active.is_none() || key=="finish" {
+                    cx.update(|app|app.quit());return;
+                }
+                cx.update_window(active.unwrap(),|_,w,cx|{
+                    match key {
+                        "resize"=>w.resize(gpui::size(px(413.),px(525.))),
+                        "check"=>{},
+                        _=>{w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);}
+                    }
+                }).unwrap();
             }
         }));
     }
