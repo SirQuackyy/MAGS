@@ -1,6 +1,8 @@
 //! Local-only Git evidence. No refresh from origin, no smudge filters, no
 //! implicit parent-repository discovery and no assumption about cloud storage.
 mod cache;
+mod compare;
+pub use compare::{compare_conflict, Comparison, CompareError, StagePreview};
 mod details;
 pub use cache::{check_cached_pointer, CacheCheck};
 pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};

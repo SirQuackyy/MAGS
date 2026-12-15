@@ -1,5 +1,6 @@
 //! Local Workspace browser. All labels are inert. No action here accepts a
 //! shortened hash or a displayed filename as a target for a Git operation.
+mod compare;
 use super::shell::{col, label, row};
 use super::*;
 use gpui::{Div, FontWeight};
@@ -13,6 +14,7 @@ const SELECTED: u32 = 0x24478a;
 pub(super) struct Browser {
     pub(super) view: usize,
     pub(super) index: usize,
+    compare: compare::Compare,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
 }
@@ -29,6 +31,7 @@ fn count(d: &Details, view: usize) -> usize {
 impl Browser {
     pub(super) fn invalidate(&mut self) {
         self.index = 0;
+        self.compare = Default::default();
         self.checked = None;
         self.checking = None;
     }
@@ -53,6 +56,9 @@ impl Browser {
     }
 
     fn select(&mut self, view: usize, index: usize) {
+        if (view, index) != (self.view, self.index) {
+            self.compare = Default::default();
+        }
         self.view = view;
         self.index = index;
     }
@@ -64,12 +70,13 @@ impl Browser {
             }
             Command::Row(up) => {
                 let last = count(data, self.view).saturating_sub(1);
-                self.index = if up {
+                let index = if up {
                     self.index.saturating_sub(1)
                 } else {
                     self.index.saturating_add(1)
                 }
                 .min(last);
+                self.select(self.view, index);
             }
             _ => {}
         }
@@ -439,7 +446,16 @@ impl StudioApp {
                     }),
             );
         }
-        panel = panel.children(details(data, view, index));
+        if view != 2 || !e.repo_browser.compare.visible() {
+            panel = panel.children(details(data, view, index));
+        }
+        if view == 2 {
+            if let Some(conflicts) = data.conflicts.as_deref() {
+                if let Some(target) = conflicts.get(index) {
+                    panel = panel.child(e.repo_browser.compare.panel(cx, target, conflicts));
+                }
+            }
+        }
         if view == 3 {
             if let Some(pointer) = data.pointers.get(index) {
                 let cmd = Command::VerifyLocalLfs;
@@ -517,7 +533,7 @@ impl StudioApp {
         use gpui::{AppContext, Keystroke};
         self._tasks.push(cx.spawn(async move |this,cx| {
             let window=cx.update(|cx|cx.windows()[0]);
-            for key in ["ctrl-0","down","right","down","down","down","down","down","up","right","right","ctrl-alt-l","left","ctrl-1"] {
+            for key in ["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up","right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","left","ctrl-1","ctrl-alt-i"] {
                 cx.background_executor().timer(Duration::from_millis(260)).await;
                 cx.update_window(window,|_,w,cx| {
                     w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
@@ -533,7 +549,7 @@ impl StudioApp {
                     let n=e.repo.as_ref().and_then(|r|r.details.as_ref()).map(|d|count(d,view));
                     println!("MAGS_REPOSITORY key={key} tab={:?} view={} row={index} count={n:?} live={}",s.tab,VIEWS[view],e.connected);
                 }).unwrap();
-                if matches!(key,"right"|"ctrl-0"|"ctrl-alt-l") {
+                if matches!(key,"right"|"ctrl-0"|"ctrl-alt-l"|"ctrl-alt-i") {
                     cx.background_executor().timer(Duration::from_millis(1150)).await;
                 }
             }

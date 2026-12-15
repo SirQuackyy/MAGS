@@ -30,6 +30,9 @@ pub struct Change {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stage {
+    pub(super) regular: bool,
+    pub(super) exact: bool,
+    pub mode: u32,
     pub path: String,
     pub id: String,
 }
@@ -138,8 +141,12 @@ fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
 }
 
 fn stage(entry: IndexEntry) -> Stage {
+    let path = label(&entry.path);
     Stage {
-        path: label(&entry.path),
+        exact: path.as_bytes() == entry.path,
+        regular: matches!(entry.mode, 0o100644 | 0o100755),
+        mode: entry.mode,
+        path,
         id: entry.id.to_string(),
     }
 }

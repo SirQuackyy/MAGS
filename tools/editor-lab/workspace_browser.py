@@ -5,11 +5,30 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import struct
+import zlib
 
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def swatch(rgb):
+    """Create a tiny deterministic PNG texture for the index conflict."""
+    def chunk(kind, payload):
+        return (struct.pack('>I', len(payload)) + kind + payload +
+                struct.pack('>I', zlib.crc32(kind + payload)))
+    width, height = 144, 64
+    scanlines = bytearray()
+    for y in range(height):
+        scanlines.append(0)
+        for x in range(width):
+            light = (0.42 + (height-y) / 150 + (x // 12 % 2) * 0.12)
+            scanlines.extend(int(c * light) for c in rgb)
+    return (bytes.fromhex('89504E470D0A1A0A') +
+            chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(scanlines)) + chunk(b'IEND', b''))
 
 
 def run(desktop, destination):
@@ -36,7 +55,9 @@ def run(desktop, destination):
     git('init', '-b', 'pier')
     (root/'.mags-disposable').touch()
     note = root/'Lighting.txt'
-    note.write_text('Morning\n')
+    texture = root/'Wood.png'
+    texture.write_bytes(swatch((196, 167, 130)))
+    note.write_text('Pier lighting\nTime of day = Morning')
     content = b'local test model'
     oid = hashlib.sha256(content).hexdigest()
     cache = root/'.git/lfs/objects'/oid[:2]/oid[2:4]/oid
@@ -47,13 +68,15 @@ def run(desktop, destination):
     git('add', '.')
     git('commit', '-m', 'Add the pier study')
     git('switch', '-c', 'evening')
-    note.write_text('Evening\n')
+    texture.write_bytes(swatch((139, 122, 212)))
+    note.write_text('Pier lighting\nTime of day = Evening')
     git('commit', '-am', 'Set the sun lower')
     git('switch', 'pier')
-    note.write_text('Noon\n')
+    texture.write_bytes(swatch((245, 187, 104)))
+    note.write_text('Pier lighting\nTime of day = Noon')
     git('commit', '-am', 'Try midday light')
     git('merge', '--no-edit', 'evening', expected=1)
-    require(len(git('ls-files', '-u').splitlines()) == 3, 'need a three-way conflict')
+    require(len(git('ls-files', '-u').splitlines()) == 6, 'need both three-way conflicts')
     for i in range(6):
         (root/f'Draft {i}.txt').write_text('Local draft\n')
     git('add', 'Draft 0.txt')
@@ -62,7 +85,7 @@ def run(desktop, destination):
     def snapshot():
         return (git('rev-parse', 'HEAD'), git('ls-files', '-s'), git('status', '--porcelain=v1'),
                 {p.relative_to(root): hashlib.sha256(p.read_bytes()).digest() for p in
-                 [cache, root/'.git/index', root/'.git/MERGE_HEAD', *root.glob('*.txt'), root/'Model.pointer']})
+                 [cache, texture, root/'.git/index', root/'.git/MERGE_HEAD', *root.glob('*.txt'), root/'Model.pointer']})
 
     before = snapshot()
     env.update(MAGS_EDITOR='1', MAGS_CHECK_INPUT='workspace', MAGS_EDITOR_LAB=str(root))
@@ -79,15 +102,19 @@ def run(desktop, destination):
     require(before == snapshot(), 'workspace browsing changed project or index')
     data = log.read_text()
     rows = re.findall(r'^MAGS_REPOSITORY key=(\S+) tab=(\w+) view=(\w+) row=(\d+) count=Some\((\d+)\) live=false$', data, re.M)
-    expected = [('History', 0, 2), ('History', 1, 2), ('Changes', 0, 7),
-                *[('Changes', i, 7) for i in [1,2,3,4,5,4]],
-                ('Conflicts', 0, 1), ('LFS', 0, 1), ('LFS', 0, 1), ('Conflicts', 0, 1)]
+    expected = [('History', 0, 2), ('History', 0, 2), ('History', 1, 2), ('Changes', 0, 8),
+                *[('Changes', i, 8) for i in [1,2,3,4,5,4]],
+                *[('Conflicts', i, 2) for i in [0,0,1,1]],
+                ('LFS', 0, 1), ('LFS', 0, 1), ('Conflicts', 0, 2)]
     require([(v,int(i),int(n)) for _,tab,v,i,n in rows if tab=='Workspace']==expected,
             'unexpected view, count, selection or double dispatch')
-    require(len(rows)==len(expected)+1 and rows[-1][1]=='Home', 'Scene return failed')
+    require(len(rows)==len(expected)+2 and all(row[1]=='Home' for row in rows[-2:]), 'Scene return failed')
     require(re.findall(r'^MAGS_LOCAL_LFS (\w+)$', data, re.M)==['Matched'], 'cache receipt missing or repeated')
+    require(re.findall(r'^MAGS_GIT_COMPARE (\S+) offset=0$', data, re.M) ==
+            ['text/text/text', 'image/image/image'], 'compare missing or repeated')
+    require('Time of day' not in data, 'conflict contents logged')
     require('MAGS_RECEIPT' not in data, 'unexpected Unity action')
-    print('Local Workspace passed. Keyboard, paging, conflict, LFS, return to Scene and unchanged files verified.')
+    print('Local Workspace passed. Keyboard, paging, text and texture comparisons, wrong focus, LFS, return to Scene and unchanged files verified.')
 
 
 if __name__ == '__main__':
