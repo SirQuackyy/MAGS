@@ -328,12 +328,14 @@ extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
         struct ListReply: Decodable { let devices:[DesktopDevice] }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices"])
+        let body=try JSONEncoder().encode(["op":"devices","assetReviews":"v1","mergeReviews":"v1"])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
-                  !d.label.isEmpty && d.label.count<=80 && d.age>=0 &&
+                  !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
+                  (d.merges==nil || (d.online && d.supportsReview && d.merges?.valid==true)) &&
+                  (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
@@ -342,11 +344,30 @@ extension Transport {
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
-                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil) async throws -> DesktopDevice.Receipt {
+                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
-        if let tool {
+        if let merge {
+            guard decision == .merge,device.supportsReview,device.merges?.items.contains(merge)==true,
+                  tool==nil,asset==nil,approve==nil,prompt==nil,feedback.isEmpty,let reviewed else{throw Issue.stale}
+            _=try merge.verified(reviewed)
+            payload["op"]=decision.rawValue
+            payload["idea"]=merge.id
+            payload["digest"]=merge.digest
+        } else if reviewed != nil || decision == .merge {throw Issue.invalid}
+        else if let asset {
+            guard device.supportsReview,asset.detail != nil,device.assets?.items.contains(asset)==true,tool==nil,approve==nil,prompt==nil,
+                  [.importAsset,.reviseAsset,.rejectAsset].contains(decision) else {throw Issue.stale}
+            if decision != .importAsset {
+                let note=feedback.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard !note.isEmpty,note.utf8.count<=4000,!note.contains("\0") else {throw Issue.invalid}
+                payload["prompt"]=note
+            } else if !feedback.isEmpty {throw Issue.invalid}
+            payload["op"]=decision.rawValue
+            payload["idea"]=asset.id
+            payload["digest"]=asset.digest
+        } else if let tool {
             guard device.supportsReview,device.tool==tool,tool.valid,let key=tool.id,let digest=tool.digest,
                   [.allowTool,.declineTool].contains(decision),approve==nil,prompt==nil,feedback.isEmpty else { throw Issue.stale }
             payload["op"]=decision.rawValue
@@ -371,5 +392,44 @@ extension Transport {
         guard receipt.id==payload["id"],receipt.op==payload["op"],["queued","started","failed","expired","stale"].contains(receipt.state)
             else { throw Issue.invalid }
         return receipt
+    }
+}
+
+extension Transport {
+    func publishLibraryItem(source:Entry?,url:URL?,name:String,kind:String,license:String,credit:String,tags:String,in space:Workspace) async throws ->Workspace {
+        guard space.head.revision<Int.max,space.manifest.files.count<=23998,(source==nil) != (url==nil) else {throw Issue.invalid}
+        let filename:String,blob:Entry.Blob
+        if let source {
+            guard let selected=source.blob,space.visible.contains(source),!source.path.hasPrefix(WorkspaceLibraryItem.root) else {throw Issue.stale}
+            blob=selected;filename=(source.path as NSString).lastPathComponent
+        } else if let url,url.isFileURL {
+            filename=url.lastPathComponent
+            guard WorkspaceLibraryItem.validName(filename),WorkspaceLibraryItem.suggestedKinds(filename).contains(kind) else {throw Issue.invalid}
+            let access=url.startAccessingSecurityScopedResource()
+            defer {if access {url.stopAccessingSecurityScopedResource()}}
+            let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+            guard info.isRegularFile==true,info.isSymbolicLink != true,let length=info.fileSize,(1...268435456).contains(length) else {throw Issue.oversized}
+            let file=try FileHandle(forReadingFrom:url)
+            defer {try? file.close()}
+            var hash=SHA256(),parts:[String]=[],size=0
+            while let block=try file.read(upToCount:4194304),!block.isEmpty {
+                try Task.checkCancellation()
+                guard size+block.count<=length else {throw Issue.stale}
+                size+=block.count;hash.update(data:block)
+                try await upload(block,to:space.scope)
+                parts.append(block.digest)
+            }
+            guard size==length,parts.count==(size+4194303)/4194304 else {throw Issue.stale}
+            blob = .init(h:hash.finalize().map{String(format:"%02x",$0)}.joined(),size:size,parts:parts)
+        } else {throw Issue.invalid}
+        let (item,descriptor,bytes)=try WorkspaceLibraryItem.newAsset(name:name,filename:filename,blob:blob,kind:kind,license:license,credit:credit,tags:tags,now:Int64(Date().timeIntervalSince1970*1000))
+        let prefix=(descriptor.path as NSString).deletingLastPathComponent.lowercased()+"/"
+        guard !space.manifest.files.contains(where:{$0.path.lowercased().hasPrefix(prefix)}) else {throw Issue.conflict}
+        var entries=space.manifest.files+[item,descriptor]
+        entries.sort{$0.path.utf8.lexicographicallyPrecedes($1.path.utf8)}
+        let next=Manifest(v:1,revision:space.head.revision+1,parent:space.head.digest,files:entries)
+        _=try WorkspaceLibraryItem.parse(bytes,entry:descriptor,in:Workspace(scope:space.scope,head:space.head,manifest:next))
+        try await upload(bytes,to:space.scope)
+        return try await publish(next,in:space)
     }
 }

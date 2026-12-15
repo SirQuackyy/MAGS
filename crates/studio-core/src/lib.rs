@@ -114,6 +114,8 @@ pub mod playtest;
 pub mod plugins;
 pub mod progression;
 pub mod resilience;
+pub mod phone_assets;
+pub mod project_library;
 pub mod review;
 pub mod review_diff;
 pub mod roles;

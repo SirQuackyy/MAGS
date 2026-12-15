@@ -608,10 +608,146 @@ struct WorkspaceWorkflow: Identifiable {
 }
 
 enum DesktopDecision:String {
-    case approve,revise,reject
+    case approve,revise,reject,merge
     case allowTool="allow-tool",declineTool="decline-tool"
+    case importAsset="asset-accept",reviseAsset="asset-send-back",rejectAsset="asset-reject"
 }
+struct MacMerge: Decodable,Identifiable,Equatable {
+    let id,digest:String
+    struct Change: Decodable,Identifiable {
+        let path,status:String
+        let before,after:String?
+        let bytes,insertions,deletions:Int
+        let patch:String?
+        let binary:Bool
+        var id:String { path }
+        var name:String { (path as NSString).lastPathComponent }
+        var valid:Bool {
+            guard path.utf8.count<=500,!path.contains("\\"),!path.contains("\0"),
+                  ["Assets","Packages","ProjectSettings","Docs","Design","Art","Tests"].contains(String(path.split(separator:"/").first ?? "")),
+                  !path.split(separator:"/",omittingEmptySubsequences:false).contains(where:{$0.isEmpty || $0.hasPrefix(".")}),
+                  (0...1099511627776).contains(bytes),(0...1500000).contains(insertions),(0...1500000).contains(deletions),
+                  binary ? patch==nil : patch?.isEmpty==false else {return false}
+            switch status {
+            case "added": return before==nil && after?.isRef==true
+            case "deleted": return before?.isRef==true && after==nil
+            case "modified": return before?.isRef==true && after?.isRef==true && before != after
+            default:return false
+            }
+        }
+        var lfsHash:String? {
+            guard let patch,patch.contains("+version https://git-lfs.github.com/spec/v1") else{return nil}
+            let marker="+oid sha256:"
+            guard let line=patch.split(separator:"\n").last(where:{$0.hasPrefix(marker)}) else{return nil}
+            let value=String(line.dropFirst(marker.count))
+            return value.isDigest ? value:nil
+        }
+        func matches(_ data:Data)->Bool {
+            guard let after else {return false}
+            if let h=lfsHash{return data.digest==h}
+            guard data.count==bytes else{return false}
+            var hash=Insecure.SHA1()
+            hash.update(data:Data("blob \(data.count)\0".utf8))
+            hash.update(data:data)
+            return hash.finalize().map {String(format:"%02x",$0)}.joined()==after
+        }
+    }
+    struct Detail:Decodable {
+        let id,title,source,branch,base,head:String
+        let checked:Int64
+        let tasks:Int
+        let qa:[String]
+        let files:[Change]
+        func treeName(project:String) throws ->String {
+            guard project.matches("[a-zA-Z0-9_-]{3,80}"),id.matches("[a-zA-Z0-9_-]{1,128}"),source=="studio/"+id+"/integration" else {throw Issue.invalid}
+            let data=try JSONSerialization.data(withJSONObject:[project,"ref: refs/heads/"+source],options:[.withoutEscapingSlashes])
+            return "tree-"+data.digest
+        }
+    }
+    func verified(_ data:Data)throws ->Detail {
+        guard data.count<=1500000,data.digest==digest,id.matches("[a-zA-Z0-9_-]{1,128}") else{throw Issue.stale}
+        let d=try JSONDecoder().decode(Detail.self,from:data)
+        guard d.id==id,d.source=="studio/"+id+"/integration",d.base.isRef,d.head.isRef,d.base != d.head,
+              !d.branch.isEmpty,d.branch.utf8.count<=180,!d.branch.hasPrefix("studio/"),!d.title.isEmpty,d.title.utf8.count<=400,
+              d.checked>0,d.checked<32503680000000,d.tasks>0,d.qa.count<=d.tasks,
+              (1...600).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,d.files.allSatisfy(\.valid)
+        else{throw Issue.invalid}
+        return d
+    }
+}
+
+
+struct MacAsset: Decodable, Identifiable, Equatable {
+    let id,body,digest:String
+    struct Detail: Decodable {
+        struct File: Decodable {
+            let path,hash,destination:String
+            let size:Int
+        }
+        let id,idea,role,kind,head,notes:String
+        let assetId,feedback:String?
+        let revision:Int
+        let files:[File]
+        var kindTitle:String { ["ui":"UI","vfx":"VFX"][kind] ?? kind.capitalized }
+        var branch:String { "studio/"+idea+"/"+role }
+        func treeName(project:String) throws -> String {
+            guard project.matches("[a-zA-Z0-9_-]{3,80}"),idea.isLabel,role.isLabel else {throw Issue.invalid}
+            let data=try JSONSerialization.data(withJSONObject:[project,"ref: refs/heads/"+branch],options:[.withoutEscapingSlashes])
+            return "tree-"+data.digest
+        }
+        func matchingFiles(in space:Workspace) throws -> [Entry] {
+            try files.map { file in
+                guard let entry=space.visible.first(where:{$0.path==file.path}),entry.blob?.h==file.hash,entry.blob?.size==file.size else { throw Issue.stale }
+                return entry
+            }
+        }
+    }
+    var detail:Detail? {
+        let data=Data(body.utf8)
+        guard id.matches("[1-9][0-9]{0,17}"),data.count<=16000,data.digest==digest,
+              let d=try? JSONDecoder().decode(Detail.self,from:data),d.id==id,d.idea.isLabel,d.role.isLabel,d.head.isRef,d.revision>0,
+              (1...32).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,
+              Set(d.files.map{$0.destination.lowercased()}).count==d.files.count else {return nil}
+        let roots=["model":("models","Art/Models"),"animation":("animations","Art/Animations"),"sprite":("sprites","Art/Sprites"),
+                   "ui":("ui","UI"),"audio":("audio","Audio"),"vfx":("vfx","Art/VFX")]
+        guard let (folder,dest)=roots[d.kind] else {return nil}
+        let prefix="_Staging/"+d.idea+"/"+folder+"/"
+        var total=0
+        for file in d.files {
+            guard file.hash.isDigest,(1...268435456).contains(file.size),file.path.hasPrefix(prefix),file.path.utf8.count<=500,
+                  !file.path.contains("\\"),!file.path.contains("\0"),
+                  !file.path.split(separator:"/",omittingEmptySubsequences:false).contains(where:{$0.isEmpty||$0.hasPrefix(".")}),
+                  file.destination=="Assets/_Project/"+dest+"/"+d.idea+"/"+String(file.path.dropFirst(prefix.count)) else {return nil}
+            total+=file.size
+        }
+        return total<=268435456 ? d:nil
+    }
+}
+
 struct DesktopDevice: Decodable, Identifiable {
+    struct Assets:Decodable {
+        let items:[MacAsset]
+        let local:Int
+        var valid:Bool {
+            (0...100000).contains(local) && items.count<=12 && Set(items.map(\.id)).count==items.count && items.allSatisfy { $0.detail != nil }
+        }
+    }
+    struct Merges:Decodable {
+        let items:[MacMerge]
+        let local:Int
+        var valid:Bool {
+            (0...1000).contains(local) && items.count<=6 && Set(items.map(\.id)).count==items.count &&
+                items.allSatisfy{$0.digest.isDigest && $0.id.matches("[a-zA-Z0-9_-]{1,128}")}
+        }
+    }
+    var merges:Merges? = nil
+    var assets:Assets? = nil
+    var pendingReviews:Int {
+        guard online else{return 0}
+        let art=(assets?.items.count ?? 0)+(assets?.local ?? 0)
+        let ready=(merges?.items.count ?? 0)+(merges?.local ?? 0)
+        return art+ready+(tool==nil ? 0:1)
+    }
     struct ToolPrompt:Decodable,Equatable {
         let local:Bool?
         let id,body,digest:String?
@@ -627,13 +763,38 @@ struct DesktopDevice: Decodable, Identifiable {
     let tool:ToolPrompt?
     var supportsReview:Bool { reviewVersion==2 }
 
-    struct Receipt: Decodable {
+    struct Receipt: Decodable, Identifiable {
         let id,op,state:String
+        var created:Int64? = nil
+        var valid:Bool {
+            UUID(uuidString:id)?.uuidString.lowercased()==id &&
+            ["queued","started","stale","failed","expired"].contains(state) &&
+            (op=="start" || DesktopDecision(rawValue:op) != nil) &&
+            (created.map { $0>0 && $0<32503680000000 } ?? true)
+        }
+        var action:String {
+            switch op {
+            case "merge":return "Merge on Mac"
+            case "asset-accept": return "Import asset"
+            case "asset-reject": return "Reject asset"
+            case "asset-send-back": return "Request asset changes"
+            case "approve": return "Approve plan"
+            case "revise": return "Request changes"
+            case "reject": return "Reject plan"
+            case "allow-tool": return "Allow once"
+            case "decline-tool": return "Decline tool"
+            default: return "Start planning"
+            }
+        }
         var message:String {
             switch state {
             case "queued": return "Sent · waiting for the Mac to confirm"
             case "started":
                 switch op {
+                case "merge":return "Mac merged the reviewed changes locally"
+                case "asset-accept": return "Mac imported the asset on the agent’s branch"
+                case "asset-reject": return "Mac rejected the asset"
+                case "asset-send-back": return "Mac received the revision request"
                 case "approve": return "Mac started the approved workflow"
                 case "revise": return "Mac received your feedback and started revising"
                 case "reject": return "Mac rejected this plan"
@@ -643,7 +804,10 @@ struct DesktopDevice: Decodable, Identifiable {
                 }
             case "failed": return "Couldn’t start. Check Activity on the Mac."
             case "expired": return "No confirmation received. Check workflows before resending."
-            default: return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
+            default:
+                if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
+                if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
+                return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }
         }
     }
@@ -652,6 +816,15 @@ struct DesktopDevice: Decodable, Identifiable {
     let online:Bool
     let age:Int
     let last:Receipt?
+    var recent:[Receipt]? = nil
+    var history:[Receipt] { recent ?? last.map { [$0] } ?? [] }
+    var validHistory:Bool {
+        guard history.count<=8,history.allSatisfy(\.valid),Set(history.map(\.id)).count==history.count else { return false }
+        return history.first?.id==last?.id && history.first?.state==last?.state && history.first?.op==last?.op
+    }
+    func confirmed(_ ticket:Receipt)->Receipt {
+        history.first { $0.id==ticket.id && $0.op==ticket.op } ?? ticket
+    }
     var id:String { feed }
     var ready:Bool { online && session != nil && last?.state != "queued" }
     var name:String { label+" · "+String(feed.prefix(4)).uppercased() }
@@ -669,5 +842,233 @@ struct DesktopCard:Decodable {
     struct Step:Decodable {
         let id,title,role,detail:String
         let deps:[String]
+    }
+}
+
+// Reports are display data only. No report or checklist can authorize a job.
+struct DesktopReport:Decodable,Identifiable {
+    let v:Int
+    let feed,digest:String
+    let captured:Int64
+    let reports:Summary
+    var id:String {feed}
+    struct Summary:Decodable{
+        let v:Int
+        let project:Project?
+        let release:Release?
+        let usage:Usage?
+        let performance:Performance?
+        let jam:Jam?
+        let crashes:Crashes?
+        let sessions:Sessions?
+    }
+    struct Project:Decodable {let initialized,bundleCommitted,bridgeOnline:Bool}
+    struct Release:Decodable {
+        let version:String?
+        let verdict:String
+        let items:[Item]
+        struct Item:Decodable,Identifiable{
+            let id,title,status,tab,refresh:String
+            let atMs:Int64?
+        }
+    }
+    struct Usage:Decodable {
+        let total:Int
+        let rows:[Row]
+        struct Row:Decodable {
+            let role:String
+            let idea,task:String?
+            let at:Int64
+            let tokens:Tokens
+        }
+        struct Tokens:Decodable {let input,cachedInput,output,reasoning,total:Int64}
+        func totals(days:Int,at:Date)->[(String,Int64)] {
+            let since=days==0 ? 0:Int64(at.addingTimeInterval(-Double(days)*86400).timeIntervalSince1970*1000)
+            var counts=[String:Int64]()
+            for row in rows where row.at>=since {counts[row.role,default:0]+=row.tokens.total}
+            return counts.map{($0.key,$0.value)}.sorted{$0.1==$1.1 ? $0.0<$1.0 : $0.1>$1.1}
+        }
+    }
+    struct Performance:Decodable {
+        let profilerRuns:[Scene]
+        let builds:[Target]
+        let alerts:[Alert]
+        struct Scene:Decodable{let scene:String;let runs:[Run]}
+        struct Run:Decodable{let tsMs:Int64;let pass:Bool;let p50Ms,p95Ms,p99Ms,gcAllocBytes,drawCalls:Double?}
+        struct Target:Decodable{let target:String;let builds:[Build]}
+        struct Build:Decodable{let tsMs:Int64;let ok:Bool;let sizeBytes:Int64?;let durationS:Double?}
+        struct Alert:Decodable{let atMs:Int64;let alert:String}
+    }
+    struct Jam:Decodable{
+        let active:Bool
+        let theme,constraints:String?
+        let endsMs:Int64?
+        let milestones:[Milestone]?
+        struct Milestone:Decodable{let name:String;let deadlineMs:Int64}
+    }
+    struct Crashes:Decodable{
+        let total:Int
+        let groups:[Group]
+        struct Group:Decodable{
+            let signature,title,status:String
+            let hits,count:Int
+            let lastMs:Int64
+            let topFrames:[Frame]
+        }
+        struct Frame:Decodable{let method:String;let path:String?;let line:Int?}
+    }
+    struct Sessions:Decodable{
+        let waitingForUser:Int
+        let sessions:[Conflict]
+        struct Conflict:Decodable{let branch:String;let files:[String];let stale:Bool}
+    }
+    static func decode(_ data:Data,feed:String,now:Date=Date())throws->Self{
+        guard data.count<=1500000,UUID(uuidString:feed)?.uuidString.lowercased()==feed else{throw Issue.invalid}
+        let value=try JSONDecoder().decode(Self.self,from:data)
+        let payload=Data((",\"reports\":").utf8)
+        guard value.v==1,value.reports.v==1,value.feed==feed,value.digest.isDigest,
+              value.captured>0,value.captured<Int64(now.timeIntervalSince1970*1000)+300000,
+              let marker=data.range(of:payload),data.suffix(2)==Data("}\n".utf8),marker.upperBound<=data.count-2,
+              Data(data[marker.upperBound..<(data.count-2)]).digest==value.digest else{throw Issue.invalid}
+        if let usage=value.reports.usage{
+            guard usage.rows.count<=2500,usage.total>=usage.rows.count,
+                  usage.rows.allSatisfy({ $0.role.isLabel && $0.at>=0 && (0...1000000000000).contains($0.tokens.total) })
+            else{throw Issue.invalid}
+        }
+        if let list=value.reports.release?.items{
+            guard list.count<=100,Set(list.map(\.id)).count==list.count else{throw Issue.invalid}
+        }
+        if let scenes=value.reports.performance?.profilerRuns {
+            guard scenes.count<=2048,scenes.allSatisfy({$0.runs.count<=50}) else{throw Issue.invalid}
+        }
+        return value
+    }
+}
+
+// Portable library items contain only assets the owner chose to share with this
+// repository. A fetched descriptor must agree with this exact workspace revision.
+struct WorkspaceLibraryItem:Identifiable {
+    static let root="Art/StudioLibrary/"
+    static let types=["sprite","ui","model","animation","audio","vfx"]
+    struct Provenance:Codable {
+        let sourceProject,sourcePath,license,origin,credit:String
+        let promotedMs:Int64
+        let sha256:[String:String]
+        let notes:String
+    }
+    struct Asset:Codable {
+        let id,name,kind:String
+        let files,tags:[String]
+        let provenance:Provenance
+    }
+    struct Kit:Decodable {
+        let id,title,description:String
+        let files:[String],sha256:[String:String]
+    }
+    let key,title,kind,attribution:String
+    let tags:[String]
+    let manifest:Entry
+    let files:[Entry]
+    let scope:String
+    var id:String {manifest.path}
+    var icon:String {
+        switch kind {
+        case "sprite":return "photo"
+        case "ui":return "rectangle.on.rectangle"
+        case "audio":return "waveform"
+        case "animation":return "figure.run"
+        case "model":return "cube"
+        case "kit":return "shippingbox"
+        default:return "sparkles"
+        }
+    }
+    var role:String? {
+        switch kind {
+        case "sprite","ui":return "2d-ui-design"
+        case "audio":return "audio-sound"
+        case "model":return "3d-modeling"
+        case "animation":return "animation-rigging"
+        case "kit":return "unity-systems"
+        default:return nil
+        }
+    }
+    var tool:String {kind=="kit" ? "shared_kit_install":"shared_library_import"}
+    var total:Int {files.reduce(0){$0+($1.blob?.size ?? 0)}}
+    static func labels(_ kind:String)->String {
+        ["sprite":"Sprite","ui":"Interface","model":"3D model","animation":"Animation","audio":"Audio","vfx":"Effects","kit":"Script kit"][kind] ?? kind.capitalized
+    }
+    static func candidates(_ space:Workspace)->[Entry] {
+        space.visible.filter{$0.path.matches(#"Art/StudioLibrary/(?:Assets/[a-zA-Z0-9_-]{1,64}/asset|Kits/[a-zA-Z0-9_-]{1,48}/kit)\.json"#)}
+    }
+    static func parse(_ bytes:Data,entry:Entry,in space:Workspace)throws->Self {
+        guard bytes.count<=262144,entry.blob?.size==bytes.count,entry.blob?.h==bytes.digest,
+              space.manifest.files.contains(entry),entry.path.hasPrefix(root) else {throw Issue.invalid}
+        let decoder=JSONDecoder()
+        let id:String,title:String,kind:String,attribution:String,tags:[String],names:[String],hashes:[String:String],base:String
+        let kit=entry.path.hasSuffix("/kit.json")
+        if kit {
+            let m=try decoder.decode(Kit.self,from:bytes)
+            guard m.id.matches("[a-zA-Z0-9_-]{1,48}"),entry.path==root+"Kits/"+m.id+"/kit.json" else {throw Issue.invalid}
+            id=m.id;title=m.title;kind="kit";names=m.files;hashes=m.sha256;tags=[]
+            attribution=m.description;base=root+"Kits/"+id+"/files/"
+        } else {
+            let m=try decoder.decode(Asset.self,from:bytes)
+            guard m.id.matches("[a-zA-Z0-9_-]{1,64}"),entry.path==root+"Assets/"+m.id+"/asset.json",types.contains(m.kind),
+                  !m.provenance.license.isEmpty,m.tags.count<=64,validName(m.name) else {throw Issue.invalid}
+            id=m.id;title=m.name;kind=m.kind;names=m.files;hashes=m.provenance.sha256;tags=m.tags
+            attribution=[m.provenance.license,m.provenance.credit,m.provenance.origin].filter{!$0.isEmpty}.joined(separator:" · ")
+            base=root+"Assets/"+id+"/"
+        }
+        guard !title.isEmpty,!names.isEmpty,names.count<=(kit ? 500:33),Set(names.map{$0.lowercased()}).count==names.count,
+              Set(names)==Set(hashes.keys),tags.allSatisfy({$0.count<=128}) else {throw Issue.invalid}
+        let paths=Dictionary(space.visible.map{($0.path,$0)},uniquingKeysWith:{old,_ in old})
+        let entries=try names.map{filename -> Entry in
+            let parts=filename.components(separatedBy:"/")
+            guard filename.count<=250,parts.count<=(kit ? 9:1),parts.allSatisfy(validName),
+                  filename.lowercased() != "asset.json",let ref=paths[base+filename],
+                  let blob=ref.blob,hashes[filename]==blob.h else {throw Issue.invalid}
+            return ref
+        }
+        let item=Self(key:id,title:title,kind:kind,attribution:attribution,tags:tags,manifest:entry,files:entries,scope:space.scope)
+        guard item.total<=536870912 else {throw Issue.oversized}
+        return item
+    }
+    static func validName(_ name:String)->Bool {
+        !name.isEmpty && name.utf8.count<=180 && !name.hasPrefix(".") && !name.hasSuffix(".") && !name.hasSuffix(" ") &&
+        name.range(of:#"[/\\:*?"<>|\x00-\x1F]"#,options:.regularExpression)==nil &&
+        name.lowercased().range(of:#"^(?:library|logs|temp|usersettings|node_modules|obj|bin|auth|private|keys?|com[1-9]|lpt[1-9]|con|prn|aux|nul)(?:[._-]|$)|(?:secret|credential|access[-_]token|id_rsa|id_ed25519|google-services\.json|local\.settings\.json)"#,options:.regularExpression)==nil
+    }
+    static func suggestedKinds(_ filename:String)->[String] {
+        switch (filename as NSString).pathExtension.lowercased() {
+        case "mp3","ogg","wav","aiff","aif","m4a","flac","opus","aac":return ["audio"]
+        case "png","jpg","jpeg","tiff","tif","bmp","psd","psb","tga","webp","gif","svg","ase","aseprite","heic","avif","exr","hdr":return ["sprite","ui"]
+        case "glb","fbx","dae","vrm","usdz","usd","abc":return ["model","animation"]
+        case "obj","blend","stl":return ["model"]
+        case "bvh":return ["animation"]
+        default:return []
+        }
+    }
+    func current(in space:Workspace)->Bool {
+        guard scope==space.scope else {return false}
+        let paths=Dictionary(space.visible.map{($0.path,$0)},uniquingKeysWith:{old,_ in old})
+        return paths[manifest.path]==manifest&&files.allSatisfy{paths[$0.path]==$0}
+    }
+    func task(in space:Workspace,commit:String)throws->Draft{
+        guard let role,current(in:space) else {throw Issue.stale}
+        let input=try JSONEncoder().encode(["id":key])
+        return try ProjectTool(role:role,tool:tool).draft(input:String(decoding:input,as:UTF8.self),space:space,commit:commit)
+    }
+    static func newAsset(name:String,filename:String,blob:Entry.Blob,kind:String,license:String,credit:String,tags:String,now:Int64)throws->(Entry,Entry,Data){
+        guard validName(name),validName(filename),suggestedKinds(filename).contains(kind),blob.size>0,blob.size<=268435456,
+              !license.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,license.count<=256,credit.count<=512,
+              ![license,credit,tags].contains(where:{$0.contains("\n")||$0.contains("\r")}) else {throw Issue.invalid}
+        let labels=tags.split(separator:",").map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty}
+        guard labels.count<=32,labels.allSatisfy({$0.utf8.count<=100}) else {throw Issue.invalid}
+        let id="item-"+blob.h.prefix(16)+"-"+kind
+        let base=root+"Assets/"+id+"/"
+        let provenance=Provenance(sourceProject:"Project library",sourcePath:"",license:license,origin:"Added from MAGS Companion",credit:credit,promotedMs:now,sha256:[filename:blob.h],notes:"")
+        let record=Asset(id:String(id),name:name,kind:kind,files:[filename],tags:labels,provenance:provenance)
+        let bytes=try JSONEncoder().encode(record)
+        return (Entry(path:base+filename,blob:blob),Entry(path:base+"asset.json",blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])),bytes)
     }
 }

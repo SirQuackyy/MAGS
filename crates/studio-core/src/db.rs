@@ -708,6 +708,66 @@ impl Db {
         })
     }
 
+    /// Use the same lock as desktop and phone review decisions. A run that is
+    /// re-opened or superseded while a phone is reviewing it cannot be merged.
+    pub(crate) fn commit_phone_merge(&self, idea:&str, title:&str, checked:i64, ticket:&str,
+                                    apply:impl FnOnce()->Result<String>) -> Result<Option<String>> {
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
+        if exists(ticket)?.is_some(){return Ok(None)}
+        let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
+            exists(&format!("main-merge:{idea}"))?.is_none() &&
+            exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
+            exists(&format!("discarded:{idea}"))?.is_none() &&
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
+              AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
+              AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done')
+              AND NOT EXISTS(SELECT 1 FROM review_items WHERE idea_id=?1 AND status IN ('pending','sent-back'))",
+              [idea],|r|r.get::<_,bool>(0))?;
+        if !current {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
+            tx.commit()?;
+            return Ok(None)
+        }
+        let commit=apply()?;
+        let info=serde_json::json!({"commit":commit,"title":title,"at":now_ms()}).to_string();
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",params![format!("main-merge:{idea}"),info,ticket])?;
+        tx.commit()?;
+        Ok(Some(commit))
+    }
+
+
+    /// Reserve a live phone ticket and re-read the complete offer while the
+    /// pending row is protected from replacement by a second MCP process.
+    pub(crate) fn phone_asset_decision(&self, root: &Path, id: i64, expected: &str, ticket: &str,
+                                         decision: &crate::review::ReviewDecision) -> Result<Option<ReviewItem>> {
+        use crate::review::ReviewDecision;
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT 1 FROM meta WHERE key=?1",[ticket],|_|Ok(())).optional()?.is_some(){return Ok(None)}
+        let row=tx.query_row("SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",[id],row_to_review).optional()?;
+        let Some(mut item)=row.filter(|i|crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
+            tx.commit()?;
+            return Ok(None)
+        };
+        let (status,note,destination)=match decision {
+            ReviewDecision::Accept=>(ReviewStatus::Imported,None,Some(crate::phone_assets::import(root,&item,expected)?)),
+            ReviewDecision::Reject{reason}=>(ReviewStatus::Rejected,Some(reason),None),
+            ReviewDecision::SendBack{feedback}=>(ReviewStatus::SentBack,Some(feedback),None),
+        };
+        if let Some(note)=note {anyhow::ensure!(!note.trim().is_empty()&&note.len()<=4000&&!note.contains('\0'),"Include feedback")}
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')",[ticket])?;
+        tx.execute("UPDATE review_items SET status=?2,feedback=COALESCE(?3,feedback),destination=?4,decided_ms=?5 WHERE id=?1 AND status='pending'",
+            params![id,enum_str(&status),note,destination,now_ms()])?;
+        tx.commit()?;
+        item.status=status;
+        item.destination=destination;
+        if let Some(note)=note {item.feedback=Some(note.clone());}
+        Ok(Some(item))
+    }
+
     pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
         let expected = if status == ReviewStatus::Pending { "sent-back" } else { "pending" };
         let changed = self.with(|c| {

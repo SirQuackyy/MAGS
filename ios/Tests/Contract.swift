@@ -130,6 +130,20 @@ func rejects(_ block:() throws -> Void) {
         do { _=try await api.saveNote("Device edit",entry:entry,in:space);fatalError() } catch Issue.conflict {}
         fail=true
         do { _=try await api.contents(entry,in:space);fatalError() } catch Issue.invalid {}
+        do {
+            let feed=UUID().uuidString.lowercased()
+            let sample=Date(timeIntervalSince1970:2000000)
+            let totals=#"{"input":53,"cachedInput":12,"output":18,"reasoning":5,"total":71}"#
+            let raw="{\"v\":1,\"usage\":{\"total\":2,\"rows\":[{\"at\":1999999000,\"tokens\":"+totals+",\"role\":\"qa-telemetry\"},{\"at\":1850000000,\"tokens\":"+totals+",\"role\":\"qa-telemetry\"}]}}"
+            let wrapped=Data(("{\"v\":1,\"captured\":1999999000,\"feed\":\""+feed+"\",\"digest\":\""+Data(raw.utf8).digest+"\",\"reports\":"+raw+"}\n").utf8)
+            let report=try DesktopReport.decode(wrapped,feed:feed,now:sample)
+            check(report.reports.usage?.totals(days:1,at:sample).first?.1==71)
+            check(report.reports.usage?.totals(days:7,at:sample).first?.1==142)
+            do {_=try DesktopReport.decode(wrapped,feed:UUID().uuidString.lowercased(),now:sample);fatalError()}catch Issue.invalid{}
+            let corrupt=Data(String(decoding:wrapped,as:UTF8.self).replacingOccurrences(of:"qa-telemetry",with:"orchestrator").utf8)
+            do {_=try DesktopReport.decode(corrupt,feed:feed,now:sample);fatalError()}catch Issue.invalid{}
+            print("PASS • report integrity, source identity, daily and weekly token windows")
+        }
         let screen=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
         let card: [String:Any]=["title":"Test","summary":"Plan","tasks":[["id":"qa","title":"Test","role":"qa-telemetry","detail":"Run","deps":[]] as [String:Any]]]
         let review=String(decoding:try JSONSerialization.data(withJSONObject:["idea":"idea-x","card":card]),as:UTF8.self)
@@ -140,6 +154,17 @@ func rejects(_ block:() throws -> Void) {
         let mismatch=try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:changed))
         check(mismatch.plan==nil)
         let toolID=UUID().uuidString.lowercased(),toolText="gamedev-studio / unity_compile\n\n{}"
+        let imageHash=Data("icon".utf8).digest
+        let imagePath="_Staging/idea-art/sprites/Apple.png"
+        let offerRaw:[String:Any]=["id":"12","idea":"idea-art","role":"2d-ui-design","kind":"sprite","head":String(repeating:"c",count:40),"notes":"Apple","revision":2,
+            "files":[["path":imagePath,"destination":"Assets/_Project/Art/Sprites/idea-art/Apple.png","hash":imageHash,"size":4] as [String:Any]]]
+        let offerBytes=try JSONSerialization.data(withJSONObject:offerRaw)
+        let change:[String:Any]=["status":"added","path":"Assets/UI/Badge.png","after":"8df35e50e47053078b426ac47707d0c117e4ebb1","bytes":4,"binary":true,"insertions":0,"deletions":0]
+        let changes:[String:Any]=["id":"idea-art","title":"Badge","source":"studio/idea-art/integration","branch":"main",
+            "base":String(repeating:"b",count:40),"head":String(repeating:"c",count:40),"checked":321,"tasks":2,"qa":["Passed"],"files":[change]]
+        let diff=try JSONSerialization.data(withJSONObject:changes)
+        let mobileMerge=["id":"idea-art","digest":diff.digest]
+        let mobileAsset=["id":"12","body":String(decoding:offerBytes,as:UTF8.self),"digest":offerBytes.digest]
         let pending=["id":toolID,"body":toolText,"digest":Data(toolText.utf8).digest]
         api.send={req in
             let url=req.url!
@@ -147,15 +172,21 @@ func rejects(_ block:() throws -> Void) {
             let query=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
             let value:[String:Any]
             if query["op"]=="devices" {
-                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending] as [String:Any]]]
+                check(query["mergeReviews"]=="v1" && query["assetReviews"]=="v1")
+                value=["devices":[["feed":screen,"label":"Mac","session":session,"online":true,"age":3,"reviewVersion":2,"tool":pending,"merges":["items":[mobileMerge],"local":0] as [String:Any],"assets":["items":[mobileAsset],"local":0] as [String:Any]] as [String:Any]]]
             } else {
                 check(query["session"]==session && url.lastPathComponent==screen)
-                if query["op"]=="approve" {
+                if query["op"]=="merge" {
+                    check(query["digest"]==diff.digest && query["idea"]=="idea-art" && query.count==5)
+                } else if query["op"]=="approve" {
                     check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]==nil)
                 } else if ["revise","reject"].contains(query["op"]) {
                     check(query["digest"]==Data(review.utf8).digest && query["idea"]=="idea-x" && query["prompt"]=="Adjust QA")
                 } else if ["allow-tool","decline-tool"].contains(query["op"]) {
                     check(query["idea"]==toolID && query["digest"]==pending["digest"] && query["body"]==nil && query["prompt"]==nil)
+                } else if ["asset-accept","asset-send-back","asset-reject"].contains(query["op"]) {
+                    check(query["digest"]==offerBytes.digest && query["idea"]=="12" && query["body"]==nil)
+                    check(query["prompt"]==(query["op"]=="asset-accept" ? nil : "Simplify"))
                 } else { check(query["op"]=="start" && query["prompt"]=="Brief" && query["digest"]==nil) }
                 value=["op":query["op"]!,"id":query["id"]!,"state":"queued"]
             }
@@ -163,6 +194,36 @@ func rejects(_ block:() throws -> Void) {
         }
         let devices=try await api.desktops(in:space)
         check(devices.count==1 && devices[0].ready)
+        let merge=devices[0].merges!.items[0]
+        let proposal=try merge.verified(diff)
+        check(proposal.files[0].matches(Data("icon".utf8)) && !proposal.files[0].matches(Data("Icon".utf8)))
+        check(devices[0].pendingReviews==3)
+        let confirmation=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff)
+        check(confirmation.op=="merge" && confirmation.state=="queued")
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff+Data([0]));fatalError() } catch Issue.stale {}
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge);fatalError() } catch Issue.stale {}
+        var bad=changes;bad["source"]="studio/another/integration"
+        let other=try JSONSerialization.data(withJSONObject:bad)
+        do { _=try MacMerge(id:merge.id,digest:other.digest).verified(other);fatalError() } catch Issue.invalid {}
+        print("PASS • reviewed Mac merges, Git blob checks, wrong branch, modified and absent review")
+        let asset=devices[0].assets!.items[0]
+        let art=asset.detail!
+        let tree=try art.treeName(project:"cloud-orchard")
+        check(tree=="tree-e62b6995ca410ecc8faab6ca1ca0c944c3c94d5749a26d5bf9c9ac65cbe84b74")
+        let picture=Entry(path:imagePath,blob:.init(h:imageHash,size:4,parts:[imageHash]))
+        let roleTree=Workspace(scope:try Workspace.scope(for:tree),head:space.head,manifest:.init(v:1,revision:1,parent:"",files:[picture]))
+        let matched=try art.matchingFiles(in:roleTree)
+        check(matched.count==1 && matched[0].path==imagePath)
+        do {_ = try art.matchingFiles(in:space);fatalError()} catch Issue.stale {}
+        for action in [DesktopDecision.importAsset,.reviseAsset,.rejectAsset] {
+            let reply=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:action,feedback:action == .importAsset ? "" : "Simplify",asset:asset)
+            check(reply.op==action.rawValue)
+        }
+        let altered=MacAsset(id:"12",body:asset.body+" ",digest:asset.digest)
+        check(altered.detail==nil)
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.importAsset,asset:altered);fatalError() } catch Issue.stale {}
+        do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.rejectAsset,asset:asset);fatalError() } catch Issue.invalid {}
+        print("PASS • exact Mac asset files, Git worktree scope, import, revision, rejection and digest drift")
         let planned=try await api.runOnDesktop(devices[0],in:space,id:UUID(),prompt:" Brief ")
         let accepted=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea)
         check(planned.state=="queued" && accepted.op=="approve")
@@ -179,6 +240,20 @@ func rejects(_ block:() throws -> Void) {
         check(!stale.valid)
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.allowTool,tool:stale);fatalError() } catch Issue.stale {}
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:idea,decision:.revise,feedback:" ");fatalError() } catch Issue.invalid {}
+        let otherID=UUID().uuidString.lowercased()
+        let queued=DesktopDevice.Receipt(id:otherID,op:"approve",state:"queued")
+        var multiple=devices[0]
+        let first=DesktopDevice.Receipt(id:toolID,op:"allow-tool",state:"started",created:1797300001000)
+        let earlier=DesktopDevice.Receipt(id:otherID,op:"approve",state:"started",created:1797300000000)
+        multiple.recent=[first,earlier]
+        check(multiple.confirmed(queued).state=="started" && !multiple.validHistory)
+        let recent=DesktopDevice(reviewVersion:2,tool:nil,feed:screen,label:"Mac",session:session,online:true,age:1,last:first,recent:[first,earlier])
+        check(recent.validHistory && recent.confirmed(queued).id==otherID)
+        let different=DesktopDevice.Receipt(id:otherID,op:"reject",state:"queued")
+        check(recent.confirmed(different).state=="queued")
+        multiple.recent=[first,first]
+        check(!multiple.validHistory)
+        print("PASS • recent request history retains earlier decisions and matches exact operation and ticket")
         print("PASS • revision requests, rejection, one-time tool decisions, stale arguments and receipt identity")
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),approve:mismatch);fatalError() } catch Issue.invalid {}
         print("PASS • paired desktop presence, feature starts and revision-bound approvals")

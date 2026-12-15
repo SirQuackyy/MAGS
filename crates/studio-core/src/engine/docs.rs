@@ -353,12 +353,17 @@ impl Studio {
     }
 
     /// Merged into the user's branch: stale marks, ADR → Implemented, conventions counter.
-    pub(crate) fn docs_on_merge(&self, idea: &str, title: &str, commit: &str) {
+    pub(super) fn mark_merged_docs_stale(&self, idea:&str, title:&str) {
+        kb::invalidate(&self.paths.root);
         match gdd::mark_stale_for_feature(&self.db, idea, &format!("{title} was merged")) {
             Ok(ids) if !ids.is_empty() => self.log(Level::Info, "gdd", format!("design doc section(s) {} may be stale after merging {title}", ids.join(", "))),
             Ok(_) => {}
             Err(e) => self.log(Level::Warn, "gdd", format!("{e:#}")),
         }
+    }
+
+    pub(crate) fn docs_on_merge(&self, idea: &str, title: &str, commit: &str) {
+        self.mark_merged_docs_stale(idea,title);
         let opts = self.knowledge_settings();
         if opts.capture_decisions && !self.is_quick_edit(idea) {
             let existing = kb::find_by_source(&self.paths.root, &format!("blueprint:{idea}")).map(|(_, d)| d);

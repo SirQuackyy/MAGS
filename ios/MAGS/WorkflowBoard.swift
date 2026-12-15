@@ -1,4 +1,8 @@
 import SwiftUI
+import Charts
+import ImageIO
+import UniformTypeIdentifiers
+import UIKit
 
 struct WorkflowBoard: View {
     enum Filter:String,CaseIterable { case all="All",review="Review",failed="Failed" }
@@ -40,7 +44,7 @@ struct WorkflowBoard: View {
             Picker("Show workflows",selection:$filter) {
                 ForEach(Filter.allCases,id:\.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            if filter == .all || filter == .review && studio.devices.contains(where:{$0.tool != nil}) { DesktopControlSection(reviewsOnly:filter == .review) }
+            if filter == .all || filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) { DesktopControlSection(reviewsOnly:filter == .review) }
             if filter != .all && !shownJobs.isEmpty {
                 Section("Service project jobs") {
                     ForEach(shownJobs) { job in
@@ -55,7 +59,7 @@ struct WorkflowBoard: View {
             }
             if current && filter != .all && shownFlows.isEmpty && shownJobs.isEmpty &&
                 desktop.allSatisfy({visibleRuns($0).isEmpty}) &&
-                (filter != .review || !studio.devices.contains(where:{$0.tool != nil})) {
+                (filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})) {
                 ContentUnavailableView(filter == .review ? "No pending decisions" : "No failed runs",
                     systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
                     description:Text("Pull down to check again."))
@@ -420,7 +424,7 @@ struct DesktopStatusLine:View {
     @EnvironmentObject private var studio:Studio
     var body:some View {
         let active=studio.devices.filter(\.online)
-        let pending=active.filter { $0.tool != nil }
+        let pending=active.filter { $0.pendingReviews>0 }
         let label=studio.deviceError ? "Status unavailable" : studio.deviceCheck == nil ? "Checking…" :
             active.isEmpty ? "No Mac connected" : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
         HStack {
@@ -430,7 +434,7 @@ struct DesktopStatusLine:View {
                 Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
                     .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
                 if !pending.isEmpty {
-                    Label(pending.allSatisfy { $0.tool?.local==true } ? "Review on Mac" : "Tool approval needed",systemImage:"hand.raised.fill")
+                    Label(pending.allSatisfy { ($0.tool==nil || $0.tool?.local==true) && ($0.assets?.items.isEmpty ?? true) && ($0.merges?.items.isEmpty ?? true) } ? "Review on Mac" : "Review needed",systemImage:"hand.raised.fill")
                         .font(.caption.bold()).foregroundStyle(.orange)
                 }
             }
@@ -449,7 +453,7 @@ private struct DesktopControlSection: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
-            ForEach(studio.devices.filter { !reviewsOnly || $0.tool != nil }) { device in
+            ForEach(studio.devices.filter { !reviewsOnly || $0.pendingReviews>0 }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
                     HStack(spacing:6) {
@@ -460,7 +464,48 @@ private struct DesktopControlSection: View {
                     }.font(.caption)
                     if let last=device.last { Text(last.message).font(.callout) }
                 }.padding(.vertical,4)
+                if !reviewsOnly && !device.history.isEmpty {
+                    NavigationLink {
+                        MacReceiptList(feed:device.id,scope:studio.space?.scope ?? "")
+                    } label: { Label("Recent requests",systemImage:"clock.arrow.circlepath") }
+                }
                 if let scope=studio.space?.scope {
+                    if let merges=device.merges {
+                        ForEach(merges.items){offer in
+                            NavigationLink {
+                                MacMergeReview(feed:device.feed,scope:scope,session:device.session ?? "",offer:offer)
+                            } label:{
+                                VStack(alignment:.leading,spacing:5) {
+                                    Label("Review merge",systemImage:"arrow.triangle.merge").foregroundStyle(.orange)
+                                    Text(offer.id).font(.callout.bold())
+                                    Text("Inspect changes before merging on this Mac.").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if merges.local>0 {
+                            Label("Review on Mac · \(merges.local) pending. Check local edits, team approval and branch changes. Older or restricted reviews stay on the Mac.",systemImage:"lock.shield")
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                    }
+                    if let assets=device.assets {
+                        ForEach(assets.items) { asset in
+                            if let detail=asset.detail {
+                                NavigationLink {
+                                    MacAssetReview(feed:device.feed,scope:scope,session:device.session ?? "",asset:asset,detail:detail)
+                                } label: {
+                                    VStack(alignment:.leading,spacing:5) {
+                                        Label("Review "+detail.kindTitle,systemImage:"square.stack.3d.up").foregroundStyle(.orange)
+                                        Text(detail.assetId ?? (detail.files[0].path as NSString).lastPathComponent).font(.callout.bold())
+                                        Text(detail.role+" · Revision "+String(detail.revision)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        if assets.local>0 {
+                            Label("\(assets.local) asset reviews need the Mac. The files are missing, sensitive, too large, or require a local decision.",systemImage:"lock.shield")
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                    }
                     if let prompt=device.tool {
                         if prompt.local==true {
                             Label("A tool needs review on the Mac. Its complete arguments can’t be shown here.",systemImage:"lock.shield")
@@ -484,6 +529,59 @@ private struct DesktopControlSection: View {
             }
         } header: { Text("Paired desktops") } footer: {
             Text("MAGS relays requests through your signed-in workspace. The selected Mac runs Codex with its own project and tools. Cloud tasks still run when the Mac is offline.")
+        }
+    }
+}
+
+private struct MacReceiptList: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope:String
+    var body:some View {
+        List {
+            if studio.space?.scope==scope,let device=studio.devices.first(where:{$0.feed==feed}) {
+                Section {
+                    ForEach(device.history) { item in
+                        VStack(alignment:.leading,spacing:6) {
+                            HStack {
+                                Image(systemName:item.state=="started" ? "checkmark.circle.fill" : item.state=="queued" ? "clock" : "exclamationmark.circle")
+                                    .foregroundStyle(item.state=="started" ? Color.signal : Color.orange)
+                                Text(item.action).font(.headline)
+                                Spacer()
+                                Text(String(item.id.prefix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                            Text(item.message).font(.callout)
+                            if let stamp=item.created {
+                                Text(Date(timeIntervalSince1970:Double(stamp)/1000).formatted(date:.abbreviated,time:.standard))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical,5)
+                    }
+                } header: { Text(device.name) } footer: {
+                    Text("Up to eight requests from the past week. A confirmation means the Mac received your decision. Check Live workflows for task results.")
+                }
+                NavigationLink("Live workflows and agent output") { LiveWorkflows() }
+            } else {
+                ContentUnavailableView("Mac history unavailable",systemImage:"desktopcomputer",description:Text("Open the same workspace and pull down to refresh."))
+            }
+        }
+        .navigationTitle("Recent requests")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+        .refreshable { await studio.pollDesktops() }
+    }
+}
+
+private struct DesktopReceiptLine: View {
+    let receipt:DesktopDevice.Receipt
+    let device:DesktopDevice?
+    var body:some View {
+        let result=device?.confirmed(receipt) ?? receipt
+        VStack(alignment:.leading,spacing:5) {
+            Text(result.message)
+            Text("Request "+String(result.id.prefix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
+            if result.state=="queued" && device?.online != true {
+                Text("The Mac is offline or status is unavailable. Check Recent requests before resending.").font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 }
@@ -516,7 +614,7 @@ private struct DesktopBrief:View {
             }
             if let receipt {
                 Section {
-                    Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
+                    DesktopReceiptLine(receipt:receipt,device:device)
                     NavigationLink("Live workflows and agent output") { LiveWorkflows() }
                 }
             } else {
@@ -565,7 +663,7 @@ private struct DesktopToolReview:View {
             Section {
                 Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
                 if let reply=outcome {
-                    Text(device?.last?.id==reply.id ? (device?.last?.message ?? reply.message) : reply.message)
+                    DesktopReceiptLine(receipt:reply,device:device)
                 } else if device?.tool != prompt {
                     Label("This call was answered, changed or closed. Return to Workflows to check the latest request.",systemImage:"clock")
                 } else if device?.ready != true {
@@ -646,14 +744,15 @@ private struct DesktopReview: View {
         }
         Section {
             if let receipt {
-                Text(device?.last?.id==receipt.id ? (device?.last?.message ?? receipt.message) : receipt.message)
+                DesktopReceiptLine(receipt:receipt,device:device)
             } else if let device, device.online {
                 Button("Approve and run on Mac") { choice = .approve }
                     .disabled(sending || !device.ready || !feedback.isEmpty)
                 if device.supportsReview {
                     DisclosureGroup("Request changes or reject") {
                         TextField("What should change, or why are you rejecting it?",text:$feedback,axis:.vertical)
-                            .lineLimit(3...12)
+                            .lineLimit(3...12).disabled(sending)
+                            .onChange(of:feedback) { _,_ in ticket=UUID();message=nil }
                         if !feedback.isEmpty {
                             Text(validNote ? "Clear the note to approve this version." : "Enter a reason up to 4,000 bytes.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -694,5 +793,965 @@ private struct DesktopReview: View {
             message=nil
         } catch { message="Couldn’t confirm this decision. Check the latest plan and desktop status." }
         await studio.pollDesktops()
+    }
+}
+
+// The Mac owns the pending decision. Project checkpoints only supply preview
+// bytes. An import requires the same live offer and a verified complete set.
+private struct MacAssetReview: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,session:String
+    let asset:MacAsset
+    let detail:MacAsset.Detail
+    @State private var catalog:JobArtifacts?
+    @State private var files:ArtifactFiles?
+    @State private var loading=false
+    @State private var sending=false
+    @State private var feedback=""
+    @State private var problem:String?
+    @State private var choice:DesktopDecision?
+    @State private var ticket=UUID()
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var checked=0
+    @State private var attempt=0
+    @State private var thumbnail:UIImage?
+    private var device:DesktopDevice? {
+        studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed && $0.session==session}) : nil
+    }
+    private var current:Bool { device?.online==true && device?.assets?.items.contains(asset)==true }
+    private var enabled:Bool { current && device?.ready==true && !sending && receipt==nil }
+    private var validNote:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && feedback.utf8.count<=4000 }
+    private var total:Int { detail.files.reduce(0) { $0+$1.size } }
+    private var amount:String { ByteCountFormatter.string(fromByteCount:Int64(total),countStyle:.file) }
+    private var title:String { detail.assetId ?? (detail.files[0].path as NSString).lastPathComponent }
+    private var fullReport:String {
+        guard let json=try? JSONSerialization.jsonObject(with:Data(asset.body.utf8)),
+              let bytes=try? JSONSerialization.data(withJSONObject:json,options:[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes]) else {return asset.body}
+        return String(decoding:bytes,as:UTF8.self)
+    }
+    var body: some View {
+        List {
+            Section {
+                Label(device?.name ?? "Mac disconnected",systemImage:"desktopcomputer")
+                Text(title).font(.headline).textSelection(.enabled)
+                Text(detail.kindTitle+" · Revision "+String(detail.revision)+" · "+amount).foregroundStyle(.secondary)
+                Text(detail.branch+" · "+String(detail.head.prefix(8))).font(.caption.monospaced()).textSelection(.enabled)
+                if !detail.notes.isEmpty { Text(detail.notes) }
+                if let note=detail.feedback,!note.isEmpty { Text("Previous feedback").font(.caption.bold());Text(note) }
+                if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
+                else if !current {
+                    Label("The Mac, asset or branch changed. Open the latest request before deciding.",systemImage:"clock").foregroundStyle(.orange)
+                }
+            }
+            if current && receipt==nil {
+                Section {
+                    if let catalog,let files {
+                        if let thumbnail,let item=catalog.items.first {
+                            NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label: {
+                                Image(uiImage:thumbnail).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:224)
+                                    .accessibilityLabel("Open "+item.name)
+                            }
+                        }
+                        ForEach(catalog.items) { item in
+                            NavigationLink { ArtifactDetail(item:item,catalog:catalog,files:files) } label: {
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(item.name)
+                                    Text(item.detail).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Label(catalog.items.count == 1 ? "File verified" : "All "+String(catalog.items.count)+" files verified",systemImage:"checkmark.shield").foregroundStyle(Color.signal)
+                    } else if loading {
+                        ProgressView("Verifying files · \(checked) of \(detail.files.count)",value:Double(checked),total:Double(detail.files.count))
+                    } else {
+                        Button("Load and verify "+amount) {attempt+=1}
+                    }
+                    DisclosureGroup("Complete review and file hashes") {
+                        Text(verbatim:fullReport).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                } header: { Text("Files to import") } footer: {
+                    Text("Tap a file to inspect it. The paths show where the Mac will import the files on the agent’s branch.")
+                }
+                if let problem { Text(problem).foregroundStyle(.orange) }
+                Section {
+                    Button("Accept and import on Mac") {choice = .importAsset}
+                        .disabled(!enabled || catalog==nil || !feedback.isEmpty)
+                    DisclosureGroup("Send back or reject") {
+                        TextField("What should change, or why reject it?",text:$feedback,axis:.vertical)
+                            .lineLimit(3...10).disabled(sending).onChange(of:feedback) { _,_ in ticket=UUID() }
+                        if !feedback.isEmpty {
+                            Text(validNote ? "Clear this note to accept the current revision." : "Add a reason up to 4,000 bytes.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Ask the agent to revise") { choice = .reviseAsset }.disabled(!enabled || !validNote)
+                        Button("Reject asset",role:.destructive) { choice = .rejectAsset }.disabled(!enabled || !validNote)
+                    }
+                } footer: {
+                    Text("Import creates a commit on this role’s branch and may refresh Unity. Merging it into your game is a separate decision.")
+                }
+            }
+        }
+        .navigationTitle("Review asset")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+        .task(id:attempt) {
+            if current && catalog==nil && (total<=12*1024*1024 || attempt>0) {await verify()}
+        }
+        .confirmationDialog("Confirm your asset decision",isPresented:Binding(get:{choice != nil},set:{if !$0 {choice=nil}}),titleVisibility:.visible,presenting:choice) { action in
+            Button(action == .importAsset ? "Import verified files" : action == .reviseAsset ? "Send to agent" : "Reject asset",role:action == .rejectAsset ? .destructive : nil) {
+                Task {await decide(action)}
+            }
+        } message: { action in
+            Text(action == .importAsset ? "Import \(detail.files.count) \(detail.files.count == 1 ? "file" : "files") for \(title) on \(detail.branch)? Existing assets are protected." : "Send this feedback to the Mac for \(title)?\n\n"+feedback)
+        }
+    }
+    private func verify() async {
+        guard !loading,current,let base=studio.space else{return}
+        loading=true;checked=0;problem=nil
+        defer {loading=false}
+        do {
+            let name=studio.workspaceName
+            guard try Workspace.scope(for:name)==base.scope else {throw Issue.stale}
+            let tree=try detail.treeName(project:name)
+            let link=try await studio.client()
+            let workspace=try await link.workspace(named:tree)
+            let entries=try detail.matchingFiles(in:workspace)
+            let rows=zip(entries,detail.files).map { e,f in
+                ResultItem(id:"file/"+e.path,name:(e.path as NSString).lastPathComponent,source:.project(e),detail:f.destination)
+            }
+            let result=JobArtifacts(tool:nil,summary:nil,items:rows,deleted:[],scope:workspace.scope,
+                                    files:Dictionary(uniqueKeysWithValues:entries.map{($0.path,$0)}))
+            let store=ArtifactFiles {
+                guard studio.space?.scope==base.scope else {throw Issue.stale}
+                return try await studio.client()
+            }
+            for item in rows {
+                try Task.checkCancellation()
+                guard current else {throw Issue.stale}
+                let url=try await store.url(item,in:result)
+                if checked==0,let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                   let thumb=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                       kCGImageSourceCreateThumbnailFromImageAlways:true,
+                       kCGImageSourceCreateThumbnailWithTransform:true,
+                       kCGImageSourceThumbnailMaxPixelSize:640
+                   ] as CFDictionary){thumbnail=UIImage(cgImage:thumb)}
+                checked+=1
+            }
+            try Task.checkCancellation()
+            guard current else {throw Issue.stale}
+            catalog=result;files=store
+        } catch {
+            if !Task.isCancelled {problem="The agent branch hasn’t synced these exact files yet. Let the Mac finish syncing, then try again."}
+        }
+    }
+    private func decide(_ action:DesktopDecision) async {
+        guard enabled,let selected=device,let base=studio.space,
+              action == .importAsset ? (catalog != nil && feedback.isEmpty) : validNote else {return}
+        sending=true
+        defer {sending=false}
+        do {
+            let link=try await studio.client()
+            guard current,studio.space?.scope==base.scope else {throw Issue.stale}
+            receipt=try await link.runOnDesktop(selected,in:base,id:ticket,decision:action,feedback:feedback,asset:asset)
+            problem=nil
+        } catch { problem="Couldn’t confirm the decision. Check Recent requests on this Mac before trying again." }
+        await studio.pollDesktops()
+    }
+}
+
+// Only a complete, verified diff can enable a local merge. Source code travels
+// through the same immutable workspace object path as the synced project files.
+private struct MacMergeReview: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,session:String
+    let offer:MacMerge
+    @State private var detail:MacMerge.Detail?
+    @State private var reviewed:Data?
+    @State private var sending=false
+    @State private var confirmation=false
+    @State private var problem:String?
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var ticket=UUID()
+    @State private var search=""
+    @State private var status="all"
+    private var device:DesktopDevice? {
+        studio.space?.scope==scope ? studio.devices.first(where:{$0.feed==feed && $0.session==session}) : nil
+    }
+    private var current:Bool { device?.online==true && device?.merges?.items.contains(offer)==true }
+    private var enabled:Bool { current && device?.ready==true && reviewed != nil && !sending && receipt==nil }
+    var body:some View {
+        List {
+            if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
+            else if !current {
+                Label("This review expired. Check the Mac connection and open the latest changes.",systemImage:"clock").foregroundStyle(.orange)
+            }
+            if let problem {
+                Text(problem).foregroundStyle(.orange)
+                if current && reviewed==nil { Button("Load again"){Task{await load()}} }
+            }
+            if let d=detail {
+                Section {
+                    Label(device?.name ?? "Mac disconnected",systemImage:"desktopcomputer")
+                    Text(d.title).font(.headline).textSelection(.enabled)
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
+                        Label(d.branch+" · "+String(d.base.prefix(8)),systemImage:"arrow.turn.down.right").foregroundStyle(Color.signal)
+                    }.font(.caption.monospaced()).textSelection(.enabled)
+                    LabeledContent("Files changed",value:String(d.files.count))
+                    HStack {
+                        Text("+\(d.files.reduce(0){$0+$1.insertions})").foregroundStyle(Color.signal)
+                        Text("−\(d.files.reduce(0){$0+$1.deletions})").foregroundStyle(.red)
+                        Spacer()
+                        Text("\(d.tasks) tasks complete").foregroundStyle(.secondary)
+                    }.font(.callout.monospacedDigit())
+                    DisclosureGroup("Checks and revisions") {
+                        Text("Mac checks completed "+Date(timeIntervalSince1970:Double(d.checked)/1000).formatted(date:.abbreviated,time:.shortened))
+                        if d.qa.isEmpty {Text("This workflow has no separate QA task.").foregroundStyle(.secondary)}
+                        ForEach(d.qa.indices,id:\.self){i in Text(verbatim:d.qa[i]).textSelection(.enabled)}
+                        Text("Current\n"+d.base+"\n\nProposed\n"+d.head).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                files(d)
+                if receipt==nil {
+                    Section {
+                        Button {confirmation=true} label:{
+                            Label(sending ? "Sending to Mac…" : "Merge on Mac",systemImage:"arrow.triangle.merge").font(.headline)
+                        }.disabled(!enabled)
+                    } footer: {
+                        Text("Save open Unity scenes first. The Mac checks both branches again and creates one local merge commit. Push separately. You can use Undo merge on the Mac.")
+                    }
+                }
+            } else if problem==nil && current {ProgressView("Checking the reviewed changes…")}
+        }
+        .navigationTitle("Review merge")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DesktopMonitor())
+        .task(id:offer.digest){await load()}
+        .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on Mac?",isPresented:$confirmation,titleVisibility:.visible) {
+            Button("Merge reviewed changes"){Task{await decide()}}
+        } message: {
+            if let d=detail {
+                Text("Apply \(d.files.count) file changes from \(d.head.prefix(8)) to \(d.branch) at \(d.base.prefix(8)) on \(device?.name ?? "Mac")? This updates the local checkout. It won’t push to GitHub.")
+            }
+        }
+    }
+    @ViewBuilder private func files(_ d:MacMerge.Detail)->some View {
+        let shown=d.files.filter{(status=="all" || status==$0.status) && (search.isEmpty || $0.path.localizedCaseInsensitiveContains(search))}
+        Section {
+            if d.files.count>4 {
+                TextField("Filter by filename or path",text:$search).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Picker("Change",selection:$status){
+                    Text("All").tag("all")
+                    Text("Added").tag("added")
+                    Text("Edited").tag("modified")
+                    Text("Removed").tag("deleted")
+                }.pickerStyle(.segmented)
+            }
+            if shown.isEmpty {Text("No matching files").foregroundStyle(.secondary)}
+            ForEach(shown){file in
+                NavigationLink {
+                    MacMergeFile(change:file,plan:d,scope:scope)
+                } label: {
+                    VStack(alignment:.leading,spacing:6){
+                        Text(file.name).font(.callout.bold())
+                        Text(file.path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        HStack {
+                            Text(file.status.capitalized).foregroundStyle(file.status=="deleted" ? Color.red:Color.secondary)
+                            Spacer()
+                            if file.binary || file.lfsHash != nil {
+                                Label(file.lfsHash==nil ? "Binary":"Git LFS",systemImage:"doc.richtext")
+                            } else {
+                                Text("+\(file.insertions)").foregroundStyle(Color.signal)
+                                Text("−\(file.deletions)").foregroundStyle(.red)
+                            }
+                        }.font(.caption.monospacedDigit())
+                    }
+                }
+            }
+        } header:{Text("Changed files")} footer:{
+            if shown.count != d.files.count {Text("Showing \(shown.count) of \(d.files.count). A merge includes every file.")}
+        }
+    }
+    private func load() async {
+        guard current,reviewed==nil else{return}
+        problem=nil
+        do {
+            let link=try await studio.client()
+            let data=try await link.object(scope,offer.digest)
+            let value=try offer.verified(data)
+            try Task.checkCancellation()
+            guard current else{throw Issue.stale}
+            detail=value;reviewed=data
+        } catch {
+            if !Task.isCancelled {problem="Can’t verify these changes. Reconnect the same workspace or review them on the Mac."}
+        }
+    }
+    private func decide() async {
+        guard enabled,let mac=device,let base=studio.space,let reviewed else{return}
+        sending=true
+        defer {sending=false}
+        do {
+            let link=try await studio.client()
+            guard current,base.scope==studio.space?.scope else {throw Issue.stale}
+            receipt=try await link.runOnDesktop(mac,in:base,id:ticket,decision:.merge,merge:offer,reviewed:reviewed)
+            problem=nil
+        } catch {problem="Couldn’t confirm the merge. Check Recent requests on this Mac before trying again."}
+        await studio.pollDesktops()
+    }
+}
+
+
+private struct MacMergeFile:View {
+    @EnvironmentObject private var studio:Studio
+    let change:MacMerge.Change
+    let plan:MacMerge.Detail
+    let scope:String
+    @State private var result:JobArtifacts?
+    @State private var store:ArtifactFiles?
+    @State private var notice:String?
+    @State private var loading=false
+    @State private var search=""
+    @State private var showContext=true
+    private struct Line:Identifiable {
+        let id:Int
+        let text:String
+        var tint:Color {
+            if text.hasPrefix("@@") || text.hasPrefix("diff ") || text.hasPrefix("index ") {return .cyan}
+            if text.hasPrefix("+"){return .signal}
+            if text.hasPrefix("-"){return .red}
+            return .primary
+        }
+    }
+    @State private var rows:[Line]=[]
+    var body:some View {
+        List {
+            Section {
+                Text(change.path).font(.caption.monospaced()).textSelection(.enabled)
+                LabeledContent(change.status.capitalized,value:ByteCountFormatter.string(fromByteCount:Int64(change.bytes),countStyle:.file))
+                DisclosureGroup("Git file IDs"){
+                    if let before=change.before {Text("Before\n"+before).font(.caption.monospaced()).textSelection(.enabled)}
+                    if let after=change.after {Text("After\n"+after).font(.caption.monospaced()).textSelection(.enabled)}
+                }
+            }
+            if (change.binary || change.lfsHash != nil) && change.after != nil {
+                Section {
+                    if let result,let store,let item=result.items.first {
+                        NavigationLink {
+                            ArtifactDetail(item:item,catalog:result,files:store)
+                        } label:{Label("Open verified preview",systemImage:"eye")}
+                    } else if loading {ProgressView("Checking the integration copy…")}
+                    else {Button("Load proposed file"){Task{await preview()}}}
+                    if let notice {Text(notice).font(.callout).foregroundStyle(.orange)}
+                } footer:{Text("Only the version matching the proposed Git file can open here.")}
+            }
+            if let patch=change.patch {
+                Section {
+                    if patch.utf8.count>1100 {
+                        TextField("Find in diff",text:$search)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    Toggle("Show surrounding lines",isOn:$showContext)
+                    ForEach(rows){line in
+                        Text(verbatim:line.text).font(.system(.caption,design:.monospaced))
+                            .foregroundStyle(line.tint)
+                            .textSelection(.enabled).lineSpacing(2)
+                            .listRowInsets(EdgeInsets(top:3,leading:10,bottom:3,trailing:10))
+                            .listRowSeparator(.hidden)
+                    }
+                    if rows.isEmpty { Text("No matching lines").foregroundStyle(.secondary) }
+                } header:{
+                    Text("+\(change.insertions) added  −\(change.deletions) removed")
+                }
+                .task(id:search+(showContext ? "1":"0")) {
+                    let query=search
+                    let context=showContext
+                    let parsed=await Task.detached(priority:.userInitiated){
+                        let lines=patch.components(separatedBy:"\n")
+                        let start=lines.firstIndex(where:{$0.hasPrefix("@@")}) ?? 0
+                        return lines.enumerated().compactMap{offset,text -> Line? in
+                            guard offset>=start else{return nil}
+                            guard context || text.hasPrefix("+") || text.hasPrefix("-") || text.hasPrefix("@@") else {return nil}
+                            guard query.isEmpty || text.localizedCaseInsensitiveContains(query) else{return nil}
+                            return Line(id:offset,text:text)
+                        }
+                    }.value
+                    if !Task.isCancelled {rows=parsed}
+                }
+            } else if change.status=="deleted" {
+                Label("This binary file will be removed.",systemImage:"trash").foregroundStyle(.orange)
+            } else { Text("This file has no line diff.").foregroundStyle(.secondary) }
+        }
+        .navigationTitle(change.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .environment(\.defaultMinListRowHeight,24)
+    }
+    private func preview() async {
+        guard !loading,studio.space?.scope==scope else{return}
+        loading=true;notice=nil
+        defer {loading=false}
+        do {
+            let name=studio.workspaceName
+            guard try Workspace.scope(for:name)==scope else {throw Issue.stale}
+            let link=try await studio.client()
+            let tree=try await link.workspace(named:plan.treeName(project:name))
+            guard let entry=tree.visible.first(where:{$0.path==change.path}),let blob=entry.blob,
+                  blob.size<=268435456,(change.lfsHash.map{$0==blob.h} ?? (blob.size==change.bytes)) else{throw Issue.stale}
+            let file=ResultItem(id:entry.path,name:change.name,source:.project(entry),detail:entry.path)
+            let catalog=JobArtifacts(tool:nil,summary:nil,items:[file],deleted:[],scope:tree.scope,files:[entry.path:entry])
+            let cache=ArtifactFiles {
+                guard studio.space?.scope==scope else{throw Issue.stale}
+                return try await studio.client()
+            }
+            let url=try await cache.url(file,in:catalog)
+            let verified=try await Task.detached(priority:.userInitiated){
+                change.matches(try Data(contentsOf:url,options:.mappedIfSafe))
+            }.value
+            guard verified,studio.space?.scope==scope else{throw Issue.stale}
+            result=catalog;store=cache
+        } catch {notice="No matching copy is available. Let the Mac finish syncing or inspect this file on the Mac."}
+    }
+}
+
+struct ProjectReports:View {
+    @EnvironmentObject private var studio:Studio
+    @State private var reports:[DesktopReport]=[]
+    @State private var loaded=""
+    @State private var selected=""
+    @State private var failed=0
+    @State private var problem=false
+    @State private var days=7
+    private var entries:[Entry] {
+        (studio.space?.visible ?? []).filter{$0.path.matches("Docs/Studio/Reports/[0-9a-f-]{36}\\.json")}
+    }
+    private var version:String {
+        guard let space=studio.space else{return ""}
+        return ([space.scope]+entries.map{$0.path+($0.blob?.h ?? "")}).joined(separator:"/")
+    }
+    private var current:DesktopReport? {
+        guard version==loaded else{return nil}
+        return reports.first(where:{$0.id==selected}) ?? reports.first
+    }
+    private func mac(_ id:String)->String{
+        studio.devices.first(where:{$0.id==id})?.name ?? "Mac · "+id.prefix(8).uppercased()
+    }
+    private func date(_ ms:Int64)->Date { Date(timeIntervalSince1970:Double(ms)/1000) }
+    private func flag(_ state:String)->Color {
+        switch state {case "pass","go":return .signal;case "fail","no-go":return .red;case "warn","go-with-warnings":return .orange;default:return .secondary}
+    }
+    private func label(_ s:String)->String {
+        switch s {
+        case "go":return "Go"
+        case "no-go":return "No-go"
+        case "go-with-warnings":return "Warnings"
+        case "not-configured":return "Not set"
+        case "qa-telemetry":return "QA & telemetry"
+        case "2d-ui-design":return "2D art & UI"
+        case "3d-modeling":return "3D modeling"
+        default:return s.replacingOccurrences(of:"-",with:" ").capitalized
+        }
+    }
+    var body:some View {
+        List {
+            if let report=current{
+                Section {
+                    if reports.count>1 {
+                        Picker("Desktop",selection:$selected) {
+                            ForEach(reports){r in Text(mac(r.feed)).tag(r.id)}
+                        }
+                    } else {Label(mac(report.feed),systemImage:"desktopcomputer")}
+                    LabeledContent("Last report change") { Text(date(report.captured),style:.relative) }
+                    if let project=report.reports.project {
+                        LabeledContent("Unity bridge at capture",value:project.bridgeOnline ? "Online":"Offline")
+                        LabeledContent("Studio bundle",value:project.bundleCommitted ? "Committed":"Check on Mac")
+                    }
+                } footer:{Text("Saved project data from this Mac. Pull to refresh. Live desktop status is in Studio.")}
+                if let jam=report.reports.jam,jam.active,let end=jam.endsMs { jamView(jam,end) }
+                if let sessions=report.reports.sessions,!sessions.sessions.isEmpty {conflicts(sessions)}
+                if let release=report.reports.release{releaseView(release)}
+                if let usage=report.reports.usage {usageView(usage)}
+                if let performance=report.reports.performance{perfView(performance)}
+                if let crashes=report.reports.crashes{crashView(crashes)}
+            } else if loaded != version && !problem {
+                ProgressView("Loading project reports…")
+            } else {
+                ContentUnavailableView("No saved reports",systemImage:"chart.bar.doc.horizontal",
+                     description:Text("Open this project on your updated Mac. Reconnect Project sync and allow a minute for the first report."))
+            }
+            if problem || failed>0 {
+                Label("Some reports couldn’t be verified. Pull down to try again.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            Section {
+                NavigationLink {WorkerToolLibrary(initial:"doctor_quick")} label:{Label("Check project health",systemImage:"stethoscope")}
+                NavigationLink {WorkerToolLibrary(initial:"release_status")} label:{Label("Run release checks",systemImage:"checklist")}
+                NavigationLink {WorkerToolLibrary(initial:"unity_run_tests")} label:{Label("Run Unity tests",systemImage:"testtube.2")}
+            } header:{Text("Cloud tools")} footer:{
+                Text("Choose settings and confirm before running. A saved report never starts a job.")
+            }
+        }
+        .navigationTitle("Project reports")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id:version) {await load()}
+        .refreshable {await studio.sync();await load()}
+    }
+    private func load() async{
+        let key=version
+        guard let space=studio.space,!key.isEmpty else{reports=[];loaded="";return}
+        let files=entries
+        do {
+            guard files.count<=32,files.reduce(0,{ $0+min($1.blob?.size ?? 0,1500001) })<=16777216 else{throw Issue.oversized}
+            var next=[DesktopReport](),errors=0
+            if !files.isEmpty {
+                let link=try await studio.client()
+                for f in files {
+                    try Task.checkCancellation()
+                    guard key==version else{return}
+                    do {
+                        guard let blob=f.blob,blob.size<=1500000 else{throw Issue.invalid}
+                        let data=try await link.contents(f,in:space)
+                        let feed=((f.path as NSString).lastPathComponent as NSString).deletingPathExtension
+                        next.append(try DesktopReport.decode(data,feed:feed))
+                    }catch{errors+=1}
+                }
+            }
+            guard !Task.isCancelled,version==key else{return}
+            reports=next.sorted{$0.captured>$1.captured}
+            if !reports.contains(where:{$0.id==selected}){selected=reports.first?.id ?? ""}
+            failed=errors;problem=false;loaded=key
+        }catch{if key==version && !Task.isCancelled {problem=true;reports=[];loaded=key}}
+    }
+    @ViewBuilder private func jamView(_ jam:DesktopReport.Jam,_ end:Int64)->some View {
+        Section("Game jam"){
+            Text(jam.theme ?? "Game jam").font(.headline)
+            if let note=jam.constraints,!note.isEmpty{Text(note).font(.callout)}
+            TimelineView(.periodic(from:Date(),by:60)){clock in
+                if clock.date>=date(end) {Text("Deadline reached").foregroundStyle(.orange)}
+                else {
+                    LabeledContent("Time left"){ Text(date(end),style:.relative).foregroundStyle(Color.signal)}
+                    if let m=jam.milestones?.first(where:{date($0.deadlineMs)>clock.date}){LabeledContent("Next milestone",value:m.name)}
+                }
+            }
+        }
+    }
+    @ViewBuilder private func conflicts(_ list:DesktopReport.Sessions)->some View {
+        Section("Scene conflicts"){
+            ForEach(list.sessions.indices,id:\.self){i in
+                let session=list.sessions[i]
+                DisclosureGroup {
+                    ForEach(session.files.indices,id:\.self){index in Text(session.files[index]).font(.caption.monospaced()).textSelection(.enabled)}
+                    Text(session.stale ? "The branches moved. Refresh on the Mac." : "Resolve the changes in the Mac scene merge window.").font(.caption)
+                } label:{Label(session.branch,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+            }
+        }
+    }
+    @ViewBuilder private func releaseView(_ release:DesktopReport.Release)->some View {
+        Section {
+            HStack {
+                Text(release.version.map{"Version "+$0} ?? "Release checklist").font(.headline)
+                Spacer()
+                Text(label(release.verdict)).bold().foregroundStyle(flag(release.verdict))
+            }
+            let failed=release.items.filter{$0.status=="fail"}
+            let warnings=release.items.filter{$0.status=="warn"}
+            LabeledContent("Needs attention",value:"\(failed.count) failed · \(warnings.count) warnings").font(.callout)
+            ForEach(failed) { row in checkRow(row) }
+            let remaining=release.items.filter{$0.status != "fail"}
+            if !remaining.isEmpty {
+                DisclosureGroup("Other checks (\(remaining.count))"){ForEach(remaining){row in checkRow(row)}}
+            }
+        } header:{Text("Mac release checks")} footer:{Text("This is the recorded desktop verdict. Confirm the latest project and player before publishing.")}
+    }
+    private func checkRow(_ row:DesktopReport.Release.Item)->some View {
+        HStack(alignment:.top){
+            VStack(alignment:.leading,spacing:4) {
+                Text(row.title).font(.callout)
+                Text(row.atMs.map{date($0).formatted(date:.abbreviated,time:.shortened)} ?? "No run recorded").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(label(row.status)).font(.callout.bold()).foregroundStyle(flag(row.status))
+        }
+    }
+    @ViewBuilder private func usageView(_ usage:DesktopReport.Usage)->some View {
+        let roles=usage.totals(days:days,at:Date())
+        let count=roles.reduce(Int64(0)){$0+$1.1}
+        Section {
+            Picker("Time range",selection:$days){
+                Text("24 hours").tag(1);Text("7 days").tag(7);Text("All").tag(0)
+            }.pickerStyle(.segmented)
+            LabeledContent("Tokens",value:count.formatted()).font(.headline.monospacedDigit())
+            ForEach(roles.indices,id:\.self){i in
+                VStack(alignment:.leading,spacing:8){
+                    LabeledContent(label(roles[i].0),value:roles[i].1.formatted()).font(.callout)
+                    ProgressView(value:Double(roles[i].1),total:Double(max(count,1))).tint(.signal)
+                }.padding(.vertical,4)
+            }
+            if usage.total>usage.rows.count {Text("Showing \(usage.rows.count) of \(usage.total) sessions.").font(.caption).foregroundStyle(.orange)}
+            NavigationLink("View usage by feature and task"){WorkerToolLibrary(initial:"usage_report")}
+        } header:{Text("Codex usage on Mac")} footer:{Text("Counts sessions by their last update. Cloud-only sessions and media credits are excluded.")}
+    }
+
+    @ViewBuilder private func perfView(_ perf:DesktopReport.Performance)->some View{
+        Section {
+            if perf.profilerRuns.isEmpty && perf.builds.isEmpty {Text("No recorded scenes or player builds.").foregroundStyle(.secondary)}
+            ForEach(perf.profilerRuns.indices,id:\.self){i in
+                let scene=perf.profilerRuns[i]
+                if let latest=scene.runs.last {
+                    VStack(alignment:.leading,spacing:8){
+                        Text(scene.scene).font(.callout.bold()).textSelection(.enabled)
+                        HStack {
+                            Text(latest.p95Ms.map{String(format:"%.1f ms · p95",$0)} ?? "No p95 sample")
+                                .font(.title3.monospacedDigit().bold())
+                            Spacer()
+                            Text(latest.pass ? "Passed":"Failed").foregroundStyle(latest.pass ? Color.signal:Color.red).font(.callout.bold())
+                        }
+                        if scene.runs.compactMap(\.p95Ms).count>1 {
+                            Chart {
+                                ForEach(scene.runs.indices,id:\.self){index in
+                                    if let ms=scene.runs[index].p95Ms {
+                                        LineMark(x:.value("Run",index+1),y:.value("p95 in ms",ms)).foregroundStyle(Color.signal)
+                                        PointMark(x:.value("Run",index+1),y:.value("p95 in ms",ms)).foregroundStyle(scene.runs[index].pass ? Color.signal:Color.red)
+                                    }
+                                }
+                            }.chartXAxis(.hidden).frame(height:100)
+                        }
+                        DisclosureGroup("Latest capture") {
+                            if let n=latest.p50Ms{LabeledContent("Median",value:String(format:"%.1f ms",n))}
+                            if let n=latest.p99Ms{LabeledContent("99th percentile",value:String(format:"%.1f ms",n))}
+                            if let n=latest.drawCalls{LabeledContent("Draw calls",value:n.formatted())}
+                            if let n=latest.gcAllocBytes{LabeledContent("GC allocation",value:n.formatted()+" bytes")}
+                            Text(date(latest.tsMs),format:.dateTime.month().day().hour().minute())
+                        }.font(.caption)
+                    }.padding(.vertical,3)
+                }
+            }
+            ForEach(perf.builds.indices,id:\.self){i in
+                let target=perf.builds[i]
+                if let build=target.builds.last {
+                    LabeledContent(target.target+" player",value:build.ok ? build.sizeBytes.map{ByteCountFormatter.string(fromByteCount:$0,countStyle:.file)} ?? "Built":"Build failed")
+                }
+            }
+            if !perf.alerts.isEmpty{
+                DisclosureGroup("Recent alerts"){
+                    ForEach(perf.alerts.indices,id:\.self){i in
+                        Text(perf.alerts[i].alert).font(.callout)
+                    }
+                }
+            }
+            NavigationLink("Compare previous runs"){WorkerToolLibrary(initial:"perf_history")}
+        } header:{Text("Performance")} footer:{Text("p95 shows the frame time that 95% of frames met or beat. Lower times are faster.")}
+    }
+    @ViewBuilder private func crashView(_ list:DesktopReport.Crashes)->some View{
+        let open=list.groups.filter{$0.status=="open"}.sorted{$0.hits>$1.hits}
+        Section {
+            LabeledContent("Open crash groups",value:String(open.count))
+            ForEach(open.indices,id:\.self){index in
+                let crash=open[index]
+                DisclosureGroup {
+                    LabeledContent("Occurrences",value:String(crash.hits))
+                    LabeledContent("Reports",value:String(crash.count))
+                    LabeledContent("Last seen",value:date(crash.lastMs).formatted(date:.abbreviated,time:.shortened))
+                    ForEach(crash.topFrames.indices,id:\.self){i in
+                        let frame=crash.topFrames[i]
+                        VStack(alignment:.leading,spacing:4){
+                            Text(frame.method)
+                            if let path=frame.path {Text(path+(frame.line.map{" · Line "+String($0)} ?? "")).foregroundStyle(.secondary)}
+                        }.font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    Text("Signature\n"+crash.signature).font(.caption.monospaced()).textSelection(.enabled)
+                } label:{Text(crash.title).font(.callout.bold())}
+            }
+            if list.total>list.groups.count {Text("Showing the newest \(list.groups.count) of \(list.total) groups before filtering.").font(.caption)}
+            NavigationLink("Filter crash reports"){ WorkerToolLibrary(initial:"crash_list") }
+        } header:{Text("Crash triage")} footer:{Text("Up to five project frames per group. Raw logs stay on your Mac.")}
+    }
+}
+
+struct ProjectLibrary:View {
+    @EnvironmentObject private var studio:Studio
+    @State private var items:[WorkspaceLibraryItem]=[]
+    @State private var loaded=""
+    @State private var skipped=0
+    @State private var search=""
+    @State private var filter="all"
+    @State private var page=40
+    @State private var showingAdd=false
+    @State private var error:String?
+    private var version:String { (studio.space?.scope ?? "")+"."+(studio.space?.head.digest ?? "") }
+    private var shown:[WorkspaceLibraryItem] {
+        items.filter{ item in
+            (filter=="all"||item.kind==filter) && (search.isEmpty || ([item.title,item.key,item.attribution]+item.tags).joined(separator:" ").localizedCaseInsensitiveContains(search))
+        }.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
+    }
+    var body:some View {
+        List {
+            Section {
+                Label(studio.workspaceName,systemImage:"folder.fill").font(.headline)
+                Text("Reuse assets and code in this workspace. Everyone with repository access can see these copies. On Mac, use Workspace → Share with project to bring over a kit or a complete asset with its sidecars.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button {showingAdd=true} label:{Label("Add an asset",systemImage:"plus.circle.fill")}
+                    .disabled(studio.space==nil)
+            }
+            if loaded != version {ProgressView("Checking library files…")}
+            else {
+                if let error {Text(error).foregroundStyle(.red)}
+                if skipped>0 {Label("\(skipped) items couldn’t be verified. Pull to refresh before using them.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.footnote)}
+                if !items.isEmpty {
+                    Section {
+                        Picker("Show",selection:$filter){
+                            Text("All items").tag("all")
+                            ForEach((WorkspaceLibraryItem.types+["kit"]).filter{kind in items.contains{$0.kind==kind}},id:\.self){kind in
+                                Text(WorkspaceLibraryItem.labels(kind)).tag(kind)
+                            }
+                        }
+                        ForEach(shown.prefix(page)){item in
+                            NavigationLink {LibraryDetail(item:item)} label:{
+                                HStack(spacing:14) {
+                                    Image(systemName:item.icon).font(.title2).frame(width:32).foregroundStyle(.tint)
+                                    VStack(alignment:.leading,spacing:4) {
+                                        Text(item.title).font(.headline).lineLimit(2)
+                                        Text(WorkspaceLibraryItem.labels(item.kind)+" · "+ByteCountFormatter.string(fromByteCount:Int64(item.total),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                                        if !item.tags.isEmpty {Text(item.tags.joined(separator:" · ")).font(.caption).lineLimit(1)}
+                                    }
+                                }.padding(.vertical,4)
+                            }
+                        }
+                        if shown.count>page {Button("Show more"){page+=40}}
+                        if shown.isEmpty {Text("No matches. Clear the search or change the filter.").foregroundStyle(.secondary)}
+                    } header:{Text("\(shown.count) of \(items.count) items")}
+                } else if skipped==0 && error==nil {
+                    Section {
+                        Label("Your project library is empty",systemImage:"square.stack.3d.up")
+                        Text("Start with an image, model, animation or sound. Adding a copy here won’t import it into Unity.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Project library")
+        .searchable(text:$search,prompt:"Name, tag, license or credit")
+        .sheet(isPresented:$showingAdd){NavigationStack {LibraryAdd()}.environmentObject(studio)}
+        .task(id:version){await load()}
+        .refreshable {await studio.sync();await load()}
+    }
+    private func load()async {
+        let expected=version
+        guard let space=studio.space else{loaded=expected;error="Sync your project to see its library.";return}
+        do {
+            let sources=WorkspaceLibraryItem.candidates(space)
+            guard sources.count<=2000 else{throw Issue.oversized}
+            let link=try await studio.client()
+            var rows:[WorkspaceLibraryItem]=[],invalid=0
+            for entry in sources {
+                try Task.checkCancellation()
+                guard expected==version else{return}
+                do {
+                    guard let size=entry.blob?.size,size<=262144 else{throw Issue.oversized}
+                    let bytes=try await link.contents(entry,in:space)
+                    rows.append(try WorkspaceLibraryItem.parse(bytes,entry:entry,in:space))
+                } catch Issue.account {throw Issue.account}
+                catch {invalid+=1}
+            }
+            guard !Task.isCancelled,expected==version else{return}
+            items=rows;skipped=invalid;loaded=expected;error=nil
+            if !rows.contains(where:{$0.kind==filter}) {filter="all"}
+        } catch {
+            if !Task.isCancelled,expected==version {items=[];skipped=0;loaded=expected;self.error=error.localizedDescription}
+        }
+    }
+}
+
+private struct LibraryDetail:View {
+    @EnvironmentObject var studio:Studio
+    let item:WorkspaceLibraryItem
+    @State private var asking=false
+    @State private var base:Workspace?
+    @State private var namespace:String?
+    @State private var sending=false
+    @State private var sent=false
+    @State private var message:String?
+    private var fresh:Bool {studio.space.map{item.current(in:$0)} ?? false}
+    private var kit:Bool {item.kind=="kit"}
+    private var label:String {kit ? "Install script kit":"Copy to staging"}
+    private var rows:[ResultItem] {
+        item.files.map{ResultItem(id:"file/"+$0.path,name:($0.path as NSString).lastPathComponent,source:.project($0),detail:$0.path)}
+    }
+    private func preview(_ row:ResultItem)->some View {
+        let catalog=JobArtifacts(tool:nil,summary:nil,items:rows,deleted:[],scope:item.scope,files:Dictionary(uniqueKeysWithValues:item.files.map{($0.path,$0)}))
+        let store=ArtifactFiles {
+            guard fresh else {throw Issue.stale}
+            return try await studio.client()
+        }
+        return ArtifactDetail(item:row,catalog:catalog,files:store)
+    }
+    var body:some View {
+        List {
+            Section {
+                Label(WorkspaceLibraryItem.labels(item.kind),systemImage:item.icon).font(.headline)
+                if !item.attribution.isEmpty {Text(item.attribution).font(.subheadline).textSelection(.enabled)}
+                if !item.tags.isEmpty {Text(item.tags.joined(separator:" · ")).foregroundStyle(.secondary)}
+                LabeledContent("Library ID",value:item.key).font(.caption).textSelection(.enabled)
+            }
+            if fresh {
+                Section("Preview and inspect"){
+                    ForEach(rows){row in
+                        NavigationLink {preview(row)} label:{Label(row.name,systemImage:"doc.viewfinder").lineLimit(2)}
+                    }
+                }
+                if item.role != nil {
+                    Section {
+                        if let message {Text(message).font(.footnote).foregroundStyle(sent ? Color.green:Color.orange)}
+                        if !sent{
+                            Button {
+                                base=studio.space;namespace=studio.profile?.namespace;asking=true
+                            } label:{Label(label,systemImage:kit ? "shippingbox":"tray.and.arrow.down")}
+                            .disabled(sending)
+                        }
+                        if sending {ProgressView("Submitting…")}
+                        Text(kit ? "Unity Systems will add these files to Assets/_Project/Scripts/Shared. Edited scripts are kept. Review any unfamiliar code before installation and compile afterward." : "The selected specialist copies the files into _Staging/cloud. The game stays unchanged. Inside an approved workflow the agent can also submit the asset to your review queue.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } header:{Text("Run in \(studio.workspaceName)")}
+                }
+            } else {Text("This item changed. Go back and reopen its latest version.").foregroundStyle(.orange)}
+        }
+        .navigationTitle(item.title).navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(label+"?",isPresented:$asking,titleVisibility:.visible){
+            Button(kit ? "Install in this project":"Copy to staging"){Task{await submit()}}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("\(item.title) · \(item.files.count) files · \(studio.workspaceName)\n"+(kit ? "Code will be added to the shared game project.":"This creates a staged copy in the repository."))}
+    }
+    private func submit()async{
+        guard !sending,!sent else{return}
+        sending=true
+        defer {sending=false}
+        do {
+            guard let base,let profile=studio.profile,fresh,base.head==studio.space?.head,profile.namespace==namespace else {throw Issue.stale}
+            let api=try await studio.client()
+            let bytes=try await api.toolDirectory()
+            guard let tools=try JSONSerialization.jsonObject(with:bytes) as? [[String:Any]],
+                  tools.contains(where:{$0["role"] as? String==item.role&&($0["tool"] as? String)==item.tool&&($0["available"] as? Bool)==true}) else {throw Issue.disabledPreview}
+            guard fresh,base.head==studio.space?.head,profile.namespace==studio.profile?.namespace else {throw Issue.stale}
+            let draft=try item.task(in:base,commit:profile.commit)
+            try await studio.submitTask(draft)
+            sent=true
+            message=studio.snapshot.outbox.contains(where:{$0.id==draft.id}) ? "Waiting for delivery. Check Sync.":"Submitted. Follow the job in Studio."
+        }catch {message=error.localizedDescription}
+    }
+}
+
+private struct LibraryAdd:View {
+    @EnvironmentObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var file:URL?
+    @State private var selected:Entry?
+    @State private var filename=""
+    @State private var kind=""
+    @State private var name=""
+    @State private var license=""
+    @State private var credit=""
+    @State private var tags=""
+    @State private var picking=false
+    @State private var confirm=false
+    @State private var saving=false
+    @State private var error:String?
+    @State private var snapshot:Workspace?
+    @State private var identity=""
+    @State private var scope=""
+    var body:some View {
+        Form {
+            Section("Source") {
+                Button {picking=true} label:{Label("Choose from Files",systemImage:"folder")}
+                NavigationLink {
+                    LibraryPicker {selected=$0;file=nil;choose(($0.path as NSString).lastPathComponent)}
+                } label:{Label("Choose a project file",systemImage:"square.stack.3d.up")}
+                if !filename.isEmpty {Text(selected?.path ?? filename).font(.footnote).textSelection(.enabled)}
+                Text("Choose a single image, sound, model or animation up to 256 MiB. Use the Mac to share multi-file assets together.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !kind.isEmpty {
+                Section("Library details") {
+                    TextField("Display name",text:$name)
+                    Picker("Kind",selection:$kind) {
+                        ForEach(WorkspaceLibraryItem.suggestedKinds(filename),id:\.self){type in Text(WorkspaceLibraryItem.labels(type)).tag(type)}
+                    }
+                    TextField("Tags, separated by commas",text:$tags)
+                }
+                Section("Rights and attribution"){
+                    TextField("License or usage rights",text:$license)
+                    TextField("Creator or credit line",text:$credit)
+                    Text("Describe the actual rights you have, such as your own work or the license supplied by the creator. These details stay with the asset.").font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("Add to \(studio.workspaceName)") {
+                        snapshot=studio.space;confirm=true
+                    }.disabled(license.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !WorkspaceLibraryItem.validName(name)||saving)
+                    if saving {ProgressView("Saving verified copy…")}
+                    Text("The new copy and its attribution will be visible to everyone with repository access.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let error {Text(error).foregroundStyle(.orange)}
+        }.disabled(saving)
+        .navigationTitle("Add to library").navigationBarTitleDisplayMode(.inline)
+        .toolbar {ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}.disabled(saving)}}
+        .interactiveDismissDisabled(saving)
+        .onAppear {if identity.isEmpty{identity=studio.profile?.namespace ?? "";scope=studio.space?.scope ?? ""}}
+        .fileImporter(isPresented:$picking,allowedContentTypes:[.data]) { result in
+            do {let url=try result.get();file=url;selected=nil;choose(url.lastPathComponent)}
+            catch {self.error=error.localizedDescription}
+        }
+        .confirmationDialog("Add this file to the shared repository?",isPresented:$confirm,titleVisibility:.visible) {
+            Button("Add to project library"){Task{await save()}}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("\(filename)\n\(studio.workspaceName) · \(license)\nPlease confirm you can share this file here.")}
+    }
+    private func choose(_ filename:String) {
+        self.filename=filename
+        name=(filename as NSString).deletingPathExtension
+        license="";credit="";tags=""
+        guard WorkspaceLibraryItem.validName(filename),WorkspaceLibraryItem.validName(name),let type=WorkspaceLibraryItem.suggestedKinds(filename).first else{
+            kind="";error="Choose a supported asset with a simple filename, such as Orchard.glb, Apple.png or Chime.wav.";return
+        }
+        kind=type;error=nil
+    }
+    private func save()async{
+        guard !saving else{return}
+        saving=true
+        defer {saving=false}
+        do{
+            guard let snapshot,scope==snapshot.scope,scope==studio.space?.scope,snapshot.head==studio.space?.head,
+                  identity==studio.profile?.namespace else{throw Issue.stale}
+            _=try await studio.write(in:snapshot){api in
+                try await api.publishLibraryItem(source:selected,url:file,name:name,kind:kind,license:license,credit:credit,tags:tags,in:snapshot)
+            }
+            dismiss()
+        }catch Issue.conflict {
+            error="The item already exists or the workspace changed. Check the library and refresh before trying again."
+        }catch {self.error=error.localizedDescription}
+    }
+}
+
+private struct LibraryPicker:View {
+    @EnvironmentObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var query=""
+    @State private var limit=60
+    let choose:(Entry)->Void
+    private var assets:[Entry]{
+        (studio.space?.visible ?? []).filter{row in
+            !row.path.hasPrefix(WorkspaceLibraryItem.root) && !WorkspaceLibraryItem.suggestedKinds(row.path).isEmpty &&
+            (query.isEmpty || row.path.localizedCaseInsensitiveContains(query))
+        }
+    }
+    var body:some View {
+        List {
+            if assets.isEmpty {Text("No matching project assets. Choose from Files to upload one.")}
+            ForEach(assets.prefix(limit)){entry in
+                Button {
+                    choose(entry)
+                    dismiss()
+                } label:{
+                    VStack(alignment:.leading,spacing:3) {
+                        Text((entry.path as NSString).lastPathComponent).lineLimit(2)
+                        Text(entry.path).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }
+            if assets.count>limit {Button("Show more"){limit+=60}}
+        }.navigationTitle("Project files").searchable(text:$query,prompt:"Search folders and filenames")
     }
 }

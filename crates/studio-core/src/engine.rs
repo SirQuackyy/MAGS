@@ -66,6 +66,8 @@ pub mod devlog;
 pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
+mod phone_merge;
+mod companion_reports;
 /// Release manager: version, go/no-go checklist, release branch + tag, hotfix branches.
 pub mod release;
 /// Agent performance review: per-role stats, failure patterns, routing advice, AGENT.md proposals.
@@ -1487,6 +1489,25 @@ impl Studio {
                 let accepted = self.pending_tool().is_some_and(|request|
                     request.answer_from_companion(&idea, &revision, op == "allow-tool"));
                 self.db.meta_set(&ticket, if accepted { "started" } else { "stale" })?;
+            } else if op=="merge" {
+                anyhow::ensure!(prompt.is_empty() && revision.len()==64, "Unexpected merge arguments");
+                let live=self.clone();
+                let key=ticket.clone();
+                tokio::task::spawn_blocking(move||live.approve_phone_merge(&idea,&revision,&key)).await??;
+            } else if matches!(op.as_str(),"asset-accept"|"asset-send-back"|"asset-reject") {
+                let item_id=idea.parse::<i64>()?;
+                anyhow::ensure!(item_id>0 && item_id.to_string()==idea && revision.len()==64,"Invalid asset ticket");
+                let decision=match op.as_str(){
+                    "asset-accept" if prompt.is_empty()=>ReviewDecision::Accept,
+                    "asset-send-back"=>ReviewDecision::SendBack{feedback:prompt},
+                    "asset-reject"=>ReviewDecision::Reject{reason:prompt},
+                    _=>bail!("Unexpected approval feedback"),
+                };
+                let db=self.db.clone();
+                let root=self.paths.root.clone();
+                let (key,action)=(ticket.clone(),decision.clone());
+                let imported=tokio::task::spawn_blocking(move||db.phone_asset_decision(&root,item_id,&revision,&key,&action)).await??;
+                if let Some(item)=imported {self.clone().review_decision_inner(item_id,decision,Some(item)).await?;}
             } else if op == "start" {
                 anyhow::ensure!(!prompt.trim().is_empty() && prompt.len() <= 8192 && !prompt.contains('\0'), "Invalid feature brief");
                 let c = router::classify(&format!("Feature request: {prompt}"), &["feature".to_owned()]);
@@ -1969,14 +1990,23 @@ impl Studio {
 
     /// Tier-2 controls per item: Accept & Import / Reject / Send Back for Improvement.
     pub async fn review_decision(self: Arc<Self>, item_id: i64, decision: ReviewDecision) -> Result<()> {
+        self.review_decision_inner(item_id,decision,None).await
+    }
+
+    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, from_phone: Option<crate::db::ReviewItem>) -> Result<()> {
         let item = self.db.review_item(item_id)?.context("review item not found")?;
+        if from_phone.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
         match decision {
             ReviewDecision::Accept => {
-                let (item, dest) = review::accept(&self.db, item_id)?;
+                let preserve_verified_bytes = from_phone.is_some();
+                let (item,dest)=if let Some(approved)=from_phone {
+                    let destination=approved.destination.clone().context("Missing import destination")?;
+                    (approved,destination)
+                } else {review::accept(&self.db,item_id)?};
                 let cfg = self.config();
                 // meshoptimizer capability: compress imported glTF meshes (the gate audited the uncompressed file).
                 let lower = dest.to_ascii_lowercase();
-                if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+                if !preserve_verified_bytes && (lower.ends_with(".glb") || lower.ends_with(".gltf")) {
                     let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
                     if caps.is_enabled("meshoptimizer") {
                         let set = caps.settings("meshoptimizer");
@@ -2013,7 +2043,7 @@ impl Studio {
                 self.settle_asset_task(&item.idea_id, item.role)?;
             }
             ReviewDecision::Reject { reason } => {
-                let item = review::reject(&self.db, item_id, &reason)?;
+                let item=if let Some(done)=from_phone {done} else {review::reject(&self.db,item_id,&reason)?};
                 self.settle_asset_task(&item.idea_id, item.role)?;
                 let this = self.clone();
                 tokio::spawn(async move {
@@ -2023,7 +2053,7 @@ impl Studio {
                 });
             }
             ReviewDecision::SendBack { feedback } => {
-                let item = review::send_back(&self.db, item_id, &feedback)?;
+                let item=if let Some(done)=from_phone {done} else {review::send_back(&self.db,item_id,&feedback)?};
                 self.reopen_asset_task(&item.idea_id, item.role)?;
                 let this = self.clone();
                 tokio::spawn(async move {
@@ -2171,6 +2201,7 @@ impl Studio {
         }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(mut r) => {
+                let before_checks=self.phone_pin(idea).ok();
                 self.code_health_gate(idea, &base, &mut r);
                 self.license_gate(idea, &base);
                 self.golden_gate(idea, &base, &mut r).await;
@@ -2186,7 +2217,11 @@ impl Studio {
                 );
                 self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
                 if ok {
-                    let _ = self.db.meta_set(&done_key, &crate::db::now_ms().to_string());
+                    let checked=crate::db::now_ms().to_string();
+                    if let Some(pin)=before_checks.filter(|pin|self.phone_pin(idea).as_ref().ok()==Some(pin)){
+                        let _=self.db.meta_set(&format!("phone-merge-pin:{idea}"),&format!("{checked}:{pin}"));
+                    }
+                    let _ = self.db.meta_set(&done_key, &checked);
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {

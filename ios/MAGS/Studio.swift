@@ -22,7 +22,7 @@ import SwiftUI
     private var loadingEntries:[Entry]=[]
     var reviewCount:Int {
         let workflows = space.flatMap { base in reviewIndex.flatMap { $0.matches(base) ? $0.pending : nil } } ?? 0
-        return ready.count + devices.filter { $0.online && $0.tool != nil }.count + workflows
+        return ready.count + devices.reduce(0) { $0 + $1.pendingReviews } + workflows
     }
     func reviews(in base:Workspace) async throws -> ReviewIndex {
         guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }

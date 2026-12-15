@@ -11,7 +11,19 @@ private struct ToolRequest {
     let buffer:ToolFiles
     var confirmation:String {
         let upload=files.isEmpty ? "" : " This adds \(files.count) file(s) to the shared project."
-        let cost=item.tool.hasPrefix("model_from_") ? " Tripo uses credits." : " This can change files and use credits."
+        let args = (try? JSONSerialization.jsonObject(with: Data(input.utf8))) as? [String:Any]
+        let cost:String
+        switch item.tool {
+        case "voice_lines_generate":
+            cost=(args?["dryRun"] as? Bool)==false ? " This records dialogue using ElevenLabs credits. Preview the lines first." : " Preview only. This counts lines without using voice credits."
+        case "voice_dub":
+            cost=(args?["action"] as? String)=="run" ? " This records translated lines using ElevenLabs credits." : " Planning and estimates use no voice credits."
+        case "voice_list","voice_dub_status": cost=" This check uses no voice credits."
+        case "audio_generate": cost=" This generates audio using ElevenLabs credits."
+        case "image_generate","material_generate": cost=" This creates one image using your signed-in Codex subscription and saves the result to the shared project."
+        case "model_from_text","model_from_image": cost=" Tripo uses credits."
+        default: cost=" This can change files and use credits."
+        }
         return upload+cost
     }
 }
