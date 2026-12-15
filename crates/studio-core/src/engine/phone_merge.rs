@@ -483,6 +483,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_review_rejects_moved_source_target_and_replaced_gate() {
+        let (dir, s, id) = fixture().await;
+        let target = s.checked_merge_target(&id).unwrap();
+        assert_eq!(s.review_diff(&id).unwrap().head, target.head);
+        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        fs::write(wt.path.join(EXTRA), "class ChangedAfterReview {}").unwrap();
+        commit_all(&wt.path, "changed after review").unwrap();
+        assert!(s.merge_to_main(&id).is_err());
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        assert!(!dir.path().join(EXTRA).exists());
+        let new_check = target.checked_ms + 1;
+        let pin = s.phone_pin(&id).unwrap();
+        s.db.meta_set(
+            &format!("phone-merge-pin:{id}"),
+            &format!("{new_check}:{pin}"),
+        )
+        .unwrap();
+        s.db.meta_set(&format!("merge-done:{id}"), &new_check.to_string())
+            .unwrap();
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        let current = s.checked_merge_target(&id).unwrap();
+        fs::write(dir.path().join("Another.txt"), "human edit").unwrap();
+        commit_all(dir.path(), "move target").unwrap();
+        assert!(s.merge_reviewed_target(&id, &current).is_err());
+        assert!(!dir.path().join(EXTRA).exists());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn desktop_review_applies_the_displayed_commit_and_can_revert() {
+        let (dir, s, id) = fixture().await;
+        let target = s.checked_merge_target(&id).unwrap();
+        s.merge_reviewed_target(&id, &target).unwrap();
+        let repo = Repository::open(dir.path()).unwrap();
+        // Capturing a decision can add a documentation commit after the merge.
+        let recorded = git2::Oid::from_str(&s.main_merge_commit(&id).unwrap()).unwrap();
+        let merge = repo.find_commit(recorded).unwrap();
+        let tip = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(tip == recorded || repo.graph_descendant_of(tip, recorded).unwrap());
+        assert_eq!(merge.parent_id(0).unwrap().to_string(), target.base);
+        assert_eq!(merge.parent_id(1).unwrap().to_string(), target.head);
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        s.undo_merge(&id).unwrap();
+        assert!(!dir.path().join(EXTRA).exists());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn reviewed_merge_is_bound_to_both_commits_and_undo_works() {
         let (dir, s, id) = fixture().await;
         let plan = s.merge_offer(&id).unwrap();

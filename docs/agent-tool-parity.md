@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 279, including 37 added, 93 covered, 97 human-only and 52 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+Engine action rows total 281, including 37 added, 93 covered, 99 human-only and 52 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -122,6 +122,8 @@ Engine action rows total 279, including 37 added, 93 covered, 97 human-only and 
 | engine plumbing (startup, config, sessions, reports) | `is_quick_edit` (engine.rs) | — | n/a | not a user action |
 | open PR / GitHub issues | `list_issues` (engine.rs) | — | human-only | GitHub writes with the user's auth |
 | engine plumbing (startup, config, sessions, reports) | `main_merge_commit` (engine.rs) | — | n/a | not a user action |
+| Inspect checked target and integration commits | `checked_merge_target` (checked_merge.rs) | — | human-only | Bind the displayed diff to an active workflow and a queue result. |
+| Apply the reviewed candidate | `merge_reviewed_target` (engine.rs) | — | human-only | Revalidate approval and both revisions before calling local Git. |
 | discard / undo merge / merge into project / rewind / save point | `merge_to_main` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | engine plumbing (startup, config, sessions, reports) | `open` (engine.rs) | — | n/a | not a user action |
 | Open in Unity | `open_in_unity` (engine.rs) | — | n/a | opens the Editor GUI |

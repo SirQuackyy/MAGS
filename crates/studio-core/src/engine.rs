@@ -67,6 +67,8 @@ pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
 mod phone_merge;
+mod checked_merge;
+pub use checked_merge::CheckedMerge;
 mod companion_reports;
 /// Release manager: version, go/no-go checklist, release branch + tag, hotfix branches.
 pub mod release;
@@ -960,14 +962,19 @@ impl Studio {
 
     /// Merge a finished feature into your project's current branch (local only).
     pub fn merge_to_main(&self, idea: &str) -> Result<String> {
+        let target = self.checked_merge_target(idea)?;
+        self.merge_reviewed_target(idea, &target)
+    }
+
+    /// Apply only the same queue result and pair of commits the caller inspected.
+    pub fn merge_reviewed_target(&self, idea: &str, shown: &CheckedMerge) -> Result<String> {
         self.team_merge_check(idea)?;
         let row = self.db.idea(idea)?.context("idea not found")?;
-        if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
-            bail!("{idea} has not passed the merge queue yet — wait for all tasks (and QA) to finish");
-        }
+        let target = self.checked_merge_target(idea)?;
+        anyhow::ensure!(target == *shown, "The reviewed revision changed. Refresh and review it again.");
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
         let msg = format!("Merge {title} ({idea}) from MAGS");
-        let r = gitops::merge_into_current(&self.paths.root, &worktree::integration_branch(idea), &msg);
+        let r = gitops::merge_candidate(&self.paths.root, &worktree::integration_branch(idea), &msg, Some(&target));
         let (ok, message, commit) = match r {
             Ok(MainMerge::Merged { commit }) => {
                 self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
@@ -2207,6 +2214,10 @@ impl Studio {
                 self.golden_gate(idea, &base, &mut r).await;
                 self.guardrail_gates(idea, &base, &mut r);
                 self.agent_review_record_merge(idea, &order, &r);
+                let pin = before_checks.filter(|pin| self.phone_pin(idea).as_ref().ok() == Some(pin));
+                if pin.is_none() {
+                    r.gate_violations.push("The target or integration revision changed during checks. Run the queue again.".into());
+                }
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",
@@ -2218,10 +2229,13 @@ impl Studio {
                 self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
                 if ok {
                     let checked=crate::db::now_ms().to_string();
-                    if let Some(pin)=before_checks.filter(|pin|self.phone_pin(idea).as_ref().ok()==Some(pin)){
-                        let _=self.db.meta_set(&format!("phone-merge-pin:{idea}"),&format!("{checked}:{pin}"));
+                    let Some(pin) = pin else { return };
+                    if self.db.meta_set(&format!("phone-merge-pin:{idea}"), &format!("{checked}:{pin}")).is_err()
+                        || self.db.meta_set(&done_key, &checked).is_err()
+                    {
+                        self.log(Level::Error, "git", "Could not record the checked revisions. Merge unavailable.");
+                        return;
                     }
-                    let _ = self.db.meta_set(&done_key, &checked);
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {

@@ -49,6 +49,7 @@ pub struct ReviewUi {
     /// Bumped on every (re)load so late worker results for an older diff are dropped.
     generation: u64,
     diff: Load<Arc<ReviewDiff>>,
+    target: Option<Result<studio_core::engine::CheckedMerge, String>>,
     sel: usize,
     group: Option<KindGroup>,
     split: bool,
@@ -418,6 +419,7 @@ impl StudioApp {
             quick,
             generation: 0,
             diff: Load::Loading,
+            target: None,
             sel: 0,
             group: None,
             split: true,
@@ -444,6 +446,7 @@ impl StudioApp {
             quick: false,
             generation: 0,
             diff: Load::Loading,
+            target: None,
             sel: 0,
             group: None,
             split: true,
@@ -488,6 +491,7 @@ impl StudioApp {
         let (Some(s), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
         rv.generation += 1;
         rv.diff = Load::Loading;
+        rv.target = None;
         rv.full.clear();
         rv.assets.clear();
         rv.folded.clear();
@@ -497,16 +501,27 @@ impl StudioApp {
         self.review_task(
             cx,
             move || {
-                match range {
-                    Some((base, head)) => rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)),
-                    None => s.review_diff(&idea),
-                }
-                .map(Arc::new)
-                .map_err(|e| format!("{e:#}"))
+                let (diff, target) = match range {
+                    Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None),
+                    None => {
+                        let before = s.checked_merge_target(&idea).ok();
+                        let diff = s.review_diff(&idea);
+                        let target = s.checked_merge_target(&idea).map_err(|e| e.to_string()).and_then(|target| {
+                            if before.as_ref() == Some(&target) && diff.as_ref().is_ok_and(|d| d.head == target.head) {
+                                Ok(target)
+                            } else {
+                                Err("The project changed while loading. Refresh the review.".to_owned())
+                            }
+                        });
+                        (diff, Some(target))
+                    }
+                };
+                diff.map(|diff| (Arc::new(diff), target)).map_err(|e| format!("{e:#}"))
             },
             |rv, r| {
                 rv.diff = match r {
-                    Ok(d) => {
+                    Ok((d, target)) => {
+                        rv.target = target;
                         rv.sel = rv.sel.min(d.files.len().saturating_sub(1));
                         Load::Ready(d)
                     }
@@ -910,13 +925,26 @@ impl StudioApp {
                 cx.notify();
             })))
             .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
-            .when(rv.range.is_none() && !merged && !discarded && matches!(rv.diff, Load::Ready(_)), |d| {
+            .when(!merged && !discarded && !rv.busy && matches!(&rv.target, Some(Ok(_))) &&
+                matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
                 d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(idea) = this.diff_review.as_ref().map(|r| r.idea.clone()) {
-                        this.merge_feature(idea.clone());
-                        if this.model.ideas.get(&idea).is_some_and(|v| v.merged_commit.is_some()) {
-                            this.diff_review = None;
+                    let Some(rv) = this.diff_review.as_ref() else { return };
+                    let Some(Ok(target)) = rv.target.clone() else { return };
+                    let idea = rv.idea.clone();
+                    if let Some(studio) = this.backend.studio() {
+                        match studio.merge_reviewed_target(&idea, &target) {
+                            Ok(_) => {
+                                let commit = studio.main_merge_commit(&idea);
+                                this.model.ideas.entry(idea).or_default().merged_commit = commit;
+                                this.diff_review = None;
+                            }
+                            Err(e) => {
+                                if let Some(review) = this.diff_review.as_mut() {
+                                    review.target = Some(Err(e.to_string()));
+                                }
+                            }
                         }
+                        this.uncommitted = studio_core::bootstrap::uncommitted_changes(&studio.paths.root);
                     }
                     cx.notify();
                 })))
@@ -968,6 +996,18 @@ impl StudioApp {
                     .border_color(rgb(BORDER))
                     .occlude()
                     .child(top)
+                    .when(!merged && !discarded, |d| d.when_some(rv.target.as_ref(), |d, target| {
+                        let row = div().flex().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
+                        d.child(match target {
+                            Ok(t) => row
+                                .child(chip("Queue checked", OK))
+                                .child(div().text_color(rgb(TEXT)).child(format!("{}  ·  {}", t.branch, t.base)))
+                                .child(div().text_color(rgb(MUTED)).child("←"))
+                                .child(div().text_color(rgb(TEXT)).child(t.head.clone())),
+                            Err(reason) => row.child(chip("Merge unavailable", WARN))
+                                .child(div().text_color(rgb(TEXT)).child(reason.clone())),
+                        })
+                    }))
                     .child(body),
             )
     }

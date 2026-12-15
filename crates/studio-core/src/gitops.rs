@@ -141,21 +141,43 @@ fn refuse_dirty(root: &Path, what: &str) -> Result<()> {
 /// (`--no-ff`). Refuses a dirty tree; on conflict the merge is aborted and the
 /// conflicting paths are returned — the checkout is left exactly as before.
 pub fn merge_into_current(root: &Path, branch: &str, message: &str) -> Result<MainMerge> {
+    merge_candidate(root, branch, message, None)
+}
+
+pub(crate) fn merge_candidate(root: &Path, branch: &str, message: &str, checked: Option<&crate::engine::CheckedMerge>) -> Result<MainMerge> {
     refuse_dirty(root, "Merging into your project")?;
-    git(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).with_context(|| format!("branch {branch} not found"))?;
-    let before = head(root)?;
     let mut args = identity_args(root);
-    args.extend(["merge", "--no-ff", "--no-edit", "-m", message, branch]);
+    let candidate = git(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).with_context(|| format!("branch {branch} not found"))?;
+    let before = head(root)?;
+    if let Some(target) = checked {
+        let current = git(root, &["symbolic-ref", "--short", "HEAD"])?;
+        anyhow::ensure!(current.trim() == target.branch && before == target.base && candidate.trim() == target.head,
+            "The merge target changed. Refresh the review.");
+    }
+    // Resolve once. A concurrent update to the integration ref must never
+    // substitute another commit after the final check.
+    args.extend(["merge", "--no-ff", "--no-edit", "--no-overwrite-ignore", "-m", message, candidate.trim()]);
+    let verified = |commit: String| -> Result<MainMerge> {
+        if let Some(target) = checked {
+            let repo = Repository::open(root)?;
+            let result = repo.find_commit(git2::Oid::from_str(&commit)?)?;
+            anyhow::ensure!(result.parent_count() == 2 &&
+                result.parent_id(0)?.to_string() == target.base &&
+                result.parent_id(1)?.to_string() == target.head,
+                "Git changed the project but its merge parents do not match the reviewed commits. Inspect history before continuing.");
+        }
+        Ok(MainMerge::Merged { commit })
+    };
     let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(root).output().context("running git merge")?;
     if out.status.success() {
         let after = head(root)?;
-        return Ok(if after == before { MainMerge::UpToDate } else { MainMerge::Merged { commit: after } });
+        return if after == before { Ok(MainMerge::UpToDate) } else { verified(after) };
     }
     let paths: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_owned).collect();
     // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
     if !paths.is_empty() {
         if let Ok(crate::yaml_merge::SmartOutcome::Committed { .. }) = crate::yaml_merge::finish_merge(root, branch, message, &identity_args(root)) {
-            return Ok(MainMerge::Merged { commit: head(root)? });
+            return verified(head(root)?);
         }
     }
     let _ = git(root, &["merge", "--abort"]);
