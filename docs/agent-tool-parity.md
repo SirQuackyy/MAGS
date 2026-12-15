@@ -110,6 +110,7 @@ Engine methods: 243 — added 37, covered 72, human-only 82, n/a 52. Tabs/surfac
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | prompt box / add to backlog | `enqueue` (engine.rs) | `backlog` | added | kind feature/quick/bug; runs through the normal gates |
 | Retry failed tasks | `retry_failed` (engine.rs) | — | human-only | Resume failed tasks and blocked descendants after repairs |
+| Retry from paired Companion | `retry_failed_request` (engine.rs) | — | human-only | Check the paired project, request ID and expected revision before resuming failed tasks |
 | Review tool calls | `pending_tool` (engine.rs) | — | human-only | Authorize one invocation or decline it |
 | Project tool confirmation preferences | `auto_accept_tools`, `set_auto_accept_tools` (engine.rs) | — | human-only | Only the user can enable or revoke automatic MCP confirmations for this project |
 | engine plumbing (startup, config, sessions, reports) | `execute` (engine.rs) | — | n/a | not a user action |
