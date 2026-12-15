@@ -102,6 +102,38 @@ impl Item {
     fn same(&self, b: &Self) -> bool {
         self.root == b.root && self.rel == b.rel && self.id() == b.id()
     }
+    // Refresh follows the selected submission across a correction. A newer
+    // same-named file from a different task is a separate approval.
+    fn refreshed<'a>(&self, files: &'a [Self]) -> Option<&'a Self> {
+        if let Some(exact) = files.iter().find(|it| it.same(self)) {
+            return Some(exact);
+        }
+        let prior = self.review.as_deref()?;
+        if !matches!(prior.status, ReviewStatus::Pending | ReviewStatus::SentBack) {
+            return None;
+        }
+        files.iter().find(|it| {
+            it.decision_target().is_some_and(|r| {
+                r.role == prior.role
+                    && r.worktree == prior.worktree
+                    && r.idea_id == prior.idea_id
+                    && r.path == prior.path
+                    && (r.id == prior.id || r.revision > prior.revision)
+            })
+        })
+    }
+    fn preview_title(&self) -> String {
+        let name = self.name();
+        let Some(r) = self.review.as_deref() else {
+            return name;
+        };
+        let asset = r.asset_id.as_deref().filter(|s| !s.is_empty());
+        let title = format!("#{}  ·  {}  ·  r{}", r.id, name, r.revision);
+        match asset {
+            Some(id) => format!("{title}  ·  {id}"),
+            None => title,
+        }
+    }
     fn extension(&self) -> String {
         self.rel
             .extension()
@@ -710,7 +742,7 @@ impl StudioApp {
                 } else {
                     b.chosen
                         .as_ref()
-                        .and_then(|old| b.files.iter().find(|it| it.same(old)))
+                        .and_then(|old| old.refreshed(&b.files))
                         .or_else(|| b.files.iter().find(|it| b.filtered(it)))
                         .cloned()
                 };
@@ -1314,8 +1346,15 @@ impl StudioApp {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().truncate().child(it.name()))
-                                    .child(div().text_xs().text_color(rgb(0xb7c1d3)).child(
+                                    .child(
+                                        row()
+                                            .gap_1()
+                                            .child(div().min_w_0().flex_1().truncate().child(it.name()))
+                                            .when_some(it.id(), |d, id| {
+                                                d.child(div().flex_none().text_xs().text_color(rgb(0xb4d1ff)).child(format!("#{id}")))
+                                            }),
+                                    )
+                                    .child(div().truncate().text_xs().text_color(rgb(0xb7c1d3)).child(
                                         if let Some(r) = &it.review {
                                             let count = r
                                                 .auto_report
@@ -1632,7 +1671,7 @@ impl StudioApp {
                 }
                 info = info
                     .child(section("SUBMISSION"))
-                    .child(format!("{}   ·   r{}", r.role.display_name(), r.revision))
+                    .child(format!("#{}  ·  {}  ·  r{}", r.id, r.role.display_name(), r.revision))
                     .child(format!("{:?}", r.status))
                     .child(
                         div()
@@ -1708,7 +1747,7 @@ impl StudioApp {
                                 )
                                 .when(b.confirm, |d| {
                                     d.child(label(
-                                        "Moves the verified set and commits it on the role branch.",
+                                        format!("Import #{} at revision {} and commit the verified set on the role branch.", r.id, r.revision),
                                     ))
                                     .child(
                                         tool("cancel-output", "Cancel", false).on_click(
@@ -1913,7 +1952,7 @@ impl StudioApp {
                 .flex_1()
                 .truncate()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
+                .child(entry.map(Item::preview_title).unwrap_or(title)),
         );
         if let Some(owner) = parent {
             heading = heading.child(
@@ -2168,6 +2207,54 @@ mod tests {
             assert!(inspect(&candidate).is_err());
         }
     }
+    #[test]
+    fn refresh_follows_the_selected_correction_across_same_named_outputs() {
+        let item = |id, revision, tree: &str| {
+            let root = PathBuf::from(tree);
+            let path = "_Staging/north/models/fog.glb";
+            let row = ReviewItem {
+                id,
+                revision,
+                worktree: root.clone(),
+                path: path.into(),
+                asset_id: Some("fog".into()),
+                idea_id: "north".into(),
+                role: Role::Modeling3d,
+                kind: AssetKind::Model,
+                status: ReviewStatus::Pending,
+                auto_report: Value::Null,
+                auto_pass: true,
+                notes: String::new(),
+                feedback: None,
+                previews: vec![],
+                sha256: String::new(),
+                destination: None,
+                created_ms: 0,
+            };
+            Item {
+                root,
+                rel: path.into(),
+                source: "Review",
+                review: Some(Box::new(row)),
+            }
+        };
+        let prior = item(10, 1, "left");
+        let other = item(12, 2, "right");
+        let corrected = item(11, 2, "left");
+        assert_ne!(other.preview_title(), corrected.preview_title());
+        assert!(corrected.preview_title().contains("#11"));
+        assert!(prior.refreshed(std::slice::from_ref(&other)).is_none());
+        let files = [other, corrected];
+        assert_eq!(prior.refreshed(&files).and_then(Item::id), Some(11));
+        let attachment = prior.attachment(&studio_core::review::IncludedFile {
+            name: "fog_roughness.png".into(),
+            sha256: "digest".into(),
+            bytes: 10,
+        });
+        assert_eq!(attachment.refreshed(&files).and_then(Item::id), Some(11));
+        assert!(attachment.decision_target().is_none());
+    }
+
     #[test]
     fn changed_submission_cannot_show_an_old_approval_hash() {
         let d = tempfile::tempdir().unwrap();

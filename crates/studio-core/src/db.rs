@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS review_items (
     revision INTEGER NOT NULL DEFAULT 1, created_ms INTEGER NOT NULL, decided_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS review_status ON review_items(status);
+CREATE INDEX IF NOT EXISTS review_series ON review_items(idea_id,role,worktree,path,revision);
 CREATE TABLE IF NOT EXISTS pitches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, cost TEXT NOT NULL,
     status TEXT NOT NULL, reason TEXT, promoted_idea TEXT, created_ms INTEGER NOT NULL
@@ -682,17 +683,21 @@ impl Db {
     pub fn insert_review_item(&self, idea: &str, asset_id: Option<&str>, kind: AssetKind, role: Role, worktree: &Path, rel_path: &str, auto_report: &serde_json::Value, auto_pass: bool, notes: &str, previews: &[PathBuf], sha256: &str) -> Result<i64> {
         let auto_report = crate::review::submission_report(worktree, rel_path, auto_report)?;
         self.with(|conn| {
-            let c = conn.unchecked_transaction()?;
-            // A resubmission of the same path supersedes the previous pending/sent-back item.
+            // Two parallel tasks may submit the same relative path. Reserve a
+            // writer before reading the previous revision, even across MCP processes.
+            let c = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+            let series = params![idea, role.dir(), worktree.to_string_lossy(), rel_path];
             let prev_rev: i64 = c
                 .query_row(
-                    "SELECT COALESCE(MAX(revision),0) FROM review_items WHERE idea_id=?1 AND path=?2",
-                    params![idea, rel_path],
+                    "SELECT COALESCE(MAX(revision),0) FROM review_items
+                     WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4",
+                    series,
                     |r| r.get(0),
                 )?;
             c.execute(
-                "UPDATE review_items SET status='superseded' WHERE idea_id=?1 AND path=?2 AND status IN ('pending','sent-back')",
-                params![idea, rel_path],
+                "UPDATE review_items SET status='superseded'
+                 WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4 AND status IN ('pending','sent-back')",
+                series,
             )?;
             c.execute(
                 "INSERT INTO review_items(idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,previews,sha256,revision,created_ms)
