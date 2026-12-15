@@ -145,6 +145,15 @@ struct NotificationPreferences:View {
     var body:some View {
         List {
             Section {
+                NavigationLink { ReviewCenter() } label:{
+                    VStack(alignment:.leading,spacing:8) {
+                        HStack {StudioMark(size:23);Text("MAGS").font(.caption.bold());Spacer();Text("Preview").font(.caption).foregroundStyle(Color.quiet)}
+                        Text("Blueprint ready").font(.headline)
+                        Text("Open MAGS to review the plan before work starts.").font(.subheadline).foregroundStyle(Color.quiet)
+                    }.padding(.vertical,6)
+                }
+            }.listRowBackground(Color.edge)
+            Section {
                 Label(alerts.enabled && alerts.registered==studio.space?.scope && alerts.registered != nil ? "Connected to \(studio.workspaceName)" :
                         alerts.enabled ? "Connecting…" : "Notifications off",systemImage:alerts.enabled ? "bell.badge.fill":"bell.slash")
                     .font(.headline)
@@ -183,6 +192,7 @@ struct NotificationPreferences:View {
                 }
             }
         }
+        .scrollContentBackground(.hidden).background(Color.ink)
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task {await alerts.inspect()}

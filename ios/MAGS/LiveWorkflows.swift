@@ -67,15 +67,24 @@ private struct LiveRunView:View {
     @State private var messages:[LiveMessage]=[]
     @State private var after:Int64=0
     @State private var selected:String?
+    @State private var mode=0
     @State private var note:String?
     var body:some View {
         List {
             Section {
-                Text((run ?? initial).state.capitalized)
+                HStack {
+                    StageLabel(title:(run ?? initial).state.capitalized)
+                    Spacer()
+                    Label(initial.source=="cloud" ? "Cloud" : "Paired Mac",systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
+                }
+                EditorStrip(labels:["Graph","Timeline","Output"],index:$mode).listRowInsets(EdgeInsets())
+                    .onChange(of:mode) {_,value in if value==1 {selected=nil} }
                 if let note { Text(note).foregroundStyle(.orange) }
             }
-            if let nodes=run?.nodes,!nodes.isEmpty {
-                Section("Task graph"){ TaskGraph(nodes:nodes,selection:$selected) }
+            if let nodes=run?.nodes ?? initial.nodes,!nodes.isEmpty,mode != 1 {
+                if mode==0 {
+                    Section { TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets()) }
+                }
                 if let node=nodes.first(where:{$0.id==selected}) {
                     Section(node.title){
                         Text(node.role+" · "+node.status.capitalized)
@@ -85,16 +94,23 @@ private struct LiveRunView:View {
                     }
                 }
             }
-            Section("Agent output and tool activity"){
+            Section(mode==1 ? "Timeline" : "Agent output and tool activity"){
+                if messages.filter({selected==nil || $0.task==selected}).isEmpty {
+                    Text(selected==nil ? "Waiting for agent output…" : "No messages from this task yet.").foregroundStyle(.secondary)
+                }
                 ForEach(messages.filter { selected==nil || $0.task==selected }.reversed()){ item in
                     VStack(alignment:.leading,spacing:4){
                         Text(item.role+" · "+Date(timeIntervalSince1970:Double(item.stamp)/1000).formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary)
                         Text(item.title).font(.subheadline.bold())
-                        if !item.text.isEmpty && item.text != item.title { Text(item.text).textSelection(.enabled) }
+                        if mode != 1 && !item.text.isEmpty && item.text != item.title { Text(item.text).textSelection(.enabled) }
                     }
                 }
             }
-        }.navigationTitle((run ?? initial).title)
+        }.navigationTitle((run ?? initial).title).navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden).background(Color.ink)
+        .onChange(of:run?.nodes?.map(\.id)) {_,ids in
+            if let selected,ids?.contains(selected) != true { self.selected=nil }
+        }
         .task(id:(studio.space?.scope ?? "")+initial.id+String(phase == .active)){
             guard let scope=studio.space?.scope,phase == .active else{return}
             repeat{
@@ -123,7 +139,7 @@ struct StoredTaskGraph: View {
     @State private var selection: String?
     var body: some View {
         Section("Task graph") {
-            TaskGraph(nodes: nodes, selection: $selection)
+            TaskGraph(nodes: nodes, selection: $selection).listRowInsets(EdgeInsets())
             if let node = nodes.first(where: { $0.id == selection }) {
                 Text(node.title).font(.headline)
                 Text(node.role + " · " + node.status).font(.caption)
@@ -134,75 +150,103 @@ struct StoredTaskGraph: View {
     }
 }
 
+/// Lay out parallel work in one row, with dependencies flowing downward.
+/// Unknown dependencies remain visible in the inspector. Cycles share a final row.
+struct WorkflowLayers {
+    let positions:[String:(column:Int,row:Int)]
+    let widths:[Int]
+    init(_ nodes:[LiveNode]) {
+        let ids=Set(nodes.map(\.id))
+        var depth=[String:Int]()
+        var remaining=nodes
+        while !remaining.isEmpty {
+            let before=remaining.count
+            remaining.removeAll { node in
+                guard node.deps.allSatisfy({ !ids.contains($0) || depth[$0] != nil }) else {return false}
+                depth[node.id]=(node.deps.compactMap{depth[$0]}.max() ?? -1)+1
+                return true
+            }
+            if before==remaining.count {break}
+        }
+        let last=(depth.values.max() ?? -1)+1
+        var widths=[Int](repeating:0,count:max(1,last+(remaining.isEmpty ? 0:1)))
+        var positions=[String:(column:Int,row:Int)]()
+        for node in nodes {
+            let row=depth[node.id] ?? last
+            positions[node.id]=(widths[row],row)
+            widths[row]+=1
+        }
+        self.positions=positions
+        self.widths=widths
+    }
+}
+
 struct TaskGraph:View {
     let nodes:[LiveNode]
     @Binding var selection:String?
+    @Environment(\.dynamicTypeSize) private var size
     private func color(_ status:String)->Color {
         switch status {
-        case "done","passed","completed":return .green
+        case "done","passed","completed":return .signal
         case "failed","cancelled","blocked":return .orange
-        case "running","in_progress":return .blue
-        default:return .secondary
+        case "running","in_progress":return .linkBlue
+        default:return .quiet
         }
     }
-    private func nodeButton(_ node: LiveNode) -> some View {
-        let border = RoundedRectangle(cornerRadius: 8)
-        let line: CGFloat = selection == node.id ? 3 : 1
-        let name = node.title + ", " + node.status
-        let dependencies = node.deps.joined(separator: ", ")
-        return Button(action: { selection = node.id }) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(node.title).font(.caption.bold()).lineLimit(2)
-                Text(node.role + " · " + node.status).font(.caption2).lineLimit(1)
-            }
-            .frame(width: 172, height: 56, alignment: .leading)
-            .padding(.horizontal, 8)
-            .background(Color(uiColor: .systemBackground), in: border)
-            .overlay(border.stroke(color(node.status), lineWidth: line))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(name))
-        .accessibilityValue(Text(dependencies.isEmpty ? "" : "Depends on " + dependencies))
+    private func nodeButton(_ node:LiveNode,width:CGFloat,height:CGFloat)->some View {
+        let active = selection==node.id
+        return Button {selection = active ? nil : node.id} label: {
+            VStack(spacing:5) {
+                Text(node.title).font(.caption.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)
+                StageLabel(title:node.status.replacingOccurrences(of:"_",with:" ").capitalized,tone:color(node.status))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }.padding(.horizontal,4).frame(width:width,height:height)
+                .background(active ? Color.blueAction.opacity(0.18):Color.panel,in:RoundedRectangle(cornerRadius:8))
+                .overlay(RoundedRectangle(cornerRadius:8).stroke(active ? Color.linkBlue:Color.quiet.opacity(0.5),lineWidth:active ? 2:1))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(node.title+", "+node.role+", "+node.status)
+            .accessibilityAddTraits(active ? .isSelected:[])
     }
-    var body:some View {
-        let ids=Set(nodes.map(\.id))
-        var depth:[String:Int]=[:]
-        for _ in 0..<nodes.count {
-            let remaining=nodes.filter{depth[$0.id]==nil}
-            if remaining.isEmpty{break}
-            var changed=false
-            for node in remaining where node.deps.filter(ids.contains).allSatisfy({depth[$0] != nil}){
-                depth[node.id]=(node.deps.compactMap{depth[$0]}.max() ?? -1)+1;changed=true
+    var body: some View {
+        let layout=WorkflowLayers(nodes)
+        let height:CGFloat=size.isAccessibilitySize ? 128:76
+        let step=height+32
+        let totalHeight=CGFloat(layout.widths.count)*step
+        return GeometryReader { geo in
+            let count=CGFloat(max(1,layout.widths.max() ?? 1))
+            let available=max(geo.size.width, count*(size.isAccessibilitySize ? 186:101)+10)
+            let width=min(208,(available-10)/count-7)
+            let points=layout.positions.mapValues { pos in
+                CGPoint(x:(CGFloat(pos.column)+0.5)*available/CGFloat(layout.widths[pos.row]),y:(CGFloat(pos.row)+0.5)*step)
             }
-            if !changed{break}
-        }
-        let last=(depth.values.max() ?? 0)+1
-        var rows:[Int:Int]=[:],positions:[String:CGPoint]=[:]
-        for node in nodes {
-            let column=depth[node.id] ?? last, row=rows[column,default:0]
-            rows[column]=row+1;positions[node.id]=CGPoint(x:100+column*238,y:40+row*86)
-        }
-        let points=positions
-        let h=CGFloat(max(1,rows.values.max() ?? 1)*86)
-        return ScrollView([.horizontal,.vertical]){
-            ZStack(alignment:.topLeading){
-                Canvas { ctx,_ in
-                    for node in nodes {
-                        guard let to=points[node.id] else {continue}
-                        for dep in node.deps{
-                            guard let from=points[dep] else {continue}
-                            let a=CGPoint(x:from.x+94,y:from.y),b=CGPoint(x:to.x-94,y:to.y)
-                            var curve=Path();curve.move(to:a);curve.addCurve(to:b,control1:CGPoint(x:(a.x+b.x)/2,y:a.y),control2:CGPoint(x:(a.x+b.x)/2,y:b.y))
-                            ctx.stroke(curve,with:.color(.secondary),lineWidth:1.5)
-                            var arrow=Path();arrow.move(to:b);arrow.addLine(to:CGPoint(x:b.x-7,y:b.y-4));arrow.addLine(to:CGPoint(x:b.x-7,y:b.y+4));arrow.closeSubpath();ctx.fill(arrow,with:.color(.secondary))
+            ScrollView([.horizontal,.vertical]) {
+                ZStack(alignment:.topLeading) {
+                    Canvas { context,canvas in
+                        for x in stride(from:6.0,to:canvas.width,by:13) {
+                            for y in stride(from:6.0,to:canvas.height,by:13) {
+                                context.fill(Path(ellipseIn:CGRect(x:x,y:y,width:1.45,height:1.45)),with:.color(.edge))
+                            }
                         }
+                        for node in nodes {
+                            guard let end=points[node.id] else {continue}
+                            for dep in node.deps {
+                                guard let start=points[dep],start.y<end.y else {continue}
+                                let a=CGPoint(x:start.x,y:start.y+height/2)
+                                let b=CGPoint(x:end.x,y:end.y-height/2)
+                                var line=Path()
+                                line.move(to:a)
+                                let mid=(a.y+b.y)/2
+                                line.addCurve(to:b,control1:CGPoint(x:a.x,y:mid),control2:CGPoint(x:b.x,y:mid))
+                                let active=selection==node.id || selection==dep
+                                context.stroke(line,with:.color(active ? .linkBlue:.quiet),lineWidth:active ? 2:1)
+                            }
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                    ForEach(nodes) { node in
+                        nodeButton(node,width:width,height:height).position(points[node.id] ?? .zero)
                     }
-                }
-                ForEach(nodes){ node in
-                    nodeButton(node)
-                        .position(points[node.id] ?? CGPoint.zero)
-                }
-            }.frame(width:CGFloat((rows.keys.max() ?? 0)*238+202),height:h)
-        }.frame(height:min(max(h,92),345))
+                }.frame(width:available,height:totalHeight)
+            }.background(Color.chrome).clipShape(RoundedRectangle(cornerRadius:8))
+        }.frame(height:min(totalHeight,480))
     }
 }

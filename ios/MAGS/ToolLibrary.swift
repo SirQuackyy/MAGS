@@ -109,6 +109,8 @@ struct ReopenTask:View {
 
 struct WorkerToolLibrary:View {
     var initial=""
+    var preferredRole=""
+    var seed:Data?=nil
     var selection:StagedReviewInput?=nil
     var scene:SceneTaskInput?=nil
     var previous:PreviousTask?=nil
@@ -130,7 +132,7 @@ struct WorkerToolLibrary:View {
             } else if let selection,studio.space.map({selection.matches($0)}) != true {
                 ContentUnavailableView("File changed",systemImage:"arrow.triangle.2.circlepath",description:Text("This project no longer has the reviewed version of the file. Open its current version to continue."))
             } else if let directory,let space=studio.space {
-                ToolLibraryPage(directory:directory,space:space,initial:initial,selection:selection,scene:scene,previous:previous) { role,tool,args,files,buffer in
+                ToolLibraryPage(directory:directory,space:space,initial:initial,preferredRole:preferredRole,selection:selection,scene:scene,previous:previous) { role,tool,args,files,buffer in
                     guard !submitting,let profile=studio.profile,studio.space?.scope==space.scope,
                           let rows=try JSONSerialization.jsonObject(with:directory) as? [[String:Any]],
                           rows.contains(where:{$0["role"] as? String==role && $0["tool"] as? String==tool && $0["available"] as? Bool==true}) else {throw Issue.stale}
@@ -154,15 +156,19 @@ struct WorkerToolLibrary:View {
             } else if message==nil {ProgressView("Loading tool directory…")}
             if submitting {ProgressView("Sending to "+studio.workspaceName+"…").padding()}
             if let message {Text(message).font(.callout).padding().textSelection(.enabled)}
-            if submitted {NavigationLink("Live workflows and agent output"){LiveWorkflows()}.padding(.bottom,8)}
+            if submitted {HStack { NavigationLink("Jobs & artifacts"){ Board() }; Spacer(); NavigationLink("Live output"){LiveWorkflows()} }.padding()}
         }
-        .navigationTitle(previous != nil ? "Edit a copy" : initial=="codex" ? "Codex orchestrator":"Tool library")
+        .navigationTitle(previous != nil ? "Edit a copy" : initial=="codex" ? "Codex orchestrator" : initial.hasPrefix("model_from_") ? "Asset Forge" : "Tool library")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {Button("Refresh"){loading+=1}.disabled(submitting)}
         .task(id:loading) {
             do {
-                let api=try await studio.client()
-                directory=try await api.toolDirectory()
+                if loading==0,let seed {
+                    directory=seed
+                } else {
+                    let api=try await studio.client()
+                    directory=try await api.toolDirectory()
+                }
                 message=nil
             } catch {message=error.localizedDescription}
         }
@@ -190,7 +196,7 @@ struct WorkerToolLibrary:View {
             let draft=try request.item.draft(input:request.input,space:base,commit:request.profile.commit)
             try await studio.submitTask(draft)
             submitted=true
-            message=studio.snapshot.outbox.contains(where:{$0.id==draft.id}) ? "Waiting for delivery. Check Sync." : "Submitted. Open Studio to follow this job."
+            message=studio.snapshot.outbox.contains(where:{$0.id==draft.id}) ? "Waiting for delivery. Open workspace sync." : "Submitted. Open Jobs & artifacts to follow this task."
         } catch Issue.conflict {
             await studio.sync()
             message="This workspace changed. Check your inputs and review the task again."
@@ -202,6 +208,7 @@ private struct ToolLibraryPage:UIViewRepresentable {
     let directory:Data
     let space:Workspace
     let initial:String
+    let preferredRole:String
     let selection:StagedReviewInput?
     let scene:SceneTaskInput?
     let previous:PreviousTask?
@@ -220,6 +227,7 @@ private struct ToolLibraryPage:UIViewRepresentable {
                 displayed=page.directory
                 head=page.space.head
                 var preset:[String:Any]=page.selection.map{["role":$0.role,"kind":$0.kind,"path":$0.entry.path]} ?? [:]
+                if !page.preferredRole.isEmpty {preset["preferredRole"]=page.preferredRole}
                 if let scene=page.scene {preset=["path":scene.entry.path,"focus":scene.focus,"prompt":scene.prompt ?? ""]}
                 if let previous=page.previous {preset=["copy":previous.preset]}
                 view.callAsyncJavaScript("window.magsFiles(paths); window.magsLoad(rows, initial, true, preset)",arguments:["rows":rows,"initial":page.initial,"preset":preset,"paths":page.space.visible.map(\.path)],in:nil,in:.page,completionHandler:nil)

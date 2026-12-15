@@ -2,6 +2,39 @@
 
 This branch opens with cloud pairing. Start with the [desktop and iPhone walkthrough](../docs/cloud-sync.md). The phone submits work through the cloud, plays verified layouts and keeps drafts and saved results on the device. The Rust engine remains available to the simulator checks.
 
+## Mobile editor in build 39
+
+Install over your existing MAGS app. Leave it installed to keep local drafts and pairing. Check the workspace name at the top before submitting work. Tap the name to switch workspaces, the branch to open Git, the cloud for sync and account settings, or the bell for notifications.
+
+### Start work in Agent
+
+1. Choose **Plan** for a blueprint that you can review before implementation. Select **Task** for a direct cloud instruction that may change files or spend provider credits immediately.
+2. Choose **Cloud** or a ready Mac. A Mac request starts a workflow on that computer through the MAGS service. That Mac must be online in the same workspace. Cloud jobs can continue with the Mac off.
+3. Use **+** to reference a synced file. You can also select it in **Files** and tap **Ask Codex**. The worker gets the project path at the reviewed checkpoint. For new uploads, use the file or media fields in **Tools**.
+4. Tap the arrow. Review the prompt, workspace, revision and destination before confirming. If delivery to a Mac is uncertain, check the Mac’s recent requests before resending.
+5. Open **Blueprint** for plans, **Activity** for running agents, or **Changes** for staged work. Tap a task in a graph to inspect it.
+
+### Review and follow up
+
+- **Workflows** filters active, review, failed and finished runs. Open a run to see available recovery actions. **Backlog** lists shared work and priorities.
+- **Review** groups decisions you can make on this iPhone, pending responses, actions that require a Mac and recent decisions. **Review next** opens a request for inspection. Approving a plan can start real work. Merging staged changes is a separate decision.
+- **Tools** searches the service directory by tool or discipline. Use **Ready to run only** to hide tools with missing prerequisites. Open **Jobs & artifacts** for results and previews.
+- **Files** searches the synced checkpoint and offers grid and list views. Use **Changes**, **History**, **Pull requests** or **Git** for repository work. Confirm each conflict choice against the current revision. A Git branch you are browsing may differ from the workspace checkpoint.
+
+Available actions depend on the server, workspace permissions, reviewer eligibility, provider setup and connected devices. A green sync indicator and a connected Mac are separate signals. If the Mac is missing, check that its desktop app has the same workspace open and is offering remote control.
+
+### Local checks
+
+Run the Agent request and repository editor checks from the iOS directory.
+
+```sh
+swiftc MAGS/Project.swift MAGS/AgentRequest.swift Tests/AgentContract.swift -o /tmp/mags-agent-request-check
+/tmp/mags-agent-request-check
+node --test Tests/RepositoryEditor.test.mjs Tests/ToolRouting.test.mjs
+```
+
+## Building locally
+
 Install the repository Rust toolchain and run `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios` in this directory. Open `MAGSCompanion.xcodeproj` in Xcode and select the MAGSCompanion scheme. The minimum OS is iOS 17. The project is checked in. To regenerate the project after moving files, use `xcodegen generate` from this directory. A physical device requires Apple signing and provisioning for the bundle ID.
 
 For v0.4.0 build 5 use [Xcode source](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-Source-b5.zip), [Simulator](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iPhone-Simulator-b5.zip) and [checksums](https://github.com/SirQuackyy/MAGS/releases/download/v0.4.0/MAGS-iOS-SHA256SUMS-b5). The original unnumbered files are build 1. `MAGS-iPhone-Simulator-b5.zip` contains an app for Xcode Simulator on a Mac. Unzip it, boot an iPhone simulator and drag the app onto its window. `MAGS-iOS-Source-b5.zip` includes the Xcode project and shared Rust code. Build it with an Apple development team for a device. Verify downloads with `shasum -a 256 -c MAGS-iOS-SHA256SUMS-b5` in a folder containing both ZIP files.

@@ -228,11 +228,12 @@ struct RepositoryPanel: View {
     @EnvironmentObject var studio:Studio
     let scope:String
     var recoveryID:String?=nil
+    var initialView:String="files"
     private struct Document:Identifiable { let id=UUID();let url:URL }
     @State private var document:Document?
     @State private var gitHub:Document?
     var body:some View {
-        RepositoryWeb(scope:scope,recoveryID:recoveryID,studio:studio,showGitHub:{gitHub=Document(url:$0)},preview:{document=Document(url:$0)})
+        RepositoryWeb(scope:scope,recoveryID:recoveryID,initialView:initialView,studio:studio,showGitHub:{gitHub=Document(url:$0)},preview:{document=Document(url:$0)})
             .id(scope)
             .navigationTitle("Repository").navigationBarTitleDisplayMode(.inline)
             .sheet(item:$gitHub){RepositorySafari(url:$0.url)}
@@ -242,6 +243,7 @@ struct RepositoryPanel: View {
 private struct RepositoryWeb:UIViewRepresentable {
     let scope:String
     let recoveryID:String?
+    let initialView:String
     let studio:Studio
     let showGitHub:(URL)->Void
     let preview:(URL)->Void
@@ -252,6 +254,7 @@ private struct RepositoryWeb:UIViewRepresentable {
             guard scope==studio.space?.scope else { throw Issue.stale }
             if body["action"] as? String=="info" {
                 reply["workspace"]=studio.workspaceName
+                reply["initialPhoneView"]=initialView
                 if let recoveryID,let job=studio.snapshot.jobs[recoveryID],job.recovery?.scope==scope,job.recovery?.pending==true {
                     reply["openRecovery"]=["id":job.id,"revision":job.revision]
                 }
