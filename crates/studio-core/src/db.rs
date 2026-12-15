@@ -591,15 +591,16 @@ impl Db {
 
     #[allow(clippy::too_many_arguments)]
     pub fn insert_review_item(&self, idea: &str, asset_id: Option<&str>, kind: AssetKind, role: Role, worktree: &Path, rel_path: &str, auto_report: &serde_json::Value, auto_pass: bool, notes: &str, previews: &[PathBuf], sha256: &str) -> Result<i64> {
-        self.with(|c| {
+        let auto_report = crate::review::submission_report(worktree, rel_path, auto_report)?;
+        self.with(|conn| {
+            let c = conn.unchecked_transaction()?;
             // A resubmission of the same path supersedes the previous pending/sent-back item.
             let prev_rev: i64 = c
                 .query_row(
                     "SELECT COALESCE(MAX(revision),0) FROM review_items WHERE idea_id=?1 AND path=?2",
                     params![idea, rel_path],
                     |r| r.get(0),
-                )
-                .unwrap_or(0);
+                )?;
             c.execute(
                 "UPDATE review_items SET status='superseded' WHERE idea_id=?1 AND path=?2 AND status IN ('pending','sent-back')",
                 params![idea, rel_path],
@@ -623,7 +624,9 @@ impl Db {
                     now_ms()
                 ],
             )?;
-            Ok(c.last_insert_rowid())
+            let id = c.last_insert_rowid();
+            c.commit()?;
+            Ok(id)
         })
     }
 
@@ -655,13 +658,32 @@ impl Db {
     }
 
     pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
-        self.with(|c| {
+        let expected = if status == ReviewStatus::Pending { "sent-back" } else { "pending" };
+        let changed = self.with(|c| {
             c.execute(
-                "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1",
-                params![id, enum_str(&status), feedback, destination, now_ms()],
+                "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1 AND status=?6",
+                params![id, enum_str(&status), feedback, destination, now_ms(),expected],
             )
-            .map(|_| ())
-        })
+        })?;
+        anyhow::ensure!(changed == 1, "review changed, refresh before deciding");
+        Ok(())
+    }
+
+    // Reserve the exact pending revision before touching files. No competing decision or
+    // resubmission can interleave with the move. A failed Git operation may still require
+    // manual worktree recovery and must never be retried automatically.
+    pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE review_items SET status='imported', destination=?2, decided_ms=?3
+             WHERE id=?1 AND status='pending' AND revision=?4 AND sha256=?5",
+            params![item.id, dest, now_ms(), item.revision, item.sha256],
+        )?;
+        anyhow::ensure!(changed == 1, "review changed, refresh before importing");
+        apply()?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Asset ids (blueprint manifest ids) accepted for an idea.

@@ -5,6 +5,8 @@ parser=argparse.ArgumentParser()
 parser.add_argument("lab", type=pathlib.Path)
 parser.add_argument("before",type=pathlib.Path)
 parser.add_argument("after",type=pathlib.Path)
+parser.add_argument("--movie",type=pathlib.Path)
+parser.add_argument("--review-set",action="store_true")
 args=parser.parse_args()
 lab=args.lab.resolve(strict=True)
 assert (lab/'.mags-disposable').is_file() and not (lab/'ProjectSettings').exists()
@@ -49,3 +51,14 @@ with wave.open(str(assets/'04  Pier chime.wav'),'wb') as out:
         return 5500*min(1,t*200)*math.exp(-2*t)*(sin(2*pi*523.25*t)+.44*sin(2*pi*789*t)+.2*sin(2*pi*1120*t))
     out.writeframes(b''.join(struct.pack('<h',int(sample(i/44100))) for i in range(44100*3)))
 (assets/'05  Lantern notes.md').write_text('Pier lighting study\n\nCompare the unlit and triggered HUD captures.\nCheck the lantern silhouette at three-quarter view.\nListen for a clean chime tail.\n\nLocal review fixtures only.\n')
+
+if args.movie:
+    if args.movie.suffix.lower() != ".mp4":
+        parser.error("Use a local MP4 recording")
+    shutil.copyfile(args.movie,assets/'06  Pier playtest.mp4')
+if args.review_set:
+    folder=lab/'_Staging/pier/models'
+    folder.mkdir(parents=True,exist_ok=False)
+    shutil.copyfile(assets/'03  Lantern.glb',folder/'Lantern.glb')
+    shutil.copyfile(args.after,folder/'Lantern_reference.png')
+    shutil.copyfile(assets/'04  Pier chime.wav',folder/'Lantern_sound.wav')

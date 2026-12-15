@@ -49,6 +49,34 @@ impl Item {
             .to_string_lossy()
             .into_owned()
     }
+    fn parent_submission(&self) -> Option<Self> {
+        let r = self.review.as_ref()?;
+        if r.status != ReviewStatus::Pending || self.rel == Path::new(&r.path) {
+            return None;
+        }
+        Some(Self {
+            root: r.worktree.clone(),
+            rel: r.path.clone().into(),
+            source: "Review",
+            review: self.review.clone(),
+        })
+    }
+    fn decision_target(&self) -> Option<&ReviewItem> {
+        self.review.as_deref().filter(|r| {
+            r.status == ReviewStatus::Pending
+                && self.rel == Path::new(&r.path)
+                && self.root == r.worktree
+                && self.source == "Review"
+        })
+    }
+    fn attachment(&self, file: &studio_core::review::IncludedFile) -> Self {
+        Self {
+            root: self.root.clone(),
+            rel: self.rel.with_file_name(&file.name),
+            source: "Included file",
+            review: self.review.clone(),
+        }
+    }
     fn id(&self) -> Option<i64> {
         self.review.as_ref().map(|r| r.id)
     }
@@ -138,6 +166,7 @@ struct Loaded {
     photo: Option<Photo>,
     sequence: Vec<(Photo, Duration)>,
     times: Vec<f64>,
+    included: Vec<studio_core::review::IncludedFile>,
     text: Option<String>,
     caption: Option<String>,
 }
@@ -174,8 +203,24 @@ fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     }
     ensure!(seen == bytes, "Output changed while reading");
     let sha: String = hash.finalize().iter().map(|v| format!("{v:02x}")).collect();
+    let mut included = vec![];
     if let Some(r) = &item.review {
-        ensure!(r.sha256 == sha, "Submission changed · request a new review")
+        if let Some(parent) = item.parent_submission() {
+            let files = studio_core::review::included_files(r)?;
+            ensure!(
+                files
+                    .iter()
+                    .any(|f| parent.rel.with_file_name(&f.name) == item.rel
+                        && f.sha256 == sha
+                        && f.bytes == bytes),
+                "Included file changed · request a new review"
+            );
+        } else {
+            ensure!(r.sha256 == sha, "Submission changed · request a new review");
+            if r.status == ReviewStatus::Pending {
+                included = studio_core::review::verify_included_files(r)?;
+            }
+        }
     }
     let mut result = Loaded {
         path,
@@ -184,6 +229,7 @@ fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
         photo: None,
         sequence: Vec::new(),
         times: Vec::new(),
+        included,
         text: None,
         caption: None,
     };
@@ -421,6 +467,8 @@ impl StudioApp {
             .backend
             .studio()
             .filter(|s| self.editor.lab.is_none() && s.paths.root == root);
+        #[cfg(debug_assertions)]
+        let sample = self.editor.lab.is_some() && std::env::var_os("MAGS_REVIEW_FIXTURE").is_some();
         let b = &mut self.editor.outputs;
         b.scan = true;
         b.root = Some(root.clone());
@@ -439,6 +487,13 @@ impl StudioApp {
                         .rev()
                         .filter(|r| r.status != ReviewStatus::Superseded)
                         .collect::<Vec<_>>();
+                    #[cfg(debug_assertions)]
+                    if sample && review.is_empty() {
+                        match review_fixture(&path) {
+                            Ok(row) => review.push(row),
+                            Err(_) => eprintln!("MAGS_REVIEW fixture unavailable"),
+                        }
+                    }
                     review.sort_by_key(|r| r.status != ReviewStatus::Pending);
                     (files, limit, review)
                 })
@@ -522,7 +577,11 @@ impl StudioApp {
                 b.loading = false;
                 match result {
                     Ok(data) => {
-                        let kind = it.review.as_ref().map(|r| r.kind).or(match it.category() {
+                        let review = it
+                            .review
+                            .as_ref()
+                            .filter(|_| it.parent_submission().is_none());
+                        let kind = review.map(|r| r.kind).or(match it.category() {
                             "3D" => Some(AssetKind::Model),
                             "Audio" => Some(AssetKind::Audio),
                             _ => None,
@@ -531,16 +590,8 @@ impl StudioApp {
                             kind.filter(|k| data.photo.is_none() && *k != AssetKind::Sprite)
                         {
                             let viewer = cx.new(|_| AssetPreview::new());
-                            let previews = it
-                                .review
-                                .as_ref()
-                                .map(|r| r.previews.clone())
-                                .unwrap_or_default();
-                            let report = it
-                                .review
-                                .as_ref()
-                                .map(|r| r.auto_report.clone())
-                                .unwrap_or_default();
+                            let previews = review.map(|r| r.previews.clone()).unwrap_or_default();
+                            let report = review.map(|r| r.auto_report.clone()).unwrap_or_default();
                             viewer.update(cx, |p, cx| {
                                 p.load(data.path.clone(), kind, previews, report, cx)
                             });
@@ -796,7 +847,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
 impl StudioApp {
     fn decide_output(&mut self, action: usize, cx: &mut Context<Self>) {
         let b = &mut self.editor.outputs;
-        let Some(it) = b.chosen.as_ref().and_then(|i| i.review.as_ref()) else {
+        let Some(it) = b.chosen.as_ref().and_then(Item::decision_target) else {
             return;
         };
         if it.status != ReviewStatus::Pending || b.pending {
@@ -813,6 +864,9 @@ impl StudioApp {
                 && r.worktree == it.worktree
                 && r.revision == it.revision
                 && r.idea_id == it.idea_id
+                && r.auto_report == it.auto_report
+                && r.kind == it.kind
+                && r.role == it.role
         });
         if !matches || self.editor.lab.is_some() {
             b.error = Some("Review changed · refresh before deciding".into());
@@ -1181,7 +1235,42 @@ impl StudioApp {
                     info = info.child(label(c.clone()))
                 }
             }
-            if let Some(r) = &item.review {
+            if let Some(parent) = item.parent_submission() {
+                info = info
+                    .child(section("INCLUDED FILE"))
+                    .child(label(
+                        "Read-only · Review the complete set on the submission.",
+                    ))
+                    .child(
+                        tool("return-submission", "‹  Back to submission", true).on_click(
+                            cx.listener(move |s, _, _, cx| s.select_output(parent.clone(), cx)),
+                        ),
+                    );
+            } else if let Some(r) = &item.review {
+                if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
+                    info = info.child(section("INCLUDED IN IMPORT"));
+                    for (i, file) in l.included.iter().enumerate() {
+                        let attachment = item.attachment(file);
+                        info = info.child(
+                            col()
+                                .id(("included-file", i))
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(0x303640))
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgb(0x405887)))
+                                .child(div().truncate().child(format!("›  {}", file.name)))
+                                .child(label(format!(
+                                    "{:.1} KiB   ·   {}",
+                                    file.bytes as f64 / 1024.,
+                                    file.sha256.chars().take(12).collect::<String>()
+                                )))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.select_output(attachment.clone(), cx)
+                                })),
+                        );
+                    }
+                }
                 info = info
                     .child(section("SUBMISSION"))
                     .child(format!("{}   ·   r{}", r.role.display_name(), r.revision))
@@ -1200,7 +1289,9 @@ impl StudioApp {
                 {
                     info = info.child(label("Import destination")).child(dest)
                 }
-                if r.status == ReviewStatus::Pending {
+                if self.editor.lab.is_some() {
+                    info = info.child(label("Disposable review fixture · Decisions disabled"));
+                } else if r.status == ReviewStatus::Pending {
                     let feedback = b.feedback.as_ref().unwrap();
                     let has_note = !feedback.read(cx).text.trim().is_empty();
                     info = info.child(section("REVIEW NOTE")).child(feedback.clone());
@@ -1223,11 +1314,7 @@ impl StudioApp {
                             });
                         if b.loaded.is_some() && b.error.is_none() {
                             info = info
-                                .child(
-                                    div()
-                                        .text_color(rgb(OK))
-                                        .child("✓  Submission hash verified"),
-                                )
+                                .child(div().text_color(rgb(OK)).child("✓  Import files verified"))
                                 .child(
                                     tool(
                                         "accept-output",
@@ -1242,7 +1329,7 @@ impl StudioApp {
                                 )
                                 .when(b.confirm, |d| {
                                     d.child(label(
-                                        "Moves the staged file and commits it on the role branch.",
+                                        "Moves the verified set and commits it on the role branch.",
                                     ))
                                     .child(
                                         tool("cancel-output", "Cancel", false).on_click(
@@ -1447,13 +1534,46 @@ impl StudioApp {
             .child(detail)
     }
 }
+// Local, read-only teaching fixture. It uses an in-memory review database and never
+// opens the Studio backend, dispatches an agent or offers a decision.
+#[cfg(debug_assertions)]
+fn review_fixture(path: &Path) -> Result<ReviewItem> {
+    use studio_core::{db::Db, review::sha256_file};
+    ensure!(
+        path.join(".mags-disposable").is_file() && !path.join("ProjectSettings").exists(),
+        "Invalid review lab"
+    );
+    let rel = "_Staging/pier/models/Lantern.glb";
+    let db = Db::open_in_memory()?;
+    let sha = sha256_file(&path.join(rel))?;
+    let id = db.insert_review_item(
+        "pier",
+        Some("lamp"),
+        AssetKind::Model,
+        Role::Modeling3d,
+        path,
+        rel,
+        &json!({}),
+        false,
+        "Read-only sample. Inspect the included files before import.",
+        &[],
+        &sha,
+    )?;
+    db.review_item(id)?
+        .ok_or_else(|| anyhow::anyhow!("Missing sample record"))
+}
+
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
         use gpui::{AppContext, Keystroke, MouseUpEvent, PlatformInput};
         self._tasks.push(cx.spawn(async move|this,cx|{
             let video = std::env::var_os("MAGS_CHECK_MOVIE").is_some();
-            let steps:&[(&str,f32,f32,f32)] = if video { &[
+            let staged = std::env::var_os("MAGS_REVIEW_FIXTURE").is_some();
+            let steps:&[(&str,f32,f32,f32)] = if staged { &[
+                ("open",0.,0.,0.),("attach",977.,322.,0.),("back",1003.,432.,0.),
+                ("return",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else if video { &[
                 ("open",0.,0.,0.),("movie",65.,470.,0.),("seek",1090.,375.,0.),
                 ("play",972.,423.,0.),("pause",972.,423.,0.),("next",1006.,423.,0.),("end",1128.,477.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
@@ -1839,4 +1959,50 @@ fn movie_refuses_playlists_and_stale_requests() {
         .to_string()
         .contains("Unsupported movie container"));
     assert_eq!(std::fs::read(item.file().unwrap()).unwrap(), content);
+}
+
+#[test]
+fn included_files_have_read_only_inspection_and_exact_return() {
+    use studio_core::{db::Db, review::sha256_file};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let rel = "_Staging/pier/models/lamp.glb";
+    let primary = root.join(rel);
+    let child = primary.with_file_name("lamp_info.txt");
+    std::fs::create_dir_all(primary.parent().unwrap()).unwrap();
+    std::fs::write(&primary, b"geometry").unwrap();
+    std::fs::write(&child, b"original").unwrap();
+    let id = db
+        .insert_review_item(
+            "pier",
+            Some("lamp"),
+            AssetKind::Model,
+            Role::Modeling3d,
+            &root,
+            rel,
+            &json!({}),
+            true,
+            "",
+            &[],
+            &sha256_file(&primary).unwrap(),
+        )
+        .unwrap();
+    let item = Item {
+        root,
+        rel: rel.into(),
+        source: "Review",
+        review: db.review_item(id).unwrap().map(Box::new),
+    };
+    let data = inspect(&item).unwrap();
+    assert_eq!(data.included.len(), 1);
+    let second = item.attachment(&data.included[0]);
+    assert_eq!(inspect(&second).unwrap().text.as_deref(), Some("original"));
+    assert!(second.decision_target().is_none());
+    let parent = second.parent_submission().unwrap();
+    assert!(item.same(&parent));
+    assert_eq!(parent.decision_target().unwrap().id, id);
+    std::fs::write(&child, b"modified").unwrap();
+    assert!(inspect(&second).is_err());
+    assert!(inspect(&parent).is_err());
 }

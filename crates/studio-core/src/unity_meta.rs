@@ -30,6 +30,11 @@ fn meta_for_folder(guid: &str) -> String {
 /// `Assets/` that lacks one. Unity fills in importer settings on import and
 /// keeps the GUID. Returns the created meta paths (worktree-relative).
 pub fn ensure_meta_files(worktree: &Path) -> Result<Vec<String>> {
+    ensure_selected_meta_files(worktree, None)
+}
+
+/// Keep review imports scoped to the files being accepted and their ancestor folders.
+pub(crate) fn ensure_selected_meta_files(worktree: &Path, files: Option<&[PathBuf]>) -> Result<Vec<String>> {
     let assets = worktree.join("Assets");
     let mut created = vec![];
     if !assets.is_dir() {
@@ -38,6 +43,7 @@ pub fn ensure_meta_files(worktree: &Path) -> Result<Vec<String>> {
     for e in walkdir::WalkDir::new(&assets).min_depth(1).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
         !(n.starts_with('.') || n.ends_with('~'))
+            && files.is_none_or(|paths| paths.iter().any(|p| p.starts_with(e.path())))
     }) {
         let e = e?;
         let p = e.path();
