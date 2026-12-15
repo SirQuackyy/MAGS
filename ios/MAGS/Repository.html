@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'"><title>MAGS repository</title>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; frame-src mags-artifact:; base-uri 'none'; form-action 'none'"><title>MAGS repository</title>
 <style>
 :root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,sans-serif;--line:color-mix(in srgb,CanvasText 25%,transparent);--accent:light-dark(#006e5d,#73dbbb)}*{box-sizing:border-box}body{margin:auto;padding:12px 14px 60px;max-width:68rem;background:Canvas;color:CanvasText}header,nav,.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}button,select,input,textarea{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:7px;padding:.53em;max-width:100%}button{cursor:pointer}button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}select{width:min(100%,30em)}header{margin-bottom:.7em}nav{margin-bottom:.8em}.entry{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;overflow-wrap:anywhere}.entry small{display:block}small{opacity:.75}pre,textarea{font:14px/1.5 ui-monospace,monospace;tab-size:4}pre{overflow:auto;max-height:62vh;padding:.7em;border:1px solid var(--line);border-radius:7px}textarea{width:100%;min-height:12em}article{overflow-wrap:anywhere;line-height:1.5}img,video{max-width:100%;max-height:60vh}h1{font-size:1.4rem}h2{font-size:1.15rem}.keyword{color:light-dark(#7040a3,#d5a1ff)}.comment{color:light-dark(#377044,#8ad09b)}.literal{color:light-dark(#a34523,#ffb499)}#status{min-height:1.3em}#path{overflow-wrap:anywhere}button:disabled{opacity:.55}
 .result{margin:12px 0;padding:14px;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}
@@ -43,6 +43,8 @@ textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 button:disabled{opacity:.48;cursor:default}
 @media(max-width:600px){.editSides{grid-template-columns:100%;gap:8px}.overlap .row{gap:5px}.overlap .row button{font-size:.92rem}}
 
+iframe.orbit,iframe.player{display:block;border:0;width:100%;height:clamp(275px,52vh,660px);border-radius:12px;background:#1a2026;margin-top:16px}
+iframe.orbit.tall{height:80vh}iframe.player{background:var(--wash);height:270px}
 </style></head><body><header><strong id="name">Repository</strong><select id="branches" aria-label="Branch"></select></header><nav id="nav"></nav><main id="content"></main><p id="status" role="status"></p><script>
 'use strict'
 const call=q=>window.webkit.messageHandlers.magsRepo.postMessage(q);
@@ -50,7 +52,7 @@ const $=s=>document.getElementById(s),e=(t,s)=>{const n=document.createElement(t
 const btn=(s,f)=>{const b=e('button',s);b.onclick=()=>run(f);return b};
 const main=$('content'),status=$('status');let info,branch,commit,path='',page=0,view='files',pending=false,draft=null,objectURL,readCommit,ws;
 async function run(f){if(pending)return;pending=true;status.textContent='Loading…';try{await f();if(status.textContent==='Loading…')status.textContent=''}catch(x){status.textContent=String(x.message||x)}finally{pending=false}}
-function clear(){if(objectURL)URL.revokeObjectURL(objectURL);objectURL=null;main.replaceChildren()}
+function clear(){if(activeViewer){const {url}=activeViewer;activeViewer=null;call({action:'releaseViewer',url}).catch(()=>{})}if(objectURL)URL.revokeObjectURL(objectURL);objectURL=null;main.replaceChildren()}
 function discard(){return !draft||!draft.dirty||confirm('Discard the unsaved edit to '+draft.path+'?')}
 function navigate(f){return async()=>{if(!discard())return;draft=null;await f()}}
 async function refresh(){const result=await call({action:'info'});info=result;ws=result.workspace;$('name').textContent=result.repository||ws||'Repository';const select=$('branches');select.replaceChildren();if(!branch||!result.branches.some(x=>x.name===branch))branch=result.branch;for(const r of result.branches){const o=e('option',r.name===result.branch?'Paired workspace · '+(ws||r.name):r.name);o.value=r.name;select.append(o)}select.value=branch}
@@ -203,7 +205,7 @@ async function changeFile(file,q,data,back){
  main.append(row)
  if(!before&&!after){main.append(e('p','This is a Git link or submodule. Open GitHub to inspect it.'));return}
  if(file.state==='renamed'){main.append(e('p','The file contents are identical.'));return}
- if(/\.(png|jpe?g|gif|webp|tiff?|bmp|mp4|mov|wav|mp3|aiff?|ogg|m4a|fbx|glb|usdz|zip|unitypackage|psd|exr|ttf|otf|dll)$/i.test(file.path)){
+ if(interactiveFile(file.path)||/\.(png|jpe?g|gif|webp|tiff?|bmp|mp4|mov|wav|mp3|aiff?|m4a|usdz|zip|unitypackage|psd|exr|ttf|otf|dll)$/i.test(file.path)){
    main.append(e('p','Open a version above to preview this asset.'));return
  }
  const get=async(ref)=>{
@@ -229,10 +231,53 @@ async function bytes(file,target,source,ref){let first,out,offset=0;for(let i=0;
  throw Error('File is incomplete.')}
 function code(s){const pre=e('pre');const tokens=/(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:class|struct|enum|fn|func|def|let|const|var|return|import|using|public|private|override|void|if|else|switch|case|true|false|null|async|await|int|float)\b)/g;let at=0;for(const m of s.matchAll(tokens)){pre.append(document.createTextNode(s.slice(at,m.index)));const n=e('span',m[0]);n.className=m[0].startsWith('//')?'comment':/^["']/.test(m[0])?'literal':'keyword';pre.append(n);at=m.index+m[0].length}pre.append(document.createTextNode(s.slice(at)));return pre}
 function markdown(s){const a=e('article');let fence=null;for(const line of s.split('\n')){if(line.startsWith('```')){if(fence!==null){a.append(code(fence));fence=null}else fence='';continue}if(fence!==null){fence+=line+'\n';continue}const h=/^(#{1,6})\s+(.*)/.exec(line);a.append(h?e('h'+h[1].length,h[2]):e('div',line||'\u00a0'))}if(fence!==null)a.append(code(fence));return a}
-async function readFile(file,target,review){const {raw,meta}=await bytes(file,target,review?.source,review?.ref);clear();nav();main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):btn('Back to folder',navigate(tree)),e('h2',review?review.label+' · '+file:file));scrollTo(0,0);main.append(e('small',target.slice(0,12)+' · '+raw.length.toLocaleString()+' bytes'));const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw)}catch{}
- const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',ogg:'audio/ogg',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
+let activeViewer=null
+function fileHeader(file,target,size,review){
+ clear();nav();scrollTo(0,0)
+ main.append(review?btn(review.ref?'Back to change':'Back to review',review.back):backButton('Back to folder',navigate(tree)))
+ heading(review?review.label+' · '+file:file,target.slice(0,12)+' · '+size.toLocaleString()+' bytes')
+}
+function interactiveFile(file){return /\.(glb|gltf|fbx|obj|stl|ply|dae|3mf|3ds|ogg|oga|opus|mid|midi)$/i.test(file)}
+window.addEventListener('message',event=>{
+ if(!activeViewer||event.source!==activeViewer.frame.contentWindow||!event.data?.magsViewer)return
+ const ready=event.data.magsViewer
+ activeViewer.frame.dataset.ready=ready
+ activeViewer.note.textContent=ready==='error'?'Try System preview or open another version.':activeViewer.audio?'Use the timeline to seek.':'Drag to rotate. Pinch or scroll to zoom. Select Fit model to reset.'
+})
+async function readFile(file,target,review,sourceOnly=false){
+ const query={...review?.source,branch,...review?.ref,commit:target,path:file}
+ const preview=btn('System preview',()=>call({...query,action:review?.source?'previewRecovery':'preview'}))
+ if(!sourceOnly&&interactiveFile(file)){
+  const model=await call({...query,action:review?.source?'viewerRecovery':'viewer'})
+  if(!/^mags-artifact:\/\/[a-f0-9-]+\/viewer\/(media|index)\.html$/.test(model.url))throw Error('This version is unavailable for preview.')
+  fileHeader(file,target,model.size,review)
+  const frame=e('iframe'),note=e('p')
+  frame.title=model.audio?'Audio preview':'Interactive 3D model'
+  frame.className=model.audio?'player':'orbit'
+  frame.setAttribute('allow','autoplay')
+  frame.referrerPolicy='no-referrer'
+  note.className='editorNote';note.textContent=model.audio?'Preparing audio…':'Preparing model…'
+  const actions=actionRow(preview)
+  if(!model.audio){
+    const expand=btn('Expand',()=>{
+     const full=frame.classList.toggle('tall')
+     expand.textContent=full?'Reduce':'Expand'
+     if(full)frame.scrollIntoView({block:'start'})
+    })
+    actions.prepend(expand)
+    if(/\.(obj|gltf|dae)$/i.test(file))actions.append(btn('View source',()=>readFile(file,target,review,true)))
+  }
+  activeViewer={frame,url:model.url,note,audio:model.audio}
+  frame.src=model.url;main.append(frame,note,actions)
+  return
+ }
+ const {raw,meta}=await bytes(file,target,review?.source,review?.ref)
+ fileHeader(file,target,raw.length,review)
+ if(sourceOnly)main.append(btn('Show 3D model',()=>readFile(file,target,review)))
+ const ext=file.split('.').pop().toLowerCase();let text;try{if(!raw.slice(0,8192).includes(0))text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw)}catch{}
+ const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',wav:'audio/wav',flac:'audio/flac',aac:'audio/aac',aif:'audio/aiff',aiff:'audio/aiff',mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'video/mp4',mov:'video/quicktime'}[ext];
  if(mime){const n=e(mime.startsWith('image')?'img':mime.startsWith('audio')?'audio':'video');objectURL=URL.createObjectURL(new Blob([raw],{type:mime}));n.src=objectURL;n.controls=true;n.alt=file;main.append(n)}else if(text!==undefined){const shown=text.slice(0,160000);main.append(ext==='md'?markdown(shown):code(shown));if(shown.length<text.length)main.append(e('small','Preview shows the first 160,000 characters.'))}
- main.append(btn('System preview',()=>call({...review?.source,action:review?.source?'previewRecovery':'preview',branch,...review?.ref,commit:target,path:file})));
+ main.append(preview);
  if(!review&&!commit&&meta.editable&&text!==undefined)main.append(btn('Edit file',()=>editor(file,target,meta.digest,text)));
 }
 // Retain line terminators. The empty file has no lines and a missing final
