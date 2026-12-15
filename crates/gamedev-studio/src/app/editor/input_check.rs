@@ -29,7 +29,10 @@ impl StudioApp {
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
             let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
             let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
-            let steps:&[&str]=if clipboard {
+            let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
+            let steps:&[&str]=if routes {
+                &["ctrl-1","browse-tools","world","lighting","ctrl-k","tool-query","enter","wait","ctrl-1","finish"]
+            } else if clipboard {
                 &["ctrl-1","select","ctrl-c","ctrl-v","undo-duplicate","select","cmd-c","cmd-v","undo-duplicate","ctrl-5","ctrl-v","ctrl-1","finish"]
             } else if picking {
                 &["ctrl-1","pick-left","pick-right","rotate","ctrl-z","ctrl-0","wait","ctrl-1","finish"]
@@ -62,6 +65,7 @@ impl StudioApp {
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
+                    if routes {println!("MAGS_TOOL before={step} tab={:?} family={:?} palette={} text={:?} modified={}",app.tab,e.open_family,app.palette_open,app.palette_input.read(cx).text,e.state["dirty"]);}
                     if panels || clipboard {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
@@ -97,7 +101,7 @@ impl StudioApp {
                     }).unwrap_or(false);
                     if !valid{println!("MAGS_INPUT_GUARD {step}");cx.update(|app|app.quit());break}
                 }
-                let prompt=this.update(cx, |app,_| app.prompt.clone()).unwrap();
+                let prompt=this.update(cx, |app,_| if routes {app.palette_input.clone()} else {app.prompt.clone()}).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
                     let at=|x,y|point(px(x),px(y));
@@ -106,6 +110,16 @@ impl StudioApp {
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
                         "wait"=>{},
+                        "tool-query"=>{
+                            use gpui::EntityInputHandler;
+                            prompt.update(cx,|p,cx|p.replace_text_in_range(None,"material_generate",w,cx));
+                        }
+                        "browse-tools"|"world"|"lighting"=>{
+                            let (x,y)=match step {"browse-tools"=>(99.,52.),"world"=>(68.,148.),_=>(70.,285.)};
+                            w.dispatch_event(mov(x,y,None),cx);
+                            w.dispatch_event(down(x,y),cx);
+                            w.dispatch_event(up(x,y),cx);
+                        }
                         "pick-left"|"pick-right"=>{
                             let b=bounds.unwrap();
                             let width=f32::from(b.size.width);

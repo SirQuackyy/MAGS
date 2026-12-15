@@ -235,6 +235,9 @@ impl StudioApp {
                     keywords:"Unity".into(), keys:super::editor::shortcuts::key(command), cmd:Cmd::Editor(command) });
             }
         }
+        if self.editor_visible() {
+            items.extend(super::editor::routes::locations(&query));
+        }
         items.extend(search::tab_items());
         if !query.trim().is_empty() {
             items.extend(self.model.ideas.iter().filter(|(_, v)| !v.discarded && !v.title.is_empty()).map(|(id, v)| search::Item {

@@ -14,6 +14,7 @@ use floating::Group;
 mod layout;
 mod outputs;
 mod profile;
+pub(in crate::app) mod routes;
 mod shell;
 pub mod shortcuts;
 use shortcuts::Command;
@@ -259,6 +260,7 @@ pub(super) struct Editor {
     windows: floating::Windows,
     lower: Panel,
     outputs: outputs::Browser,
+    open_family: Option<(Tab, &'static str)>,
     maximized: bool,
     bottom: f32,
     resizing: Option<usize>,

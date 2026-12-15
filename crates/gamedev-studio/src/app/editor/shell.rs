@@ -405,6 +405,7 @@ impl StudioApp {
         let solo_bottom =
             e.maximized && matches!(e.panel, Panel::Project | Panel::Console) && page.is_none();
         let solo_view = e.maximized && !solo_left && !solo_right && !solo_bottom;
+        let tools_open = main && page.is_some();
         let left = col()
             .w(px(if solo_left {
                 width
@@ -419,14 +420,14 @@ impl StudioApp {
                         "hierarchy",
                         "Hierarchy",
                         Command::Panel(Panel::Hierarchy),
-                        e.panel == Panel::Hierarchy,
+                        !tools_open && e.panel == Panel::Hierarchy,
                     ))
                     .child(control(
                         cx,
                         "tools",
                         "Tools",
                         Command::Page(Tab::Tools),
-                        false,
+                        tools_open,
                     ))
                     .child(div().flex_1())
                     .child(control(
@@ -437,19 +438,24 @@ impl StudioApp {
                         false,
                     )),
             )
-            .child(
-                strip()
-                    .child(label(
-                        e.state["activeScene"]
-                            .as_str()
-                            .unwrap_or("Loaded scenes")
-                            .trim_start_matches("Assets/")
-                            .to_owned(),
-                    ))
-                    .child(div().flex_1())
-                    .child(control(cx, "refresh", "↻", Command::Refresh, false)),
-            )
-            .child(tree)
+            .when(tools_open, |d| {
+                d.child(routes::rail(self.tab, e.open_family, cx))
+            })
+            .when(!tools_open, |d| {
+                d.child(
+                    strip()
+                        .child(label(
+                            e.state["activeScene"]
+                                .as_str()
+                                .unwrap_or("Loaded scenes")
+                                .trim_start_matches("Assets/")
+                                .to_owned(),
+                        ))
+                        .child(div().flex_1())
+                        .child(control(cx, "refresh", "↻", Command::Refresh, false)),
+                )
+                .child(tree)
+            })
             .child(workspace);
         if floating == Some(Group::Hierarchy) {
             return left.h_full();

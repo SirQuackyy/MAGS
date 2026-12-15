@@ -255,7 +255,8 @@ impl StudioApp {
 
     pub(super) fn connections(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let t = self.tab;
-        let related = related(t)?;
+        let route = self.editor_visible().then(|| super::editor::routes::route(t)).flatten();
+        let related = route.map(|r|r.next).or_else(||related(t))?;
         let steps = self.nav.modules.steps();
         let position = steps.iter().position(|step| *step == t);
         let mut links = div().flex().items_center().flex_wrap().gap_2();
@@ -266,7 +267,11 @@ impl StudioApp {
                 MUTED,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.go_tab(target);
+                if this.editor_visible() {
+                    this.editor_command(super::editor::shortcuts::Command::Page(target), cx);
+                } else {
+                    this.go_tab(target);
+                }
                 cx.notify();
             }))
         };
@@ -343,7 +348,8 @@ impl StudioApp {
                 .clone();
             bar = bar.child(links).child(input);
         } else {
-            links = links.child(div().text_xs().text_color(rgb(MUTED)).child("Related"));
+            links = links.child(div().text_xs().text_color(rgb(MUTED))
+                .child(route.map(|r|format!("{}  /  Continue in", r.group)).unwrap_or_else(||"Related".into())));
             for next in related {
                 links = links.child(jump(next, meta(next).label.into(), cx));
             }

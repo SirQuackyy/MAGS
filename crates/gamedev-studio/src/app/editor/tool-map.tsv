@@ -1,0 +1,67 @@
+id	group	selection	canvas	inspector	next	tools
+home	Projects	Recent project or saved draft	Recent scenes and resume point	Project health and open work	workspace backlog	game_context_snapshot
+backlog	Projects	Idea or issue	Ordered work list and estimates	Scope and readiness	pitches workflows	backlog
+pitches	Projects	Pitch or imported issue	Concept alternatives and notes	Promote or keep as discussion	backlog design-doc
+jam	Projects	Time box or prototype	Scope board and playable milestones	Time remaining and cuts	backlog playtests	jam_status
+scene-dressing	World	Scene selection or placement volume	Placement ghosts and occupancy map	Density, seed and exclusions	environment lighting	dressing_apply dressing_plan dressing_probe prop_scatter
+levels	World	Layout specification or seed	Playable grid, spawn points and route overlays	Connectivity and build parameters	scene-dressing playtests	level_generate unity_blockout unity_level_build unity_scene_graph
+sketch-level	World	Sketch or reference map	Editable silhouette and generated blockout	Scale, grid, anchors and bounds	levels terrain	level_sketch
+terrain	World	Height map, biome or terrain tile	Elevation, slope, layers and seams	Resolution, seed and neighbors	environment scene-dressing	terrain_build terrain_generate
+lighting	World	Light, material or time of day	Fixed-camera preset comparison	Intensity, overrides, probes and bake cost	environment golden	lighting_apply lighting_bake lighting_presets lighting_probes lighting_snapshot
+environment	World	Weather state or world preset	Time strip, weather, water and sky preview	Transitions, volume scope and reset	lighting scene-dressing	environment_build environment_live environment_spec
+forge	Project	Source asset, prompt or variant	Matched variant viewer and source browser	Generator, topology, dependencies and budget	materials review	asset_library_fetch asset_library_search blender_batch blender_queue_lock extmodels_import extmodels_search image_generate import_fix mesh_budget_and_rig_auditor model_from_image model_postprocess style_bible_checker texture_tileable texture_upscale unity_create_asset unity_import_settings unity_import_unitypackage unity_prefab_wire
+materials	Project	Texture set, shader or selected mesh	Lit object, channel and shader comparisons	Inputs, renderer, memory and assignments	lighting review	material_from_textures material_generate material_library shader_check shader_create shader_preview unity_create_material
+vfx	Project	Emitter or effect preset	Loop, filmstrip and slow scrub	Spawn, timing and frame budget	performance review	vfx_build vfx_presets vfx_preview
+animator	Animation	Skeleton, rig or motion clip	Rig, pose, state graph and contact sheet	Retargeting, avatar and root motion	cutscenes review	animation_contact_sheet_renderer animator_build animator_inspect animator_spec auto_rig retarget rig_setup unity_create_animator
+anim-2d	Animation	Sprite or image sequence	Onion skin, atlas and animation preview	Slice, pivot, frame rate and rig	animator review	rig2d_setup sprite_frames_generate sprite_tool spritesheet_import spritesheet_pack unity_sprite_animation unity_sprite_slice
+cutscenes	Animation	Shot, cue or selected clip	Shot monitor and synchronized tracks	Camera, blend, voice, signal and timing	music review	cutscene_build cutscene_preview cutscene_script lipsync_bake lipsync_generate lipsync_map
+music	Audio	Cue, stem or adaptive state	Synchronized mix, waveform and transition loop	Tempo, layers, intensity and peaks	surface-audio review	audio_batch_master audio_generate music_analyze music_build music_fix music_hooks music_project
+surface-audio	Audio	Surface material, trigger or emitter	Footstep mapping, impact audition and reverb zones	Variation, attenuation and uncovered surfaces	music playtests	reverb_zones_build sfx_generate surface_audio_build surface_audio_map
+tweak	Gameplay	Runtime object or eligible field	Live play preview with original values	Temporary overrides and Keep or Discard	feel-tuner playtests	tweak_list tweak_set
+feel-tuner	Gameplay	Character movement profile	Jump arc and response curves	Acceleration, timing and test values	tweak playtests	feel_apply feel_profile
+physics-fx	Gameplay	Mesh or character	Cloth, joints or fracture simulation	Mass, collision layers and cost	performance playtests	cloth_setup destructible_build fracture_mesh ragdoll_build
+vehicles	Gameplay	Vehicle controller	Torque and speed charts with test track	Gearing, handling and drive type	tweak playtests	vehicle_apply vehicle_profile vehicle_test_track
+cameras	Gameplay	Camera rig or tracked subject	Framing, safe areas and live camera view	Lens, follow target and damping	cutscenes playtests	camera_rig camera_rig_build camera_rig_live camera_rig_preview
+enemy-ai	Gameplay	Behavior tree or active agent	State trace and scene overlays	Conditions, transitions and diagnostics	difficulty playtests	ai_debug ai_tree_build ai_tree_check
+design-doc	Design	Selected section or symbol	Structured design document and references	Linked systems and revision	knowledge narrative	gdd_and_symbol_indexer gdd_sections
+knowledge	Design	Search term or project topic	Ranked passages and sources	Origin, owner and memory scope	design-doc chat	knowledge_remember knowledge_search memory_append
+narrative	Design	Dialogue file or line	Branch map with voiced line playback	Speaker, localization and validation	cutscenes localization	dialogue_check dialogue_lines voice_dub voice_dub_status voice_lines_generate voice_list
+progression	Design	Quest or milestone	Reachability and critical path	Prerequisites and dead ends	tutorial balance	progression_check
+ui-flow	Design	Screen or selected control	Navigation graph and resolution previews	State, bindings and safe areas	accessibility localization	input_rebind_ui_create ui_flow ui_resolution_matrix_renderer ui_screen_generate
+tutorial	Design	Mechanic or onboarding step	Interactive walkthrough and triggers	Input hint, conditions and completion	ui-flow playtests	tutorial_mechanics
+balance	Design	Table, row or simulation seed	Distributions and before/after charts	Inputs, tolerances and outliers	difficulty playtests	balance_simulate data_table
+items	Design	Item or loot group	Icon, inventory card and simulated drops	Stats, rarity, recipe and references	balance forge	items_build items_design items_icons loot_simulate
+abilities	Design	Ability or existing set	Timing curve and effect preview	Costs, cooldown and validation	balance vfx	ability_balance ability_build ability_design
+difficulty	Design	Profile or selected playtest	Challenge curves and cohort comparison	Fit range, seed and samples	balance heatmaps	difficulty_fit difficulty_profile difficulty_simulate
+code-health	Engineering	Diagnostic or changed file	Linked issue list and source excerpts	Rule, severity and proposed fix	coverage architecture	code_health unity_compile unity_console unity_live_eval
+architecture	Engineering	Assembly or dependency	Module graph and constraint violations	Rule source, ownership and dependencies	code-health coverage	architecture_check architecture_rules netcode_check
+coverage	Engineering	Class, system or candidate SHA	Coverage map and missing cases	Test generator inputs and evidence	code-health playtests	coverage_gaps coverage_map tests_generate unity_run_tests
+upgrades	Engineering	Package or save schema	Version and migration diff	Compatibility, backup and rollback	setup checkpoints	save_migration_scaffold save_schema_snapshot unity_package_add
+playtests	Game	Scene, route or QA candidate	Final Game view, event ruler and replay	Capture owner, device, seed and SHA	heatmaps golden	playtest_list unity_input_record unity_input_replay unity_multiplayer_scene unity_play_mode unity_play_session unity_play_step
+heatmaps	Game	Run or gameplay cohort	Spatial overlay and event density	Time range, filters and sample count	playtests difficulty	playtest_heatmap
+golden	Game	Baseline and new capture	Expected, actual and image difference	Threshold, renderer and revision	playtests review	golden_accept golden_capture golden_compare unity_screenshot
+soak	Game	Scenario and target machine	Frame, memory and error timelines	Duration, thresholds and stop conditions	performance crashes	soak_report
+crashes	Game	Crash or player log	Symbolized trace and reproduction steps	Build identity, platform and evidence	code-health backlog	crash_list
+performance	Game	Profiler capture or build	Frame-time, memory and size comparison	Budgets, proposed fixes and verification	soak release	build_size_report perf_audit perf_fix perf_history perf_verify unity_profiler_gate
+accessibility	Game	Screen or gameplay task	Contrast, focus, input and readability checks	Severity, affected control and alternatives	ui-flow localization	accessibility_audit
+devices	Game	Connected test target	Device sessions, player logs and screenshots	Platform, availability and installation state	playtests crashes
+workflows	Agent	Active feature	Task graph, runs and files	Blocker and next eligible action	blueprint activity	studio_job
+activity	Agent	Run, role or receipt	Time-ordered events with artifacts	Duration, route and retry reason	workflows agent-review	report_progress studio_status
+blueprint	Agent	Proposed feature	Target reference and dependency table	Constraints, critique and plan decision	workflows review
+chat	Agent	Selected object or file	Conversation with referenced assets	Pinned context, route and budget	blueprint activity
+review	Agent	Pending submission	Current and proposed results with verified files	Checks, feedback, destination and decision	workflows agent-review	submit_for_review
+agent-review	Agent	Role, turn or proposal	Trace, tool calls and quality findings	Permissions, evidence and disposition	activity review	agent_stats
+checkpoints	Workspace	Saved project revision	Change list and restore comparison	Digest, exclusions and recovery copy	workspace workflows
+workspace	Workspace	Branch, project or checkpoint	History, file changes and reconciliation	LFS, devices, jobs and service receipts	checkpoints setup	scene_merge_status shared_kit_install shared_kits_list shared_library_import shared_library_search workspace_projects
+release	Build	Release candidate	Readiness by revision and target	Required checks, exceptions and output	ship licenses	release_prepare release_status
+ship	Build	Build profile or platform	Scene list, artifacts and build history	Runner, modules, signing and explicit publish plan	game-ci release	publish_plan steam_achievements
+store-kit	Build	Capture, clip or store target	Crop guides and storefront previews	Dimensions, regions and export formats	licenses release
+game-ci	Build	Pipeline or commit	Job graph and log excerpts	Runner, trigger, cost and artifacts	ship performance	game_ci_preview
+licenses	Build	Dependency or asset set	Attribution and unresolved rights	Source, usage scope and blockers	release store-kit	license_audit
+devlog	Build	Feature, release or date range	Draft with selected clips and changes	Audience, redactions and export	store-kit release
+localization	Build	String table, locale or screen	Language comparison and overflow captures	Missing entries, RTL and fallback	ui-flow accessibility	l10n_visual_qa localization_string_extractor unity_localization_tables
+usage	Settings	Account, run or date range	Cost and token history	Limits, alerts and remaining allowance	agent-review settings	usage_report
+settings	Settings	Project or machine preference	Scoped settings and current layout	Effective value, source and reset	usage toolchain
+setup	Settings	Selected project or starter kit	Readiness checks and proposed file list	Pinned versions, permissions and missing steps	toolchain workspace	doctor_quick system_kits_list unity_setup_project unity_starter_kit_install unity_starter_scene unity_system_kit_hookup
+toolchain	Settings	Runtime or provider	Detected capabilities and compatibility	Executable, version and private credential status	setup settings
+tools	Tools	Selection or search text	Grouped tool destinations	Requirements, restrictions and favorites	forge playtests
