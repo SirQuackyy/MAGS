@@ -226,6 +226,12 @@ impl StudioApp {
             }
             list = list.child(filters);
         }
+        if !preview {
+            if let Some(shared)=self.shared_workflows(cx) {
+                list=list.child(shared);
+                if runs.is_empty(){return list;}
+            }
+        }
         if runs.is_empty() {
             return list.child(card().child(hint(if self.model.ideas.is_empty() {
                 "No workflows yet. Start a request from Home to follow its progress here."

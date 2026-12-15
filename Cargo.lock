@@ -2047,6 +2047,7 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "sha2",
  "studio-core",
  "studio-media",
  "studio-mesh",

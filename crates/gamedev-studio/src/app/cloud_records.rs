@@ -1,0 +1,124 @@
+//! Read the shared Studio reports after a paired project sync. Local-only ideas stay in Studio's own database.
+use anyhow::{Result, bail, ensure};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, path::Path};
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Record {
+    pub title: String,
+    pub summary: String,
+    pub tasks: Vec<Task>,
+}
+#[derive(Clone, Deserialize)]
+pub(super) struct Task {
+    pub id: String,
+    pub title: String,
+    pub role: String,
+    pub detail: String,
+    pub deps: Vec<String>,
+}
+#[derive(Clone, Deserialize)]
+pub(super) struct TaskState {
+    pub id: String,
+    pub state: String,
+}
+#[derive(Clone, Deserialize)]
+pub(super) struct Change {
+    pub path: String,
+}
+#[derive(Clone, Default, Deserialize)]
+pub(super) struct Execution {
+    pub tasks: Vec<TaskState>,
+    #[serde(default)]
+    pub changes: Vec<Change>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CloudFlow {
+    pub gate: String,
+    pub blueprint_digest: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub sequence: u64,
+    pub blueprint: Record,
+    #[serde(default)]
+    pub execution: Option<Execution>,
+    #[serde(skip)]
+    pub digest: String,
+}
+
+fn valid_job(s: &str) -> bool {
+    let Some(id) = s.strip_prefix("cloud-") else {
+        return false;
+    };
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}
+
+pub(super) fn read(root: &Path) -> Result<Vec<CloudFlow>> {
+    let dir = root.join("Docs").join("Blueprints");
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    ensure!(
+        dir.canonicalize()? == root.canonicalize()?.join("Docs/Blueprints"),
+        "Unsafe workflow folder"
+    );
+    let mut flows = BTreeMap::<String, CloudFlow>::new();
+    let mut sequences = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(job) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".json"))
+            .filter(|n| valid_job(n))
+        else {
+            continue;
+        };
+        ensure!(
+            entry.file_type()?.is_file() && entry.metadata()?.len() <= 4 * 1024 * 1024,
+            "Invalid shared workflow file"
+        );
+        let bytes = fs::read(entry.path())?;
+        let mut flow: CloudFlow = serde_json::from_slice(&bytes)?;
+        if flow.source.is_empty() {
+            flow.source = job.to_owned();
+        }
+        ensure!(
+            valid_job(&flow.source)
+                && flow.blueprint_digest.len() == 64
+                && flow.blueprint_digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid workflow identity"
+        );
+        if !sequences.insert((flow.source.clone(), flow.sequence)) {
+            bail!("Conflicting workflow records");
+        }
+        flow.digest = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if flows
+            .get(&flow.source)
+            .is_none_or(|prior| prior.sequence < flow.sequence)
+        {
+            flows.insert(flow.source.clone(), flow);
+        }
+    }
+    let mut rows: Vec<_> = flows.into_values().collect();
+    rows.sort_by(|a, b| {
+        a.blueprint
+            .title
+            .cmp(&b.blueprint.title)
+            .then(a.source.cmp(&b.source))
+    });
+    Ok(rows)
+}

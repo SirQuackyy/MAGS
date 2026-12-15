@@ -1,5 +1,7 @@
 //! Settings: everything in `%APPDATA%\gamedev-studio\config.toml`, editable in-app.
 
+#[path = "shared_workflows.rs"]
+mod shared_workflows;
 use super::StudioApp;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -14,6 +16,9 @@ struct Connection {
     route: String,
     jobs: String,
     receipt: String,
+    cloud_flows: Vec<super::cloud_records::CloudFlow>,
+    flow_error: bool,
+    connected: bool,
 }
 type Connections = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Connection>>>;
 
@@ -69,6 +74,8 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
 
 pub struct SettingsForm {
     workspace: Entity<TextInput>,
+    workflow_prompt: Entity<TextInput>,
+    cloud_confirmation: Option<(std::path::PathBuf,String,String)>,
     cloud_action: Entity<TextInput>,
     cloud_request: Entity<TextInput>,
     connections: Connections,
@@ -99,6 +106,8 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
+            workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or revision feedback", true)),
+            cloud_confirmation: None,
             workspace: input(cx, "Pairing name from your desktop or phone", String::new()),
             cloud_action: input(cx, "role/tool", "studio/codex".into()),
             cloud_request: cx.new(|cx| TextInput::new(cx, "Codex request or tool arguments as JSON", true)),
@@ -176,8 +185,13 @@ impl StudioApp {
                 while let Some(line) = lines.next_line().await? {
                     if line == "MAGS_CONNECTED" { watching = true; }
                     if let Some((level, text)) = session_message(&line) {
+                        let reports = if line.starts_with("MAGS_HEAD ") {
+                            let path=root.clone();
+                            Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
+                        } else {None};
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
+                        if line=="MAGS_CONNECTED" {view.connected=true;}
                         if line.starts_with("MAGS_QUEUED ") {
                             view.receipt = text.clone();
                             view.message = "Follow the job from either device.".into();
@@ -190,6 +204,10 @@ impl StudioApp {
                             }
                         } else if line.starts_with("MAGS_HEAD ") {
                             view.head = text.clone();
+                            if let Some(reports)=reports {
+                                view.flow_error=reports.is_err();
+                                view.cloud_flows=reports.unwrap_or_default();
+                            }
 
                             view.message = "Project checked".into();
                         } else if line.starts_with("MAGS_JOBS ") { view.jobs = text.clone(); }
@@ -202,6 +220,7 @@ impl StudioApp {
                 anyhow::ensure!(child.wait().await?.success(), "Check pairing, browser sign-in, network and adapter version.");
                 let mut map = state.lock().unwrap();
                 let view = map.entry(root.clone()).or_default();
+                if action=="stop" || watching {view.connected=false;}
                 if action == "stop" || (watching && !view.message.starts_with("Conflicting")) {
                     view.message = "Disconnected".into();
                     view.jobs.clear();
@@ -211,6 +230,7 @@ impl StudioApp {
             if result.is_err() {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root).or_default();
+                if action=="watch" || action=="stop" {entry.connected=false;}
                 match action {
                     "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
                     "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),

@@ -1,0 +1,146 @@
+use super::{StudioApp, cloud_payload};
+use crate::widgets::{button, theme::*};
+use gpui::{Context, div, prelude::*, rgb};
+use studio_core::events::Level;
+
+impl StudioApp {
+    pub(in crate::app) fn shared_workflows(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let root = self.backend.studio()?.paths.root.clone();
+        let view = self.settings.connections.lock().ok()?.get(&root)?.clone();
+        if view.head.is_empty() {
+            return None;
+        }
+        let mut panel = self.nav.sections.panel("Shared cloud workflows");
+        if view.flow_error {
+            return Some(
+                panel.child("Could not read the synced workflow records. Sync the project again."),
+            );
+        }
+        let request_root = root.clone();
+        if view.connected {
+            panel = panel.child(self.settings.workflow_prompt.clone()).child(
+                button("shared-new", "Plan feature in cloud", ACCENT).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let text = this.settings.workflow_prompt.read(cx).text.trim();
+                        if !text.is_empty() {
+                            if let Some(body) =
+                                cloud_payload("studio/codex", &format!("feature: {text}"))
+                            {
+                                this.project_session(&request_root, "submit", Some(body.into()));
+                            }
+                        }
+                    },
+                )),
+            );
+        }
+        for (i, flow) in view.cloud_flows.into_iter().enumerate() {
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT))
+                        .child(flow.blueprint.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(ACCENT))
+                        .child(flow.gate.replace('-', " ")),
+                )
+                .child(div().text_xs().child(flow.blueprint.summary.clone()));
+            for task in &flow.blueprint.tasks {
+                let state = flow
+                    .execution
+                    .as_ref()
+                    .and_then(|e| e.tasks.iter().find(|t| t.id == task.id))
+                    .map(|t| t.state.as_str())
+                    .unwrap_or("planned");
+                let deps = if task.deps.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · after {}", task.deps.join(", "))
+                };
+                card = card
+                    .child(div().text_xs().child(format!(
+                        "{} · {} · {}{}",
+                        task.title, task.role, state, deps
+                    )))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(task.detail.clone()),
+                    );
+            }
+            if let Some(exec) = &flow.execution {
+                for change in &exec.changes {
+                    card = card.child(div().text_xs().child(change.path.clone()));
+                }
+            }
+            let choices: &[(&str, &str)] = match (view.connected, flow.gate.as_str()) {
+                (true, "awaiting-approval") => &[
+                    ("approve", "Accept blueprint"),
+                    ("revise", "Request revision"),
+                    ("reject", "Reject blueprint"),
+                ],
+                (true, "ready-for-review") => {
+                    &[("apply", "Apply changes"), ("discard", "Discard changes")]
+                }
+                _ => &[],
+            };
+            let mut actions = div().flex().flex_wrap().gap_2();
+            for (j, &(verb, label)) in choices.iter().enumerate() {
+                let root = root.clone();
+                let source = flow.source.clone();
+                let digest = flow.digest.clone();
+                let blueprint = flow.blueprint_digest.clone();
+                let ticket = (root.clone(), digest.clone(), verb.to_owned());
+                let armed = self.settings.cloud_confirmation.as_ref() == Some(&ticket);
+                let label = if armed {
+                    format!("Confirm · {label}")
+                } else {
+                    label.to_string()
+                };
+                actions = actions.child(
+                    button(("shared-decision", (i * 4 + j) as u64), label, ACCENT)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.settings.cloud_confirmation.as_ref() != Some(&ticket) {
+                            this.settings.cloud_confirmation = Some(ticket.clone());
+                            cx.notify();
+                            return;
+                        }
+                        this.settings.cloud_confirmation = None;
+                        let note = this.settings.workflow_prompt.read(cx).text.trim();
+                        let command = match verb {
+                            "apply" | "discard" => format!("{verb} workflow {source} {digest}"),
+                            "approve" => format!(
+                                "approve feature {source} {blueprint}: Accept and queue workflow"
+                            ),
+                            _ if !note.is_empty() => {
+                                format!("{verb} feature {source} {blueprint}: {note}")
+                            }
+                            _ => {
+                                this.backend.log(
+                                    Level::Warn,
+                                    "sync",
+                                    "Enter feedback for this blueprint first.",
+                                );
+                                cx.notify();
+                                return;
+                            }
+                        };
+                        if let Some(body) = cloud_payload("studio/codex", &command) {
+                            this.project_session(&root, "submit", Some(body.into()));
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            panel = panel.child(card.child(actions));
+        }
+        Some(panel)
+    }
+}
