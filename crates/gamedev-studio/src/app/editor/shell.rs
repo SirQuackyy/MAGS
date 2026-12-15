@@ -498,6 +498,11 @@ impl StudioApp {
                 ),
                 _ => "Local".to_string(),
             }));
+        if e.connected && !e.modern {
+            tools = strip().child(label(
+                "Legacy AgentBridge   ·   Read-only hierarchy   ·   Use Still or open Unity",
+            ));
+        }
         let mut viewport = col()
             .relative()
             .flex_1()

@@ -3,6 +3,13 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0-preview.1]
+
+- Add an optional project-bound Editor session with object IDs, revision checks, grouped edits and Undo.
+- Add an experimental local URP camera and Game stream on Unity 6 with asynchronous GPU readback. Input requires the new Input System.
+- Preserve protocol 1 control commands. Discover the optional features by command and stream capability.
+- Locate the compiler in the bundled Editor SDK on macOS.
+
 ## [0.10.1]
 
 - Report failed test setup and separate the wait for a start callback from test execution and Editor shutdown.

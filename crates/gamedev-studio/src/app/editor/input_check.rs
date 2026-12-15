@@ -14,7 +14,10 @@ impl StudioApp {
             let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
-            let steps:&[&str]=if panels {
+            let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
+            let steps:&[&str]=if legacy {
+                &["ctrl-1","select","ctrl-z","ctrl-s","still-click","wait","ctrl-shift-c","finish"]
+            } else if panels {
                 &["ctrl-1","select","next-row","prev-row","f","wait","ctrl-d","undo-duplicate","select","snap","undo-snap","ctrl-s","ctrl-4","ctrl-3","shift-space","shift-space","ctrl-5","ctrl-tab","ctrl-shift-tab","ctrl-1","ctrl-shift-p","ctrl-k","escape","cmd-k","escape","ctrl-6","ctrl-7","ctrl-0","ctrl-shift-b","ctrl-1","finish"]
             } else if text {
                 &["prompt","q","w","e","r","t","y","shift-enter","compose","ctrl-z","ctrl-shift-z","cmd-a","delete","cmd-z","cmd-shift-z","ctrl-z","left","shift-left","z","ctrl-shift-z","finish"]
@@ -26,7 +29,7 @@ impl StudioApp {
                 if start.elapsed()>Duration::from_secs(40){println!("MAGS_INPUT_TIMEOUT {index}");cx.update(|app|app.quit());break}
                 let ready=this.update(cx,|app,_|{
                     let e=&app.editor;
-                    e.connected && e.modern && !e.busy && e.drag.is_none() && !e.rows.is_empty()
+                    e.connected && (e.modern!=legacy) && !e.busy && e.drag.is_none() && !e.rows.is_empty()
                 }).unwrap_or(false);
                 if !ready || start.elapsed()<Duration::from_millis(650){continue}
                 let step=steps[index];
@@ -40,6 +43,7 @@ impl StudioApp {
                 let info=this.update(cx,|app,cx|{
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
+                    if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
                     if panels {println!("MAGS_PANEL step={step} tab={:?} panel={:?} max={} palette={} selected={} rows={} dirty={} y={}",app.tab,e.panel,e.maximized,app.palette_open,e.state["selection"]["name"],e.rows.len(),e.state["dirty"],e.state["selection"]["rotation"][1]);}
                     if play { println!("MAGS_GAME step={step} playing={} paused={} capture={} game={:?}",e.state["playing"],e.state["paused"],e.capture,e.game.as_ref().map(|f|f.seq)); }
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
@@ -85,8 +89,8 @@ impl StudioApp {
                         "activate"=>{cx.activate(true);w.activate_window();},
                         "down"=>{w.dispatch_keystroke(Keystroke::parse("w").unwrap(),cx);},
                         "up"=>{w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:Keystroke::parse("w").unwrap()}),cx);},
-                        "capture"|"select"|"tests"=>{
-                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(692.,290.)}else{(823.,507.)};
+                        "capture"|"select"|"tests"|"still-click"=>{
+                            let (x,y)=if step=="select"{(74.,183.)}else if step=="capture"{(692.,290.)}else if step=="still-click"{(777.,52.)}else{(823.,507.)};
                             w.dispatch_event(mov(x,y,None),cx);
                             w.dispatch_event(down(x,y),cx);
                             w.dispatch_event(up(x,y),cx);

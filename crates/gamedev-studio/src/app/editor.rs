@@ -200,6 +200,24 @@ async fn work(
     Ok(())
 }
 
+fn legacy_rows(roots: &Value) -> Vec<Value> {
+    fn visit(nodes: &Value, depth: u32, rows: &mut Vec<Value>) {
+        if depth > 64 {
+            return;
+        }
+        for node in nodes.as_array().into_iter().flatten() {
+            if rows.len() >= 2048 {
+                break;
+            }
+            rows.push(json!({"name":node["name"],"depth":depth}));
+            visit(&node["children"], depth + 1, rows);
+        }
+    }
+    let mut rows = Vec::new();
+    visit(roots, 0, &mut rows);
+    rows
+}
+
 struct Drag {
     field: &'static str,
     axis: usize,
@@ -360,14 +378,26 @@ impl Editor {
             }
             Reply::Legacy(v, mode) => {
                 self.state = json!({"playing":mode["isPlaying"],"paused":mode["isPaused"]});
-                self.rows = v["roots"].as_array().cloned().unwrap_or_default();
+                self.rows = legacy_rows(&v["roots"]);
+                if let Some(scene) = v["scenes"]
+                    .as_array()
+                    .and_then(|scenes| scenes.iter().find(|s| s["isActive"] == true))
+                {
+                    self.state["activeScene"] = scene["path"].clone();
+                    self.state["dirty"] = scene["isDirty"].clone();
+                }
                 self.connected = true;
                 self.message = "Legacy bridge · read-only hierarchy".into();
             }
             Reply::Poll(v) => {
                 if self.drag.is_none() && !self.busy {
                     let stale = self.modern && self.tree_revision != v["treeRevision"];
-                    self.state = v;
+                    if self.modern {
+                        self.state = v;
+                    } else {
+                        self.state["playing"] = v["playing"].clone();
+                        self.state["paused"] = v["paused"].clone();
+                    }
                     if stale {
                         self.object("snapshot", json!({}));
                     }
