@@ -77,6 +77,7 @@ fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
             && repo.head()?.shorthand()? == role_branch(idea, item.role),
         "Wrong worktree or branch"
     );
+    crate::review::require_clear(item)?;
     let head = repo.head()?.peel_to_commit()?.id().to_string();
     let mut files = vec![];
     let mut total = 0;

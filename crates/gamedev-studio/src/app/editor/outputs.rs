@@ -9,6 +9,8 @@ use std::io::Read;
 use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
 mod comparison;
+mod receipts;
+use studio_core::review::{ImportReceipt, Recovery};
 #[cfg(target_os = "macos")]
 mod movie;
 const BLUE: u32 = 0x305ece;
@@ -62,12 +64,17 @@ impl Item {
     }
     fn parent_submission(&self) -> Option<Self> {
         let r = self.review.as_ref()?;
-        if r.status != ReviewStatus::Pending || self.rel == Path::new(&r.path) {
+        let primary = match r.status {
+            ReviewStatus::Pending => &r.path,
+            ReviewStatus::Imported => r.destination.as_ref()?,
+            _ => return None,
+        };
+        if self.rel == Path::new(primary) || self.root != r.worktree {
             return None;
         }
         Some(Self {
             root: r.worktree.clone(),
-            rel: r.path.clone().into(),
+            rel: primary.clone().into(),
             source: "Review",
             review: self.review.clone(),
         })
@@ -282,7 +289,11 @@ fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
             );
         } else {
             ensure!(r.sha256 == sha, "Submission changed · request a new review");
-            if r.status == ReviewStatus::Pending {
+            if r.status == ReviewStatus::Imported {
+                // A saved receipt names the imported folder. Never rediscover
+                // attachments in a newer staging revision with the same name.
+                included = studio_core::review::included_files(r)?;
+            } else if r.status == ReviewStatus::Pending {
                 included = studio_core::review::verify_included_files(r)?;
                 // The parent can be accepted without opening each sidecar.
                 // Never offer import when a companion is only a pointer.
@@ -438,7 +449,10 @@ pub(super) struct Browser {
     limited: bool,
     loaded: Option<Loaded>,
     error: Option<String>,
-    pending: bool,
+    pending: Option<Arc<()>>,
+    receipts: std::collections::HashMap<i64, ImportReceipt>,
+    latest_import: Option<i64>,
+    decision_notice: Option<String>,
     scan: bool,
     reference: Option<Photo>,
     zoom: f32,
@@ -605,28 +619,40 @@ impl StudioApp {
         let token = Arc::new(());
         b.task = Some(token.clone());
         cx.spawn(async move |this, cx| {
-            let (mut files, limit, review) = cx
+            let (mut files, limit, review, receipts) = cx
                 .background_executor()
                 .spawn(async move {
                     let path = root.canonicalize().unwrap_or(root);
                     let (mut files, limit) = catalog(&path);
-                    let mut review = studio
+                    let mut review = studio.as_ref()
                         .and_then(|s| s.db.review_items(None).ok())
                         .unwrap_or_default()
                         .into_iter()
                         .rev()
                         .filter(|r| r.status != ReviewStatus::Superseded)
                         .collect::<Vec<_>>();
+                    #[allow(unused_mut)]
+                    let mut receipts = receipts::read(studio.as_ref().map(|s| &s.db), &review);
                     #[cfg(debug_assertions)]
                     if sample && review.is_empty() {
-                        match review_fixture(&path) {
-                            Ok(row) => review.push(row),
-                            Err(_) => eprintln!("MAGS_REVIEW fixture unavailable"),
+                        if std::env::var_os("MAGS_CHECK_RECEIPT").is_some() {
+                            match receipts::fixture(&path) {
+                                Ok((rows, saved)) => {
+                                    review = rows;
+                                    receipts = saved;
+                                }
+                                Err(_) => eprintln!("MAGS_REVIEW receipt fixture unavailable"),
+                            }
+                        } else {
+                            match review_fixture(&path) {
+                                Ok(row) => review.push(row),
+                                Err(_) => eprintln!("MAGS_REVIEW fixture unavailable"),
+                            }
                         }
                     }
                     review.sort_by_key(|r| r.status != ReviewStatus::Pending);
                     group_pending(&mut files, &review, &path);
-                    (files, limit, review)
+                    (files, limit, review, receipts)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -652,6 +678,7 @@ impl StudioApp {
                     .collect();
                 list.append(&mut files);
                 b.files = list;
+                b.receipts = receipts;
                 b.scan = false;
                 b.limited = limit;
                 let from_project = prefer.is_some();
@@ -1048,7 +1075,7 @@ impl StudioApp {
         let Some(it) = b.chosen.as_ref().and_then(Item::decision_target) else {
             return;
         };
-        if it.status != ReviewStatus::Pending || b.pending {
+        if it.status != ReviewStatus::Pending || b.pending.is_some() {
             return;
         }
         let Some(studio) = self.backend.studio() else {
@@ -1082,7 +1109,13 @@ impl StudioApp {
             .filter(|d| d.sha == it.sha256)
             .and_then(|d| d.comparison.as_ref())
             .map(|v| v.plan.clone());
+        let recovery = match plan.as_ref().and_then(|p| p.recovery.as_ref()) {
+            Some(Recovery::Confirm(r)) if action == 3 => Some(r.clone()),
+            Some(_) => return,
+            None => None,
+        };
         let decision = match action {
+            3 if recovery.is_some() => ReviewDecision::Accept,
             0 if plan.is_some() && b.error.is_none() => {
                 if !b.confirm {
                     b.confirm = true;
@@ -1095,10 +1128,14 @@ impl StudioApp {
             2 if !feedback.is_empty() => ReviewDecision::Reject { reason: feedback },
             _ => return,
         };
-        b.pending = true;
+        let token = Arc::new(());
+        b.pending = Some(token.clone());
+        b.decision_notice = None;
         let root = studio.paths.root.clone();
         let done = self.backend.rt.spawn(async move {
-            if decision == ReviewDecision::Accept {
+            if let Some(receipt) = recovery {
+                studio.restore_import_receipt(id, receipt).await
+            } else if decision == ReviewDecision::Accept {
                 studio
                     .accept_reviewed_output(id, plan.context("Missing destination comparison")?)
                     .await
@@ -1107,17 +1144,39 @@ impl StudioApp {
             }
         });
         cx.spawn(async move |this, cx| {
-            let ok = matches!(done.await, Ok(Ok(())));
+            let failure = match done.await {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(receipts::message(&e)),
+                Err(_) => Some(receipts::UNKNOWN.to_owned()),
+            };
             let _ = this.update(cx, |s, cx| {
                 if s.output_root().as_ref() != Some(&root) {
                     return;
                 }
                 let b = &mut s.editor.outputs;
-                b.pending = false;
-                b.confirm = false;
-                if !ok {
-                    b.error = Some("Decision unconfirmed · refresh history before retrying".into());
+                if !b.pending.as_ref().is_some_and(|p| Arc::ptr_eq(p, &token)) {
+                    return;
+                }
+                b.pending = None;
+                let same = b.chosen.as_ref().and_then(Item::id) == Some(id);
+                if same {
+                    b.confirm = false;
+                }
+                if let Some(reason) = failure {
+                    b.decision_notice = Some(format!("#{id}  ·  {reason}"));
+                    if same {
+                        b.error = Some(reason);
+                    }
                 } else if let Some(studio) = s.backend.studio() {
+                    if matches!(action, 0 | 3) {
+                        b.latest_import = Some(id);
+                    }
+                    // Preserve a user's newer selection while Git was running.
+                    if same {
+                        b.chosen = None;
+                        b.feedback = None;
+                        b.release(cx);
+                    }
                     s.review = studio
                         .db
                         .review_items(None)
@@ -1278,6 +1337,24 @@ impl StudioApp {
                             }))
                     })),
             )
+            .when_some(b.latest_receipt(), |d, (it, receipt)| {
+                let item = it.clone();
+                d.child(receipts::shortcut(it, receipt).on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.editor.outputs.filter = 0;
+                    s.editor.outputs.show_details = true;
+                    s.select_output(item.clone(), cx);
+                    cx.notify();
+                })))
+            })
+            .when_some(b.decision_notice.clone(), |d, message| {
+                d.child(col().flex_none().p_2().bg(rgb(0x3c3024)).text_color(rgb(WARN))
+                    .child(message)
+                    .child(tool("dismiss-review-note", "Dismiss", false).on_click(cx.listener(|s,_,_,cx| {
+                        s.editor.outputs.decision_notice = None;
+                        cx.notify();
+                    }))))
+            })
             .child(
                 row()
                     .p_2()
@@ -1305,13 +1382,16 @@ impl StudioApp {
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
         if let Some(item) = entry {
             if let Some(parent) = item.parent_submission() {
+                let saved = parent.review.as_ref().is_some_and(|r| r.status == ReviewStatus::Imported);
                 info = info
                     .child(section("INCLUDED FILE"))
-                    .child(label(
-                        "Read-only · Review the complete set on the submission.",
-                    ))
+                    .child(label(if saved {
+                        "Read-only · From the imported set."
+                    } else {
+                        "Read-only · Review the complete set on the submission."
+                    }))
                     .child(
-                        tool("return-submission", "‹  Back to submission", true).on_click(
+                        tool("return-submission", if saved { "‹  Back to import" } else { "‹  Back to submission" }, true).on_click(
                             cx.listener(move |s, _, _, cx| s.select_output(parent.clone(), cx)),
                         ),
                     );
@@ -1498,10 +1578,19 @@ impl StudioApp {
                 if let Some(change) = comparison {
                     info = info.child(change.details());
                 }
-                info = info.child(label("Decisions apply to the full set."))
+                if item.review.as_ref().is_some_and(|r| r.status == ReviewStatus::Imported) {
+                    if b.loaded.is_some() {
+                        info = info.child(div().text_color(rgb(OK)).child("File matches the imported set"));
+                    }
+                } else {
+                    info = info.child(label("Decisions apply to the full set."));
+                }
             } else if let Some(r) = &item.review {
+                if let Some(receipt) = b.receipts.get(&r.id) {
+                    info = info.child(receipts::details(receipt, b.loaded.as_ref(), cx));
+                }
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
-                    info = info.child(section("INCLUDED IN IMPORT"));
+                    info = info.child(section(if r.status == ReviewStatus::Imported { "IMPORTED WITH THIS FILE" } else { "INCLUDED IN IMPORT" }));
                     for (i, file) in l.included.iter().enumerate() {
                         let action = l
                             .comparison
@@ -1560,11 +1649,24 @@ impl StudioApp {
                 }
                 if self.editor.lab.is_some() {
                     info = info.child(label("Disposable review fixture · Decisions disabled"));
+                } else if let Some(state) = comparison.and_then(|c| c.plan.recovery.as_ref()) {
+                    info = info.child(section("INTERRUPTED IMPORT"));
+                    info = match state {
+                        Recovery::Inspect => info.child(div().text_color(rgb(WARN))
+                            .child("Check the role branch and its mags-review-import record before deciding. Files have been preserved.")),
+                        Recovery::Confirm(saved) => info
+                            .child(format!("Verified commit {}", saved.commit.chars().take(10).collect::<String>()))
+                            .child(label("Restore the review record and clear matching staged copies. The Git commit stays unchanged."))
+                            .when(b.pending.is_none(), |d| d.child(
+                                tool("restore-receipt", "Restore receipt", true)
+                                    .on_click(cx.listener(|s,_,_,cx| s.decide_output(3,cx)))
+                            )),
+                    };
                 } else if r.status == ReviewStatus::Pending {
                     let feedback = b.feedback.as_ref().unwrap();
                     let has_note = !feedback.read(cx).text.trim().is_empty();
                     info = info.child(section("REVIEW NOTE")).child(feedback.clone());
-                    if b.pending {
+                    if b.pending.is_some() {
                         info = info.child(label("Waiting for decision receipt…"))
                     } else {
                         info = info
@@ -1918,7 +2020,12 @@ impl StudioApp {
             let video = std::env::var_os("MAGS_CHECK_MOVIE").is_some();
             let staged = std::env::var_os("MAGS_REVIEW_FIXTURE").is_some();
             let comparison=staged && std::env::var_os("MAGS_CHECK_COMPARE").is_some();
-            let steps:&[(&str,f32,f32,f32)] = if comparison { &[
+            let receipt = staged && std::env::var_os("MAGS_CHECK_RECEIPT").is_some();
+            let steps:&[(&str,f32,f32,f32)] = if receipt { &[
+                ("open",0.,0.,0.),("receipt",74.,690.,0.),("included",998.,581.,0.),
+                ("back",1000.,207.,0.),("pending",74.,119.,0.),
+                ("return",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else if comparison { &[
                 ("folders",322.,537.,0.),("project",404.,537.,0.),("all",262.,537.,0.),
                 ("refresh",826.,537.,0.),("open",0.,0.,0.),("attach",977.,312.,0.),
                 ("current",750.,130.,0.),("proposed",858.,130.,0.),("wipe",805.,130.,0.),
@@ -1945,6 +2052,12 @@ impl StudioApp {
                     if video {
                         let times=b.loaded.as_ref().map(|l|l.times.as_slice()).unwrap_or_default();
                         println!("MAGS_MOVIE before={step} samples={} frame={} time={:?} playing={} blocked={}",times.len(),b.frame,times.get(b.frame),b.advance_at.is_some(),b.error.is_some());
+                    }
+                    if receipt {
+                        let saved = b.chosen.as_ref().and_then(Item::id).and_then(|id|b.receipts.get(&id));
+                        println!("MAGS_RECEIPT before={step} receipts={} selected={} matches={} pending={} offline={}", b.receipts.len(),
+                            saved.map_or(0, |v|v.id), saved.is_some_and(|v|b.loaded.as_ref().is_some_and(|l|l.sha==v.sha256)),
+                            b.chosen.as_ref().and_then(Item::decision_target).is_some(),s.editor.lab.is_some());
                     }
                     if comparison {
                         let e=&s.editor;
@@ -2406,6 +2519,23 @@ fn included_files_have_read_only_inspection_and_exact_return() {
     std::fs::write(&child, b"modified").unwrap();
     assert!(inspect(&second).is_err());
     assert!(inspect(&parent).is_err());
+
+    let mut imported = parent.clone();
+    let owner = imported.review.as_mut().unwrap();
+    owner.status = ReviewStatus::Imported;
+    owner.destination = Some("Assets/Imported/Lamp.glb".into());
+    imported.rel = PathBuf::from(owner.destination.as_ref().unwrap());
+    let dest = imported.root.join(&imported.rel);
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::copy(parent.file().unwrap(), &dest).unwrap();
+    let installed = imported.attachment(&data.included[0]);
+    std::fs::write(installed.root.join(&installed.rel),b"original").unwrap();
+    assert_eq!(inspect(&imported).unwrap().included, data.included);
+    assert_eq!(inspect(&installed).unwrap().text.as_deref(), Some("original"));
+    assert!(installed.parent_submission().unwrap().same(&imported));
+    assert!(installed.decision_target().is_none() && imported.decision_target().is_none());
+    std::fs::write(installed.root.join(&installed.rel),b"modified").unwrap();
+    assert!(inspect(&installed).is_err());
 }
 
 #[test]

@@ -2116,13 +2116,19 @@ impl Studio {
         self.review_decision_inner(item_id, ReviewDecision::Accept, None, Some(plan)).await
     }
 
-    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, from_phone: Option<crate::db::ReviewItem>, comparison: Option<review::ImportPlan>) -> Result<()> {
+    /// Restore a lost local confirmation without dispatching another import.
+    pub async fn restore_import_receipt(self: Arc<Self>, item_id: i64, receipt: review::ImportReceipt) -> Result<()> {
+        let item = review::recover_receipt(&self.db, item_id, &receipt)?;
+        self.review_decision_inner(item_id, ReviewDecision::Accept, Some(item), None).await
+    }
+
+    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, already_recorded: Option<crate::db::ReviewItem>, comparison: Option<review::ImportPlan>) -> Result<()> {
         let item = self.db.review_item(item_id)?.context("review item not found")?;
-        if from_phone.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
+        if already_recorded.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
         match decision {
             ReviewDecision::Accept => {
-                let preserve_verified_bytes = from_phone.is_some();
-                let (item,dest)=if let Some(approved)=from_phone {
+                let preserve_verified_bytes = already_recorded.is_some() || comparison.is_some();
+                let (item,dest)=if let Some(approved)=already_recorded {
                     let destination=approved.destination.clone().context("Missing import destination")?;
                     (approved,destination)
                 } else if let Some(plan) = comparison {
@@ -2168,7 +2174,7 @@ impl Studio {
                 self.settle_asset_task(&item.idea_id, item.role, &item.worktree)?;
             }
             ReviewDecision::Reject { reason } => {
-                let item=if let Some(done)=from_phone {done} else {review::reject(&self.db,item_id,&reason)?};
+                let item=if let Some(done)=already_recorded {done} else {review::reject(&self.db,item_id,&reason)?};
                 self.settle_asset_task(&item.idea_id, item.role, &item.worktree)?;
                 let this = self.clone();
                 tokio::spawn(async move {
@@ -2178,7 +2184,7 @@ impl Studio {
                 });
             }
             ReviewDecision::SendBack { feedback } => {
-                let item=if let Some(done)=from_phone {done} else {review::send_back(&self.db,item_id,&feedback)?};
+                let item=if let Some(done)=already_recorded {done} else {review::send_back(&self.db,item_id,&feedback)?};
                 self.reopen_asset_task(&item.idea_id, item.role, &item.worktree)?;
                 let this = self.clone();
                 tokio::spawn(async move {
@@ -2220,12 +2226,11 @@ impl Studio {
     }
 
     fn settle_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
-        if self.pending_reviews(idea, role, wt)? > 0 {
-            return Ok(());
-        }
+        let isolated = self.load_dag(idea)?.parallel_role(role);
         for (n, _, _) in self.db.tasks(idea)? {
-            if n.role == role && n.status == TaskStatus::AwaitingReview && (!self.load_dag(idea)?.parallel_role(role) || self.task_checkout(idea,&n)?.0==wt) {
-                self.db.set_task_status(idea, &n.id, TaskStatus::Done)?;
+            if n.role == role && n.status == TaskStatus::AwaitingReview
+                && (!isolated || self.task_checkout(idea, &n)?.0 == wt)
+                && self.db.finish_reviewed_task(idea, &n.id, role, isolated.then_some(wt))? {
                 self.emit(StudioEvent::Task { idea: idea.into(), task: n.id, status: TaskStatus::Done });
             }
         }

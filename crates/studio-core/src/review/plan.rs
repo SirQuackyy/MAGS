@@ -5,10 +5,12 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportPlan {
     pub files: Vec<ImportChange>,
+    pub recovery: Option<Recovery>,
     id: i64,
     revision: i64,
     worktree: PathBuf,
     staged: String,
+    pub(super) base: Option<super::import::Target>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +18,14 @@ pub struct ImportChange {
     pub destination: String,
     pub current: Option<IncludedFile>,
     pub proposed: IncludedFile,
+}
+
+impl ImportPlan {
+    pub fn base(&self) -> Option<(&str, &str)> {
+        self.base
+            .as_ref()
+            .map(|v| (v.branch.as_str(), v.head.as_str()))
+    }
 }
 
 impl ImportChange {
@@ -86,13 +96,17 @@ pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
             proposed,
         });
     }
-    Ok(ImportPlan {
+    let mut plan = ImportPlan {
         files,
+        recovery: None,
         id: item.id,
         revision: item.revision.into(),
         worktree: item.worktree.canonicalize()?,
         staged: item.path.clone(),
-    })
+        base: super::import::review_target(item)?,
+    };
+    plan.recovery = super::import::recovery::inspect(item, &plan);
+    Ok(plan)
 }
 
 #[cfg(test)]

@@ -513,6 +513,21 @@ impl Db {
         })
     }
 
+    /// Only the decision that actually releases the last review may announce
+    /// completion. Account for another desktop/phone decision or cancellation
+    /// between reading the DAG and trying to wake its dependents.
+    pub(crate) fn finish_reviewed_task(&self, idea: &str, task: &str, role: Role, isolated: Option<&Path>) -> Result<bool> {
+        self.with(|c| c.execute(
+            "UPDATE tasks SET status='done', updated_ms=?4
+             WHERE idea_id=?1 AND task_id=?2 AND role=?3 AND status='awaiting-review'
+               AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))
+               AND NOT EXISTS (SELECT 1 FROM review_items
+                   WHERE idea_id=?1 AND role=?3 AND (?5 IS NULL OR worktree=?5)
+                     AND status IN ('pending','sent-back'))",
+            params![idea, task, role.dir(), now_ms(), isolated.map(|path| path.to_string_lossy())],
+        ).map(|changed| changed == 1))
+    }
+
     pub fn set_task_thread(&self, idea: &str, task: &str, thread: &str, turn: Option<&str>) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -806,7 +821,7 @@ impl Db {
     // Reserve the exact pending revision before touching files. No competing decision or
     // resubmission can interleave with the move. A failed Git operation may still require
     // manual worktree recovery and must never be retried automatically.
-    pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, apply: impl FnOnce() -> Result<(crate::review::ImportReceipt, PathBuf)>, cleanup: impl FnOnce(&Path)) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
@@ -815,8 +830,18 @@ impl Db {
             params![item.id, dest, now_ms(), item.revision, item.sha256],
         )?;
         anyhow::ensure!(changed == 1, "review changed, refresh before importing");
-        apply()?;
-        tx.commit()?;
+        let (receipt, dir) = apply()?;
+        // Once Git has committed, an unconfirmed SQLite receipt must never
+        // turn into a replay. Keep the worktree journal for reconciliation.
+        let persist = (|| -> Result<()> {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                params![crate::review::ImportReceipt::key(item.id),serde_json::to_string(&receipt)?])?;
+            tx.commit()?;
+            Ok(())
+        })();
+        persist.map_err(|_| crate::review::ImportFailure::Inspect)?;
+        // Keep the connection reserved until matching staged inputs are gone.
+        cleanup(&dir);
         Ok(())
     }
 

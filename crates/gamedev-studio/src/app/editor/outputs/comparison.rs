@@ -94,6 +94,16 @@ impl Comparison {
                     .child(div().flex_1())
                     .child(label("Role worktree")),
             )
+            .when_some(self.plan.base(), |d, (branch, head)| {
+                d.child(
+                    label(format!(
+                        "{}  ·  {}",
+                        branch,
+                        head.chars().take(10).collect::<String>()
+                    ))
+                    .truncate(),
+                )
+            })
             .child(entry.destination.clone())
             .child(label("Current"))
             .child(current)

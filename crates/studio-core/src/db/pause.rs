@@ -304,6 +304,91 @@ mod tests {
             .status
     }
     #[test]
+    fn review_completion_is_scoped_once_and_keeps_manual_holds() {
+        let (dir, db, id) = fixture();
+        let role = db
+            .tasks(&id)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _, _)| n.id == "t0")
+            .unwrap()
+            .0
+            .role;
+        db.set_task_status(&id, "t0", TaskStatus::AwaitingReview)
+            .unwrap();
+        let peer = Db::open(&dir.path().join("studio.db")).unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let add = |root: &Path, name: &str| {
+            peer.insert_review_item(
+                &id,
+                None,
+                AssetKind::Model,
+                role,
+                root,
+                name,
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                "digest",
+            )
+            .unwrap()
+        };
+        let own = add(dir.path(), "a.glb");
+        add(&other, "b.glb");
+        let finish = || {
+            db.finish_reviewed_task(&id, "t0", role, Some(dir.path()))
+                .unwrap()
+        };
+        assert!(!finish());
+        peer.decide_review(own, ReviewStatus::SentBack, Some("change"), None)
+            .unwrap();
+        assert!(!finish());
+        peer.decide_review(own, ReviewStatus::Pending, None, None)
+            .unwrap();
+        peer.decide_review(own, ReviewStatus::Imported, None, Some("Assets/a.glb"))
+            .unwrap();
+        assert!(!db.finish_reviewed_task(&id, "t0", role, None).unwrap());
+        db.change_pause(&id, None, true, None).unwrap().unwrap();
+        assert!(finish());
+        assert!(!peer
+            .finish_reviewed_task(&id, "t0", role, Some(dir.path()))
+            .unwrap());
+        assert_eq!(status(&peer, &id, "t0"), TaskStatus::Done);
+        assert!(!peer.reserve_task(&id, "t1").unwrap());
+        db.change_pause(&id, None, false, None).unwrap().unwrap();
+        let dag = Dag::from_nodes(
+            peer.tasks(&id)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _, _)| n)
+                .collect(),
+        )
+        .unwrap();
+        assert!(dag.ready(&Default::default()).contains(&"t1".to_owned()));
+        assert!(peer.reserve_task(&id, "t1").unwrap());
+    }
+
+    #[test]
+    fn old_decision_cannot_finish_a_cancelled_workflow() {
+        let (_dir, db, id) = fixture();
+        let role = db
+            .tasks(&id)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _, _)| n.id == "t0")
+            .unwrap()
+            .0
+            .role;
+        db.set_task_status(&id, "t0", TaskStatus::AwaitingReview)
+            .unwrap();
+        db.end_workflow(&id, false, None).unwrap().unwrap();
+        assert!(!db.finish_reviewed_task(&id, "t0", role, None).unwrap());
+        assert_eq!(status(&db, &id, "t0"), TaskStatus::Cancelled);
+    }
+
+    #[test]
     fn upgrade_reloads_graph_and_resumes_independent_tasks_only() {
         let (dir, db, id) = fixture();
         assert!(db.reserve_task(&id, "t1").unwrap());

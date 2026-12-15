@@ -1,5 +1,9 @@
 //! Tier-2 per-asset review gate: accept & import, reject, send back.
 
+mod import;
+pub use import::{ImportFailure, ImportReceipt};
+pub use import::recovery::{recover_receipt, Recovery};
+pub(crate) use import::recovery::require_clear;
 mod plan;
 pub use plan::{import_plan, ImportChange, ImportPlan};
 
@@ -148,79 +152,23 @@ pub fn accept_compared(db: &Db, id: i64, expected: &ImportPlan) -> Result<(Revie
 }
 
 fn accept_inner(db: &Db, id: i64, expected: Option<&ImportPlan>) -> Result<(ReviewItem, String)> {
-    let (item, src, files) = verified_pending(db, id)?;
+    let (item, _, files) = verified_pending(db, id)?;
     let dest_rel = destination_for(item.kind, &item.idea_id, &item.path)?;
-    let (dest, _) = resolve_in_root(&item.worktree, &dest_rel)?;
-    let mut moves = vec![(src.clone(), dest.clone(), item.sha256.clone())];
-    for file in files {
-        moves.push((src.with_file_name(&file.name), dest.with_file_name(&file.name), file.sha256));
-    }
-    for (_, out, _) in &moves {
-        if out.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-            bail!("invalid import destination");
-        }
-    }
-    db.import_pending(&item, &dest_rel, || {
-        // Recheck the entire set inside the serialized decision, before the first move.
-        if let Some(shown) = expected {
-            anyhow::ensure!(&import_plan(&item)? == shown, "Import destination changed. Refresh the comparison.");
-        }
-        std::fs::create_dir_all(dest.parent().context("invalid import directory")?)?;
-        for (from, to, expected) in &moves {
-            if !from.symlink_metadata()?.is_file() || sha256_file(from)? != *expected {
-                bail!("asset changed during import, inspect the worktree before retrying");
-            }
-            move_file(from, to)?;
-        }
-        commit_import(&item, &moves, &dest_rel)?;
-        Ok(())
-    })?;
+    db.import_pending(&item, &dest_rel,
+        || import::commit(&item, expected),
+        |dir| import::cleanup(&item, &files, dir),
+    )?;
     Ok((db.review_item(id)?.context("review item not found")?, dest_rel))
 }
 
-// A role worktree may contain other revisions, including work staged in Git.
-fn commit_import(item: &ReviewItem, moves: &[(PathBuf, PathBuf, String)], destination: &str) -> Result<()> {
-    use crate::worktree::git;
-    let root = crate::guard::dunce_canonical(&item.worktree);
-    let files = moves.iter().map(|(_, to, _)| to.clone()).collect::<Vec<_>>();
-    let mut paths = crate::unity_meta::ensure_selected_meta_files(&root, Some(&files))?;
-    for (from, to, expected) in moves {
-        if !to.symlink_metadata()?.is_file() || sha256_file(to)? != *expected {
-            bail!("asset changed during import");
-        }
-        paths.push(to.strip_prefix(&root)?.to_str().context("invalid asset name")?.into());
-        let rel = from.strip_prefix(&root)?.to_str().context("invalid source name")?;
-        if !git(&root, &["--literal-pathspecs", "ls-files", "-z", "--", rel])?.is_empty() {
-            paths.push(rel.into());
-        }
-    }
-    let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
-    add.extend(paths.iter().map(String::as_str));
-    git(&root, &add)?;
-    let message = format!("Accept {} for {} (review #{})", destination, item.idea_id, item.id);
-    let mut commit =
-        vec!["--literal-pathspecs", "-c", "user.name=MAGS", "-c", "user.email=studio@localhost", "commit", "--only", "-q", "-m", &message, "--"];
-    commit.extend(paths.iter().map(String::as_str));
-    git(&root, &commit)?;
-    Ok(())
-}
-
-fn move_file(src: &Path, dst: &Path) -> Result<()> {
-    if std::fs::rename(src, dst).is_err() {
-        std::fs::copy(src, dst)?;
-        std::fs::remove_file(src)?;
-    }
-    Ok(())
-}
-
 pub fn reject(db: &Db, id: i64, reason: &str) -> Result<ReviewItem> {
-    verified_pending(db, id)?;
+    require_clear(&verified_pending(db, id)?.0)?;
     db.decide_review(id, ReviewStatus::Rejected, Some(reason), None)?;
     db.review_item(id)?.context("review item not found")
 }
 
 pub fn send_back(db: &Db, id: i64, feedback: &str) -> Result<ReviewItem> {
-    verified_pending(db, id)?;
+    require_clear(&verified_pending(db, id)?.0)?;
     db.decide_review(id, ReviewStatus::SentBack, Some(feedback), None)?;
     db.review_item(id)?.context("review item not found")
 }
