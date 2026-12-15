@@ -91,8 +91,89 @@ private let audioTypes:Set<String>=["wav","mp3","m4a","aac","aif","aiff","caf","
 private let movieTypes:Set<String>=["mp4","mov","m4v","webm","mkv","avi"]
 private let textTypes:Set<String>=["txt","md","markdown","json","toml","yaml","yml","unity","prefab","asset","mat","anim","controller","meta","asmdef","shader","shadergraph","compute","cginc","hlsl","glsl","cs","js","mjs","ts","swift","rs","py","lua","cpp","c","h","html","xml","uxml","uss","css","csv","tsv","log","gitattributes","gitignore","srt","vtt","usda","mtl"]
 
+private struct MotionPreview:View {
+    let image:CGImageSource
+    let count:Int
+    let open:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var playing=false
+    @State private var index=0
+    private func duration(_ n:Int)->Double {
+        let properties=CGImageSourceCopyPropertiesAtIndex(image,n,nil) as? [String:Any]
+        for container in ["{GIF}","{PNG}","{WebP}","{HEICS}"] {
+            if let values=properties?[container] as? [String:Any],
+               let delay=(values["UnclampedDelayTime"] ?? values["DelayTime"]) as? NSNumber,delay.doubleValue>0 {
+                return min(30,max(1.0/60,delay.doubleValue))
+            }
+        }
+        return 0.125
+    }
+    var body:some View {
+        VStack(spacing:12) {
+            if let frame=CGImageSourceCreateThumbnailAtIndex(image,index,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceShouldCache:false,kCGImageSourceThumbnailMaxPixelSize:1024] as CFDictionary) {
+                Button(action:open) { Image(uiImage:UIImage(cgImage:frame)).resizable().scaledToFit().frame(maxWidth:.infinity) }
+                    .accessibilityLabel("Open full-size animation")
+            }
+            HStack {
+                Button { playing.toggle() } label: {
+                    Image(systemName:playing ? "pause.fill":"play.fill").frame(width:42,height:42)
+                }.accessibilityLabel(playing ? "Pause animation":"Play animation")
+                Slider(value:Binding(get:{Double(index)},set:{playing=false;index=min(count-1,max(0,Int($0)))}),
+                       in:0...Double(count-1),step:1)
+                    .accessibilityLabel("Frame").accessibilityValue("\(index+1) of \(count)")
+                Text("\(index+1) / \(count)").monospacedDigit().font(.caption)
+            }
+        }
+        .onAppear { playing = !reduceMotion && count<=240 }
+        .onChange(of:reduceMotion){_,value in if value { playing=false }}
+        .task(id:playing && phase == .active) {
+            while !Task.isCancelled && playing && phase == .active {
+                do { try await Task.sleep(for:.seconds(duration(index))) } catch { return }
+                if !Task.isCancelled && playing { index=(index+1)%count }
+            }
+        }
+    }
+}
+
 struct ArtifactDetail:View {
-    let item:ResultItem
+    let first:ResultItem
+    @State private var selected:ResultItem?
+    var item:ResultItem {selected ?? first}
+    init(item:ResultItem,catalog:JobArtifacts,files:ArtifactFiles) {
+        self.first=item
+        self.catalog=catalog
+        self.files=files
+    }
+    private var frames:[ResultItem] {
+        catalog.items.filter { $0.detail=="Single view" || $0.detail=="All views" || $0.detail=="Animation" }
+    }
+    private func jump(_ next:ResultItem) {
+        url=nil; error=nil; systemPreview=nil
+        selected=next
+    }
+    @ViewBuilder private var frameControls:some View {
+        let views=frames
+        if views.count>1,let n=views.firstIndex(where:{$0.id==item.id}) {
+            HStack {
+                Button { if n>0 {jump(views[n-1])} } label:{Image(systemName:"chevron.left").frame(width:44,height:44)}
+                    .disabled(n==0).accessibilityLabel("Previous view")
+                Spacer()
+                Menu {
+                    ForEach(views) { view in
+                        Button { jump(view) } label: {
+                            Label(view.name,systemImage:view.id==item.id ? "checkmark":"photo")
+                        }
+                    }
+                } label: { Label("View \(n+1) of \(views.count)",systemImage:"square.grid.2x2") }
+                Spacer()
+                Button { if n+1<views.count {jump(views[n+1])} } label:{Image(systemName:"chevron.right").frame(width:44,height:44)}
+                    .disabled(n==views.count-1).accessibilityLabel("Next view")
+            }.buttonStyle(.bordered)
+        }
+    }
     let catalog:JobArtifacts
     let files:ArtifactFiles
     @State private var url:URL?
@@ -105,6 +186,7 @@ struct ArtifactDetail:View {
                 let ext=url.pathExtension.lowercased()
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
+                        frameControls
                         if models.contains(ext) {
                             ArtifactModel(item:item,url:url,catalog:catalog,files:files).frame(height:420)
                         } else if ["ogg","opus","mid","midi"].contains(ext) {
@@ -113,6 +195,8 @@ struct ArtifactDetail:View {
                             AudioOutput(url:url)
                         } else if movieTypes.contains(ext) {
                             MediaOutput(url:url,audio:false)
+                        } else if ["gif","png","webp","apng"].contains(ext), let source=CGImageSourceCreateWithURL(url as CFURL,nil),CGImageSourceGetCount(source)>1 {
+                            MotionPreview(image:source,count:CGImageSourceGetCount(source)) {systemPreview=url}.id(url)
                         } else if let image=CGImageSourceCreateWithURL(url as CFURL,nil),CGImageSourceGetCount(image)>0,
                                   let frame=CGImageSourceCreateThumbnailAtIndex(image,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary) {
                             Button { systemPreview=url } label:{ Image(uiImage:UIImage(cgImage:frame)).resizable().scaledToFit().frame(maxWidth:.infinity) }.accessibilityLabel("Open full-size image")

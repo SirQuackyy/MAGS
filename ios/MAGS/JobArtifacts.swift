@@ -68,6 +68,20 @@ struct JobArtifacts {
         if let obj=result["structuredContent"] as? [String:Any] {
             if let passed=obj["passed"] as? Int,let failed=obj["failed"] as? Int,let mode=obj["mode"] as? String {
                 summary="\(mode) · \(passed) passed · \(failed) failed · \(obj["skipped"] as? Int ?? 0) skipped"
+            } else if let frames=(obj["frames"] ?? obj["shots"]) as? [[String:Any]],obj["sheet"] is String {
+                let count=frames.count
+                let caption=tool=="lighting_snapshot" ? "lighting view" : tool=="camera_rig_preview" ? "camera angle" : "frame"
+                summary="\(count) \(caption)\(count == 1 ? "" : "s") · Tap the overview or a single image"
+            } else if tool=="lipsync_bake" {
+                let clips=((obj["result"] as? [String:Any])?["clips"] ?? obj["clips"]) as? [[String:Any]]
+                let missing=obj["missing"] as? [[String:Any]]
+                summary="\(clips?.count ?? 0) clips baked · \(missing?.count ?? 0) missing lines"
+            } else if tool=="music_fix",let fixed=obj["fixed"] as? String {
+                summary=(obj["staged"] as? Bool == true ? "Staged copy · " : "Repaired · ")+(fixed as NSString).lastPathComponent
+            } else if tool=="perf_verify",let verdict=obj["summary"] as? String {
+                summary=String(verdict.prefix(300))
+            } else if tool=="items_build",let count=obj["items"] as? Int {
+                summary="\(count) items · \(obj["recipes"] as? Int ?? 0) recipes · \(obj["tables"] as? Int ?? 0) loot tables"
             } else if let ok=obj["succeeded"] as? Bool { summary=ok ? "Compilation succeeded" : "Compilation failed" }
         }
         for (n,c) in (result["content"] as? [[String:Any]] ?? []).enumerated() {
@@ -75,7 +89,10 @@ struct JobArtifacts {
             let resource=(c["resource"] as? [String:Any]) ?? c
             let label=(resource["name"] as? String) ?? (resource["uri"] as? String).flatMap { URL(string:$0)?.lastPathComponent }
             if let encoded=(resource["data"] ?? resource["blob"]) as? String,let bytes=Data(base64Encoded:encoded) {
-                rows.append(ResultItem(id:key,name:name(bytes,mime:resource["mimeType"] as? String,suggested:label),source:.embedded(bytes),detail:"Embedded output"))
+                let file=name(bytes,mime:resource["mimeType"] as? String,suggested:label)
+                let isFrame=["cutscene_preview","lighting_snapshot","camera_rig_preview","vfx_preview"].contains(tool)
+                let detail=isFrame ? (file.hasSuffix("overview.jpg") ? "All views" : file.hasSuffix(".gif") ? "Animation" : "Single view") : "Embedded output"
+                rows.append(ResultItem(id:key,name:file,source:.embedded(bytes),detail:detail))
             } else if let text=resource["text"] as? String {
                 let bytes=Data(text.utf8), json=(try? JSONSerialization.jsonObject(with:bytes)) != nil
                 rows.append(ResultItem(id:key,name:label ?? (json ? "Result.json":"Result.txt"),source:.embedded(bytes),detail:"Tool response"))
@@ -85,6 +102,10 @@ struct JobArtifacts {
            let pretty=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes]),
            !rows.contains(where:{ if case .embedded(let b)=$0.source,let parsed=try? JSONSerialization.jsonObject(with:b),let o=parsed as? NSObject,let v=value as? NSObject { return o.isEqual(v) };return false }) {
             rows.append(ResultItem(id:"structured",name:"Structured result.json",source:.embedded(pretty),detail:"Tool response"))
+        }
+        if ["cutscene_preview","lighting_snapshot","camera_rig_preview","vfx_preview"].contains(tool) {
+            let groups=["All views","Animation","Single view"]
+            rows=rows.filter{groups.contains($0.detail)}+rows.filter{!groups.contains($0.detail)}
         }
         rows.append(ResultItem(id:"receipt",name:"Job receipt.json",source:.embedded(raw),detail:"Complete verified receipt"))
         return Self(tool:tool,summary:summary,items:rows,deleted:[],scope:nil,files:[:])
@@ -147,7 +168,8 @@ struct JobArtifacts {
             guard let entry=all[path] else { return nil }
             return ResultItem(id:"file/"+path,name:(path as NSString).lastPathComponent,source:.project(entry),detail:path)
         }
-        return Self(tool:tool,summary:summary,items:rows+items,deleted:deleted,scope:scope,files:all)
+        let previewFirst=items.first?.detail=="All views"
+        return Self(tool:tool,summary:summary,items:previewFirst ? items+rows : rows+items,deleted:deleted,scope:scope,files:all)
     }
 }
 

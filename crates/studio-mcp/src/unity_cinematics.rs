@@ -43,7 +43,8 @@ pub const TOOLS: &[ExtraTool] = &[
         description: "Scrub a built cutscene in Edit Mode and render frames into a contact sheet PNG (camera framing only — overlay UI such as the letterbox is not in camera renders). count 0 = the middle of every shot. Returns the sheet path and each frame's time/shot/path.",
         schema: || obj(json!({
             "name": {"type":"string"},
-            "count": {"type":"integer","description":"frames (0 = one per shot, max 64)"},
+            "scenePath": {"type":"string","description":"Scene where the cutscene was built. Leave blank to follow the script."},
+            "count": {"type":"integer","minimum":0,"maximum":64,"description":"frames (0 = one per shot, max 64)"},
             "width": {"type":"integer"}, "height": {"type":"integer"}
         }), &["name"]),
     },
@@ -185,8 +186,17 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let count = a.get("count").and_then(Value::as_u64).unwrap_or(0).min(64) as usize;
             let times = cutscene::preview_times(&plan, count);
             let (w, h) = (a.get("width").and_then(Value::as_u64).unwrap_or(480).clamp(64, 1920), a.get("height").and_then(Value::as_u64).unwrap_or(270).clamp(36, 1080));
+            let scene = if let Some(path) = s(&a, "scenePath") {
+                let (_, rel) = ctx.read_path(path)?;
+                if !rel.starts_with("Assets/") || !rel.ends_with(".unity") {
+                    bail!("scenePath must be an Assets/….unity scene");
+                }
+                Some(rel)
+            } else {
+                plan.scene.clone()
+            };
             let args = json!({
-                "root": plan.root_name, "scenePath": plan.scene, "width": w, "height": h,
+                "root": plan.root_name, "scenePath": scene, "width": w, "height": h,
                 "times": times.iter().map(|(t, s)| json!({"t": t, "shot": s})).collect::<Vec<_>>(),
             });
             let mut r = ctx.bridge().call("cutscene_preview", args, &ctx.bridge_opts(240)).await?.into_result()?;

@@ -100,7 +100,8 @@ namespace Studio.AgentBridge
                 }
 
                 // RigBuilder on the Animator object, with this rig as a layer
-                Component builder = host.GetComponent(builderT) ?? host.AddComponent(builderT);
+                Component builder = host.GetComponent(builderT);
+                if (builder == null) builder = host.AddComponent(builderT);
                 var so = new SerializedObject(builder);
                 SerializedProperty layers = so.FindProperty("m_RigLayers");
                 if (layers == null) throw new CliException("RigBuilder.m_RigLayers not found (unsupported Animation Rigging version)");
