@@ -851,3 +851,25 @@ Evidence includes `impact54/forge59b-input.log` and its sibling folder, particul
 `impact54/forge59-tests.log` passed 1,630 locked offline Cargo tests with zero failures and 17 ignored. `forge59/python.log` passed 28 tests. `impact54/forge59-paint.log` covers 140 GPUI states per shell and separate native input. `forge59/replays.log` and `forge59/scene.log` cover text, image, both Quick Edit outcomes and the previously saved Unity scene in local repositories. `forge59/exclude.log` and `forge59/markers.txt` cover a build without desktop debug assertions, a clean replay-marker scan and a byte-identical development rebuild. The four demo launchers passed their local integrity checks. See `forge59/RESULTS.md`.
 
 The historical file must have a receipt in this checkout and a readable current source for the normal variants panel. No historical file is restored over the project. A missing Git object stays unavailable. Agent and cloud approvals remain separate. The Unity results under scene58 predate this desktop change. No new live Unity, paired phone, hosted service or performance claim is made.
+
+<a id="retry61"></a>
+
+## 16 December 2026 · find approved files and retry a verified preview
+
+The starting ledger revision was `407859636cf4d038f5f43710d4d1c362a97d2eae`. Product `ef249ea96931fb50c65ef9dbb0638dd783a8b2d2` adds the local Approved list. Product `3a63690c820ce591560cb7508b765a3d69ed2624` adds **Retry preview** for the same pinned receipt in the open panel. See `retry61/RESULTS.md` for the demonstrations and commands.
+
+### M15 · source-independent access
+
+The new entry point reads the latest recorded approval for each original source in this checkout. It can display an older revision even if the source moved and the imported file was deleted. No worktree is restored. No project selection, staging, Unity reimport or workflow approval is needed. The list remembers its page when the preview closes. **Older** and **Newer** follow the original path across recorded approvals. Renamed paths are never guessed to be the same asset.
+
+The initial desktop compile in `impact54/catalog60a.log` caught a stale variable name in the audio code. The corrected build passed. The focused core suite passed all 15 tests. The native catalog run logged 154 observations across 20 launches. With both files absent, the camera moved from 30° to 56° and remained at 56° as the preview switched from Copper to Jade and back. See `catalog60/report.log`, `catalog60/test2.log` and `impact54/catalog60-input/missing-original.log`.
+
+The local Git LFS fixture uses a separate index and unreferenced commit. It temporarily redirects a generated receipt in its own database. Absence of the LFS payload produced a recovery notice without a picture. The test supplied the object while the same window was open. A single Retry revalidated the receipt, parent, path, size and SHA-256 before decoding. The recovered SHA-256 was `97d9cc4eefd808f9002310949ac8305ffc80bdec9cb367fe3ed75aa06cae41cc`. The project tip, unrelated staged file and missing assets stayed unchanged. The final native run recorded 160 observations across 21 launches. The separate Metal capture recorded 56 observations across eight launches. See `retry61/report.log`, `impact54/retry61-input/retry-payload.log`, `impact54/retry61-input/restored-payload.log`, `retry61/metal1.log` and `retry61/gallery36.log`. The test used local fixture bytes and no remote LFS service.
+
+### M14 and M23 · inventory, input and builds
+
+The compiled server’s eight role schemas and field lists were byte-identical to the recorded inventory. All 191 unique tools and 66 stable destinations were present. The 28 tickets and dependencies and the 74 shortcut rows matched the handoff. Of those shortcuts, 53 had partial Mac evidence and 21 were untested. See `catalog60/inventory.log` and `catalog60/handoff.log`. The subsequent preview retry change touched only the desktop and test harness. No role grant changed.
+
+Both product revisions passed 1,631 locked offline workspace tests with 17 ignored and zero failures, 28 Python tests, 140 paint states per shell, separate GPUI input and five disposable review scenarios. See `impact54/catalog60-tests.log`, `impact54/retry61-tests.log`, `impact54/retry61-paint.log`, `retry61/python.log`, `retry61/replays.log` and `retry61/scene.log`. The non-debug desktop built without the test markers. The restored development binary was byte-identical and all four demo manifests verified. The progress viewer expanded 28 milestones, 16 screens, 66 panels and 74 bindings. Role search, comparison, zoom and narrow width passed in the browser. See `retry61/exclude.log`, `retry61/demos.log` and `retry61/review-final.log`.
+
+Local discovery, Git fixtures and native input leave separate checks for live Unity, sustained rendering, provider jobs, physical devices, other platforms, concurrent catalog changes, paging and authenticated remote object retrieval. The earlier Unity observations are recorded under [the scene check](#scene58). No acceptance gate was waived.

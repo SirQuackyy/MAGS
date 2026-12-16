@@ -321,6 +321,10 @@ After two approvals, choose **History** to inspect an earlier file. **Older** an
 
 The full replay changes the fixture source after approval. Verify the older models still have their own geometry, approvals remain read only when their hashes match a pending file, image fit controls remain interactive and audio stops on leaving History. Each archived file is read locally from its recorded Git commit. A missing, corrupted or oversized file must never fall back to a newly generated take.
 
+Use **Asset Forge → Approved → Inspect** if the original moved or the local import was deleted. The catalog groups by recorded source path. It never infers that another asset is the same file by name. Use **Older** or **Newer** to change the approval. **All approvals** returns to the prior list. A missing payload keeps its recipe, revision and commit visible. After retrieving it in Workspace, use **Retry preview** to recheck the same receipt without issuing any project change.
+
+The disconnected runner moves its generated source and removes only its own disposable import. It simulates an LFS receipt with a separate Git index and an unreferenced commit inside the test repository. After the unavailable state appears, the runner supplies the object locally and clicks Retry once. It checks the digest, disabled decisions, persisted deletion, original branch tip and unrelated staged work. The runner restores its fixture receipt and files before the image and audio cases. This is local object recovery. An authenticated remote fetch requires a separate test.
+
 The optional Unity checks in `forge/ForgeImportTests.cs` and `forge/ForgePlayTests.cs` are specific to the marked North Pier fixture. Put them only in its existing EditMode and PlayMode test assemblies. They expect approved lantern GLBs with 224 triangles, a 1280 × 720 sprite, a 3-second mono 44.1 kHz clip and an installed GLB importer. Use **Reimport & check** in attached Edit Mode. Record compiler output, retained Console entries, interactive tests and batch XML separately. Keep these tests out of game projects and the distributed bridge package.
 
 ## Scrub a saved storyboard beside a saved Scene
