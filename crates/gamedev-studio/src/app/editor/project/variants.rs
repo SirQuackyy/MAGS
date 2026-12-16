@@ -44,7 +44,7 @@ pub(in crate::app::editor) struct Variants {
     geometry: geometry::View,
     audit: Option<audit::Audit>,
     archive: Option<approved::Snapshot>,
-    archive_error: Option<String>,
+    archive_error: Option<approved::Failure>,
     archive_only: bool,
 }
 
@@ -464,7 +464,7 @@ impl StudioApp {
             panel = panel.child(label("Verifying files…"));
         }
         if let Some(error) = &v.archive_error {
-            panel = panel.child(label(error.clone()).text_xs().text_color(rgb(WARN)));
+            panel = panel.child(self.approval_failure(error, cx));
         }
         if let Some(msg) = v
             .notice

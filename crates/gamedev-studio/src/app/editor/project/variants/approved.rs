@@ -5,6 +5,11 @@ use studio_core::review::ImportReceipt;
 
 type Revision = (forge::Origin, ImportReceipt);
 
+pub(super) struct Failure {
+    pub(super) message: String,
+    target: Revision,
+}
+
 pub(super) struct Snapshot {
     index: usize,
     back: usize,
@@ -118,6 +123,7 @@ impl StudioApp {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let current = root.clone();
+            let target = displayed.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -139,12 +145,55 @@ impl StudioApp {
                 if let Err(err) = result.and_then(|(r, decoded, older, newer)| {
                     v.show_snapshot(r, decoded, older, newer, cx)
                 }) {
-                    v.archive_error = Some(format!("History unavailable · {err}"));
+                    v.archive_error = Some(Failure {
+                        message: format!("History unavailable · {err}"),
+                        target,
+                    });
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub(super) fn approval_failure(&self, error: &Failure, cx: &mut Context<Self>) -> Div {
+        let displayed = error.target.clone();
+        let label_text = format!(
+            "{} · r{} · {}",
+            displayed.0.recipe,
+            displayed.1.revision,
+            short(&displayed.1.commit)
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(0x211e1c))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(label(label_text).text_xs())
+                    .child(div().flex_1())
+                    .child(
+                        measure(
+                            self,
+                            "retry-approval",
+                            button("retry-approval", "Retry preview", ACCENT),
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let v = &app.editor.variants;
+                            if v.archive_error
+                                .as_ref()
+                                .is_some_and(|e| e.target == displayed)
+                            {
+                                app.open_approval(displayed.clone(), cx);
+                            }
+                        })),
+                    ),
+            )
+            .child(label(error.message.clone()).text_xs().text_color(rgb(WARN)))
     }
 
     pub(super) fn history_button(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {

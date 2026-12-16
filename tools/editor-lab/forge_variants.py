@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import time
 from contextlib import closing
 import struct
 import subprocess
@@ -114,11 +115,27 @@ def run(args):
     git("add", "Unrelated.txt")
     base = head()
 
-    def replay(task, count, name=None):
+    def replay(task, count, name=None, on_retry=None):
         log = out / ((name or task) + ".log")
         with log.open("x") as stream:
-            subprocess.run([binary], cwd=out, env=dict(env, MAGS_FORGE_TEST=task),
-                           stdout=stream, stderr=subprocess.STDOUT, timeout=35, check=True)
+            command = dict(cwd=out, env=dict(env, MAGS_FORGE_TEST=task),
+                           stdout=stream, stderr=subprocess.STDOUT)
+            if on_retry is None:
+                subprocess.run([binary], **command, timeout=35, check=True)
+            else:
+                with subprocess.Popen([binary], **command) as app:
+                    try:
+                        deadline = time.monotonic() + 24
+                        while app.poll() is None and time.monotonic() < deadline:
+                            if "MAGS_WAIT_FOR_LOCAL_OBJECT" in log.read_text(errors="replace"):
+                                on_retry()
+                                (out / "local-object-ready").touch(exist_ok=False)
+                                break
+                            time.sleep(.05)
+                        need(app.wait(timeout=12) == 0, "Preview retry process failed")
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
         trace = [json.loads(line.removeprefix("MAGS_FORGE ")) for line in log.read_text().splitlines()
                  if line.startswith("MAGS_FORGE ")]
         need(len(trace) == count and trace[-1]["step"] == "finish", "Incomplete trace in " + log.name)
@@ -310,8 +327,16 @@ def run(args):
                      "An unavailable payload must show a read-only recovery message")
                 local = root / ".git/lfs/objects" / payload_hash[:2] / payload_hash[2:4] / payload_hash
                 local.parent.mkdir(parents=True, exist_ok=True)
-                with local.open("xb") as file:
-                    file.write(payload)
+                def supply():
+                    with local.open("xb") as file:
+                        file.write(payload)
+                retry = replay("retry-payload", 6, on_retry=supply)
+                need(retry[3]["archive_error"] == blocked["archive_error"] and not retry[3]["take"]
+                     and retry[4]["archived"] and retry[4]["sha"] == payload_hash
+                     and not retry[4]["archive_error"] and retry[4]["ready"]
+                     and not any(retry[4][k] for k in ("approve", "verify", "stage", "confirm"))
+                     and not source.exists() and not target.exists() and head() == prev,
+                     "Retry failed to recover the pinned approval in place")
                 restored = replay("missing-original", 8, "restored-payload")
                 need(restored[3]["sha"] == payload_hash and restored[3]["archived"]
                      and restored[5]["sha"] == sha(changed) and restored[6]["sha"] == payload_hash

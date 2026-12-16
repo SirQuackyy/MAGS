@@ -145,6 +145,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
+        "retry-payload" => &["forge", "approved-list", "inspect-approval", "retry-approval", "all-approvals", "finish"],
         "missing-payload" => &["forge", "approved-list", "inspect-approval", "all-approvals", "finish"],
         "missing-original" => &[
             "forge", "approved-list", "inspect-approval", "orbit", "older-approval",
@@ -256,6 +257,25 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .timer(Duration::from_millis(50))
                 .await;
         }
+        if step == "retry-approval" {
+            // The fixture supplies the exact local object while this view stays
+            // open. Wait for its acknowledgement and send one click only.
+            let waiting = this.update(cx, |app, _| {
+                let v = &app.editor.variants;
+                v.archive_only && v.busy.is_none() && v.set.is_none()
+                    && v.archive_error.is_some()
+                    && app.editor.lab_targets.borrow().contains_key("retry-approval")
+            }).unwrap_or(false);
+            if !waiting { break; }
+            println!("MAGS_WAIT_FOR_LOCAL_OBJECT");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let signal = Path::new("local-object-ready");
+            for _ in 0..100 {
+                if signal.is_file() { break; }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+            if !signal.is_file() { break; }
+        }
         let Ok(Some((handle, target))) = this.update(cx, |app, cx| {
             let e = &app.editor;
             if !app.manual_writes()
@@ -292,7 +312,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             });
             let trace = json!({
                 "standalone":v.archive_only,"source":v.source.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()),
-                "archived":v.archived(),"archive_error":v.archive_error,
+                "archived":v.archived(),"archive_error":v.archive_error.as_ref().map(|e| &e.message),
                 "stage":targets.contains_key("variant-stage"),"verify":targets.contains_key("verify"),
                 "audit":v.audit.as_ref().map(|a|json!({"tier":format!("{:?}",a.tier),"sha":a.sha,"findings":a.result.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.issues.iter().map(|i|&i.code).collect::<Vec<_>>())})),
                 "geometry":geometry,
@@ -307,7 +327,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             });
             println!("MAGS_FORGE {trace}");
             targets.clear();
-            if matches!(task.as_str(), "missing-original" | "missing-payload") {
+            if matches!(task.as_str(), "missing-original" | "missing-payload" | "retry-payload") {
                 if v.source.as_deref().is_some_and(|p| p != Path::new("Assets/03  Lantern.glb"))
                     || step.starts_with("variant-") || e.lab.as_ref()?.join("Assets/03  Lantern.glb").exists()
                 { return None; }
