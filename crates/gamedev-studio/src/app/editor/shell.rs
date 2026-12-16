@@ -70,7 +70,7 @@ pub(super) fn strip() -> Div {
 pub(super) fn label(s: impl Into<SharedString>) -> Div {
     div().text_color(rgb(MUTED)).child(s.into())
 }
-fn control(
+pub(super) fn control(
     cx: &mut Context<StudioApp>,
     id: &'static str,
     name: impl Into<SharedString>,
@@ -498,42 +498,12 @@ impl StudioApp {
             .when(show_rail, |d| {
                 d.child(routes::rail(self.tab, e.open_family, &e.tool_list, cx))
             })
-            .when(!show_rail, |d| {
-                d.child(
-                    strip()
-                        .when_some(e.tree.search.clone(), |d, input| {
-                            d.child(div().min_w_0().flex_1().child(input))
-                                .child(control(cx, "end-find", "×", Command::Cancel, false))
-                        })
-                        .when(e.tree.search.is_none(), |d| {
-                            d.child(
-                                label(
-                                    e.state["activeScene"]
-                                        .as_str()
-                                        .unwrap_or("Loaded scenes")
-                                        .trim_start_matches("Assets/")
-                                        .to_owned(),
-                                )
-                                .truncate()
-                                .flex_1(),
-                            )
-                            .child(control(cx, "find-object", "⌕", Command::Find, false))
-                            .child(control(
-                                cx,
-                                "refresh",
-                                "↻",
-                                Command::Refresh,
-                                false,
-                            ))
-                        }),
-                )
-                .child(tree)
-            })
+            .when(!show_rail, |d| d.child(tree))
             .when(!split, |d| d.child(workspace));
         if floating == Some(Group::Hierarchy) {
             return left.h_full();
         }
-        let path = e.tree.selected_path(&e.rows, active);
+        let path = e.tree.selected_path(active);
         let title = path
             .as_deref()
             .and_then(|p| p.rsplit("  /  ").next())

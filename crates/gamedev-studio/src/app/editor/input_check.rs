@@ -101,7 +101,14 @@ impl StudioApp {
             let camera=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("camera");
             let dock=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("dock");
             let routes=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("routes");
-            let hierarchy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
+            let groups=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy-groups");
+            if groups && !this.update(cx,|app,_|app.backend.studio().is_none()
+                && app.editor.lab.as_ref().is_some_and(|lab| lab.join(".mags-hierarchy-fixture").is_file()
+                    && !lab.join("ProjectSettings").exists())
+                && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")).unwrap_or(false) {
+                cx.update(|app|app.quit());return;
+            }
+            let hierarchy=groups || std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("hierarchy");
             let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
             let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
             let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
@@ -130,6 +137,11 @@ impl StudioApp {
                 &["ctrl-1","ctrl-6","left","right","right","left","space","wait","space","right","jump-shot","left","ctrl-k","space","escape","ctrl-1","space","finish"]
             }else if lower {
                 &["ctrl-1","ctrl-5","ctrl-f","filter-lantern","next-row","prev-row","enter","wait","escape","escape","ctrl-shift-c","cmd-f","filter-errors","enter","wait","escape","ctrl-1","finish"]
+            }else if groups {
+                &["ctrl-1","target-group-one","target-group-next","ctrl-f","filter-qualified","next-row",
+                    "enter","target-group-one","target-locate","target-parent","left","left","left","right",
+                    "right","right","right","next-row","cmd-f","filter-lantern","escape","ctrl-5",
+                    "target-search-tree","escape","finish"]
             }else if hierarchy {
                 &["ctrl-1","select","left","next-row","prev-row","right","right","left","ctrl-f","filter-lantern","next-row","enter","cmd-f","filter-lantern","escape","ctrl-5","ctrl-f","escape","ctrl-4","select","double-click","wait","finish"]
             } else if routes {
@@ -194,6 +206,7 @@ impl StudioApp {
                     if legacy {println!("MAGS_LEGACY step={step} rows={} modern={} still={} dirty={}",e.rows.len(),e.modern,e.still.is_some(),e.state["dirty"]);}
                     if timing {println!("MAGS_TIMING before={step} tab={:?} state={:?} palette={} dirty={} unityPlay={}",app.tab,app.storyboard_position(),app.palette_open,e.state["dirty"],e.state["playing"]);}
                     if lower {println!("MAGS_LOWER step={step} tab={:?} panel={:?} searching={} count={} thumbnail={} project={:?} detail={} dirty={}",app.tab,e.panel,e.search.field.is_some(),e.lower_matches().len(),e.outputs.has_unity_thumbnail(),e.outputs.selected_project_file(),e.search.has_detail(),e.state["dirty"]);}
+                    if groups {e.tree.trace_groups(step,&e.state["selection"]);}
                     if hierarchy {
                         let selected=e.rows.iter().position(|r|r["id"]==e.state["selection"]["id"]);
                         println!("MAGS_HIERARCHY before={step} selected={selected:?} panel={:?} filtering={} clean={} query_len={}",
@@ -346,10 +359,10 @@ impl StudioApp {
                             w.dispatch_event(press,cx);
                             w.dispatch_event(release,cx);
                         }
-                        "filter-lantern"|"filter-errors"=>{
+                        "filter-lantern"|"filter-errors"|"filter-qualified"=>{
                             use gpui::EntityInputHandler;
                             if prompt.read(cx).focus_handle().is_focused(w) {
-                                prompt.update(cx,|p,cx|p.replace_text_in_range(None,if step=="filter-errors"{"error"}else{"Lantern"},w,cx));
+                                prompt.update(cx,|p,cx|p.replace_text_in_range(None,if step=="filter-errors"{"error"}else if step=="filter-qualified"{"Wharf Lantern"}else{"Lantern"},w,cx));
                             }
                         }
                         "tool-query"=>{
@@ -423,7 +436,7 @@ impl StudioApp {
                         _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"|"undo-child"=>"ctrl-z",_=>step}).unwrap(),cx);}
                     }
                 }).unwrap();
-                if build_keys && step.starts_with("target-") {
+                if (build_keys || groups) && step.starts_with("target-") {
                     // GPUI installs click handling across a pressed-state paint.
                     // Keep separate frames between press, release and observation.
                     if let Some(b)=profile {

@@ -1,6 +1,6 @@
 //! Projection of the bounded Editor snapshot. All commands still target an
 //! Editor ID and revision. Labels and indices are only for presentation.
-use super::shell::{col, label, row};
+use super::shell::{col, control, label, row, strip};
 use super::*;
 use crate::widgets::{InputEvent, TextInput};
 use gpui::{Div, ScrollHandle};
@@ -8,22 +8,60 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 struct Node {
+    id: String,
+    row_id: SharedString,
     parent: Option<usize>,
     branch: bool,
     depth: usize,
     label: String,
-    scene: String,
+    group: usize,
     path: String,
     search: String,
+    direct: String,
+}
+
+struct Scene {
+    path: String,
+    count: usize,
+    ambiguous: bool,
+}
+
+impl Scene {
+    fn title(&self) -> &str {
+        if self.path.is_empty() {
+            return "Unsaved objects";
+        }
+        if self.ambiguous {
+            return self
+                .path
+                .trim_start_matches("Assets/")
+                .trim_end_matches(".unity");
+        }
+        self.path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.path)
+            .trim_end_matches(".unity")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Scene(usize),
+    Object(usize),
 }
 
 #[derive(Default)]
 pub(super) struct Hierarchy {
     nodes: Vec<Node>,
+    scenes: Vec<Scene>,
     folded: HashSet<String>,
+    closed: HashSet<String>,
+    scene_cursor: Option<usize>,
+    last_selection: String,
     scroll: ScrollHandle,
     pub(super) search: Option<Entity<TextInput>>,
-    cursor: usize,
+    cursor: Option<usize>,
     last_query: String,
     focus_search: Option<bool>,
     frame_after_select: Option<String>,
@@ -37,24 +75,40 @@ fn key(v: &Value) -> &str {
 
 impl Hierarchy {
     pub(super) fn rebuild(&mut self, rows: &[Value], limited: bool) {
+        // Capture the highlighted ID from the previous snapshot. A reordered
+        // result list must never turn Enter into selecting a different object.
+        let highlighted = self
+            .cursor
+            .and_then(|c| self.visible(&self.last_query).get(c).copied())
+            .map(|i| self.nodes[i].id.clone());
         self.nodes.clear();
+        self.scenes.clear();
+        self.scene_cursor = None;
         self.limited = limited;
-        self.cursor = 0;
         let mut ancestors = Vec::<usize>::new();
         let mut siblings = HashMap::new();
         let mut present = HashSet::new();
+        let mut scenes = HashSet::new();
         for (i, r) in rows.iter().enumerate() {
             let scene = r["scene"].as_str().unwrap_or_default();
             let name = r["name"].as_str().unwrap_or("Object");
-            if i > 0 && self.nodes[i - 1].scene != scene {
-                ancestors.clear()
+            if self.scenes.last().is_none_or(|s| s.path != scene) {
+                ancestors.clear();
+                self.scenes.push(Scene {
+                    path: scene.into(),
+                    count: 0,
+                    ambiguous: false,
+                });
+                scenes.insert(scene);
             }
+            let group = self.scenes.len() - 1;
+            self.scenes[group].count += 1;
             ancestors.truncate(r["depth"].as_u64().unwrap_or(0).min(64) as usize);
             let parent = ancestors.last().copied();
             if let Some(p) = parent {
                 self.nodes[p].branch = true
             }
-            let peers = siblings.entry((scene, parent, name)).or_insert(0usize);
+            let peers = siblings.entry((group, parent, name)).or_insert(0usize);
             *peers += 1;
             let label = if *peers > 1 {
                 format!("{name}  ·  {}", *peers)
@@ -70,29 +124,64 @@ impl Hierarchy {
             }
             path.push_str(&label);
             self.nodes.push(Node {
+                id: key(r).to_owned(),
+                // Keep pointer-down and pointer-up on the same entity across
+                // snapshot reorders. Legacy rows have no interactive IDs.
+                row_id: if key(r).is_empty() {
+                    format!("legacy-object-{i}").into()
+                } else {
+                    format!("object-{}", key(r)).into()
+                },
                 parent,
                 depth: ancestors.len(),
+                search: path.to_lowercase(),
+                direct: format!("{label} {scene}").to_lowercase(),
                 path,
                 label,
-                scene: scene.into(),
-                search: format!("{name} {scene}").to_lowercase(),
+                group,
                 ..Default::default()
             });
             ancestors.push(i);
             present.insert(key(r));
         }
+        if self.scenes.len() > 1 {
+            let mut labels = HashMap::new();
+            for scene in &self.scenes {
+                *labels.entry(scene.title().to_owned()).or_insert(0usize) += 1;
+            }
+            for scene in &mut self.scenes {
+                scene.ambiguous = labels[scene.title()] > 1;
+            }
+        }
         self.folded.retain(|id| present.contains(id.as_str()));
+        self.closed.retain(|path| scenes.contains(path.as_str()));
+        self.cursor = highlighted.and_then(|id| {
+            let visible = self.visible(&self.last_query);
+            let pos = visible
+                .iter()
+                .position(|&i| self.nodes[i].id == id && !id.is_empty())?;
+            self.scroll_object(&visible, pos, !self.last_query.trim().is_empty());
+            Some(pos)
+        });
     }
-    fn visible(&self, rows: &[Value], query: &str) -> Vec<usize> {
+
+    fn visible(&self, query: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase();
         let words = query.split_whitespace().collect::<Vec<_>>();
         let mut below = None;
         let mut list = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
             if !words.is_empty() {
-                if words.iter().all(|word| node.search.contains(word)) {
+                if words
+                    .iter()
+                    .all(|word| node.search.contains(word) || node.direct.contains(word))
+                    && words.iter().any(|word| node.direct.contains(word))
+                {
                     list.push(i)
                 }
+                continue;
+            }
+            if self.closed.contains(&self.scenes[node.group].path) {
                 continue;
             }
             if below.is_some_and(|d| node.depth > d) {
@@ -100,41 +189,173 @@ impl Hierarchy {
             }
             below = None;
             list.push(i);
-            if node.branch && self.folded.contains(key(&rows[i])) {
+            if node.branch && self.folded.contains(&node.id) {
                 below = Some(node.depth)
             }
         }
         list
     }
-    fn reveal(&mut self, rows: &[Value], i: usize) {
+
+    // A single scene uses the existing toolbar as its heading. In a multi-
+    // scene tree each heading occupies one scroll row, even when collapsed.
+    fn items(&self, visible: &[usize], filtering: bool) -> Vec<Item> {
+        let mut items = Vec::with_capacity(self.scenes.len() + visible.len());
+        let mut rows = visible.iter().copied().peekable();
+        for group in 0..self.scenes.len() {
+            if filtering && !rows.peek().is_some_and(|&i| self.nodes[i].group == group) {
+                continue;
+            }
+            items.push(Item::Scene(group));
+            while rows.peek().is_some_and(|&i| self.nodes[i].group == group) {
+                items.push(Item::Object(rows.next().unwrap()));
+            }
+        }
+        items
+    }
+    fn scroll_item(&self, pos: usize, filtering: bool) {
+        let fixed = usize::from(self.scenes.len() == 1 && !filtering);
+        self.scroll.scroll_to_item(pos.saturating_sub(fixed));
+    }
+    fn scroll_object(&self, visible: &[usize], cursor: usize, filtering: bool) {
+        let Some(&i) = visible.get(cursor) else {
+            return;
+        };
+        if let Some(pos) = self
+            .items(visible, filtering)
+            .iter()
+            .position(|&it| it == Item::Object(i))
+        {
+            self.scroll_item(pos, filtering);
+        }
+    }
+    fn reveal(&mut self, i: usize) {
+        self.scene_cursor = None;
+        self.closed.remove(&self.scenes[self.nodes[i].group].path);
         let mut parent = self.nodes[i].parent;
         while let Some(p) = parent {
-            self.folded.remove(key(&rows[p]));
+            self.folded.remove(&self.nodes[p].id);
             parent = self.nodes[p].parent;
         }
-        if let Some(pos) = self.visible(rows, "").iter().position(|&n| n == i) {
-            self.scroll.scroll_to_item(pos)
+        let visible = self.visible("");
+        if let Some(pos) = visible.iter().position(|&n| n == i) {
+            self.scroll_object(&visible, pos, false);
         }
     }
     fn toggle(&mut self, id: &str) {
+        self.scene_cursor = None;
         if !self.folded.remove(id) {
             self.folded.insert(id.to_owned());
         }
+    }
+    fn toggle_scene(&mut self, group: usize) {
+        let path = &self.scenes[group].path;
+        if !self.closed.remove(path) {
+            self.closed.insert(path.clone());
+        }
+        self.scene_cursor = Some(group);
+    }
+    fn index(&self, id: &str) -> Option<usize> {
+        if id.is_empty() {
+            return None;
+        }
+        self.nodes.iter().position(|n| n.id == id)
     }
     pub(super) fn clear_requests(&mut self) {
         self.pending_select = None;
         self.frame_after_select = None;
     }
-    pub(super) fn selected_path(&self, rows: &[Value], id: Option<&str>) -> Option<String> {
-        let id = id.filter(|s| !s.is_empty())?;
-        let i = rows.iter().position(|r| key(r) == id)?;
-        self.nodes.get(i).map(|n| n.path.clone())
+    pub(super) fn selected_path(&self, id: Option<&str>) -> Option<String> {
+        self.index(id?).map(|i| self.nodes[i].path.clone())
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn trace_groups(&self, step: &str, active: &Value) {
+        let rows = self.visible(&self.last_query);
+        println!(
+            "MAGS_SCENE_GROUP {}",
+            json!({
+                "step":step,"cursor":self.scene_cursor,"active":self.index(key(active)),
+                "closed":self.scenes.iter().enumerate().filter_map(|(i,s)| self.closed.contains(&s.path).then_some(i)).collect::<Vec<_>>(),
+                "rows":rows,"search":self.search.is_some(),"match":self.cursor.and_then(|c|rows.get(c))
+            })
+        );
+    }
+    fn navigate(&mut self, cmd: Command, active: &str) -> Option<usize> {
+        let visible = self.visible("");
+        let items = self.items(&visible, false);
+        if items.is_empty() {
+            return None;
+        }
+        let current = self
+            .scene_cursor
+            .map(Item::Scene)
+            .or_else(|| self.index(active).map(Item::Object));
+        let position = current.and_then(|it| items.iter().position(|&item| item == it));
+        let target = match (position, cmd) {
+            (None, Command::Row(_)) => items
+                .iter()
+                .position(|it| matches!(it, Item::Object(_)))
+                .unwrap_or(0),
+            (None, Command::Branch(true)) => {
+                if let Some(i) = self.index(active) {
+                    self.reveal(i);
+                    return None;
+                }
+                0
+            }
+            (Some(n), Command::Row(true)) => n.saturating_sub(1),
+            (Some(n), Command::Row(false)) => (n + 1).min(items.len() - 1),
+            (Some(n), Command::Branch(expand)) => match items[n] {
+                Item::Scene(group) => {
+                    if self.closed.contains(&self.scenes[group].path) == expand {
+                        self.toggle_scene(group);
+                        return None;
+                    }
+                    if expand {
+                        n + 1
+                    } else {
+                        return None;
+                    }
+                }
+                Item::Object(i) => {
+                    let node = &self.nodes[i];
+                    if node.branch && self.folded.contains(&node.id) == expand {
+                        self.toggle(active);
+                        return None;
+                    } else if expand && node.branch {
+                        n + 1
+                    } else if !expand {
+                        let ancestor = node
+                            .parent
+                            .map(Item::Object)
+                            .unwrap_or(Item::Scene(node.group));
+                        items.iter().position(|&it| it == ancestor)?
+                    } else {
+                        return None;
+                    }
+                }
+            },
+            _ => return None,
+        };
+        let item = *items.get(target)?;
+        self.scroll_item(target, false);
+        self.scene_cursor = None;
+        match item {
+            Item::Scene(group) => {
+                self.scene_cursor = Some(group);
+                None
+            }
+            Item::Object(i) => Some(i),
+        }
     }
 }
-
 impl Editor {
     fn choose_row(&mut self, id: &str, frame: bool) {
-        if !self.modern || id.is_empty() || !self.connected || self.drag.is_some() {
+        if !self.modern
+            || id.is_empty()
+            || !self.connected
+            || self.drag.is_some()
+            || self.tree_revision != self.state["treeRevision"]
+        {
             return;
         }
         if self.busy {
@@ -167,50 +388,48 @@ impl Editor {
             self.object("frame", json!({}));
         }
     }
-    pub(super) fn tree_nav(&mut self, cmd: Command, cx: &mut Context<StudioApp>) {
-        if self.busy || self.drag.is_some() || !self.modern {
+    pub(super) fn tree_nav(&mut self, cmd: Command, _cx: &mut Context<StudioApp>) {
+        if self.busy
+            || self.drag.is_some()
+            || !self.modern
+            || !self.connected
+            || self.tree.search.is_some()
+        {
             return;
         }
-        let query = self
-            .tree
-            .search
-            .as_ref()
-            .map(|s| s.read(cx).text.as_str())
-            .unwrap_or_default();
-        let visible = self.tree.visible(&self.rows, query);
         let active = key(&self.state["selection"]);
-        let current = visible.iter().position(|&i| key(&self.rows[i]) == active);
-        let position = match (current, cmd) {
-            (None, Command::Row(_)) => 0,
-            (Some(n), Command::Row(true)) => n.saturating_sub(1),
-            (Some(n), Command::Row(false)) => (n + 1).min(visible.len() - 1),
-            (Some(n), Command::Branch(expand)) if query.is_empty() => {
-                let node = &self.tree.nodes[visible[n]];
-                if node.branch && self.tree.folded.contains(active) == expand {
-                    self.tree.toggle(active);
-                    return;
-                } else if expand && node.branch {
-                    n + 1
-                } else if !expand {
-                    let Some(parent) = node.parent else { return };
-                    let Some(index) = visible.iter().position(|&x| x == parent) else {
-                        return;
-                    };
-                    index
-                } else {
-                    return;
-                }
-            }
-            _ => return,
-        };
-        if let Some(&i) = visible.get(position) {
-            self.tree.scroll.scroll_to_item(position);
-            let id = key(&self.rows[i]).to_owned();
+        if let Some(i) = self.tree.navigate(cmd, active) {
+            let id = self.tree.nodes[i].id.clone();
             self.choose_row(&id, false);
         }
     }
-    pub(super) fn find_object(&mut self, cx: &mut Context<StudioApp>) {
+
+    fn focus_hierarchy(&mut self) {
+        self.release();
+        self.dock.select_scene();
         self.panel = Panel::Hierarchy;
+    }
+
+    // The parent link comes from the selected object and must agree with
+    // the current hierarchy before we offer it as a selection target.
+    fn parent_index(&self) -> Option<usize> {
+        if self.busy
+            || !self.connected
+            || self.drag.is_some()
+            || !self.modern
+            || self.tree_revision != self.state["treeRevision"]
+        {
+            return None;
+        }
+        let selected = &self.state["selection"];
+        let i = self.tree.index(key(selected))?;
+        let parent = self.tree.nodes[i].parent?;
+        let id = &self.tree.nodes[parent].id;
+        (!id.is_empty() && selected["parent"].as_str() == Some(id)).then_some(parent)
+    }
+
+    pub(super) fn find_object(&mut self, cx: &mut Context<StudioApp>) {
+        self.focus_hierarchy();
         self.tree.focus_search = Some(true);
         if self.tree.search.is_some() {
             return;
@@ -222,7 +441,7 @@ impl Editor {
                 let text = field.read(cx).text.clone();
                 if tree.last_query != text {
                     tree.last_query = text;
-                    tree.cursor = 0;
+                    tree.cursor = Some(0);
                     tree.scroll.scroll_to_item(0);
                     cx.notify();
                 }
@@ -237,16 +456,24 @@ impl Editor {
             }
             let editor = &mut app.editor;
             let t = &mut editor.tree;
-            let visible = t.visible(&editor.rows, &field.read(cx).text);
+            let visible = t.visible(&field.read(cx).text);
             match ev {
                 InputEvent::Nav(step) if !visible.is_empty() => {
-                    t.cursor =
-                        (t.cursor as i64 + *step as i64).rem_euclid(visible.len() as i64) as usize;
-                    t.scroll.scroll_to_item(t.cursor);
+                    let cursor = t.cursor.map_or_else(
+                        || if *step < 0 { visible.len() - 1 } else { 0 },
+                        |cur| (cur as i64 + *step as i64).rem_euclid(visible.len() as i64) as usize,
+                    );
+                    t.cursor = Some(cursor);
+                    t.scroll_object(&visible, cursor, !field.read(cx).text.trim().is_empty());
                 }
-                InputEvent::Submit(_) if editor.modern && !editor.busy => {
-                    if let Some(&i) = visible.get(t.cursor) {
-                        t.reveal(&editor.rows, i);
+                InputEvent::Submit(_)
+                    if editor.modern
+                        && editor.connected
+                        && !editor.busy
+                        && editor.drag.is_none() =>
+                {
+                    if let Some(&i) = t.cursor.and_then(|cur| visible.get(cur)) {
+                        t.reveal(i);
                         let id = key(&editor.rows[i]).to_owned();
                         t.close_search();
                         editor.choose_row(&id, false);
@@ -259,7 +486,8 @@ impl Editor {
         })
         .detach();
         self.tree.last_query.clear();
-        self.tree.cursor = 0;
+        self.tree.scene_cursor = None;
+        self.tree.cursor = Some(0);
         self.tree.search = Some(input);
     }
 }
@@ -268,8 +496,215 @@ impl Hierarchy {
     pub(super) fn close_search(&mut self) {
         self.search = None;
         self.last_query.clear();
+        self.cursor = None;
         self.focus_search = Some(false);
     }
+}
+
+// Search is transient. It shows matching objects in folded scenes without
+// modifying the saved folds until a result is explicitly chosen.
+fn heading(
+    e: &Editor,
+    group: usize,
+    matches: Option<usize>,
+    cx: &mut Context<StudioApp>,
+) -> impl IntoElement {
+    let tree = &e.tree;
+    let section = &tree.scenes[group];
+    let scene = section.path.clone();
+    let closed = matches.is_none() && tree.closed.contains(&scene);
+    let selected = e.state["selection"]["scene"].as_str() == Some(&scene);
+    let active = e.state["activeScene"].as_str() == Some(&scene) && !scene.is_empty();
+    let label_text = if scene.is_empty() {
+        "Unsaved objects"
+    } else {
+        &scene
+    };
+    let info = if let Some(n) = matches {
+        format!("{label_text}  ·  {n} matches")
+    } else {
+        format!(
+            "{label_text}  ·  {} objects  ·  {} scene",
+            section.count,
+            if closed { "Expand" } else { "Collapse" }
+        )
+    };
+    let button = row()
+        .id(("scene-group", group))
+        .flex_1()
+        .h(px(24.))
+        .px_1()
+        .rounded_sm()
+        .when(active, |d| d.text_color(rgb(0xbad2ff)))
+        .when(
+            tree.scene_cursor == Some(group)
+                && e.panel == Panel::Hierarchy
+                && tree.search.is_none(),
+            |d| d.border_1().border_color(rgb(0x98baff)),
+        )
+        .tooltip(crate::app::perf::tip(info))
+        .when(matches.is_none(), |d| {
+            d.cursor_pointer()
+                .hover(|d| d.bg(rgb(0x394963)))
+                .child(if closed { "›" } else { "⌄" })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.editor.drag.is_some()
+                        || s.editor.tree.search.is_some()
+                        || s.editor
+                            .tree
+                            .scenes
+                            .get(group)
+                            .is_none_or(|sc| sc.path != scene)
+                    {
+                        return;
+                    }
+                    w.focus(&s.pane_focus(w), cx);
+                    s.editor.focus_hierarchy();
+                    s.editor.tree.toggle_scene(group);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+        })
+        .when(closed && selected, |d| d.child("●"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(section.title().to_owned()),
+        )
+        .child(label(matches.unwrap_or(section.count).to_string()).flex_none());
+    measured(
+        e,
+        if group == 0 {
+            "group-one"
+        } else {
+            "group-next"
+        },
+        button,
+    )
+}
+
+fn measured(_e: &Editor, _name: &'static str, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    #[cfg(debug_assertions)]
+    if _e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-groups") {
+        let hits = _e.lab_targets.clone();
+        return button.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    hits.borrow_mut().insert(_name, bounds);
+                },
+            )
+            .absolute()
+            .left_0()
+            .top_0()
+            .size_full(),
+        );
+    }
+    button
+}
+
+fn tree_toolbar(e: &Editor, count: usize, cx: &mut Context<StudioApp>) -> Div {
+    let tree = &e.tree;
+    if let Some(input) = tree.search.clone() {
+        return strip()
+            .child(div().min_w_0().flex_1().child(input))
+            .child(label(count.to_string()).flex_none())
+            .child(control(cx, "end-find", "×", Command::Cancel, false));
+    }
+    let mut bar = strip();
+    if tree.scenes.len() == 1 && e.modern {
+        bar = bar.child(heading(e, 0, None, cx));
+    } else {
+        let title = if tree.scenes.len() > 1 {
+            format!("{} scenes", tree.scenes.len())
+        } else {
+            e.state["activeScene"]
+                .as_str()
+                .unwrap_or("Loaded scenes")
+                .trim_start_matches("Assets/")
+                .to_owned()
+        };
+        bar = bar.child(label(title).truncate().flex_1());
+    }
+    let active = key(&e.state["selection"]);
+    if let Some(index) = tree.index(active) {
+        for (id, caption, dest) in [
+            ("locate", "◎", Some(index)),
+            ("parent", "↑", e.parent_index()),
+        ] {
+            let Some(i) = dest else { continue };
+            let current = active.to_owned();
+            let expected = tree.nodes[i].id.clone();
+            let tip = format!(
+                "{}  ·  {}",
+                if id == "locate" {
+                    "Reveal selection"
+                } else {
+                    "Select parent"
+                },
+                tree.nodes[i].path
+            );
+            let button = row()
+                .id(id)
+                .justify_center()
+                .w(px(19.))
+                .h(px(23.))
+                .rounded_sm()
+                .flex_none()
+                .cursor_pointer()
+                .tooltip(crate::app::perf::tip(tip))
+                .hover(|d| d.bg(rgb(0x404858)))
+                .child(caption)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.editor.drag.is_some() || key(&s.editor.state["selection"]) != current {
+                        return;
+                    }
+                    let Some(index) = s.editor.tree.index(&expected) else {
+                        return;
+                    };
+                    if id == "parent" && s.editor.parent_index() != Some(index) {
+                        return;
+                    }
+                    w.focus(&s.pane_focus(w), cx);
+                    let e = &mut s.editor;
+                    e.focus_hierarchy();
+                    e.tree.reveal(index);
+                    if id == "parent" {
+                        e.choose_row(&expected, false);
+                    }
+                    cx.notify();
+                }));
+            bar = bar.child(measured(e, id, button));
+        }
+    }
+    let find = row()
+        .id("find-object")
+        .justify_center()
+        .w(px(21.))
+        .h(px(23.))
+        .rounded_sm()
+        .flex_none()
+        .cursor_pointer()
+        .tooltip(crate::app::perf::tip(shortcuts::label(Command::Find)))
+        .hover(|d| d.bg(rgb(0x404858)))
+        .child("⌕")
+        .on_click(cx.listener(move |s, _, w, cx| {
+            if s.editor.drag.is_some() {
+                return;
+            }
+            w.focus(&s.pane_focus(w), cx);
+            s.editor.focus_hierarchy();
+            s.editor_command(Command::Find, cx);
+        }));
+    bar.child(measured(e, "search-tree", find)).child(control(
+        cx,
+        "refresh",
+        "↻",
+        Command::Refresh,
+        false,
+    ))
 }
 
 impl StudioApp {
@@ -293,12 +728,25 @@ impl StudioApp {
                 w.focus(&owner, cx)
             }
         }
+        let active = key(&e.state["selection"]);
+        if active != tree.last_selection {
+            tree.last_selection = active.to_owned();
+            tree.scene_cursor = None;
+            if tree.search.is_none() {
+                if let Some(i) = tree.index(active) {
+                    tree.reveal(i);
+                }
+            }
+        }
+        let tree = &e.tree;
         let query = tree
             .search
             .as_ref()
             .map(|input| input.read(cx).text.as_str())
             .unwrap_or_default();
-        let visible = tree.visible(&e.rows, query);
+        let filtering = !query.trim().is_empty();
+        let visible = tree.visible(query);
+        let toolbar = tree_toolbar(e, visible.len(), cx);
         let mut list = div()
             .id("scene-tree")
             .track_scroll(&tree.scroll)
@@ -306,97 +754,106 @@ impl StudioApp {
             .min_h_0()
             .overflow_y_scroll()
             .p_1();
-        let active = key(&e.state["selection"]);
-        let filtering = !query.trim().is_empty();
-        let mut previous = None;
-        for (n, &i) in visible.iter().enumerate() {
+        let mut counts = vec![0; tree.scenes.len()];
+        if filtering {
+            for &i in &visible {
+                counts[tree.nodes[i].group] += 1;
+            }
+        }
+        let highlight = tree.cursor.and_then(|n| visible.get(n)).copied();
+        for item in tree.items(&visible, filtering) {
+            let i = match item {
+                Item::Scene(group) => {
+                    if e.modern && (filtering || tree.scenes.len() > 1) {
+                        list = list.child(row().bg(rgb(0x171a20)).child(heading(
+                            e,
+                            group,
+                            filtering.then_some(counts[group]),
+                            cx,
+                        )));
+                    }
+                    continue;
+                }
+                Item::Object(i) => i,
+            };
             let node = &tree.nodes[i];
             let object = &e.rows[i];
             let id = key(object).to_owned();
             let second = id.clone();
             let indent = if filtering { 0 } else { node.depth.min(12) };
-            let section = previous.is_some_and(|scene: &str| scene != node.scene)
-                || n == 0 && node.scene != e.state["activeScene"].as_str().unwrap_or_default();
-            previous = Some(&node.scene);
             let branch = node.branch && !filtering && !id.is_empty();
             let folded = tree.folded.contains(&id);
-            let cursor = tree.search.is_some() && n == tree.cursor;
-            let line = row()
-                .id(("object", i))
-                .rounded_sm()
-                .pl(px(2. + indent as f32 * 10.))
-                .pr_1()
-                .h(px(23.))
-                .when(!id.is_empty() && active == id, |d| d.bg(rgb(0x2858c9)))
-                .when(cursor, |d| d.border_1().border_color(rgb(0x98baff)))
-                .hover(|d| d.bg(rgb(0x394963)))
-                .child(
-                    div()
-                        .id(("fold", i))
-                        .w(px(14.))
-                        .flex_none()
-                        .text_center()
-                        .when(branch, |d| {
+            let cursor = tree.search.is_some() && Some(i) == highlight;
+            let line =
+                row()
+                    .id(node.row_id.clone())
+                    .rounded_sm()
+                    .pl(px(2. + indent as f32 * 10.))
+                    .pr_1()
+                    .h(px(23.))
+                    .when(!id.is_empty() && active == id, |d| d.bg(rgb(0x2858c9)))
+                    .when(cursor, |d| d.border_1().border_color(rgb(0x98baff)))
+                    .hover(|d| d.bg(rgb(0x394963)))
+                    .child(div().id("fold").w(px(14.)).flex_none().text_center().when(
+                        branch,
+                        |d| {
                             d.cursor_pointer()
                                 .hover(|d| d.bg(rgb(0x556284)))
                                 .child(if folded { "›" } else { "⌄" })
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     w.focus(&s.pane_focus(w), cx);
-                                    s.editor.dock.select_scene();
-                                    s.editor.panel = Panel::Hierarchy;
+                                    s.editor.focus_hierarchy();
                                     s.editor.tree.toggle(&second);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
-                        }),
-                )
-                .child(
-                    row()
-                        .id(("select-object", i))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .when(!id.is_empty(), |d| d.cursor_pointer())
-                        .tooltip(crate::app::perf::tip(node.path.clone()))
-                        .child(if object["prefab"] == true {
-                            "◇"
-                        } else {
-                            "▫"
-                        })
-                        .child(div().min_w_0().truncate().child(node.label.clone()))
-                        .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
-                            w.focus(&s.pane_focus(w), cx);
-                            let e = &mut s.editor;
-                            e.dock.select_scene();
-                            e.panel = Panel::Hierarchy;
-                            if e.tree.search.is_some() {
-                                e.tree.close_search();
-                                if let Some(index) = e.rows.iter().position(|r| key(r) == id) {
-                                    e.tree.reveal(&e.rows, index)
+                        },
+                    ))
+                    .child(
+                        row()
+                            .id("select-object")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .when(!id.is_empty(), |d| d.cursor_pointer())
+                            .tooltip(crate::app::perf::tip(node.path.clone()))
+                            .child(if object["prefab"] == true {
+                                "◇"
+                            } else {
+                                "▫"
+                            })
+                            .child(div().min_w_0().truncate().child(node.label.clone()))
+                            .when(filtering, |d| {
+                                d.when_some(node.parent, |d, p| {
+                                    d.child(label(tree.nodes[p].label.clone()).min_w_0().truncate())
+                                })
+                            })
+                            .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
+                                w.focus(&s.pane_focus(w), cx);
+                                let e = &mut s.editor;
+                                if e.drag.is_some() || e.tree.index(&id).is_none() {
+                                    return;
                                 }
-                            }
-                            e.choose_row(&id, ev.click_count() == 2);
-                            cx.notify()
-                        })),
-                );
-            list = list.child(
-                div()
-                    .when(section && !node.scene.is_empty(), |d| {
-                        d.child(
-                            label(node.scene.trim_start_matches("Assets/").to_owned())
-                                .truncate()
-                                .px_1()
-                                .py_1()
-                                .bg(rgb(0x171a20)),
-                        )
-                    })
-                    .child(line),
-            );
+                                e.focus_hierarchy();
+                                e.tree.scene_cursor = None;
+                                if e.tree.search.is_some() {
+                                    e.tree.close_search();
+                                    if let Some(index) = e.rows.iter().position(|r| key(r) == id) {
+                                        e.tree.reveal(index)
+                                    }
+                                }
+                                e.choose_row(&id, ev.click_count() == 2);
+                                cx.notify()
+                            })),
+                    );
+            list = list.child(line);
         }
-        if visible.is_empty() {
+        if visible.is_empty() && (filtering || tree.scenes.is_empty() || tree.scenes.len() == 1) {
             list = list.child(
                 label(if filtering {
                     "No matching objects"
+                } else if !tree.scenes.is_empty() {
+                    "Scene collapsed"
                 } else if e.connected {
                     "No loaded objects"
                 } else {
@@ -405,37 +862,15 @@ impl StudioApp {
                 .p_2(),
             )
         }
-        col().flex_1().child(list).when(tree.limited, |d| {
-            d.child(label("First 2,048 objects · Open Unity for all").px_2())
-        })
+        col()
+            .flex_1()
+            .child(toolbar)
+            .child(list)
+            .when(tree.limited, |d| {
+                d.child(label("First 2,048 objects · Open Unity for all").px_2())
+            })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn folded_rows_remain_searchable_and_reveal_by_id() {
-        let mut tree = Hierarchy::default();
-        let rows = vec![
-            json!({"id":"a","scene":"A","name":"Parent","depth":0}),
-            json!({"id":"b","scene":"A","name":"Pier Lantern","depth":1}),
-            json!({"id":"c","scene":"A","name":"Pier Lantern","depth":1}),
-            json!({"id":"d","scene":"B","name":"Pier Lantern","depth":0}),
-        ];
-        tree.rebuild(&rows, false);
-        tree.toggle("a");
-        assert_eq!(tree.visible(&rows, ""), vec![0, 3]);
-        assert_eq!(tree.visible(&rows, "Lantern PIER"), vec![1, 2, 3]);
-        assert_eq!(
-            tree.selected_path(&rows, Some("c")).unwrap(),
-            "A  /  Parent  /  Pier Lantern  ·  2"
-        );
-        assert_eq!(tree.nodes[3].parent, None);
-        tree.reveal(&rows, 2);
-        assert_eq!(tree.visible(&rows, ""), vec![0, 1, 2, 3]);
-        tree.toggle("a");
-        tree.rebuild(&rows[1..], false);
-        assert!(tree.folded.is_empty());
-    }
-}
+mod tests;
