@@ -288,12 +288,18 @@ namespace Studio.AgentBridge
                 case SerializedPropertyType.ObjectReference:
                     kind = "reference";
                     var reference = p.objectReferenceValue;
-                    value = reference ? Shorten(reference.name, 96) + " (" + reference.GetType().Name + ")" :
+                    if (reference)
+                    {
+                        value = Shorten(reference.name, 96) + " (" + reference.GetType().Name + ")";
+                    }
+                    else
+                    {
 #if UNITY_6000_5_OR_NEWER
-                        !p.objectReferenceEntityIdValue.Equals(EntityId.None) ? "Missing reference" : "None";
+                        value = !p.objectReferenceEntityIdValue.Equals(EntityId.None) ? "Missing reference" : "None";
 #else
-                        p.objectReferenceInstanceIDValue != 0 ? "Missing reference" : "None";
+                        value = p.objectReferenceInstanceIDValue != 0 ? "Missing reference" : "None";
 #endif
+                    }
                     reason = "Change object references in Unity.";
                     break;
                 case SerializedPropertyType.ManagedReference:
