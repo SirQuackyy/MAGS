@@ -950,6 +950,8 @@ impl StudioApp {
         if e.connected && (e.cached.is_some() || e.cache_request.is_some()) { e.dismiss_cached(cx);cx.notify(); }
         if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
             e.project.suspend(cx);
+        } else if visible {
+            e.project.animate(cx);
         }
         if self.tab != Tab::Review && e.outputs.root.is_some() {
             e.outputs.close(cx);

@@ -283,12 +283,53 @@ fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     Ok(data)
 }
 fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
+    decode_bounded(item, active, 512)
+}
+
+/// Decoded media only. The Project dock never owns submission state or a receipt.
+pub(super) struct Sample {
+    pub(super) image: Arc<RenderImage>,
+    pub(super) delay: Duration,
+    pub(super) seconds: f64,
+}
+pub(super) fn project_samples(
+    root: &Path,
+    rel: &Path,
+    active: impl Fn() -> bool,
+) -> Result<(Vec<Sample>, bool)> {
+    let item = Item {
+        root: root.to_owned(),
+        rel: rel.to_owned(),
+        source: "Project",
+        review: None,
+    };
+    ensure!(
+        rel.starts_with("Assets") && matches!(item.extension().as_str(), "gif" | "mp4" | "mov"),
+        "Expected a local animation"
+    );
+    let loaded = decode_bounded(&item, active, 32)?;
+    ensure!(!loaded.sequence.is_empty(), "No readable frames");
+    let truncated = loaded.times.is_empty() && loaded.caption.is_some();
+    let mut elapsed = Duration::ZERO;
+    let mut samples = Vec::with_capacity(loaded.sequence.len());
+    for (i, (photo, delay)) in loaded.sequence.into_iter().enumerate() {
+        samples.push(Sample {
+            image: photo.image,
+            delay,
+            seconds: loaded.times.get(i).copied().unwrap_or(elapsed.as_secs_f64()),
+        });
+        elapsed += delay;
+    }
+    Ok((samples, truncated))
+}
+
+fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Result<Loaded> {
     let path = item.file()?;
     let mut file = std::fs::File::open(&path)?;
     let bytes = file.metadata()?.len();
     ensure!(
-        bytes <= 512 * 1024 * 1024,
-        "Over 512 MiB · open in its authoring tool"
+        bytes <= limit_mib * 1024 * 1024,
+        "Over {limit_mib} MiB · open in its authoring tool"
     );
     let mut hash = Sha256::new();
     let mut input = Vec::new();
@@ -394,6 +435,7 @@ fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
         decoder.set_limits(limits)?;
         let max_frames = (budget / frame_bytes).min(180) as usize;
         for frame in decoder.into_frames().take(max_frames + 1) {
+            ensure!(active(), "Selection changed");
             if result.sequence.len() >= max_frames {
                 result.caption = Some(format!("Preview limited to the first {max_frames} frames"));
                 break;

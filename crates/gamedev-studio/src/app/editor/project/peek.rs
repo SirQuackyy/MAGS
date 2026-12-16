@@ -1,6 +1,7 @@
 //! Selection in Project is read-only. Decoders that reopen a path get a
 //! private copy. Neither a thumbnail nor a local preview is a review receipt.
 use super::super::shell::col;
+use super::clip::Clip;
 use super::*;
 use crate::preview::AssetPreview;
 use std::io::Write;
@@ -32,6 +33,7 @@ pub(super) fn stamp(root: &Path, rel: &Path) -> Option<Stamp> {
 
 enum Preview {
     Photo(Arc<RenderImage>, u32, u32),
+    Clip(Clip),
     Excerpt(String),
     Media(tempfile::NamedTempFile, AssetKind),
     Note(String),
@@ -57,6 +59,11 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
         .to_string_lossy()
         .to_ascii_lowercase();
     let kind = outputs::category(rel);
+    if (ext == "gif" || (cfg!(target_os = "macos") && matches!(ext.as_str(), "mov" | "mp4")))
+        && size <= 32 * 1024 * 1024
+    {
+        return Ok(Preview::Clip(Clip::load(root, rel, active)?));
+    }
     match kind {
         "Image" if size <= 32 * 1024 * 1024 => {
             let mut data = Vec::new();
@@ -121,7 +128,8 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
         }
         _ => Ok(Preview::Note(
             match kind {
-                "Video" => "Open Review to inspect video frames.",
+                "Video" if size > 32 * 1024 * 1024 => "Over 32 MiB. Open Review for details.",
+                "Video" => "Dock playback unavailable for this format on this platform.",
                 "Unity" => "Open Review for Unity asset details.",
                 "3D" if ext != "glb" => "Open Review to inspect the model with its linked files.",
                 _ => "Above the dock preview limit. Open Review for details.",
@@ -144,8 +152,10 @@ impl Peek {
         if let Some(viewer) = self.viewer {
             viewer.update(cx, |v, cx| v.clear(cx));
         }
-        if let Some(Preview::Photo(image, ..)) = self.preview {
-            cx.defer(move |cx| cx.drop_image(image, None));
+        match self.preview {
+            Some(Preview::Photo(image, ..)) => cx.defer(move |cx| cx.drop_image(image, None)),
+            Some(Preview::Clip(clip)) => clip.retire(cx),
+            _ => (),
         }
     }
     pub(super) fn loaded(&self) -> bool {
@@ -158,12 +168,32 @@ impl Peek {
             None
         }
     }
-    pub(super) fn suspend(&self, cx: &mut Context<StudioApp>) {
+    pub(super) fn has_transport(&self) -> bool {
+        self.audio().is_some() || matches!(&self.preview,Some(Preview::Clip(c)) if c.playable())
+    }
+    pub(super) fn clip(&mut self) -> Option<&mut Clip> {
+        match &mut self.preview {
+            Some(Preview::Clip(clip)) => Some(clip),
+            _ => None,
+        }
+    }
+    pub(super) fn toggle(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(v) = self.audio() {
+            v.update(cx, |player, cx| player.toggle_playback(cx));
+        } else if let Some(clip) = self.clip() {
+            clip.toggle(Instant::now());
+            cx.notify();
+        }
+    }
+    pub(super) fn suspend(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(clip) = self.clip() {
+            clip.pause();
+        }
         if let Some(viewer) = &self.viewer {
             viewer.update(cx, |v, cx| v.suspend(cx));
         }
     }
-    fn current(&self, token: &Weak<()>) -> bool {
+    pub(super) fn current(&self, token: &Weak<()>) -> bool {
         token.ptr_eq(&Arc::downgrade(&self.request))
     }
     pub(super) fn render(&self, pinned: bool, cx: &mut Context<StudioApp>) -> Div {
@@ -186,6 +216,10 @@ impl Peek {
             Some(Preview::Photo(im, width, height)) => {
                 note = format!("{width} × {height}   ·   {note}");
                 body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
+            }
+            Some(Preview::Clip(clip)) => {
+                note = clip.caption();
+                body = clip.render(body, &self.request, cx);
             }
             Some(Preview::Excerpt(text)) => {
                 note = format!("Excerpt   ·   {note}");
@@ -290,6 +324,7 @@ impl Peek {
         }
         match &self.preview {
             Some(Preview::Photo(_, w, h)) => ("image", *w as f32, *h as f32),
+            Some(Preview::Clip(clip)) => clip.sample(),
             Some(Preview::Excerpt(_)) => ("text", 0., 0.),
             Some(Preview::Note(_)) => ("note", 0., 0.),
             _ => ("loading", 0., 0.),

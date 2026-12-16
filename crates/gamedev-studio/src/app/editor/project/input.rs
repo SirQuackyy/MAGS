@@ -14,23 +14,71 @@ impl StudioApp {
         {
             return;
         }
-        self._tasks.push(cx.spawn(async move |this,cx|{
-            let reopen=std::env::var_os("MAGS_CHECK_FAVORITES").is_some();
-            let steps:&[(&str,f32,f32)]=if reopen {&[
-                ("favorite",648.,537.),("choose",283.,581.),("unpin",612.,563.),("finish",0.,0.)
-            ]}else{&[
-                ("still",760.,53.),("model",508.,588.),("orbit",693.,624.),("zoom",723.,624.),
-                ("pin",611.,563.),("favorite",649.,537.),("all",262.,537.),
-                ("again",509.,588.),("right",0.,0.),("play",0.,0.),("pause",0.,0.),
-                ("resume",0.,0.),("image",273.,585.),("replace",0.,0.),("changed",0.,0.),
-                ("review",0.,0.),("back",0.,0.),("close",0.,0.),("large",790.,537.),
-                ("small",748.,537.),("filters",701.,537.),("audio",409.,561.),
-                ("choose",279.,594.),("scene",0.,0.),("wrong",0.,0.),("finish",0.,0.)
-            ]};
-            for &(step,x,y) in steps{
-                let delay=match step{"still"|"favorite" if reopen=>1350,"still"|"orbit"=>1500,"changed"=>3000,_=>950};
-                cx.background_executor().timer(Duration::from_millis(delay)).await;
-                let handle=this.update(cx,|app,cx|{
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            replay(this, cx).await;
+        }));
+    }
+}
+async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    let reopen = std::env::var_os("MAGS_CHECK_FAVORITES").is_some();
+    let steps: &[(&str, f32, f32)] = if reopen {
+        &[
+            ("favorite", 648., 537.),
+            ("choose", 283., 581.),
+            ("unpin", 612., 563.),
+            ("finish", 0., 0.),
+        ]
+    } else {
+        &[
+            ("still", 760., 53.),
+            ("model", 508., 588.),
+            ("orbit", 693., 624.),
+            ("zoom", 723., 624.),
+            ("pin", 611., 563.),
+            ("favorite", 649., 537.),
+            ("all", 262., 537.),
+            ("again", 509., 588.),
+            ("right", 0., 0.),
+            ("play", 0., 0.),
+            ("pause", 0., 0.),
+            ("resume", 0., 0.),
+            ("image", 273., 585.),
+            ("replace", 0., 0.),
+            ("changed", 0., 0.),
+            ("review", 0., 0.),
+            ("back", 0., 0.),
+            ("close", 0., 0.),
+            ("film", 280., 670.),
+            ("start-film", 0., 0.),
+            ("pause-film", 0., 0.),
+            ("next", 742., 678.),
+            ("previous", 660., 678.),
+            ("scrub", 617., 659.),
+            ("play-click", 700., 678.),
+            ("hide", 415., 508.),
+            ("return", 260., 508.),
+            ("close-film", 0., 0.),
+            ("large", 790., 537.),
+            ("small", 748., 537.),
+            ("filters", 701., 537.),
+            ("audio", 409., 561.),
+            ("choose", 279., 594.),
+            ("scene", 0., 0.),
+            ("wrong", 0., 0.),
+            ("finish", 0., 0.),
+        ]
+    };
+    for &(step, x, y) in steps {
+        let delay = match step {
+            "still" | "favorite" if reopen => 1350,
+            "still" | "orbit" => 1500,
+            "changed" => 3000,
+            _ => 950,
+        };
+        cx.background_executor()
+            .timer(Duration::from_millis(delay))
+            .await;
+        let handle=this.update(cx,|app,cx|{
                     let e=&app.editor;
                     let project=&e.project;
                     let (kind,a,b)=project.peek.as_ref().map(|p|p.sample(cx)).unwrap_or(("none",0.,0.));
@@ -39,28 +87,79 @@ impl StudioApp {
                         e.cached.is_some(),!e.connected,project.tiles.values().filter(|t|matches!(t,Tile::Image(_))).count());
                     e.windows.main
                 }).unwrap();
-                if step=="finish" || handle.is_none(){cx.update(|app|app.quit());return;}
-                cx.update_window(handle.unwrap(),|_,w,cx|{
-                    let key=match step{
-                        "review"=>Some("enter"),"back"|"close"=>Some("escape"),"right"=>Some("right"),
-                        "play"|"pause"|"resume"|"wrong"=>Some("space"),"scene"=>Some("ctrl-1"),_=>None
-                    };
-                    let at=|dx|point(px(x+dx),px(y));
-                    let mov=|dx,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(dx),pressed_button:button,modifiers:Default::default()});
-                    if let Some(key)=key{
-                        w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
-                    }else if step=="zoom"{
-                        w.dispatch_event(PlatformInput::Scroll(ScrollEvent{position:at(0.),delta:gpui::ScrollDelta::Pixels(point(px(0.),px(60.))),..Default::default()}),cx);
-                    }else if x>0.{
-                        let dx=if step=="orbit"{52.}else{0.};
-                        w.dispatch_event(mov(0.,None),cx);
-                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position:at(0.),click_count:1,first_mouse:false,modifiers:Default::default()}),cx);
-                        if dx!=0.{w.dispatch_event(mov(dx,Some(MouseButton::Left)),cx);}
-                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position:at(dx),click_count:1,modifiers:Default::default()}),cx);
-                        w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent{position:point(px(950.),px(224.)),pressed_button:None,modifiers:Default::default()}),cx);
-                    }
-                }).unwrap();
+        if step == "finish" || handle.is_none() {
+            cx.update(|app| app.quit());
+            return;
+        }
+        cx.update_window(handle.unwrap(), |_, w, cx| {
+            let key = match step {
+                "review" => Some("enter"),
+                "back" | "close" | "close-film" => Some("escape"),
+                "right" => Some("right"),
+                "play" | "pause" | "resume" | "wrong" | "start-film" | "pause-film" => {
+                    Some("space")
+                }
+                "scene" => Some("ctrl-1"),
+                _ => None,
+            };
+            let at = |dx| point(px(x + dx), px(y));
+            let mov = |dx, button| {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at(dx),
+                    pressed_button: button,
+                    modifiers: Default::default(),
+                })
+            };
+            if let Some(key) = key {
+                w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            } else if step == "zoom" {
+                w.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: at(0.),
+                        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(60.))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            } else if x > 0. {
+                let dx = match step {
+                    "orbit" => 52.,
+                    "scrub" => 180.,
+                    _ => 0.,
+                };
+                w.dispatch_event(mov(0., None), cx);
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at(0.),
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                if dx != 0. {
+                    w.dispatch_event(mov(dx, Some(MouseButton::Left)), cx);
+                }
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: at(dx),
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(950.), px(224.)),
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
             }
-        }));
+        })
+        .unwrap();
     }
 }

@@ -454,7 +454,7 @@ impl StudioApp {
             };
         if (cmd==Command::OpenAsset || (self.editor.panel==Panel::Project && self.tab==Tab::Home
             && matches!(cmd,Command::Row(_)|Command::Branch(_)))) && !project{return;}
-        if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_audio()) {
+        if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
             return;
         }
         let repository = self.tab == Tab::Workspace

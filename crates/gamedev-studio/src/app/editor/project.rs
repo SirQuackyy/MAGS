@@ -1,6 +1,7 @@
 //! Folder browsing and read-only previews. Decode the visible page off the
 //! render thread and drop the old GPUI images when the page or project changes.
 use super::shell::{col, label, row};
+mod clip;
 #[cfg(debug_assertions)]
 mod input;
 mod peek;
@@ -120,12 +121,24 @@ impl Browser {
     pub(super) fn depth(&self) -> usize {
         self.folder.as_ref().map_or(0, |v| v.components().count())
     }
-    pub(super) fn has_audio(&self) -> bool {
-        self.peek.as_ref().and_then(Peek::audio).is_some()
+    pub(super) fn has_transport(&self) -> bool {
+        self.peek.as_ref().is_some_and(Peek::has_transport)
     }
-    pub(super) fn play(&self, cx: &mut Context<StudioApp>) {
-        if let Some(v) = self.peek.as_ref().and_then(Peek::audio) {
-            v.update(cx, |player, cx| player.toggle_playback(cx));
+    pub(super) fn play(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(p) = &mut self.peek {
+            p.toggle(cx);
+        }
+    }
+    fn end_scrub(&mut self) {
+        if let Some(clip) = self.peek.as_mut().and_then(Peek::clip) {
+            clip.end_scrub();
+        }
+    }
+    pub(super) fn animate(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(clip) = self.peek.as_mut().and_then(Peek::clip) {
+            if clip.advance(Instant::now()) {
+                cx.notify();
+            }
         }
     }
     pub(super) fn selected(&self) -> Option<&Path> {
@@ -140,7 +153,7 @@ impl Browser {
     pub(super) fn suspend(&mut self, cx: &mut Context<StudioApp>) {
         if self.task.is_some() {
             self.clear(cx);
-            if let Some(p) = &self.peek {
+            if let Some(p) = &mut self.peek {
                 p.suspend(cx);
             }
         }

@@ -30,7 +30,8 @@ def check(out):
     trace = events(out / 'first.log')
     again = events(out / 'reopen.log')
     steps = ('still model orbit zoom pin favorite all again right play pause resume image replace '
-             'changed review back close large small filters audio choose scene wrong finish')
+             'changed review back close film start-film pause-film next previous scrub play-click '
+             'hide return close-film large small filters audio choose scene wrong finish')
     need(list(trace) == steps.split(), 'Incomplete Project run')
     need(list(again) == ['favorite', 'choose', 'unpin', 'finish'], 'Incomplete restart')
     need(trace['model']['media_tiles'] == '4', 'Expected two textures, real mesh and waveform')
@@ -46,8 +47,21 @@ def check(out):
     need(float(trace['replace']['a']) == 1280 and float(trace['changed']['a']) == 500,
          'External edit missing from dock')
     need(trace['back']['tab'] == 'Review' and trace['close']['tab'] == 'Home'
-         and trace['close']['preview'] == 'image' and trace['large']['preview'] == 'none',
+         and trace['close']['preview'] == 'image' and trace['film']['preview'] == 'none',
          'Review or escape lost its originating panel')
+    for step in 'start-film pause-film next previous scrub play-click hide return close-film'.split():
+        need(trace[step]['preview'] == 'clip', f'Expected movie preview at {step}')
+        playing = step in ('pause-film', 'hide')
+        need(float(trace[step]['b']) == int(playing), f'Incorrect playback state at {step}')
+    need(float(trace['start-film']['a']) == 0 and float(trace['pause-film']['a']) > 0,
+         'Movie did not advance')
+    paused = float(trace['next']['a'])
+    need(float(trace['previous']['a']) == paused + 1 and float(trace['scrub']['a']) == paused,
+         'Sample stepping lost the paused position')
+    need(22 <= float(trace['play-click']['a']) <= 26, 'Scrub drag did not reach the last quarter')
+    need(trace['return']['panel'] == 'Console' and trace['close-film']['panel'] == 'Project'
+         and trace['return']['a'] == trace['close-film']['a'] and trace['large']['preview'] == 'none',
+         'Hidden sample ran or was lost on return')
     need(trace['small']['size'] == 'Large' and trace['filters']['size'] == 'Small',
          'Thumbnail density did not change')
     need(trace['choose']['filter'] == '3' and trace['choose']['count'] == '1',
