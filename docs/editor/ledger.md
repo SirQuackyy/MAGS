@@ -735,3 +735,63 @@ Follow-up to `c602ceb31c196496c1a04dedb92cfbbf0b47eac2`. Project and lab changes
 **Other checkout.** A three-way merge preview in a temporary clone compared `d07cdbaf28063c70a34f5362c9391a56a9d9df23` with `421ccc0cc07a7c98b0a0e4defe0ecd82496710bf` using `89bed9dcdfd4d41a98145746306a695a372315ad` as the common base. Conflicts are confined to `app/nav.rs` and `app/studio.rs` in the desktop crate (`integration-preview.log`). Preserve the redesign’s paged inline review and the other branch’s digest-bound per-file preview. Exercise both under a changed batch before integrating. No merge or publication occurred.
 
 **Next runnable checks.** Use the two [offline replay commands](../../tools/editor-lab/README.md#stage-and-approve-a-local-variant) with a new results directory for each run. Continue M15 with a reference list and matched material rendering before replacement. Continue M16 with waveform alignment and reversible trim, then round-trip the timed cue through a marked Unity project. Check the separate mobile changes in isolation before combining. Remote LFS, live cloud, phone, Windows, Linux, multi-display, final motion performance and rollout remain open.
+
+<a id="impact54"></a>
+
+## 16 December 2026 · Asset identity, desktop review and Companion 57
+
+Local evidence is indexed under `impact54/RESULTS.md` in the private editor evidence directory. Names below are relative to that directory's `impact54` folder. The captures and fixture data stay outside the repository.
+
+### M00 · preserved branches
+
+This pass started on a clean `engine-redesign` at `afafbf79810e7770726a342a288ad4203700905c`. The remote advertised main at `5aa0403e60f6de47a86b1b1f68b065643dc7c09f`. Neither working branch was advertised. The mobile checkout started at `421ccc0cc07a7c98b0a0e4defe0ecd82496710bf` with local changes. No working files were copied from it. The private infrastructure checkout remained at `c87aad475b10bf6a85d6aece66ade5f047cb95b7` with a pre-existing local change. No game checkout, installed production app or service was changed.
+
+| Integration | Local merge commit | Redesign parent | Committed Companion parent |
+| --- | --- | --- | --- |
+| 55 | `9f82a7823af12cede52cb561acdd4257ba93a0f4` | `cc5e6e63873c47cf0052388b0055c591a305aeda` | `29286c5e5db662a74790e097cb7a483084c54d1f` |
+| 56 | `99aa66eecb6973297b0ccbb16b6addaa30747d53` | `f96d9445405926d0827785601b4aaa61f4505af6` | `b19488368b924a1df3e2fd619a544f5cba5a3b95` |
+| 57 | `7bdfc1f475a47bc50c340297918b1673421cfa79` | `c56e13febeb557dbb5d05296cb00daaae0142032` | `8b4e2dca13d7e077a6eced0c3f18fcfec8e64a9b` |
+
+The temporary merge worktrees were removed after their two parents were verified. The final phone sources match the Companion 57 parent. See `merge-parents.txt`, `merge56-parents.txt`, `merge57-parents.txt` and `final-remote.txt`.
+
+### M12 and M15 · staging, replacement and actual references
+
+The local Unity pass used the signed Apple Silicon 6000.5.10f1 Editor with URP 17.5.0, Input System 1.20.0 and glTFast 6.21.0. The bridge work is at `51f033ee0a380af911260a1797e58287a3084d95`. In the disposable North Pier project the base was `89d6da10dc2e8f62589bc3c3bc3b8bd5723682eb`. The first approval produced `b4906a66adb23a2cb58b54405de81ca8360fe556`. The second produced `8d1ee964a366074d0d883e646b4bb0aceb5181e8`. Git changed only the model during replacement. The importer metadata and GUID were retained. Each usage scan examined 39 files, skipped zero and reported the same three prefabs and one saved scene. Pagination took four calls before replacement and two afterward. Offline text matches and live direct links are labeled separately. Stale identities, changed revisions and reused cursors were refused.
+
+- `drawn/input.log`, `inspect1/input.log`, `replace1/input.log`, `before-usage.json`, `after-usage.json`, `preflight.log` and `postflight.log` cover native input, approval, reimport and linkage.
+- `compile.json` reports zero errors and warnings. `final-console.json` separately records one legacy input warning and no errors. The attached Editor passed 9 EditMode and 3 PlayMode tests in `edit.json` and `play.json`. A separate batch reopen passed 9 EditMode tests in `reopened.xml`. These results are specific to this bridge and disposable project.
+- `a36191278b5065c86293ba53191a2f371f17f955` audits a byte-verified local model at four budgets. `f96d9445405926d0827785601b4aaa61f4505af6` keeps UV channels separate. The 224-face fixture has four tiled faces and three collapsed faces in UV 0. Its independently encoded UV 1 has neither issue. UV 2 and 3 have fixture coverage only.
+- `integrated-forge.log` covers 103 observations across 13 native launches including staging, cancel, rejection, restart, branch movement, replacement, changed sources and separate image and sound approval. `book57.log` covers offline bookmark recovery after moves, duplicate identity, restoration and unpinning. This is a bounded local scan of up to 4,096 indexed files.
+
+### M13 and M14 · exact review and navigation
+
+At `beab3f1604f0e78c6a157c09a0569bc422bcdeb9` Recheck runs the integration checks separately from the final decision. At `9df71383bac357b5c60fcaeb34c45d4d27544e28` the editor presents review beside Scene with a full-width alternative. The native replay switched both ways. An intervening commit changed a value from 10 to 14 while confirmation was open. The stale action preserved 14. Closing and reopening cleared the confirmation. The next confirmed revert restored 3, leaving one file. The verified candidate in `final-recheck.log` was `344b72e3b91c78db528c7c023c14acf76a8353d1`. Merge `1fad581e4eef5d70043d0337b144fe4d13ee82ba` had that exact tree and the expected parents, including project base `b4a2b0d62694beff5eb51aef843e9ed0348d6f2e`.
+
+At `9170f61bf0c4dc15ed42a83de9d3b4341a5a337a` the desktop cards and command handlers open review before applying. Quick Edit Discard now asks for confirmation against the visible revision. The test refused a full feature, an untracked file, a staged file, an unrelated role commit, a moved candidate and a changed base. `check-discard.log`, `quick3-apply.log` and `quick3-discard.log` cover the engine and two independent desktop runs. These fixtures supply a completed one-task Unity Systems result. No live agent or compiler ran for that task. The first combined run exposed a missing human-only inventory row. `parity-discard.log` verifies the correction.
+
+The palette change at `c34521192a80f13d4c344013b4939d4415abcc5c` retains pins and recent tools without dispatch. `integrated-pins.log` covers both palette shortcuts, search, pin, restart, removal and Recent. `integrated-lens.log` covers 14 comparison states. `inventory57.log` counts 66 destinations, 191 unique tools and eight roles. The inventory is a coverage list. Many direct actions still require live acceptance.
+
+### M16 and M21 · media and phone checks
+
+The selected Bluetooth endpoint reported a buffer range of 15 to 960 frames. The previous 2,048-frame request failed. `c56e13febeb557dbb5d05296cb00daaae0142032` uses the device default and keeps retries on the selected output. `sink2.log` records the original failure. `route.log` verifies player input. `silent-mix.log` opened the device twice and exercised progression, gain and stop using silence. Audible quality and physical listening remain unverified.
+
+The unsigned arm64 simulator build reported 57 and carried the same tool map as the desktop. `phone57/simulator.log`, `phone57/checked`, `swift57.log` and `verify57.log` cover the build, 42 local Swift pass reports, six JavaScript tests and 69 engine tests. Recovery after an interrupted check does not approve, merge or replay the workflow. Automatic conflict resolution retains its default off setting. No physical phone, paired workspace, signed distribution, live cloud job or offline desktop handoff was exercised here.
+
+### M13 · revision-bound image and model previews
+
+Product commit `b0ff0c701c4ac949094a9e82f937756223b57232` resolves both sides from their own commits. Each model snapshot reconstructs up to 64 local resources in the model folder, with 256 MiB of total source data per side. Linked paths, unsupported URIs, missing resources and mismatched LFS content stop previewing. A smudged checkout can supply a missing LFS payload only after the expected length and SHA-256 match. A corrupt cached object produces a visible error. The selected commit does not change when its working copy changes.
+
+`exact-review2.log` passed 105 focused tests. `side-tests.log` separately verifies two committed buffers, an unrelated working copy and independent cleanup. The first image verifier compared against the tip after an extra decision record commit. `combined-image-image.log` now checks the exact merge and separately checks the following commit. The image changed by 48 × 72 pixels at (72, 72), or 9.4 percent. The same difference appeared after changing the working file and refreshing. Merge `2ee6a540be1e33a020bffc27f127547db7cee294` had parents `12b75bff5614b260bd16651b78802b7bbd26fe48` and `9458e8b5ffbfcc0b30f4fc06169dc01f46adc416`. Its complete tree matched the second parent. The only later change at `72171e77c4c3a39edfa8b2a987041179b6ebd39b` was the decision record. The image was identical at the branch tip.
+
+### M23 · integrated Mac pass
+
+The locked offline workspace run passed **1,617** tests with **zero failures and 17 ignored** at the product commit above. See `combined-image-tests.log`. A separate release build with desktop debug assertions disabled excluded the replay markers. The restored development build matched the tested executable byte for byte. See `combined-image-release.log`, `image-production-excluded.txt`, `combined-image-desktop.log` and `demo-verified.log`.
+
+- `combined-image-paint/paint.log` covers 280 GPUI paint states, 140 per shell. The separate native input run in `combined-image-paint.log` exercised clip transport and focus release, GLB rotation, zoom, waveforms, the saved receipt, LFS and returning to Scene.
+- `combined-image-merge.log`, `combined-image-image.log`, `combined-image-apply.log` and `combined-image-discard.log` cover four fresh local Git fixtures. Each verifies the resulting files and Git history independently of the UI.
+- `combined-image-forge.log`, `combined-image-lens.log` and `combined-image-pins.log` repeated the native Forge, comparison and palette checks. `py-final.log` records the earlier 28 Python checks.
+- The local 25-screen gallery uses actual GPUI captures with a test-only readback build. `fit.log` repeats the four decision scenarios. `gallery25.log` verifies keyboard navigation and a pointer drag at 1400 × 1000 and 390 × 844. The offline Scene is a saved capture. Test draws and gallery results provide no frame-rate evidence.
+
+**Still open.** The first complete workflow with a live compile receipt, semantic scene and prefab review through native input, physical device and cloud operation, cross-platform input, layout and migration checks, and the final sustained 30 fps movement run all remain unaccepted. See the [checklist](overhaul-checklist.md). The old shell remains available.
+
+**Next runnable check.** Repeat the four [local decision runs](../../tools/editor-lab/README.md#review-a-local-merge-and-a-quick-edit) in fresh directories. Extend the same test with two versions of a scene saved by Unity. Verify the visible property change, the merge tree, Undo and reopen against those versions. Preserve the separate project and integration revisions throughout.

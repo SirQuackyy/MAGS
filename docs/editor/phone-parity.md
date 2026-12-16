@@ -1,6 +1,20 @@
 # Companion and desktop parity
 
-**15 December 2026 · engine-redesign · Companion 0.4.0 build 52**
+**16 December 2026 · engine-redesign · Companion 0.4.0 build 57**
+
+The integrated phone code matches `8b4e2dca13d7e077a6eced0c3f18fcfec8e64a9b`. Build 57 refreshes a review after a save point. An interrupted recheck resumes without replaying a task or approving a merge. Automatic conflict resolution remains off by default. Build 56 identifies why a review is restricted. It includes the current project commit in integration checks. Refreshing a changed candidate produces a new review. The earlier approval cannot authorize the replacement. The owning checkout protects staged work and overlapping edits. Unrelated unstaged changes survived the tested local merge.
+
+The unsigned arm64 simulator build reported 57 and contained the same tool map as the desktop. The local Swift runners printed 42 pass reports and the separate JavaScript suites passed six tests. Disposable repositories exercised the desktop and phone paths, stale branches, changed checks, local edits, private notes, exact merge parents and revert. A simulator compile and contract checks leave physical-device interaction, actual pairing, offline service behavior and signing unverified.
+
+## Previous build 55 coverage
+
+The desktop now includes the committed phone changes through `29286c5e5db662a74790e097cb7a483084c54d1f`. Review supports code comparison, a combined proposal for remaining task conflicts and integration-checkout recovery. Automatic conflict resolution and validation of manually requested Unity drafts default to off. Final approval remains a separate decision.
+
+The Mac simulator build carried version 55 and the same tool map as the desktop. Local Swift checks covered scoped preference patches, stale snapshots, lost receipts, file identity and review scope. Six JavaScript tests passed. The disconnected desktop comparison fixture covered 14 native input states. See [the integration record](ledger.md#impact54).
+
+Still open are a signed physical-device run, paired live approvals, offline cloud execution and the new Forge geometry, audit and dependency controls on phone. The simulator build was unsigned. No device installation or service deployment took place.
+
+## Earlier build 52 coverage
 
 Build 51 added reviewable merge drafts and follow-up questions. Build 52 adds search and per-file diffs in Companion. On the desktop, open **Workflows → Merge blocked → Review proposed changes**. Use **Find file** for a folder, name or extension. **Changes only** keeps the edited lines and section markers. **Full patch** restores context. Return to the full file list before confirming a repair. That confirmation is separate from the final project merge.
 

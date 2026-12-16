@@ -293,7 +293,15 @@ Use a development build with debug assertions and a PNG from a disposable camera
 python3 -B tools/editor-lab/patch_review.py "$PIER_CAPTURE" "$NEW_RUN" --binary target/debug/gamedev-studio
 ```
 
-The 11 observations cover both pages, changed lines, restoring full context, opening file search, typing, showing all files and Escape. The four display changes under test must also clear a pending confirmation. The example can be explored manually in a marked disconnected sample by setting `MAGS_EDITOR_START=merge-preview`, `MAGS_DISABLE_STREAM=1`, `MAGS_EDITOR=1` and `MAGS_EDITOR_LAB` to the sample path. Leave `MAGS_CHECK_INPUT` unset for manual use. There is no Apply action in this sample. Use the separate engine tests for checked edits, rejection and the resulting Git history.
+The 14 observations cover both pages, changed lines, restoring full context, file search, unified and side-by-side code comparison, Escape and return. The five display changes under test must also clear a pending confirmation. The example can be explored manually in a marked disconnected sample by setting `MAGS_EDITOR_START=merge-preview`, `MAGS_DISABLE_STREAM=1`, `MAGS_EDITOR=1` and `MAGS_EDITOR_LAB` to the sample path. Leave `MAGS_CHECK_INPUT` unset for manual use. There is no Apply action in this sample. Use the separate engine tests for checked edits, rejection and the resulting Git history.
+
+## Favorite tools across restarts
+
+Use the development desktop and an offline PNG from the marked pier sample. The runner creates three isolated launches. It finds a tool, pins it, reopens it in the palette and sidebar, unpins it and reopens the recent tool. It checks saved IDs and confirms that the sample assets are untouched.
+
+```sh
+python3 -B tools/editor-lab/tool_favorites.py "$PIER_CAPTURE" "$NEW_RUN" --binary target/debug/gamedev-studio
+```
 
 ## Stage and approve a local variant
 
@@ -302,6 +310,8 @@ On macOS use the same disconnected pier media sample and camera PNG as the Proje
 ```sh
 python3 -B tools/editor-lab/forge_variants.py "$media_sample" "$camera_png" "$new_run" --binary "$desktop"
 ```
+
+Use `--geometry-only` to run the three read-only inspections. The original unindexed fixture has no UVs. A temporary copy supplies 224 mapped triangles. The first UV set uses floats with three collapsed faces and four faces outside the first tile. The second uses normalized unsigned shorts with no flagged faces. The test switches channels, changes the selected version and orbits before returning to the first map. The replay checks the exact selection digest, all four model budgets, the issue filter, enlargement, orbit and the compact variant strip. It restores the original test bytes before the approval sequence. No model is written to a real project.
 
 The runner drives the native window through GPUI input. It checks orbit, grid, wireframe, switching versions, cancel, restart, stale branch, discard, approval, receipt recovery on reopen, comparison after a source change, replacement, image framing and audio playback. It checks the exact parent, changed paths, source and destination hashes, unchanged GLB binary payload, preserved metadata and unrelated staged work. Each input is sent once. A missing target or an unrendered selected take fails the run. The write-enabled offline fixture requires both the disposable marker and the local Git marker created by the runner.
 
@@ -330,3 +340,42 @@ Use a separate marked North Pier lab with glTFast and the live Forge prerequisit
 5. Add `forge/ForgeUsageTests.cs` to the EditMode assembly. Compile, run the live EditMode and PlayMode suites, wait for North Pier to be restored and check the Console separately. Run batch checks only after closing this lab.
 
 For a suspended display link, `MAGS_CHECK_DRAW=1` requests a 100 ms GPUI draw loop for marked input labs. Exclude this mode from all performance measurements.
+
+
+## Recover moved Project favorites offline
+
+Use a marked, disposable North Pier Unity lab with two small, imported top-level GLBs. The runner copies two model and sidecar pairs to an empty offline fixture. It never opens Unity. It tests duplicate IDs, replacement at the old path, a move across folders, explicit recheck, removal and path-only bookmarks. The runner compares file hashes after every launch.
+
+```sh
+MAGS_CHECK_DRAW=1 python3 -B tools/editor-lab/project_favorites.py "$north_pier_lab" "$new_run" --binary "$desktop"
+```
+
+## Check the selected audio output
+
+On a Mac or Windows machine with a working audio endpoint, run the following opt-in test. It opens the selected output twice, sends zero samples through two stems, changes their gains, checks the sample clock and stops. It cannot establish perceived loudness or audible quality.
+
+```sh
+cargo test --locked -p studio-media silent_mix_advances_changes_gain_stops_and_reopens -- --ignored --nocapture
+```
+
+## Review a local merge and a Quick Edit
+
+Use a development desktop binary with debug assertions. These commands create four new disconnected Git fixtures. Each requires an absent output directory. No repository argument, service, credentials, Unity installation or agent is required.
+
+```sh
+lab="$(mktemp -d)"
+python3 -B tools/editor-lab/recheck_review.py "$lab/merge"
+python3 -B tools/editor-lab/recheck_review.py "$lab/image" --scenario image
+python3 -B tools/editor-lab/recheck_review.py "$lab/apply" --scenario apply
+python3 -B tools/editor-lab/recheck_review.py "$lab/discard" --scenario discard
+```
+
+Pass `--binary` to select the development executable and `--still` to copy a disposable Scene PNG into the offline capture cache. The saved view is read-only. The runner uses isolated preferences, disables network Git transports and hooks, and retains the fixture inside the evidence directory. Never point it at a real game. The checks request explicit test draws. They cannot measure interactive frame rate.
+
+The merge replay switches width, attempts to revert a file while its revision changes, rechecks, closes during a confirmation and reopens. It confirms a single-file revert, checks the surviving change again and merges. The Python verifier reads the actual history to check the two parents, tree and changed paths.
+
+The Quick Edit runs derive one Unity Systems task from the normal blueprint and supply a finished fixture result. One cancels Discard before Apply. The other introduces an untracked file, verifies that removal was refused, moves the fixture file to a recovery location, refreshes and confirms Discard. Both exercise the desktop command handler followed by native pointer events. These fixtures do not test an agent turn, Unity compilation, a live phone or the cloud.
+
+The image run compares two committed versions of a test icon and switches between the pair, each individual image and the changed pixels. It replaces the working file with a different version and refreshes. The original difference must remain visible. It restores the fixture before merging, compares the full tree and confirms that any subsequent decision record leaves the asset intact.
+
+The media reader resolves each side by commit and path. It permits at most 256 MiB of source data per side including up to 64 distinct glTF resources in the model folder. Unavailable and unsupported resources report an error. A missing cached Git LFS object can be supplied by an existing checkout only when the declared size and SHA-256 match. Preview never requests a download.
