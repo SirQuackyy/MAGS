@@ -61,7 +61,7 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Tested 33 Swift contract groups, the separate Agent request suite, three artifact groups, six JavaScript tests and 22 offline devlog tests on the combined sources.
 
 - [x] Opened the same model or movie sample in Project and Review while keeping the saved Scene visible. Replayed 50 native observations across two launches in both the integrated and packaged Mac builds.
-- [x] Reproduced the intermittent project lock after shutdown. Verified the fix across 50 repetitions of two ownership tests. Live workers retain their lease.
+- [x] Reproduced two ways a project could stay locked after shutdown. Ran all four ownership tests 100 times after both changes. A live worker retains exclusive access.
 - [x] Integrated Companion 49 and its recovery recheck correction. Verified the iOS source match, simulator compilation, all eight role inventories and both locked Rust workspace runs. [Results and boundaries](ledger.md#project49)
 
 ## Stop conditions for rollout
@@ -186,6 +186,8 @@ Studio, Playtest and Review support resizing and restore. Three groups detach, r
 
 **Partial** · Depends on M04 M05 · Reference pages 02,06
 
+Shutdown now waits for background polling tasks to stop. The last Studio owner explicitly releases the scheduler lock even if another file descriptor remains open. The 400 repeated local checks cover a live worker, a duplicate descriptor, immediate recovery and the legacy desktop guard. See [the recovery evidence](ledger.md#reopen49).
+
 Old and new packages were swapped in the lab. Fifty reconnects preserved the session and selection. A wrong owner, stale epoch and lost commit receipt were exercised. Losing the camera mid-drag now releases the gesture. A fresh begin succeeded without waiting for timeout. Three forced receiver suspensions recovered with fresh frames, bounded attempts and no edit replay. The upgraded Mac bridge negotiates camera deltas, geometry previews and selection projections independently. Old wire 2 and the original protocol 1 still have fallbacks.
 
 - [ ] Add desktop reconciliation for every timed-out operation. Disable writes until the outcome is known.
@@ -298,7 +300,7 @@ Architecture checks use separate Git snapshots, including the named integration 
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log
+**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log
 
 ### M14 · Tool discovery and direct use
 
@@ -319,14 +321,16 @@ The palette resolves 191 registered tool IDs and common terms such as graybox, l
 
 **Partial** · Depends on M08 M12 M14 · Reference pages 05,10
 
-Project indexes up to 32,000 files or 100,000 visited entries on a worker. The Review catalog has a separate limit and can open a specific file beyond its first page. Each Project page watches up to 80 items for changes. The grid handles small images, self-contained GLBs, PCM16 WAVs and unresolved LFS pointers. Selection adds image dimensions, a text excerpt, audio playback, orbit, GIF frames and silent MP4/MOV samples on Mac. Enter opens Review. Escape returns to Project. A clip's sample follows the selection only when the project path and file digest match. Supported imported assets can request a Unity thumbnail in Review when connected.
+Project indexes up to 32,000 files or 100,000 visited entries on a worker. The scanner handles 64 folder components, reports partial results beyond limits and cancels when the owner goes away. The Review catalog has a separate limit and can open a specific file beyond its first page. Each Project page watches up to 80 items for changes. The grid handles small images, self-contained GLBs, PCM16 WAVs and unresolved LFS pointers. Selection adds image dimensions, a text excerpt, audio playback, orbit, GIF frames and silent MP4/MOV samples on Mac. Enter opens Review. Escape returns to Project. A clip's sample follows the selection only when the project path and file digest match. Supported imported assets can request a Unity thumbnail in Review when connected.
 
-- [ ] Exercise deep and very large folders at the scan limits, restore a missing LFS object and test missing or moved favorites against Unity GUIDs. Verify external edits and memory while browsing on all three platforms.
+Local tests reached both scan limits and restored an image from a Git LFS object while it was selected. The notice changed to the decoded image and the grid refreshed. The lab issued the checkout with Git transports disabled.
+
+- [ ] Exercise Workspace retrieval from an authorized LFS remote, follow missing or moved favorites using Unity GUIDs, and verify external edits and memory while browsing on all three platforms.
 - [ ] Move and rename through AssetDatabase. Test reference preservation, drag and drop, pivot, topology, textures, LOD, variant history, stage and approve.
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -442,14 +446,14 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-At 638b023 with the recovery inventory updated, parallel and serial locked workspace tests each passed 1,543 tests with 16 ignored and zero failures. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+At ea1fad3 the locked workspace passed 1,547 tests with 16 ignored and zero failures. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression5/paint.log
+**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 
@@ -829,7 +833,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
 | K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | untested  |
 | K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | untested  |
-| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. Multi-page navigation needs input evidence. |
+| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. Multi-page navigation needs input evidence. Right moved from the model to audio in project49/integrated/first.log. |
 | K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | partial hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open. |
 | K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial input-c.log tool state |
 | K22 | Scene · Move tool | W | W | Show translation handles. Suspend while flying. | partial input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
@@ -855,7 +859,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K42 | Scene drag · Vertex snap | Hold V | Hold V | Use pointer-proximate source and destination vertices. End on key release. | untested  |
 | K43 | Scene drag · Toggle vertex snap | Shift+V | Shift+V | Show state. Clear transient state on tool switch. | untested  |
 | K44 | Scene drag · Surface snap | Ctrl+Shift+drag | Cmd+Shift+drag | Snap to a valid surface using supported hits. Never commit an invalid target. | untested  |
-| K45 | Context · Cancel / release | Escape | Escape | Topmost modal, gesture, text edit or Game capture only. No cascading cancellation. | partial input-c.log, split-final.log and panels-final.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled |
+| K45 | Context · Cancel / release | Escape | Escape | Topmost modal, gesture, text edit or Game capture only. No cascading cancellation. | partial input-c.log, split-final.log and panels-final.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled. Escape returned model and clip inspection to Project in project49/integrated/first.log. |
 | K46 | Editor · Enter / stop Play Mode | Ctrl+P | Cmd+P | Use play_mode. Suppress repeats. Disable during transitions. | partial final9-split.log and overnight/final9-hud.result · Single Enter Play and Stop receipts. |
 | K47 | Editor · Pause / resume | Ctrl+Shift+P | Cmd+Shift+P | Replace the old secondary command palette binding. Never toggle outside Play Mode. | partial final9-split.log and panels-final.log · Pause, resume and disabled in Edit. |
 | K48 | Editor · Step one frame | Ctrl+Alt+P | Cmd+Option+P | Only while paused. Await acknowledgement. Ignore repeat. | partial final9-split.log · One Step receipt while paused. |
@@ -871,7 +875,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial input-c.log and legacy1.log |
 | K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial panels-final.log |
 | K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | untested  |
-| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. |
+| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. Project playback and the Scene focus guard ran in project49/integrated/first.log. |
 | K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | partial final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples. |
 | K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | partial final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture. |
 | K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | partial final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture. |
