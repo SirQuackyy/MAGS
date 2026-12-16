@@ -73,7 +73,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             return;
         }
     }
+    let rapid = task.starts_with("catalog-rapid-");
     let seed = match task.as_str() {
+        "catalog-rapid-west" | "catalog-rapid-discard" => Some("Assets/West/Lantern.glb"),
+        "catalog-rapid-tower" | "catalog-rapid-import" => Some("Assets/Tower/Signal.glb"),
+        "catalog-rapid-port" => Some("Assets/Port/Beacon.glb"),
+        "catalog-rapid-east" => Some("Assets/East/Lantern.glb"),
         "catalog-west" | "catalog-replace" => Some("Assets/West/Lantern.glb"),
         "catalog-east" => Some("Assets/East/Lantern.glb"),
         "catalog-tower" => Some("Assets/Tower/Signal.glb"),
@@ -94,7 +99,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                         .editor
                         .lab
                         .as_ref()
-                        .is_some_and(|p| p.join(".git/mags-catalog-fixture").is_file())
+                        .is_some_and(|p| p.join(".git/mags-catalog-fixture").is_file()
+                            && (!rapid || p.join(".git/mags-rapid-fixture").is_file()))
                 {
                     return false;
                 }
@@ -111,6 +117,19 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
     }
     let steps: &[&str] = match task.as_str() {
+        "catalog-rapid-west" => &[
+            "first", "variant-stage", "variant-approve", "cancel",
+            "variant-discard", "cancel", "finish",
+        ],
+        "catalog-rapid-tower" => &["second", "variant-stage", "finish"],
+        "catalog-rapid-port" => &["third", "variant-stage", "finish"],
+        "catalog-rapid-east" => &["first", "variant-stage", "finish"],
+        "catalog-rapid-pages" => &[
+            "forge", "next-staged", "prev-staged", "next-staged",
+            "reload-staging", "resume", "finish",
+        ],
+        "catalog-rapid-discard" => &["variant-discard", "variant-confirm", "finish"],
+        "catalog-rapid-import" => &["variant-approve", "variant-confirm", "finish"],
         "catalog-west" | "catalog-port" => &[
             "first",
             "variant-stage",
@@ -537,10 +556,18 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             trace["stage_bottom"] = json!(targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)));
             trace["approve_bottom"] = json!(targets.get("variant-approve").map(|b|f32::from(b.origin.y + b.size.height)));
             trace["confirm_bottom"] = json!(targets.get("variant-confirm").map(|b|f32::from(b.origin.y + b.size.height)));
+            if rapid {
+                trace["staged_list"] = json!(v.shelf.as_ref().and_then(|s| s.staged_sample()));
+                trace["prompt"] = json!(v.decision.pending.map(|a| format!("{a:?}")));
+                trace["pending_id"] = json!(v.history.pending.as_ref().map(|p| p.item.id));
+                trace["next_staged"] = json!(targets.contains_key("next-staged"));
+                trace["prev_staged"] = json!(targets.contains_key("prev-staged"));
+            }
             println!("MAGS_FORGE {trace}");
             targets.clear();
             if catalog {
                 if !e.lab.as_ref()?.join(".git/mags-catalog-fixture").is_file()
+                    || (rapid && !e.lab.as_ref()?.join(".git/mags-rapid-fixture").is_file())
                     || seed.is_some_and(|p|v.source.as_deref()!=Some(Path::new(p))) {return None;}
             } else if matches!(task.as_str(), "missing-original" | "missing-payload" | "retry-payload") {
                 if v.source.as_deref().is_some_and(|p| p != Path::new("Assets/03  Lantern.glb"))
@@ -594,6 +621,52 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     }),
                     cx,
                 );
+            } else if rapid && matches!(step,
+                "variant-approve" | "variant-discard" | "next-staged" | "prev-staged"
+            ) {
+                // Two full GPUI clicks at the original painted center. No timer,
+                // draw, cursor movement or event-loop turn between the releases.
+                // A new paint would repopulate the targets cleared above.
+                let started = Instant::now();
+                for click_count in 1..=2 {
+                    w.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button,
+                            position: target,
+                            click_count,
+                            first_mouse: false,
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                    w.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button,
+                            position: target,
+                            click_count,
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                    if let Ok(observation) = this.read_with(cx, |app, _| {
+                        let e = &app.editor;
+                        let v = &e.variants;
+                        json!({
+                            "index":n, "step":step, "click":click_count,
+                            "elapsed_us":started.elapsed().as_micros() as u64,
+                            "center":[f32::from(target.x),f32::from(target.y)],
+                            "repainted":!e.lab_targets.borrow().is_empty(),
+                            "busy":v.busy.is_some(), "error":v.error,
+                            "pending":v.history.pending.as_ref().map(|p| &p.item.sha256),
+                            "pending_id":v.history.pending.as_ref().map(|p| p.item.id),
+                            "origin":v.source, "live":e.connected,
+                            "prompt":v.decision.pending.map(|a| format!("{a:?}")),
+                            "staged_list":v.shelf.as_ref().and_then(|s| s.staged_sample()),
+                        })
+                    }) {
+                        println!("MAGS_FORGE_RAPID {observation}");
+                    }
+                }
             } else {
                 w.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {

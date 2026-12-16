@@ -151,7 +151,7 @@ def run(args):
     originals = {name: sha((assets / name).read_bytes()) for name in names}
     sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
                "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
-    if args.catalog_only:
+    if args.catalog_only or args.rapid_only:
         for name in sources.values():
             path = assets / name
             path.parent.mkdir()
@@ -177,8 +177,10 @@ def run(args):
 
     git("init", "-q", "--template=", "-b", "art/forge")
     (root / ".git/mags-allow-forge").touch()
-    if args.catalog_only:
+    if args.catalog_only or args.rapid_only:
         (root / ".git/mags-catalog-fixture").touch()
+    if args.rapid_only:
+        (root / ".git/mags-rapid-fixture").touch()
     (root / ".gitignore").write_text("/_Staging/\n/Library/\n/.mags-*\n")
     git("add", ".gitignore", "Assets")
     git("commit", "-qm", "Disposable pier media")
@@ -223,7 +225,7 @@ def run(args):
         print(log.name, len(trace), "observations", trace[-1]["take"], head(), flush=True)
         return trace
 
-    def verify_commit(trace, parent, ext):
+    def verify_commit(trace, parent, ext, remaining=()):
         item = trace[-1]
         need(item["receipt"] == head() and git("rev-parse", "HEAD^").decode().strip() == parent
              and not item["pending"] and item["current"] == item["sha"], "Commit mismatch")
@@ -235,8 +237,111 @@ def run(args):
         need(set(paths) <= allowed, "Unexpected commit scope")
         data = (root / target).read_bytes()
         need(sha(data) == item["sha"] and git("show", "HEAD:" + target) == data, "Changed bytes")
-        need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
+        need({p.relative_to(root).as_posix() for p in (root / "_Staging").rglob("*") if p.is_file()}
+             == set(remaining), "Unexpected staging files")
         return root / target
+
+    if args.rapid_only:
+        releases = []
+        reviews = {}
+        started = time.monotonic()
+
+        def rapid(key, steps):
+            task = "catalog-rapid-" + key
+            rows = replay(task, len(steps))
+            need([row["step"] for row in rows] == steps and all(not row["live"] for row in rows),
+                 "Wrong rapid input sequence or active service")
+            clicks = [json.loads(line.removeprefix("MAGS_FORGE_RAPID "))
+                      for line in (out / (task + ".log")).read_text().splitlines()
+                      if line.startswith("MAGS_FORGE_RAPID ")]
+            paired = {"variant-approve": "Approve", "variant-discard": "Discard",
+                      "next-staged": None, "prev-staged": None}
+            expected = [(i, step, click) for i, step in enumerate(steps)
+                        if step in paired for click in (1, 2)]
+            need([(r["index"], r["step"], r["click"]) for r in clicks] == expected,
+                 "Missing or duplicate rapid release in " + task)
+            for i in range(0, len(clicks), 2):
+                first, second = clicks[i:i+2]
+                step, n = first["step"], first["index"]
+                before, after = rows[n:n+2]
+                need(first["center"] == second["center"]
+                     and 0 <= first["elapsed_us"] <= second["elapsed_us"],
+                     "Rapid clicks did not reuse the painted center")
+                need(not before["confirm"] and after["prompt"] == paired[step],
+                     "Prompt changed before the new controls were painted")
+                for observation in (first, second):
+                    need(not any(observation[k] for k in ("live", "busy", "error", "repainted"))
+                         and observation["prompt"] == paired[step]
+                         and observation["staged_list"] == after["staged_list"]
+                         and all(observation[k] == before[k] == after[k]
+                                 for k in ("origin", "pending", "pending_id")),
+                         "A repeated click dispatched work or changed its target at " + step)
+                if paired[step]:
+                    need(before["pending"] == before["sha"] and before["pending_id"]
+                         and after["confirm"] and after["confirm_bottom"] is not None,
+                         "The initial press bypassed or lost the confirmation")
+                releases.extend([dict(run=key, **r) for r in (first, second)])
+            return rows
+
+        def queue(discard=False, imported=False):
+            db = root / ".git/mags-forge-v1.sqlite"
+            need(db.is_file() and db.resolve() == db, "Expected a private Forge queue")
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                rows = conn.execute("SELECT id,status,revision,path,sha256,auto_report "
+                                    "FROM review_items ORDER BY id").fetchall()
+            need(len(rows) == len(reviews), "Unexpected submission count")
+            remaining = {}
+            for key, (ident, status, rev, path, digest, report) in zip(reviews, rows):
+                source, expected_id, expected_sha = reviews[key]
+                expected = ("rejected" if discard and key == "west" else
+                            "imported" if imported and key == "tower" else "pending")
+                need((ident, rev, digest, status) == (expected_id, 1, expected_sha, expected)
+                     and json.loads(report)["manualVariant"]["source"] == source,
+                     "Wrong receipt, decision or source for " + key)
+                if status == "pending":
+                    remaining[path] = digest
+            actual = {p.relative_to(root).as_posix(): sha(p.read_bytes())
+                      for p in (root / "_Staging").rglob("*") if p.is_file()}
+            need(actual == remaining, "A staged file changed or disappeared")
+            return remaining
+
+        for key, take in zip(sources, ("first", "second", "third", "first")):
+            extra = ["variant-approve", "cancel", "variant-discard", "cancel"] if key == "west" else []
+            rows = rapid(key, [take, "variant-stage", *extra, "finish"])
+            row = rows[-1]
+            source = "Assets/" + sources[key]
+            need(row["origin"] == source and row["sha"] == row["pending"] and row["pending_id"]
+                 and not row["confirm"] and not row["receipt"] and head() == base,
+                 "Stage or cancel mutated the project")
+            reviews[key] = (source, row["pending_id"], row["sha"])
+            queue()
+
+        pages = rapid("pages", ["forge", "next-staged", "prev-staged", "next-staged",
+                                 "reload-staging", "resume", "finish"])
+        for row, page in zip(pages[1:6], (1, 2, 1, 2, 2)):
+            keys = ["east", "port", "tower"] if page == 1 else ["west"]
+            need(row["staged_list"] == {"page": page, "total": 4,
+                                        "paths": [reviews[k][0] for k in keys]}
+                 and row["prev_staged"] == (page == 2) and row["next_staged"] == (page == 1),
+                 "Repeated navigation skipped a page or refresh lost the staged selection")
+        last = pages[-1]
+        need((last["origin"], last["pending_id"], last["sha"]) == reviews["west"]
+             and head() == base, "Resume lost the page-two revision")
+        queue()
+        discard = rapid("discard", ["variant-discard", "variant-confirm", "finish"])
+        need(not discard[-1]["pending"] and not discard[-1]["confirm"] and head() == base,
+             "Discard wrote a commit or kept the draft")
+        queue(discard=True)
+        imported = rapid("import", ["variant-approve", "variant-confirm", "finish"])
+        remaining = queue(discard=True, imported=True)
+        verify_commit(imported, base, ".glb", remaining)
+        need(git("rev-list", "--count", base + "..HEAD") == b"1\n" and len(remaining) == 2,
+             "Duplicate import or lost siblings")
+        summary = {"elapsed_seconds": round(time.monotonic() - started, 3),
+                   "releases": releases, "commit": head(), "still_staged": len(remaining)}
+        (out / "rapid-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        print("PASS", len(releases), "same-frame releases, one discard, one import, two staged")
+        return
 
     if args.tile_only:
         planes = replay("channel-preview", 10)
@@ -602,6 +707,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--geometry-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
+    mode.add_argument("--rapid-only", action="store_true",
+                      help="Repeat original confirmation and staging page clicks before repaint")
     mode.add_argument("--texture-only", action="store_true")
     mode.add_argument("--tile-only", action="store_true")
     mode.add_argument("--blend-only", action="store_true")

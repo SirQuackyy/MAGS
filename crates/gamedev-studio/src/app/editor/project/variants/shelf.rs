@@ -59,6 +59,14 @@ impl Shelf {
         &rows[start..(start + PER_PAGE).min(rows.len())]
     }
     #[cfg(debug_assertions)]
+    pub(super) fn staged_sample(&self) -> Option<serde_json::Value> {
+        let entries = self.entries.as_ref()?.as_ref().ok()?;
+        let paths = entries.iter().skip(self.page * PER_PAGE).take(PER_PAGE)
+            .map(|(origin, _)| &origin.source).collect::<Vec<_>>();
+        Some(json!({"page":self.page+1,"total":entries.len(),"paths":paths}))
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn sample(&self) -> serde_json::Value {
         json!({"open":self.show_approved,"page":self.approved_page+1,
             "total":self.approved.as_ref().and_then(|r|r.as_ref().ok()).map(Vec::len),
@@ -364,7 +372,7 @@ impl StudioApp {
         let entries = shelf.entries.as_ref()?;
         let token = shelf.token.clone();
         let reload =
-            button("reload-staging", "Refresh", MUTED).on_click(cx.listener(move |s, _, _, cx| {
+            measure(self, "reload-staging", button("reload-staging", "Refresh", MUTED)).on_click(cx.listener(move |s, _, _, cx| {
                 let Some(current) = s.editor.variants.shelf.as_ref() else {
                     return;
                 };
@@ -416,7 +424,7 @@ impl StudioApp {
                 } else {
                     shown.saturating_sub(1)
                 };
-                head = head.child(button(id, title, ACCENT).on_click(cx.listener(
+                head = head.child(measure(self, id, button(id, title, ACCENT)).on_click(cx.listener(
                     move |s, _, _, cx| {
                         if let Some(current) = s.editor.variants.shelf.as_mut() {
                             current.turn(&token, false, shown, next);
@@ -444,7 +452,7 @@ impl StudioApp {
             let entry = (origin.clone(), *revision);
             let token = shelf.token.clone();
             let mut select = button(("staged-source", index), "Resume", ACCENT);
-            if index == 0 {
+            if index == shelf.page * PER_PAGE {
                 select = measure(self, "resume", select);
             }
             list = list.child(
