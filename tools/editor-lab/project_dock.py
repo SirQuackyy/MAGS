@@ -1,0 +1,121 @@
+"""Exercise the native Project dock, saved capture, preview refresh and restart.
+
+The only project writes here are to a new offline fixture owned by this script.
+Use the marked media sample from outputs.py and an existing lab camera PNG.
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+from review_inputs import need, sample_file, save_silence
+
+
+def events(path):
+    rows = {}
+    for line in path.read_text().splitlines():
+        if line.startswith('MAGS_GRID '):
+            event = dict(pair.split('=', 1) for pair in line.split()[1:])
+            name = event.pop('before')
+            need(name not in rows and event['offline'] == 'true', 'Duplicate event or attached Studio')
+            rows[name] = event
+    return rows
+
+
+def check(out):
+    trace = events(out / 'first.log')
+    again = events(out / 'reopen.log')
+    steps = ('still model orbit zoom pin favorite all again right play pause resume image replace '
+             'changed review back close large small filters audio choose scene wrong finish')
+    need(list(trace) == steps.split(), 'Incomplete Project run')
+    need(list(again) == ['favorite', 'choose', 'unpin', 'finish'], 'Incomplete restart')
+    need(trace['model']['media_tiles'] == '4', 'Expected two textures, real mesh and waveform')
+    need(trace['still']['saved'] == 'false' and all(trace[k]['saved'] == 'true'
+         for k in trace if k != 'still'), 'Saved capture did not stay available')
+    need(trace['orbit']['preview'] == 'mesh' and float(trace['zoom']['a']) > float(trace['orbit']['a'])
+         and float(trace['pin']['b']) > float(trace['zoom']['b']), 'Orbit or zoom lost')
+    need(trace['all']['only'] == 'true' and trace['all']['count'] == '1'
+         and trace['again']['count'] == '7', 'Favorites did not isolate the model')
+    for k, state in [('play', 0), ('pause', 1), ('resume', 2), ('image', 1), ('finish', 0)]:
+        need(trace[k]['preview'] == 'audio' and float(trace[k]['b']) == state, f'Audio failed at {k}')
+    need(trace['finish']['panel'] == 'Scene', 'Wrong-focus test was outside Scene')
+    need(float(trace['replace']['a']) == 1280 and float(trace['changed']['a']) == 500,
+         'External edit missing from dock')
+    need(trace['back']['tab'] == 'Review' and trace['close']['tab'] == 'Home'
+         and trace['close']['preview'] == 'image' and trace['large']['preview'] == 'none',
+         'Review or escape lost its originating panel')
+    need(trace['small']['size'] == 'Large' and trace['filters']['size'] == 'Small',
+         'Thumbnail density did not change')
+    need(trace['choose']['filter'] == '3' and trace['choose']['count'] == '1',
+         'Audio filter did not apply')
+    need(again['favorite']['favorites'] == '1' and again['favorite']['size'] == 'Small'
+         and again['unpin']['preview'] == 'mesh' and again['finish']['favorites'] == '0'
+         and again['finish']['count'] == '0', 'Restart did not retain settings or unpin')
+    print(f'Passed {len(trace)+len(again)} Project and restart observations in a disconnected GPUI window')
+
+
+def run(args):
+    sample, out, binary = args.sample.resolve(), args.out.resolve(), args.binary.resolve()
+    need(sys.platform == 'darwin' and binary.is_file(), 'Build the development Mac desktop first')
+    need((sample / '.mags-disposable').is_file() and not (sample / 'ProjectSettings').exists(),
+         'Use a marked, offline sample')
+    out.mkdir()
+    root = out / 'Project'
+    assets = root / 'Assets'
+    shots = root / 'Library/AgentBridge/shots'
+    assets.mkdir(parents=True)
+    shots.mkdir(parents=True)
+    (root / '.mags-disposable').touch()
+    shutil.copyfile(args.capture, shots / 'snapshot.png')
+    for name in ['01  Pier before.png', '02  Beacon lit.png', '03  Lantern.glb',
+                 '05  Lantern notes.md', '06  Pier playtest.mp4']:
+        shutil.copyfile(sample_file(sample / 'Assets', name), assets / name)
+    save_silence(assets / '04  Pier chime.wav', 12)
+    (assets / '07 Remote.png').write_text(
+        'version https://git-lfs.github.com/spec/v1\noid sha256:' + '0' * 64 + '\nsize 12582912\n')
+    replacement = out / 'replacement.png'
+    subprocess.run(['sips', '-Z', '500', assets / '02  Beacon lit.png', '--out', replacement],
+                   check=True, stdout=subprocess.DEVNULL)
+
+    def hashes():
+        return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in assets.iterdir()}
+
+    expected = hashes()
+    expected['01  Pier before.png'] = hashlib.sha256(replacement.read_bytes()).hexdigest()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('MAGS_', 'STUDIO_', 'GIT_'))}
+    env.update(HOME=str(out), XDG_CONFIG_HOME=str(out / 'prefs'), MAGS_EDITOR='1',
+               MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM='1', MAGS_CHECK_INPUT='asset-dock',
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    for name in ('first', 'reopen'):
+        log = out / f'{name}.log'
+        if name == 'reopen':
+            env['MAGS_CHECK_FAVORITES'] = '1'
+        with log.open('x') as stream:
+            app = subprocess.Popen([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 75
+                while app.poll() is None:
+                    need(time.monotonic() < deadline, 'Project input timed out')
+                    if replacement.exists() and 'MAGS_GRID before=replace ' in log.read_text():
+                        replacement.replace(assets / '01  Pier before.png')
+                    time.sleep(.1)
+                need(app.returncode == 0, 'Desktop exited unexpectedly')
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+                    app.wait(timeout=10)
+        need(expected == hashes(), 'Unexpected asset edit')
+    check(out)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sample', type=Path)
+    parser.add_argument('capture', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--binary', type=Path, default=Path('target/debug/gamedev-studio'))
+    run(parser.parse_args())

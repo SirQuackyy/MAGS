@@ -107,7 +107,7 @@ impl Pair {
 
 // The pair has no access to sibling dependencies. Keep external-buffer or
 // texture-based documents on the existing file-inspection path.
-fn embedded_glb(path: &Path) -> Result<()> {
+pub(in crate::app::editor) fn embedded_glb(path: &Path) -> Result<()> {
     let mut file = std::fs::File::open(path)?;
     let mut header = [0u8; 20];
     file.read_exact(&mut header)?;

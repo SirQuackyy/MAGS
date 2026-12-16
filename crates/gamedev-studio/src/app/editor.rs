@@ -10,6 +10,7 @@ use studio_core::editor_session::{EditorSession, Frame, PreviewSize, HEIGHT, WID
 mod activity;
 mod build_profile;
 mod camera;
+mod cached_still;
 mod floating;
 mod gizmo;
 mod hierarchy;
@@ -449,6 +450,8 @@ pub(super) struct Editor {
     files: Vec<PathBuf>,
     files_limited: bool,
     project: project::Browser,
+    cached: Option<cached_still::Capture>,
+    cache_request: Option<Arc<()>>,
     search: lower::Search,
     message: String,
     console: Vec<String>,
@@ -905,7 +908,9 @@ impl StudioApp {
             .is_some_and(|l| Some(&l.root) != root.as_ref())
             || e.retry_at.is_some_and(|at| Instant::now() >= at);
         if reset || (!visible && e.link.is_some()) {
+            e.dismiss_cached(cx);
             e.project.clear(cx);
+            e.project.close_preview(cx);
             let mut next = Editor::new();
             if e.link
                 .as_ref()
@@ -941,6 +946,10 @@ impl StudioApp {
             e.keys.store(0, Ordering::Release);
             *e = next;
             cx.notify();
+        }
+        if e.connected && (e.cached.is_some() || e.cache_request.is_some()) { e.dismiss_cached(cx);cx.notify(); }
+        if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
+            e.project.suspend(cx);
         }
         if self.tab != Tab::Review && e.outputs.root.is_some() {
             e.outputs.close(cx);
@@ -996,6 +1005,7 @@ impl StudioApp {
                 game,
             });
             // Project browsing is local and remains available with Unity offline.
+            e.project.configure(&root);
             e.refresh_project(cx);
             e.message = "Connecting to Unity…".into();
             self.backend.rt.spawn(async move {

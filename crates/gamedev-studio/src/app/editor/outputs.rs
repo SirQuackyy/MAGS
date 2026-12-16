@@ -11,6 +11,7 @@ use studio_core::blueprint::AssetKind;
 mod comparison;
 mod receipts;
 mod versions;
+pub(super) use versions::embedded_glb;
 use studio_core::review::{ImportReceipt, Recovery};
 #[cfg(target_os = "macos")]
 mod movie;
@@ -142,7 +143,12 @@ impl Item {
             .to_ascii_lowercase()
     }
     fn category(&self) -> &'static str {
-        match self.extension().as_str() {
+        category(&self.rel)
+    }
+}
+pub(super) fn category(path:&Path)->&'static str {
+    let extension=path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    match extension.as_str() {
             "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" | "tif" | "tiff" => "Image",
             "glb" | "gltf" | "fbx" => "3D",
             "wav" | "ogg" | "mp3" | "flac" => "Audio",
@@ -150,7 +156,6 @@ impl Item {
             | "log" => "Text",
             "mov" | "mp4" | "webm" => "Video",
             _ => "Unity",
-        }
     }
 }
 // A pending submission owns one queue row. Its included files stay reachable
@@ -196,13 +201,17 @@ pub(super) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
 }
 
 pub(super) fn project_files(root: &Path) -> (Vec<PathBuf>, bool) {
-    let (items, limited) = scan_folders(root, &[("Assets", "Project")]);
+    let (items, limited) = scan_limited(root, &[("Assets", "Project")], 32_000, 100_000);
     let mut paths: Vec<_> = items.into_iter().map(|it| it.rel).collect();
     paths.sort();
     (paths, limited)
 }
 
 fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bool) {
+    scan_limited(root,folders,1200,16000)
+}
+
+fn scan_limited(root:&Path,folders:&[(&str,&'static str)],limit:usize,visits:usize)->(Vec<Item>,bool) {
     let mut items = Vec::new();
     let mut visited = 0;
     for &(dir, source) in folders {
@@ -219,7 +228,7 @@ fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bo
             };
             for entry in entries.flatten() {
                 visited += 1;
-                if visited > 16000 || items.len() >= 1200 {
+                if visited > visits || items.len() >= limit {
                     return (items, true);
                 }
                 let Ok(t) = entry.file_type() else { continue };
@@ -241,7 +250,7 @@ fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bo
             }
         }
     }
-    items.sort_by_key(|item| (item.source == "Project", item.rel.clone()));
+    items.sort_by(|a,b| (a.source == "Project", &a.rel).cmp(&(b.source == "Project", &b.rel)));
     (items, false)
 }
 

@@ -8,6 +8,10 @@ impl StudioApp {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("asset-dock") {
+            self.check_asset_dock(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workspace") {
             self.check_repository(cx);
             return;

@@ -57,6 +57,7 @@ pub struct AssetPreview {
     content: Content,
     generation: u64,
     review_view: Option<RenderParams>,
+    compact: bool,
 }
 
 fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
@@ -69,7 +70,20 @@ fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
 
 impl AssetPreview {
     pub fn new() -> Self {
-        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None }
+        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false }
+    }
+
+    pub(crate) fn compact() -> Self {
+        Self { compact: true, ..Self::new() }
+    }
+
+    pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
+        if let Content::Audio(a) = &mut self.content {
+            if let Some(player) = a.player.as_mut().filter(|p| p.is_playing()) {
+                player.set_paused(true);
+                cx.notify();
+            }
+        }
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -183,7 +197,11 @@ impl AssetPreview {
                         }
                         this.content = match loaded {
                             Ok((scene, rest_size_m)) => {
-                                let mut params = RenderParams { width: 512, height: 400, ..Default::default() };
+                                let mut params = if this.compact {
+                                    RenderParams { width: 336, height: 218, show_grid: false, ..Default::default() }
+                                } else {
+                                    RenderParams { width: 512, height: 400, ..Default::default() }
+                                };
                                 if let Some(view) = &this.review_view {
                                     params.yaw_deg = view.yaw_deg;
                                     params.pitch_deg = view.pitch_deg;
@@ -391,7 +409,7 @@ impl AssetPreview {
         .h(px(14.))
     }
 
-    fn waveform(a: &AudioState, progress: f32) -> impl IntoElement {
+    fn waveform(a: &AudioState, progress: f32, compact: bool) -> impl IntoElement {
         let wf = a.waveform.clone();
         canvas(
             |_, _, _| {},
@@ -414,13 +432,15 @@ impl AssetPreview {
             },
         )
         .w_full()
-        .h(px(120.))
+        .when(compact, |d| d.flex_1().min_h(px(18.)))
+        .when(!compact, |d| d.h(px(120.)))
     }
 }
 
 impl Render for AssetPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = self.path.as_ref().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let compact = self.compact;
+        let header = self.path.as_ref().filter(|_| !compact).map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let body = match &mut self.content {
             Content::Empty => div().text_xs().text_color(rgb(MUTED)).child("Select an item in the review queue."),
             Content::Loading => div().text_xs().text_color(rgb(MUTED)).child("Loading…"),
@@ -455,7 +475,7 @@ impl Render for AssetPreview {
                     let _ = window.drop_image(old);
                 }
                 let image = m.image.clone();
-                let controls = Self::mesh_controls(m, cx);
+                let controls = (!compact).then(|| Self::mesh_controls(m, cx));
                 div()
                     .flex()
                     .flex_col()
@@ -463,13 +483,13 @@ impl Render for AssetPreview {
                     .child(
                         div()
                             .id("viewport")
-                            .w(px(512.))
-                            .h(px(400.))
+                            .when(compact, |d| d.relative().flex_1().min_h_0().w_full())
+                            .when(!compact, |d| d.w(px(512.)).h(px(400.)))
                             .rounded_md()
                             .overflow_hidden()
                             .bg(rgb(BG))
                             .cursor_grab()
-                            .when_some(image, |d, im| d.child(img(im).size_full()))
+                            .when_some(image, |d, im| d.child(img(im).when(compact, |d|d.absolute().top_0().left_0()).size_full().object_fit(gpui::ObjectFit::Contain)))
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
                                 if let Content::Mesh(m) = &mut this.content {
                                     m.drag_from = Some(ev.position);
@@ -501,7 +521,8 @@ impl Render for AssetPreview {
                                 }
                             })),
                     )
-                    .child(controls)
+                    .when(compact, |d| d.size_full().min_h_0())
+                    .when_some(controls, |d, controls| d.child(controls))
             }
             Content::Audio(a) => {
                 let playing = a.player.as_ref().is_some_and(|p| p.is_playing());
@@ -512,47 +533,57 @@ impl Render for AssetPreview {
                     let fraction = seconds / a.duration;
                     if a.looped { fraction.fract() } else { fraction.min(1.) }
                 } else { 0. };
-                let lufs = a.stats.get("integratedLufs").and_then(Value::as_f64);
-                let tp = a.stats.get("truePeakDbtp").and_then(Value::as_f64);
-                let seam = a.stats.get("loopSeamDb").and_then(Value::as_f64);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(Self::waveform(a, progress))
-                    .child(div().flex().justify_between().text_xs().text_color(rgb(MUTED))
-                        .child(format!("{:.2} s",progress*a.duration)).child(format!("{:.2} s",a.duration)))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else { "▶ Play" }, OK)
+                if compact {
+                    div().flex().flex_col().size_full().min_h_0().gap_1()
+                        .child(Self::waveform(a, progress, true))
+                        .child(div().flex().items_center().justify_between().gap_1().flex_none()
+                            .child(button("project-listen", if playing { "Ⅱ  Pause" } else if paused { "▶ Resume" } else { "▶ Play" }, ACCENT)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
-                            .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                                if let Content::Audio(a) = &mut this.content {
-                                    if let Some(pl) = &mut a.player {
-                                        pl.stop();
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{:.1} / {:.1} s", progress*a.duration, a.duration))))
+                        .when(a.player_err.is_some(), |d|d.child(div().text_xs().text_color(rgb(WARN)).child("Playback unavailable")))
+                } else {
+                    let lufs = a.stats.get("integratedLufs").and_then(Value::as_f64);
+                    let tp = a.stats.get("truePeakDbtp").and_then(Value::as_f64);
+                    let seam = a.stats.get("loopSeamDb").and_then(Value::as_f64);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(Self::waveform(a, progress, false))
+                        .child(div().flex().justify_between().text_xs().text_color(rgb(MUTED))
+                            .child(format!("{:.2} s",progress*a.duration)).child(format!("{:.2} s",a.duration)))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else { "▶ Play" }, OK)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
+                                .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                    if let Content::Audio(a) = &mut this.content {
+                                        if let Some(pl) = &mut a.player {
+                                            pl.stop();
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
-                                }
-                            })))
-                            .child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                                if let Content::Audio(a) = &mut this.content {
-                                    a.looped = !a.looped;
-                                    cx.notify();
-                                }
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(chip(format!("{} LUFS", lufs.map(|v| format!("{v:.1}")).unwrap_or("—".into())), ACCENT))
-                            .child(chip(format!("TP {} dBTP", tp.map(|v| format!("{v:.2}")).unwrap_or("—".into())), if tp.unwrap_or(-9.0) > -1.0 { ERR } else { OK }))
-                            .child(chip(format!("{:.2}s", a.duration), MUTED))
-                            .child(chip(format!("seam {} dB", seam.map(|v| format!("{v:.1}")).unwrap_or("—".into())), MUTED)),
-                    )
-                    .when_some(a.player_err.clone(), |d, e| d.child(div().text_xs().text_color(rgb(WARN)).child(e)))
+                                })))
+                                .child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                                    if let Content::Audio(a) = &mut this.content {
+                                        a.looped = !a.looped;
+                                        cx.notify();
+                                    }
+                                }))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(chip(format!("{} LUFS", lufs.map(|v| format!("{v:.1}")).unwrap_or("—".into())), ACCENT))
+                                .child(chip(format!("TP {} dBTP", tp.map(|v| format!("{v:.2}")).unwrap_or("—".into())), if tp.unwrap_or(-9.0) > -1.0 { ERR } else { OK }))
+                                .child(chip(format!("{:.2}s", a.duration), MUTED))
+                                .child(chip(format!("seam {} dB", seam.map(|v| format!("{v:.1}")).unwrap_or("—".into())), MUTED)),
+                        )
+                        .when_some(a.player_err.clone(), |d, e| d.child(div().text_xs().text_color(rgb(WARN)).child(e)))
+                }
             }
             Content::Image { path, report } => {
                 let sprite = report.get("sprite").cloned().unwrap_or(Value::Null);
@@ -594,6 +625,7 @@ impl Render for AssetPreview {
             .flex()
             .flex_col()
             .gap_1()
+            .when(compact, |d|d.size_full().min_h_0().overflow_hidden())
             .when_some(header, |d, h| d.child(div().text_sm().text_color(rgb(TEXT)).child(h)))
             .child(body)
             .when(!previews.is_empty(), |d| {

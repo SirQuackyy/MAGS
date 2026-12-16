@@ -831,7 +831,7 @@ impl StudioApp {
             .child(control(
                 cx,
                 "still",
-                if e.still.is_some() { "Stream" } else { "Still" },
+                e.still_label(),
                 Command::Still,
                 false,
             ))
@@ -932,6 +932,9 @@ impl StudioApp {
                     .object_fit(gpui::ObjectFit::Contain),
             );
             "Camera still".to_owned()
+        } else if let Some(shot) = e.cached.as_ref().filter(|_|!e.connected) {
+            viewport=viewport.child(img(shot.image.clone()).size_full().object_fit(gpui::ObjectFit::Contain));
+            shot.label()
         } else if let Some(frame) = &e.picture {
             let age = now().saturating_sub(frame.capture);
             let live = e.connected && age < 1000;
@@ -1084,7 +1087,7 @@ impl StudioApp {
                 format!("{kind}{quality}{fps}   #{seq}   {age} ms   {dropped} dropped{help}")
             }
         } else {
-            "No frames · choose Still or Retry".into()
+            if e.connected {"No frames · choose Still or Retry"}else{"Unity offline · open a saved still or retry"}.into()
         };
         let mut bar = Some(bar);
         let scene = if split {
@@ -1459,7 +1462,7 @@ impl StudioApp {
                 .child(control(
                     cx,
                     "camera-dock",
-                    if e.still.is_some() { "Stream" } else { "Still" },
+                    e.still_label(),
                     Command::Still,
                     false,
                 ))

@@ -1,6 +1,35 @@
 //! Folder browsing and read-only previews. Decode the visible page off the
 //! render thread and drop the old GPUI images when the page or project changes.
-use super::shell::{label, row};
+use super::shell::{col, label, row};
+#[cfg(debug_assertions)]
+mod input;
+mod peek;
+mod settings;
+mod thumbnail;
+use peek::Peek;
+use settings::{Scale, Settings};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+fn byte_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1048576.)
+    }
+}
+const KINDS: [&str; 7] = [
+    "All types",
+    "Image",
+    "3D",
+    "Audio",
+    "Video",
+    "Text",
+    "Unity",
+];
+
 use super::*;
 use gpui::{Div, ObjectFit};
 use std::io::Read;
@@ -31,7 +60,8 @@ fn load(root: &Path, rel: &Path) -> Result<Tile> {
         "png" | "jpeg" | "jpg" | "webp" | "bmp" | "gif"
     );
     const MAX: u64 = 8 * 1024 * 1024;
-    if size > MAX || (!picture && size > 4096) {
+    let media = matches!(ext.as_str(), "glb" | "wav") && size <= 2 * 1024 * 1024;
+    if size > MAX || (!picture && !media && size > 4096) {
         return Ok(Tile::File);
     }
     let mut input = Vec::new();
@@ -41,6 +71,11 @@ fn load(root: &Path, rel: &Path) -> Result<Tile> {
         if let Some((_, bytes)) = studio_core::gitops::inspection::lfs_pointer(&input) {
             return Ok(Tile::Pointer(bytes));
         }
+    }
+    if media {
+        return Ok(thumbnail::media(&ext, &input)
+            .map(to_tile)
+            .unwrap_or(Tile::File));
     }
     if !picture {
         return Ok(Tile::File);
@@ -55,13 +90,13 @@ fn load(root: &Path, rel: &Path) -> Result<Tile> {
         Ok(v) => v,
         Err(_) => return Ok(Tile::File),
     };
-    let mut rgba = image.thumbnail(160, 84).into_rgba8();
+    Ok(to_tile(image.thumbnail(208, 128).into_rgba8()))
+}
+fn to_tile(mut rgba: image::RgbaImage) -> Tile {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Ok(Tile::Image(Arc::new(RenderImage::new(vec![
-        image::Frame::new(rgba),
-    ]))))
+    Tile::Image(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
 
 #[derive(Default)]
@@ -73,13 +108,74 @@ pub(super) struct Browser {
     refreshing: Option<Arc<()>>,
     children: Vec<PathBuf>,
     first_child: usize,
+    settings: Settings,
+    favorites_only: bool,
+    kind: usize,
+    filters_open: bool,
+    peek: Option<Peek>,
+    matches: RefCell<Option<(String, Vec<usize>)>>,
 }
 impl Browser {
     #[cfg(debug_assertions)]
     pub(super) fn depth(&self) -> usize {
         self.folder.as_ref().map_or(0, |v| v.components().count())
     }
+    pub(super) fn has_audio(&self) -> bool {
+        self.peek.as_ref().and_then(Peek::audio).is_some()
+    }
+    pub(super) fn play(&self, cx: &mut Context<StudioApp>) {
+        if let Some(v) = self.peek.as_ref().and_then(Peek::audio) {
+            v.update(cx, |player, cx| player.toggle_playback(cx));
+        }
+    }
+    pub(super) fn selected(&self) -> Option<&Path> {
+        self.peek.as_ref().map(|p| p.path.as_path())
+    }
+    pub(super) fn close_preview(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(old) = self.peek.take() {
+            old.retire(cx);
+            cx.notify();
+        }
+    }
+    pub(super) fn suspend(&mut self, cx: &mut Context<StudioApp>) {
+        if self.task.is_some() {
+            self.clear(cx);
+            if let Some(p) = &self.peek {
+                p.suspend(cx);
+            }
+        }
+    }
+    pub(super) fn configure(&mut self, root: &Path) {
+        self.settings = Settings::path(root)
+            .and_then(|p| Settings::read(&p))
+            .unwrap_or_default();
+    }
+    pub(super) fn matches(&self, files: &[PathBuf], query: &str) -> Vec<usize> {
+        let mut cache = self.matches.borrow_mut();
+        if let Some((key, indices)) = &*cache {
+            if key == query {
+                return indices.clone();
+            }
+        }
+        let result = files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, path)| {
+                (self.includes(path, query) && lower::matches(query, &path.to_string_lossy()))
+                    .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        *cache = Some((query.to_owned(), result.clone()));
+        result
+    }
     pub(super) fn includes(&self, path: &Path, query: &str) -> bool {
+        if self.kind != 0 && outputs::category(path) != KINDS[self.kind] {
+            return false;
+        }
+        if self.favorites_only {
+            return self.settings.favorites.contains(path);
+        }
+
         self.folder.as_deref().is_none_or(|folder| {
             if query.is_empty() {
                 path.parent() == Some(folder)
@@ -136,49 +232,104 @@ impl Browser {
         let token = Arc::downgrade(&request);
         self.task = Some(request);
         cx.spawn(async move |app, cx| {
-            for batch in jobs.chunks(8) {
-                let root = root.clone();
-                let still_active = token.clone();
-                let items = batch.to_vec();
-                let tiles = cx
+            let mut stamps = HashMap::new();
+            let mut first_pass = true;
+            while token.strong_count() > 0 {
+                let work = jobs.clone();
+                let folder = root.clone();
+                let valid = token.clone();
+                let (changed, current) = cx
                     .background_executor()
                     .spawn(async move {
-                        items
-                            .into_iter()
-                            .take_while(|_| still_active.strong_count() > 0)
-                            .map(|(i, rel)| (i, load(&root, &rel).unwrap_or(Tile::Unavailable)))
-                            .collect::<Vec<_>>()
+                        let mut changed = Vec::new();
+                        for (i, path) in work {
+                            if valid.strong_count() == 0 {
+                                break;
+                            }
+                            let next = peek::stamp(&folder, &path);
+                            if stamps.get(&i) != Some(&next) {
+                                changed.push((i, path));
+                            }
+                            stamps.insert(i, next);
+                        }
+                        (changed, stamps)
                     })
                     .await;
-                if token.strong_count() == 0 {
-                    break;
-                }
-                if app
-                    .update(cx, |s, cx| {
-                        let b = &mut s.editor.project;
-                        if b.task
-                            .as_ref()
-                            .is_some_and(|t| token.ptr_eq(&Arc::downgrade(t)))
-                        {
-                            b.tiles.extend(tiles);
+                let initial = first_pass;
+                first_pass = false;
+                stamps = current;
+                for batch in changed.chunks(6) {
+                    if token.strong_count() == 0 {
+                        return;
+                    }
+                    let root = root.clone();
+                    let still_active = token.clone();
+                    let items = batch.to_vec();
+                    let tiles = cx
+                        .background_executor()
+                        .spawn(async move {
+                            items
+                                .into_iter()
+                                .take_while(|_| still_active.strong_count() > 0)
+                                .map(|(i, rel)| (i, load(&root, &rel).unwrap_or(Tile::Unavailable)))
+                                .collect::<Vec<_>>()
+                        })
+                        .await;
+                    if token.strong_count() == 0 {
+                        return;
+                    }
+                    if app
+                        .update(cx, |s, cx| {
+                            let e = &mut s.editor;
+                            let b = &mut e.project;
+                            if !b
+                                .task
+                                .as_ref()
+                                .is_some_and(|t| token.ptr_eq(&Arc::downgrade(t)))
+                            {
+                                return;
+                            }
+                            let mut reload = None;
+                            for (i, tile) in tiles {
+                                if b.selected() == Some(e.files[i].as_path())
+                                    && (!initial
+                                        || b.peek.as_ref().is_some_and(|p| {
+                                            p.loaded() && stamps.get(&i) != Some(&p.stamp)
+                                        }))
+                                {
+                                    reload = Some(e.files[i].clone());
+                                }
+                                if let Some(Tile::Image(old)) = b.tiles.insert(i, tile) {
+                                    cx.defer(move |cx| cx.drop_image(old, None));
+                                }
+                            }
+                            if let Some(path) = reload {
+                                e.inspect_asset(path, cx);
+                            }
                             cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
             }
         })
         .detach();
     }
-    pub(super) fn picture(&self, index: usize, kind: String) -> Div {
+    fn picture(&self, index: usize, kind: String, category: &str) -> Div {
         let frame = div()
             .flex()
             .items_center()
             .justify_center()
-            .h(px(38.))
-            .w(px(104.));
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(0x1a1d22));
         match self.tiles.get(&index) {
             Some(Tile::Image(image)) => frame.child(
                 img(image.clone())
@@ -191,13 +342,197 @@ impl Browser {
                 .child("LFS pointer")
                 .child(label(format!("{:.1} MiB", *bytes as f64 / 1048576.))),
             Some(Tile::Unavailable) => frame.text_color(rgb(WARN)).child("Unavailable"),
-            _ => frame.text_color(rgb(0xb4caff)).child(if kind.is_empty() {
-                "FILE".into()
-            } else {
-                kind
-            }),
+            _ => {
+                let (icon, color) = match category {
+                    "Audio" => ("♫", 0x61d0b4),
+                    "3D" => ("◇", 0x9abaff),
+                    "Text" => ("‹/›", 0xb6a4fe),
+                    "Video" => ("▷", 0xf1b976),
+                    "Image" => ("▧", 0x88b8ff),
+                    _ => ("◈", 0xa8b9d3),
+                };
+                frame
+                    .gap_1()
+                    .text_color(rgb(color))
+                    .child(div().text_lg().child(icon))
+                    .child(div().text_xs().truncate().child(if kind.is_empty() {
+                        "FILE".into()
+                    } else {
+                        kind
+                    }))
+            }
         }
     }
+    pub(super) fn unavailable_favorites(
+        &self,
+        files: &[PathBuf],
+        cx: &mut Context<StudioApp>,
+    ) -> Option<Div> {
+        if !self.favorites_only || self.refreshing.is_some() {
+            return None;
+        }
+        let mut missing = self
+            .settings
+            .favorites
+            .iter()
+            .filter(|p| files.binary_search(p).is_err());
+        let path = missing.next()?.clone();
+        let name = path.to_string_lossy().into_owned();
+        let rest = missing.count();
+        let prefix = if rest == 0 {
+            "Outside index".to_owned()
+        } else {
+            format!("{} outside index", rest + 1)
+        };
+        Some(
+            row()
+                .h(px(25.))
+                .flex_none()
+                .px_2()
+                .child(
+                    div()
+                        .id("missing-bookmark")
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_color(rgb(WARN))
+                        .tooltip(crate::app::perf::tip(name.clone()))
+                        .child(format!("{prefix}   ·   {name}")),
+                )
+                .child(
+                    div()
+                        .id("forget-bookmark")
+                        .flex_none()
+                        .cursor_pointer()
+                        .rounded_sm()
+                        .px_1()
+                        .hover(|d| d.bg(rgb(0x374767)))
+                        .child("Unpin")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let e = &mut s.editor;
+                            if e.project.favorites_only
+                                && e.files.binary_search(&path).is_err()
+                                && e.project.settings.favorites.remove(&path)
+                            {
+                                e.save_project_settings();
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+    }
+    pub(super) fn empty_label(&self) -> &'static str {
+        if self.favorites_only && self.settings.favorites.is_empty() {
+            "Select an asset and click ☆ to save a favorite."
+        } else if self.favorites_only {
+            "No matching favorites. Check the filter or refresh moved files."
+        } else if self.kind != 0 {
+            "No matches in this type. Choose All types."
+        } else if !self.children.is_empty() {
+            "Select a subfolder above to see its assets."
+        } else {
+            "No project assets listed."
+        }
+    }
+    pub(super) fn grid(
+        &self,
+        files: &[PathBuf],
+        shown: &[usize],
+        first: usize,
+        cursor: Option<usize>,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        let mut grid = div()
+            .id("assets")
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .items_start()
+            .track_scroll(scroll)
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .overflow_y_scroll()
+            .p_1()
+            .gap(px(5.));
+        let (width, height) = self.settings.scale.size();
+        for (j, &i) in shown.iter().enumerate() {
+            let path = files[i].clone();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let kind = path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_uppercase();
+            let selected = self.selected() == Some(path.as_path());
+            let pinned = self.settings.favorites.contains(&path);
+            let active = selected || cursor == Some(first + j);
+            let category = outputs::category(&path);
+            let tip = path.to_string_lossy().into_owned();
+            grid = grid.child(
+                col()
+                    .id(("open-output", i))
+                    .cursor_pointer()
+                    .when(!selected, |d| d.tooltip(crate::app::perf::tip(tip)))
+                    .flex_none()
+                    .rounded_md()
+                    .w(px(width))
+                    .max_w_full()
+                    .h(px(height))
+                    .border_1()
+                    .border_color(rgb(if active { 0x659bff } else { 0x30343c }))
+                    .bg(rgb(if active { 0x254c98 } else { 0x292d34 }))
+                    .hover(|d| d.border_color(rgb(0x709bea)))
+                    .child(self.picture(i, kind, category))
+                    .child(
+                        row()
+                            .w_full()
+                            .px_1()
+                            .h(px(20.))
+                            .flex_none()
+                            .justify_center()
+                            .when(pinned, |d| {
+                                d.child(div().text_color(rgb(0xf4c669)).child("★"))
+                            })
+                            .child(div().truncate().text_xs().child(name)),
+                    )
+                    .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
+                        if s.editor.files.get(i) != Some(&path) {
+                            return;
+                        }
+                        w.focus(&s.pane_focus(w), cx);
+                        s.editor.panel = Panel::Project;
+                        s.editor.search.select_asset(first + j);
+                        if ev.click_count() >= 2
+                            && s.editor.project.selected() == Some(path.as_path())
+                        {
+                            s.editor.search.to_review = true;
+                            s.show_outputs(Some(path.clone()), cx);
+                        } else if s.editor.project.selected() != Some(path.as_path()) {
+                            s.editor.inspect_asset(path.clone(), cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        row()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .overflow_hidden()
+            .gap_0()
+            .child(grid)
+            .when_some(self.peek.as_ref(), |d, p| {
+                d.child(p.render(self.settings.favorites.contains(&p.path), cx))
+            })
+    }
+
     pub(super) fn toolbar(&self, query: &str, cx: &mut Context<StudioApp>) -> Div {
         let mut nav = row()
             .id("asset-folders")
@@ -217,7 +552,7 @@ impl Browser {
                 Some(path.clone()),
             ));
         }
-        if query.is_empty() {
+        if query.is_empty() && !self.favorites_only {
             for child in self.children.iter().skip(self.first_child).take(20) {
                 choices.push((
                     format!(
@@ -229,7 +564,7 @@ impl Browser {
             }
         }
         for (index, (name, location)) in choices.into_iter().enumerate() {
-            let active = location == self.folder;
+            let active = !self.favorites_only && location == self.folder;
             nav = nav.child(
                 div()
                     .id(("project-folder", index))
@@ -241,7 +576,10 @@ impl Browser {
                     .hover(|d| d.bg(rgb(0x374767)))
                     .child(name)
                     .on_click(cx.listener(move |s, _, w, cx| {
+                        s.editor.project.favorites_only = false;
                         s.editor.project.folder = location.clone();
+                        s.editor.project.matches.get_mut().take();
+                        s.editor.project.close_preview(cx);
                         s.editor.project.first_child = 0;
                         s.editor.project.children = s.editor.project.folders(&s.editor.files);
                         s.editor.search.clear();
@@ -251,7 +589,7 @@ impl Browser {
             );
         }
         let mut bar = row().flex_none().child(nav.flex_1().min_w_0());
-        if self.children.len() > 20 && query.is_empty() {
+        if self.children.len() > 20 && query.is_empty() && !self.favorites_only {
             let start = self.first_child;
             let end = (start + 20).min(self.children.len());
             for (name, offset, active) in [
@@ -283,7 +621,76 @@ impl Browser {
                 self.children.len()
             )));
         }
-        bar.child(
+        let pinned = self.favorites_only;
+        let favorite_count = self.settings.favorites.len();
+        let mut bar = bar
+            .child(
+                div()
+                    .id("asset-favorites")
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .tooltip(crate::app::perf::tip("Favorites across this project"))
+                    .when(pinned, |d| d.bg(rgb(0x284e9c)))
+                    .text_color(rgb(if favorite_count > 0 {
+                        0xf4c669
+                    } else {
+                        0xafbdd3
+                    }))
+                    .hover(|d| d.bg(rgb(0x364565)))
+                    .cursor_pointer()
+                    .child(format!("★ {favorite_count}"))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let e = &mut s.editor;
+                        e.project.favorites_only = !e.project.favorites_only;
+                        e.project_filter_changed(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("asset-type")
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .when(self.kind != 0 || self.filters_open, |d| d.bg(rgb(0x284e9c)))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x364565)))
+                    .child(format!(
+                        "{} {}",
+                        KINDS[self.kind],
+                        if self.filters_open { "▴" } else { "▾" }
+                    ))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.editor.project.filters_open = !s.editor.project.filters_open;
+                        cx.notify();
+                    })),
+            );
+        for (index, scale) in [Scale::Small, Scale::Medium, Scale::Large]
+            .into_iter()
+            .enumerate()
+        {
+            bar = bar.child(
+                div()
+                    .id(("asset-size", index))
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .tooltip(crate::app::perf::tip(
+                        ["Small thumbnails", "Medium thumbnails", "Large thumbnails"][index],
+                    ))
+                    .when(self.settings.scale == scale, |d| d.bg(rgb(0x344b73)))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x364565)))
+                    .child(["S", "M", "L"][index])
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.editor.project.settings.scale = scale;
+                        s.editor.save_project_settings();
+                        s.editor.search.reveal_asset();
+                        cx.notify();
+                    })),
+            );
+        }
+        let bar = bar.child(
             div()
                 .id("project-refresh")
                 .flex_none()
@@ -297,11 +704,78 @@ impl Browser {
                     "Refresh"
                 })
                 .on_click(cx.listener(|s, _, _, cx| s.editor.refresh_project(cx))),
-        )
+        );
+        let mut menu = col().flex_none().child(bar);
+        if self.filters_open {
+            let mut filters = row()
+                .id("asset-kinds")
+                .overflow_x_scroll()
+                .px_2()
+                .h(px(24.))
+                .flex_none();
+            for (index, name) in KINDS.iter().enumerate() {
+                filters = filters.child(
+                    div()
+                        .id(("asset-filter", index))
+                        .flex_none()
+                        .px_2()
+                        .rounded_sm()
+                        .when(self.kind == index, |d| d.bg(rgb(0x284e9c)))
+                        .hover(|d| d.bg(rgb(0x374767)))
+                        .cursor_pointer()
+                        .child(*name)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.editor.project.kind = index;
+                            s.editor.project.filters_open = false;
+                            s.editor.project_filter_changed(cx);
+                        })),
+                );
+            }
+            menu = menu.child(filters);
+        }
+        menu
     }
 }
 
 impl Editor {
+    pub(super) fn project_focused(&self) -> bool {
+        !self.legacy
+            && self.panel == Panel::Project
+            && self.lower == Panel::Project
+            && !self.capture
+            && (self.mode != Mode::Playtest || self.journal.browsing || self.maximized)
+    }
+    fn project_filter_changed(&mut self, cx: &mut Context<StudioApp>) {
+        self.project.matches.get_mut().take();
+        self.search.refresh_assets();
+        self.project.close_preview(cx);
+        cx.notify();
+    }
+    fn save_project_settings(&mut self) {
+        if !self
+            .link
+            .as_ref()
+            .and_then(|link| Settings::path(&link.root))
+            .is_some_and(|path| self.project.settings.save(&path).is_ok())
+        {
+            self.message = "Project preferences changed for this session only".into();
+        }
+    }
+    fn pin_asset(&mut self, path: &Path, cx: &mut Context<StudioApp>) {
+        if self.project.selected() != Some(path) {
+            return;
+        }
+        if !self.project.settings.toggle(path) {
+            self.message =
+                "Unable to save this favorite · check the path or remove a bookmark".into();
+        } else {
+            self.save_project_settings();
+            if self.project.favorites_only {
+                self.project_filter_changed(cx);
+            }
+        }
+        cx.notify();
+    }
     pub(super) fn refresh_project(&mut self, cx: &mut Context<StudioApp>) {
         let Some(link) = self.link.as_ref() else {
             return;
@@ -333,6 +807,9 @@ impl Editor {
                 }
                 e.project.refreshing = None;
                 e.project.clear(cx);
+                e.project.matches.get_mut().take();
+                let selected = e.project.selected().map(Path::to_owned);
+                e.project.close_preview(cx);
                 if e.project
                     .folder
                     .as_ref()
@@ -346,6 +823,16 @@ impl Editor {
                 e.files_limited = limited;
                 if e.lower == Panel::Project {
                     e.search.refresh_assets();
+                    if let Some(path) = selected {
+                        if let Some(pos) =
+                            e.lower_matches().iter().position(|&i| e.files[i] == path)
+                        {
+                            e.search.select_asset(pos);
+                            e.inspect_asset(path, cx);
+                        } else {
+                            e.message = "Selected file is no longer in this view".into();
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -401,4 +888,27 @@ mod tests {
             assert!(load(root, Path::new("Assets/linked.png")).is_err());
         }
     }
+}
+
+#[test]
+fn large_project_scan_keeps_review_independent_and_handles_nested_matches() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let folder = root.join("Assets/Art/Lanterns");
+    std::fs::create_dir_all(&folder).unwrap();
+    for i in 0..1202 {
+        std::fs::write(folder.join(format!("{i:04}.txt")), b"x").unwrap();
+    }
+    std::fs::write(folder.join("late.PNG"), b"x").unwrap();
+    let (files, partial) = outputs::project_files(&root);
+    assert_eq!(files.len(), 1203);
+    assert!(!partial);
+    let b = Browser {
+        folder: Some("Assets/Art".into()),
+        kind: 1,
+        ..Default::default()
+    };
+    assert!(b.matches(&files, "").is_empty());
+    assert_eq!(b.matches(&files, "lanterns png"), vec![1202]);
+    assert_eq!(b.matches(&files, "late"), vec![1202]);
 }

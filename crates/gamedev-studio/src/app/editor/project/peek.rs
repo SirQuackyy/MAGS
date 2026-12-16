@@ -1,0 +1,418 @@
+//! Selection in Project is read-only. Decoders that reopen a path get a
+//! private copy. Neither a thumbnail nor a local preview is a review receipt.
+use super::super::shell::col;
+use super::*;
+use crate::preview::AssetPreview;
+use std::io::Write;
+use std::sync::Weak;
+use studio_core::blueprint::AssetKind;
+
+#[derive(PartialEq, Eq, Clone, Debug)]
+pub(super) struct Stamp {
+    bytes: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    change: (u64, i64, i64),
+}
+pub(super) fn stamp(root: &Path, rel: &Path) -> Option<Stamp> {
+    let path = outputs::project_path(root, rel).ok()?;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(Stamp {
+        bytes: meta.len(),
+        modified: meta.modified().ok()?,
+        #[cfg(unix)]
+        change: (meta.ino(), meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+enum Preview {
+    Photo(Arc<RenderImage>, u32, u32),
+    Excerpt(String),
+    Media(tempfile::NamedTempFile, AssetKind),
+    Note(String),
+}
+fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
+    ensure!(rel.starts_with("Assets"), "Outside Assets");
+    let path = outputs::project_path(root, rel)?;
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    if size <= 4096 {
+        use std::io::Seek;
+        let mut head = Vec::new();
+        (&mut f).take(4097).read_to_end(&mut head)?;
+        ensure!(head.len() as u64 == size, "Asset changed");
+        if let Some((_, bytes)) = studio_core::gitops::inspection::lfs_pointer(&head) {
+            return Ok(Preview::Note(format!("Git LFS pointer · {bytes} bytes missing. Restore the object in Workspace, then refresh.")));
+        }
+        f.rewind()?;
+    }
+    let ext = rel
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let kind = outputs::category(rel);
+    match kind {
+        "Image" if size <= 32 * 1024 * 1024 => {
+            let mut data = Vec::new();
+            f.take(size + 1).read_to_end(&mut data)?;
+            ensure!(data.len() as u64 == size && active(), "Asset changed");
+            let mut reader =
+                image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            limits.max_alloc = Some(96 * 1024 * 1024);
+            reader.limits(limits);
+            let src = reader.decode()?;
+            let mut thumb = src.thumbnail(768, 512).into_rgba8();
+            for p in thumb.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            Ok(Preview::Photo(
+                Arc::new(RenderImage::new(vec![image::Frame::new(thumb)])),
+                src.width(),
+                src.height(),
+            ))
+        }
+        "Text" => {
+            let mut bytes = Vec::new();
+            f.take(8192).read_to_end(&mut bytes)?;
+            let text = String::from_utf8_lossy(&bytes);
+            Ok(Preview::Excerpt(
+                text.lines()
+                    .take(40)
+                    .map(|l| l.chars().take(160).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ))
+        }
+        "Audio" | "3D" if (kind == "Audio" || ext == "glb") && size <= 32 * 1024 * 1024 => {
+            let mut tmp = tempfile::Builder::new()
+                .prefix("mags-project-")
+                .suffix(&format!(".{ext}"))
+                .tempfile()?;
+            let mut buf = [0; 65536];
+            let mut count = 0;
+            loop {
+                ensure!(active(), "Selection changed");
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                count += n as u64;
+                ensure!(count <= size, "Asset changed");
+                tmp.write_all(&buf[..n])?;
+            }
+            tmp.flush()?;
+            ensure!(count == size, "Asset changed");
+            let k = if ext == "glb" {
+                outputs::embedded_glb(tmp.path())?;
+                AssetKind::Model
+            } else {
+                AssetKind::Audio
+            };
+            Ok(Preview::Media(tmp, k))
+        }
+        _ => Ok(Preview::Note(
+            match kind {
+                "Video" => "Open Review to inspect video frames.",
+                "Unity" => "Open Review for Unity asset details.",
+                "3D" if ext != "glb" => "Open Review to inspect the model with its linked files.",
+                _ => "Above the dock preview limit. Open Review for details.",
+            }
+            .into(),
+        )),
+    }
+}
+
+pub(super) struct Peek {
+    pub(super) path: PathBuf,
+    request: Arc<()>,
+    preview: Option<Preview>,
+    viewer: Option<Entity<AssetPreview>>,
+    pub(super) stamp: Option<Stamp>,
+}
+
+impl Peek {
+    pub(super) fn retire(self, cx: &mut Context<StudioApp>) {
+        if let Some(viewer) = self.viewer {
+            viewer.update(cx, |v, cx| v.clear(cx));
+        }
+        if let Some(Preview::Photo(image, ..)) = self.preview {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+    }
+    pub(super) fn loaded(&self) -> bool {
+        self.preview.is_some()
+    }
+    pub(super) fn audio(&self) -> Option<&Entity<AssetPreview>> {
+        if matches!(self.preview, Some(Preview::Media(_, AssetKind::Audio))) {
+            self.viewer.as_ref()
+        } else {
+            None
+        }
+    }
+    pub(super) fn suspend(&self, cx: &mut Context<StudioApp>) {
+        if let Some(viewer) = &self.viewer {
+            viewer.update(cx, |v, cx| v.suspend(cx));
+        }
+    }
+    fn current(&self, token: &Weak<()>) -> bool {
+        token.ptr_eq(&Arc::downgrade(&self.request))
+    }
+    pub(super) fn render(&self, pinned: bool, cx: &mut Context<StudioApp>) -> Div {
+        let filename = self
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let tip = self.path.to_string_lossy().into_owned();
+        let path = self.path.clone();
+        let pin = path.clone();
+        let mut note = self
+            .stamp
+            .as_ref()
+            .map(|s| super::byte_label(s.bytes))
+            .unwrap_or_default();
+        let mut body = col().flex_1().justify_center().bg(rgb(0x16191e)).p_1();
+        match &self.preview {
+            Some(Preview::Photo(im, width, height)) => {
+                note = format!("{width} × {height}   ·   {note}");
+                body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
+            }
+            Some(Preview::Excerpt(text)) => {
+                note = format!("Excerpt   ·   {note}");
+                body = body.child(
+                    div()
+                        .id("project-excerpt")
+                        .overflow_y_scroll()
+                        .size_full()
+                        .text_xs()
+                        .child(text.clone()),
+                );
+            }
+            Some(Preview::Media(_, kind)) => {
+                if *kind == AssetKind::Model {
+                    note = "Drag to orbit   ·   Scroll to zoom".into();
+                }
+                if let Some(v) = &self.viewer {
+                    body = body.child(v.clone());
+                }
+            }
+            Some(Preview::Note(t)) => body = body.child(label(t.clone()).px_1().text_xs()),
+            None => body = body.items_center().child(label("Loading preview…")),
+        }
+        col()
+            .w(gpui::relative(0.42))
+            .min_w(px(170.))
+            .max_w(px(372.))
+            .flex_none()
+            .h_full()
+            .border_l_1()
+            .border_color(rgb(0x101216))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(25.))
+                    .px_1()
+                    .child(
+                        div()
+                            .id("asset-pin")
+                            .cursor_pointer()
+                            .px_1()
+                            .tooltip(crate::app::perf::tip(if pinned {
+                                "Remove from favorites"
+                            } else {
+                                "Add to favorites"
+                            }))
+                            .text_color(rgb(if pinned { 0xf4c669 } else { 0xb6c3d7 }))
+                            .hover(|d| d.bg(rgb(0x3a4961)))
+                            .child(if pinned { "★" } else { "☆" })
+                            .on_click(cx.listener(move |s, _, _, cx| s.editor.pin_asset(&pin, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("asset-title")
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .tooltip(crate::app::perf::tip(tip))
+                            .child(filename),
+                    )
+                    .child(
+                        div()
+                            .id("asset-close")
+                            .cursor_pointer()
+                            .px_1()
+                            .hover(|d| d.bg(rgb(0x3a4961)))
+                            .child("×")
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.editor.project.close_preview(cx)),
+                            ),
+                    ),
+            )
+            .child(body)
+            .child(
+                row()
+                    .flex_none()
+                    .px_1()
+                    .h(px(24.))
+                    .child(label(note).flex_1().min_w_0().truncate().text_xs())
+                    .child(
+                        div()
+                            .id("asset-review")
+                            .cursor_pointer()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(0x294b87))
+                            .hover(|d| d.bg(rgb(0x345fc1)))
+                            .child("Review ↗")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if s.editor.project.selected() == Some(&path) {
+                                    s.editor.search.to_review = true;
+                                    s.show_outputs(Some(path.clone()), cx);
+                                }
+                            })),
+                    ),
+            )
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn sample(&self, cx: &gpui::App) -> (&'static str, f32, f32) {
+        if let Some(v) = &self.viewer {
+            return v.read(cx).review_sample();
+        }
+        match &self.preview {
+            Some(Preview::Photo(_, w, h)) => ("image", *w as f32, *h as f32),
+            Some(Preview::Excerpt(_)) => ("text", 0., 0.),
+            Some(Preview::Note(_)) => ("note", 0., 0.),
+            _ => ("loading", 0., 0.),
+        }
+    }
+}
+
+impl Editor {
+    pub(in crate::app::editor) fn inspect_asset(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<StudioApp>,
+    ) {
+        let Some(root) = self.link.as_ref().map(|l| l.root.clone()) else {
+            return;
+        };
+        self.project.close_preview(cx);
+        let request = Arc::new(());
+        let token = Arc::downgrade(&request);
+        self.project.peek = Some(Peek {
+            path: path.clone(),
+            request,
+            preview: None,
+            viewer: None,
+            stamp: None,
+        });
+        cx.notify();
+        cx.spawn(async move |app, cx| {
+            let stop = token.clone();
+            let (preview, stamp_value) = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = stamp(&root, &path);
+                    let preview = read(&root, &path, || stop.strong_count() != 0);
+                    let after = stamp(&root, &path);
+                    if before != after || after.is_none() {
+                        return (
+                            Preview::Note(
+                                "File moved or changed. Refresh Project to locate it.".into(),
+                            ),
+                            None,
+                        );
+                    }
+                    (
+                        preview.unwrap_or_else(|_| {
+                            Preview::Note(
+                                "Dock preview unavailable. Open Review for details.".into(),
+                            )
+                        }),
+                        after,
+                    )
+                })
+                .await;
+            let _ = app.update(cx, |s, cx| {
+                let Some(p) = s.editor.project.peek.as_mut().filter(|p| p.current(&token)) else {
+                    return;
+                };
+                if let Preview::Media(file, kind) = &preview {
+                    let viewer = cx.new(|_| AssetPreview::compact());
+                    viewer.update(cx, |v, cx| {
+                        v.load(file.path().to_owned(), *kind, vec![], Value::Null, cx)
+                    });
+                    p.viewer = Some(viewer);
+                }
+                p.preview = Some(preview);
+                p.stamp = stamp_value;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_replaced_files_do_not_reuse_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        let path = Path::new("Assets/reference.png");
+        assert!(stamp(root, path).is_none());
+        image::RgbaImage::new(16, 9).save(root.join(path)).unwrap();
+        let first = stamp(root, path);
+        assert!(matches!(
+            read(root, path, || true).unwrap(),
+            Preview::Photo(_, 16, 9)
+        ));
+        assert!(read(root, path, || false).is_err());
+        image::RgbaImage::new(8, 4).save(root.join(path)).unwrap();
+        assert_ne!(first, stamp(root, path));
+        assert!(matches!(
+            read(root, path, || true).unwrap(),
+            Preview::Photo(_, 8, 4)
+        ));
+        std::fs::remove_file(root.join(path)).unwrap();
+        assert!(read(root, path, || true).is_err());
+        assert!(stamp(root, path).is_none());
+        assert!(read(root, Path::new("Assets/../elsewhere"), || true).is_err());
+    }
+    #[test]
+    fn lfs_and_external_resources_never_reach_the_dock_decoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        let path = Path::new("Assets/test.glb");
+        std::fs::write(
+            root.join(path),
+            format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 8765\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        assert!(matches!(read(root,path,||true).unwrap(),Preview::Note(s) if s.contains("8765")));
+        let json = br#"{"buffers":[{"uri":"../unrelated.bin"}]}"#;
+        let mut glb = b"glTF\x02\0\0\0\0\0\0\0".to_vec();
+        glb.extend((json.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(json);
+        std::fs::write(root.join(path), glb).unwrap();
+        assert!(read(root, path, || true).is_err());
+    }
+}

@@ -36,7 +36,7 @@ pub(super) struct Search {
     pub(super) to_review: bool,
 }
 
-fn matches(query: &str, content: &str) -> bool {
+pub(super) fn matches(query: &str, content: &str) -> bool {
     if query.is_empty() {
         return true;
     }
@@ -54,6 +54,13 @@ impl Search {
             focus: Some(false),
             ..Default::default()
         };
+    }
+    pub(super) fn select_asset(&mut self, cursor: usize) {
+        self.cursor = cursor;
+        self.reveal_asset();
+    }
+    pub(super) fn reveal_asset(&self) {
+        self.scroll.scroll_to_item(self.cursor % PROJECT_PAGE);
     }
     pub(super) fn refresh_assets(&mut self) {
         self.cursor = 0;
@@ -86,14 +93,34 @@ impl Editor {
                 })
                 .clone()
         } else {
-            self.files
-                .iter()
-                .enumerate()
-                .filter_map(|(i, path)| {
-                    (self.project.includes(path, q) && matches(q, &path.to_string_lossy()))
-                        .then_some(i)
+            self.project.matches(&self.files, q)
+        }
+    }
+    pub(super) fn navigate_asset(&mut self, cmd: Command, cx: &mut Context<StudioApp>) {
+        let visible = self.lower_matches();
+        if visible.is_empty() {
+            return;
+        }
+        let current = self
+            .project
+            .selected()
+            .and_then(|p| visible.iter().position(|&i| p == self.files[i]));
+        let columns = self.search.scroll.bounds_for_item(0).map_or(1, |first| {
+            (1..PROJECT_PAGE)
+                .take_while(|&index| {
+                    self.search
+                        .scroll
+                        .bounds_for_item(index)
+                        .is_some_and(|b| b.origin.y == first.origin.y)
                 })
-                .collect()
+                .count()
+                + 1
+        });
+        let pos = asset_move(current, self.search.cursor, cmd, columns, visible.len());
+        self.search.select_asset(pos);
+        let path = self.files[visible[pos]].clone();
+        if self.project.selected() != Some(path.as_path()) {
+            self.inspect_asset(path, cx);
         }
     }
     pub(super) fn find_below(&mut self, cx: &mut Context<StudioApp>) {
@@ -131,6 +158,9 @@ impl Editor {
                 search.cursor = 0;
                 search.scroll.scroll_to_item(0);
                 search.detail = None;
+                if app.editor.lower == Panel::Project {
+                    app.editor.project.close_preview(cx);
+                }
                 cx.notify();
             }
         })
@@ -148,6 +178,9 @@ impl Editor {
                         .rem_euclid(visible.len() as i64)
                         as usize;
                     e.search.detail = None;
+                    if panel == Panel::Project {
+                        e.inspect_asset(e.files[visible[e.search.cursor]].clone(), cx);
+                    }
                     e.search
                         .scroll
                         .scroll_to_item(e.search.cursor % page_size(panel));
@@ -210,6 +243,9 @@ impl Editor {
         }
         if self.lower == Panel::Project && self.link.is_some() {
             page = page.child(self.project.toolbar(&self.search.query, cx));
+            if let Some(missing) = self.project.unavailable_favorites(&self.files, cx) {
+                page = page.child(missing);
+            }
             if visible.is_empty() {
                 self.project.clear(cx);
             }
@@ -221,7 +257,7 @@ impl Editor {
                 } else if self.lower == Panel::Console {
                     "No Console messages in this snapshot."
                 } else {
-                    "No project assets listed."
+                    self.project.empty_label()
                 })
                 .p_3(),
             );
@@ -266,6 +302,9 @@ impl Editor {
                             d.cursor_pointer()
                                 .hover(|d| d.bg(rgb(0x374154)))
                                 .on_click(cx.listener(move |app, _, _, cx| {
+                                    if app.editor.lower == Panel::Project {
+                                        app.editor.project.close_preview(cx);
+                                    }
                                     let search = &mut app.editor.search;
                                     search.cursor = to;
                                     search.detail = None;
@@ -339,62 +378,20 @@ impl Editor {
             self.project
                 .page(&link.root, &self.files, &visible[range.clone()], cx);
         }
-        let mut cards = row()
-            .id("assets")
-            .track_scroll(&self.search.scroll)
-            .flex_1()
-            .overflow_x_scroll()
-            .px_2()
-            .gap_2();
-        for (n, &i) in visible.iter().enumerate().skip(first).take(size) {
-            let path = self.files[i].clone();
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let kind = path
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_uppercase();
-            let tip = path.to_string_lossy().into_owned();
-            cards = cards.child(
-                col()
-                    .id(("open-output", i))
-                    .cursor_pointer()
-                    .tooltip(crate::app::perf::tip(tip))
-                    .hover(|d| d.bg(rgb(0x35455f)))
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| s.show_outputs(Some(path.clone()), cx)),
-                    )
-                    .flex_none()
-                    .rounded_md()
-                    .w(px(112.))
-                    .h(px(71.))
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .bg(rgb(if filter.is_some() && n == cursor {
-                        0x2858c9
-                    } else {
-                        0x292c32
-                    }))
-                    .child(self.project.picture(i, kind))
-                    .child(div().max_w(px(101.)).truncate().child(name)),
-            );
-        }
-        page.child(cards)
-            .when(visible.len() > first + 80 || self.files_limited, |d| {
-                d.child(
-                    label(if self.files_limited {
-                        "Partial asset index · Refine with Find or open a file directly"
-                    } else {
-                        "Showing 80 files · Use Find to narrow the list"
-                    })
+        page.child(self.project.grid(
+            &self.files,
+            &visible[range],
+            first,
+            filter.is_some().then_some(cursor),
+            &self.search.scroll,
+            cx,
+        ))
+        .when(self.files_limited, |d| {
+            d.child(
+                label("Partial asset index · open files outside the index directly in Review")
                     .px_2(),
-                )
-            })
+            )
+        })
     }
 }
 
@@ -439,4 +436,33 @@ fn find_combines_tokens_without_changing_asset_identity() {
     assert_eq!(e.lower_matches(), vec![0]);
     assert!(matches("error pier", "error   Reimport failed\nPier.cs"));
     assert!(!matches("warning pier", "error   Reimport failed\nPier.cs"));
+}
+
+fn asset_move(
+    current: Option<usize>,
+    cursor: usize,
+    cmd: Command,
+    columns: usize,
+    count: usize,
+) -> usize {
+    let last = count.saturating_sub(1);
+    let Some(i) = current else {
+        return cursor.min(last);
+    };
+    match cmd {
+        Command::Branch(true) => i.saturating_add(1).min(last),
+        Command::Branch(false) => i.saturating_sub(1),
+        Command::Row(true) => i.saturating_sub(columns),
+        Command::Row(false) => i.saturating_add(columns).min(last),
+        _ => i.min(last),
+    }
+}
+
+#[test]
+fn grid_navigation_tracks_measured_columns_and_page_boundaries() {
+    assert_eq!(asset_move(None, 3, Command::Row(false), 5, 8), 3);
+    assert_eq!(asset_move(Some(79), 79, Command::Branch(true), 3, 86), 80);
+    assert_eq!(asset_move(Some(80), 80, Command::Row(true), 3, 86), 77);
+    assert_eq!(asset_move(Some(84), 84, Command::Row(false), 5, 86), 85);
+    assert_eq!(asset_move(Some(0), 0, Command::Branch(false), 5, 86), 0);
 }

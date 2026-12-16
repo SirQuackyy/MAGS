@@ -13,6 +13,7 @@ pub enum Command {
     Play,
     Pause,
     PreviewPlayback,
+    OpenAsset,
     MusicMute,
     MusicSolo,
     Step,
@@ -79,6 +80,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Panel(Panel::Inspector), "Inspector", "ctrl-3"),
     (Command::Panel(Panel::Hierarchy), "Hierarchy", "ctrl-4"),
     (Command::Panel(Panel::Project), "Project", "ctrl-5"),
+    (Command::OpenAsset, "Review selected Project asset", "enter"),
     (Page(Tab::Cutscenes), "Cutscenes", "ctrl-6"),
     (Page(Tab::Performance), "Performance", "ctrl-7"),
     (
@@ -211,6 +213,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::Console
             | Command::VerifyLocalLfs
             | Command::CompareConflict
+            | Command::OpenAsset
             | Command::Playtests => 3,
             _ => 4,
         };
@@ -443,7 +446,15 @@ impl StudioApp {
         let preview = matches!(self.tab, Tab::Cutscenes | Tab::Review)
             && self.editor_visible()
             && self.focus.is_focused(w);
-        if cmd == Command::PreviewPlayback && !preview && !music {
+        let project=self.tab==Tab::Home && self.editor.project_focused()
+            && if self.editor.detached(Group::Assets) {
+                self.editor.windows.panes[Group::Assets as usize].as_ref().is_some_and(|a|a.handle==w.window_handle())
+            } else {
+                self.editor.windows.main==Some(w.window_handle())
+            };
+        if (cmd==Command::OpenAsset || (self.editor.panel==Panel::Project && self.tab==Tab::Home
+            && matches!(cmd,Command::Row(_)|Command::Branch(_)))) && !project{return;}
+        if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_audio()) {
             return;
         }
         let repository = self.tab == Tab::Workspace
@@ -489,7 +500,7 @@ impl StudioApp {
             return;
         }
         cx.stop_propagation();
-        if !ev.is_held || (music && matches!(cmd, Command::Branch(_) | Command::Row(_))) {
+        if !ev.is_held || ((music || project) && matches!(cmd, Command::Branch(_) | Command::Row(_))) {
             self.editor_action(&EditorAction(cmd), w, cx);
         }
     }
@@ -675,6 +686,7 @@ impl StudioApp {
             {
                 e.search.clear()
             }
+            Command::Cancel if e.drag.is_none() && e.panel==Panel::Project && e.project.selected().is_some() => e.project.close_preview(cx),
             Command::Cancel if e.drag.is_none() && e.tree.search.is_some() => e.tree.close_search(),
             Command::Cancel => e.finish(false),
             Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
@@ -695,6 +707,16 @@ impl StudioApp {
                 e.dock.tree = true;
                 e.find_object(cx);
             }
+            Command::OpenAsset if self.tab==Tab::Home && e.project_focused()=>{
+                if let Some(path)=e.project.selected().map(|p|p.to_owned()){
+                    e.search.to_review=true;
+                    self.show_outputs(Some(path),cx);
+                }
+            }
+            Command::Row(_) | Command::Branch(_) if self.tab==Tab::Home && e.project_focused()=>{
+                e.navigate_asset(cmd,cx);
+            }
+            Command::PreviewPlayback if self.tab==Tab::Home && e.project_focused()=>e.project.play(cx),
             Command::PreviewPlayback
             | Command::Branch(_)
             | Command::Row(_)
@@ -778,6 +800,11 @@ impl StudioApp {
             Command::Still => {
                 if e.still.is_some() {
                     e.still = None
+                } else if e.cached.is_some() || e.cache_request.is_some(){
+                    e.dismiss_cached(cx);
+                    e.message="Unity offline".into();
+                } else if !e.connected {
+                    e.show_cached(cx);
                 } else {
                     e.send(Operation::Still)
                 }
