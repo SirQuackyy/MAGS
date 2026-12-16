@@ -6278,6 +6278,7 @@ dependencies = [
  "roxmltree",
  "rusqlite",
  "rustls",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

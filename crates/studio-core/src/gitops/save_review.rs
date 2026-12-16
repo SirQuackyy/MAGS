@@ -1,12 +1,16 @@
 //! Preview a complete Git save point in a temporary index and object store.
 //! Approval is bound to this worktree, branch, parent, index, working files
 //! and Git's exact post-filter tree. No push, checkpoint or approval follows.
+mod helpers;
+mod journal;
 use git2::{Repository, RepositoryState};
+use journal::Phase;
 use std::{
-    fs::{self, File},
-    io::{Read, Write},
+    fs,
+    io::Read,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const MAX_PATHS: usize = 1024;
@@ -32,8 +36,24 @@ pub enum Failure {
     Size,
     #[error("Git could not prepare this save point. Check local permissions, filters and available space.")]
     Git,
-    #[error("The commit outcome needs inspection. Check the branch and index before starting another save point.")]
+    #[error("Git uses an unsupported helper or LFS setting. Review filters, attributes and the local LFS installation in Git.")]
+    Helper,
+    #[error("A previous save needs inspection. Check the Git directory’s mags-save.pending journal and index.lock in Git. No retry was made.")]
     Inspect,
+    #[error("The previous save stopped with the original branch and index. Inspect mags-save.pending and index.lock in the Git directory before continuing.")]
+    Prepared,
+    #[error("The branch contains the reviewed commit but the index is still the old one. Inspect mags-save.pending in the Git directory. Do not commit again.")]
+    Advanced,
+    #[error("The branch and index match the prior save. Inspect mags-save.pending in the Git directory before continuing. No duplicate commit was made.")]
+    Persisted,
+}
+impl Failure {
+    pub fn needs_inspection(self) -> bool {
+        matches!(
+            self,
+            Self::Inspect | Self::Prepared | Self::Advanced | Self::Persisted
+        )
+    }
 }
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -124,6 +144,8 @@ struct Candidate<'a> {
     private: bool,
     detached: Option<PathBuf>,
     objects: PathBuf,
+    settings: Vec<String>,
+    lfs: Option<PathBuf>,
 }
 impl<'a> Candidate<'a> {
     fn new(root: &'a Path, base: &Base, private: bool) -> Result<Self> {
@@ -134,44 +156,30 @@ impl<'a> Candidate<'a> {
             .map_err(|_| Failure::Git)?;
         fs::copy(base.git_dir.join("index"), temp.path().join("index"))
             .map_err(|_| Failure::Git)?;
-        if private {
-            fs::create_dir(temp.path().join("objects")).map_err(|_| Failure::Git)?;
-            fs::create_dir(temp.path().join("hooks")).map_err(|_| Failure::Git)?;
-        }
         let objects = repo
             .commondir()
             .join("objects")
             .canonicalize()
             .map_err(|_| Failure::Git)?;
-        Ok(Self {
+        let mut candidate = Self {
             root,
             temp,
             private,
             detached: None,
             objects,
-        })
+            settings: Vec::new(),
+            lfs: Self::lfs_program(root),
+        };
+        candidate.settings = candidate.audit()?;
+        candidate.init_scratch(&base.head)?;
+        Ok(candidate)
     }
     fn index(&self) -> PathBuf {
         self.temp.path().join("index")
     }
-    fn run(&self, args: &[&str], cap: usize) -> Result<Vec<u8>> {
-        let mut cmd = studio_proc::std_command(studio_proc::Tool::Git.default_program());
-        for k in [
-            "GIT_DIR",
-            "GIT_COMMON_DIR",
-            "GIT_WORK_TREE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        ] {
-            cmd.env_remove(k);
-        }
-        cmd.current_dir(self.root)
-            .env("GIT_INDEX_FILE", self.index())
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .arg("--literal-pathspecs")
-            .args(["-c", "core.splitIndex=false"]);
+    fn command(&self) -> Result<Command> {
+        let mut cmd = helpers::git(self.root)?;
+        cmd.env("GIT_INDEX_FILE", self.index());
         if let Some(dir) = &self.detached {
             cmd.env("GIT_DIR", dir)
                 .env(
@@ -180,55 +188,76 @@ impl<'a> Candidate<'a> {
                 )
                 .env("GIT_WORK_TREE", self.root);
         }
-        if self.private {
-            // Preview must not publish loose data, run commit hooks or
-            // install LFS objects in the project's own cache.
-            let objects =
-                std::env::join_paths([&self.objects]).map_err(|_| Failure::Unsupported)?;
-            cmd.env("GIT_OBJECT_DIRECTORY", self.temp.path().join("objects"))
-                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)
-                .arg("-c")
-                .arg(format!(
-                    "core.hooksPath={}",
-                    self.temp.path().join("hooks").display()
-                ))
-                .arg("-c")
-                .arg(format!(
-                    "lfs.storage={}",
-                    self.temp.path().join("lfs").display()
-                ));
+        Ok(cmd)
+    }
+    fn run(&self, args: &[&str], cap: usize) -> Result<Vec<u8>> {
+        let mut cmd = self.command()?;
+        if self.private || matches!(args.first(), Some(&"add" | &"check-attr")) {
+            self.isolate(&mut cmd)?;
+        } else if args.contains(&"commit") && self.audit()? != self.settings {
+            return Err(Failure::Changed);
         }
-        let mut child = cmd
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| Failure::Git)?;
-        let mut bytes = Vec::new();
-        let read = child
-            .stdout
-            .take()
-            .ok_or(Failure::Git)?
-            .take(cap as u64 + 1)
-            .read_to_end(&mut bytes);
-        if read.is_err() || bytes.len() > cap {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Failure::Size);
-        }
-        if !child.wait().map_err(|_| Failure::Git)?.success() {
-            return Err(Failure::Git);
-        }
-        Ok(bytes)
+        self.pin_lfs(&mut cmd)?;
+        cmd.args(args);
+        output(cmd, cap)
     }
     fn text(&self, args: &[&str]) -> Result<String> {
         String::from_utf8(self.run(args, MAX_OUTPUT)?).map_err(|_| Failure::Unsupported)
     }
-    fn stage(&self) -> Result<String> {
+    fn stage(&self, files: &[Change]) -> Result<String> {
+        let lfs = self.attributes(files)?;
         self.text(&["add", "-A"])?;
+        self.check_lfs(&lfs, false)?;
         Ok(self.text(&["write-tree"])?.trim().to_owned())
     }
+}
+
+// Output limits alone cannot bound a silent hook or a helper retaining the
+// stdout pipe after its parent exits. Neither condition may block the UI job.
+fn output(mut cmd: Command, cap: usize) -> Result<Vec<u8>> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| Failure::Git)?;
+    let stream = child.stdout.take().ok_or(Failure::Git)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stream
+            .take(cap as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Failure::Git)
+            .and_then(|_| {
+                if bytes.len() > cap {
+                    Err(Failure::Size)
+                } else {
+                    Ok(bytes)
+                }
+            });
+        let _ = tx.send(result);
+    });
+    let read = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or(Err(Failure::Git));
+    while read.is_ok() && Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    read
+                } else {
+                    Err(Failure::Git)
+                }
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(read.err().unwrap_or(Failure::Git))
 }
 
 fn working(root: &Path, status: &str) -> Result<Vec<Change>> {
@@ -320,12 +349,13 @@ fn same_files(before: &[Change], after: &[Change]) -> bool {
 pub fn prepare(path: &Path) -> Result<Preview> {
     let root = path.canonicalize().map_err(|_| Failure::Unsupported)?;
     let base = base(&root)?;
+    journal::clear(&root, &base)?;
     let mut files = snapshot(&root, &base)?;
     if files.is_empty() {
         return Err(Failure::Empty);
     }
     let scratch = Candidate::new(&root, &base, true)?;
-    let tree = scratch.stage()?;
+    let tree = scratch.stage(&files)?;
     let paths = scratch.text(&[
         "diff",
         "--cached",
@@ -381,6 +411,7 @@ pub fn prepare(path: &Path) -> Result<Preview> {
         return Err(Failure::Changed);
     }
     drop(scratch);
+    journal::clear(&root, &base)?;
     Ok(Preview {
         root,
         base,
@@ -393,17 +424,28 @@ impl Preview {
     /// Re-stage in a private index using the real object store only after
     /// confirmation. Standard Git commits keep configured signing and hooks.
     pub fn commit(&self, active: &Path) -> Result<String> {
-        if active.canonicalize().ok().as_ref() != Some(&self.root) || base(&self.root)? != self.base
-        {
+        self.commit_until(active, |_| false)
+    }
+
+    fn commit_until(&self, active: &Path, stop: impl Fn(Phase) -> bool) -> Result<String> {
+        if active.canonicalize().ok().as_ref() != Some(&self.root) {
             return Err(Failure::Changed);
         }
-        let index = self.base.git_dir.join("index");
-        let lock_path = self.base.git_dir.join("index.lock");
-        let lock = File::create_new(&lock_path).map_err(|_| Failure::Busy)?;
-        let mut lock = tempfile::NamedTempFile::from_parts(
-            lock,
-            tempfile::TempPath::try_from_path(&lock_path).map_err(|_| Failure::Busy)?,
-        );
+        let current = base(&self.root)?;
+        journal::clear(&self.root, &current)?;
+        if current != self.base {
+            return Err(Failure::Changed);
+        }
+        let mut session = journal::Session::start(self)?;
+        let result = self.publish(&mut session, stop);
+        session.finish(result)
+    }
+
+    fn publish(
+        &self,
+        session: &mut journal::Session<'_>,
+        stop: impl Fn(Phase) -> bool,
+    ) -> Result<String> {
         let verify = || {
             if !same_files(&self.files, &snapshot(&self.root, &self.base)?) {
                 return Err(Failure::Changed);
@@ -412,7 +454,7 @@ impl Preview {
         };
         verify()?;
         let mut candidate = Candidate::new(&self.root, &self.base, false)?;
-        if candidate.stage()? != self.tree {
+        if candidate.stage(&self.files)? != self.tree {
             return Err(Failure::Changed);
         }
         verify()?;
@@ -423,7 +465,7 @@ impl Preview {
             "config",
             "--null",
             "--get-regexp",
-            r"^(core\.(bare|hookspath)|user\..*|commit\..*|gpg\..*)$",
+            r"^(core\.(bare|hookspath|repositoryformatversion)|user\..*|commit\..*|gpg\..*)$",
         ];
         let settings = candidate.run(&policy, MAX_OUTPUT)?;
         let detached = candidate.temp.path().join("detached");
@@ -434,7 +476,19 @@ impl Preview {
         if candidate.run(&policy, MAX_OUTPUT)? != settings {
             return Err(Failure::Unsupported);
         }
-        let mut args = super::identity_args(&self.root);
+        // Use the identity policy we just compared. A separate unbounded Git
+        // subprocess here could resolve to a different checkout or executable.
+        let configured = |key: &[u8]| {
+            settings.split(|&b| b == 0).any(|row| {
+                row.strip_prefix(key)
+                    .is_some_and(|v| !v.trim_ascii().is_empty())
+            })
+        };
+        let mut args = if configured(b"user.name\n") && configured(b"user.email\n") {
+            vec![]
+        } else {
+            vec!["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"]
+        };
         args.extend(["commit", "-q", "-m", "Save point from MAGS"]);
         candidate.text(&args)?;
         let id = candidate.text(&["rev-parse", "HEAD"])?.trim().to_owned();
@@ -450,14 +504,19 @@ impl Preview {
             return Err(Failure::Changed);
         }
         candidate.detached = None;
-        let mut source = File::open(candidate.index()).map_err(|_| Failure::Git)?;
-        std::io::copy(&mut source, &mut lock).map_err(|_| Failure::Git)?;
-        lock.flush()
-            .and_then(|_| lock.as_file().sync_all())
-            .map_err(|_| Failure::Git)?;
         verify()?;
+        candidate.check_lfs(&candidate.attributes(&self.files)?, true)?;
+        session.record(&candidate.index(), &id)?;
+        verify()?;
+        if stop(Phase::Prepared) {
+            return Err(Failure::Inspect);
+        }
+        session.check(Failure::Prepared)?;
         let branch = format!("refs/heads/{}", self.base.branch);
-        if candidate
+        // Once update-ref is dispatched, a lost acknowledgement is ambiguous.
+        // Leave both index versions and the lock intact even if Git reports an
+        // error. A fresh review will only reconcile the recorded evidence.
+        candidate
             .text(&[
                 "update-ref",
                 "--no-deref",
@@ -467,20 +526,14 @@ impl Preview {
                 &id,
                 &self.base.head,
             ])
-            .is_err()
-        {
-            return Err(if base(&self.root).ok().as_ref() == Some(&self.base) {
-                Failure::Git
-            } else {
-                Failure::Inspect
-            });
-        }
-        let mut expected = self.base.clone();
-        expected.head = id.clone();
-        if base(&self.root).ok().as_ref() != Some(&expected) {
+            .map_err(|_| Failure::Inspect)?;
+        if stop(Phase::RefUpdated) {
             return Err(Failure::Inspect);
         }
-        lock.persist(index).map_err(|_| Failure::Inspect)?;
+        session.persist()?;
+        if stop(Phase::IndexPersisted) {
+            return Err(Failure::Inspect);
+        }
         Ok(id)
     }
 }
@@ -639,3 +692,6 @@ mod tests {
         assert!(!root.join(".git/index.lock").exists());
     }
 }
+
+#[cfg(test)]
+mod safety;

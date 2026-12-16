@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 tempfile.workspace = true
+# Match an open index lock to its pathname on Unix and Windows. Already used by walkdir.
+same-file = "1.0"
 studio-proc.workspace = true
 studio-templates.workspace = true
 # golden-image comparison (`golden` merge gate) — studio-media has no studio-core dependency.

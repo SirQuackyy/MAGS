@@ -87,7 +87,8 @@ impl StudioApp {
             || e.link.as_ref().is_none_or(|v| v.root != root)
             || e.drag.is_some()
             || e.capture
-            || matches!(b.save, Save::Working(..) | Save::Failed(Failure::Inspect))
+            || matches!(b.save, Save::Working(..))
+            || matches!(b.save, Save::Failed(err) if err.needs_inspection())
             || b.download.busy()
             || plan.as_ref().is_some_and(|shown| !b.save.current(shown))
             || lab && (self.backend.studio().is_some() || e.connected)
@@ -245,7 +246,7 @@ impl StudioApp {
                         .text_color(rgb(if *err == Failure::Empty { MUTED } else { WARN }))
                         .child(err.to_string()),
                 );
-                if *err != Failure::Inspect {
+                if !err.needs_inspection() {
                     panel = panel.child(row().child(self.save_action(
                         "refresh-save",
                         "Review again".into(),
