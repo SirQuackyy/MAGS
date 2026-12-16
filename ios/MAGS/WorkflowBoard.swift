@@ -1669,6 +1669,7 @@ private struct MergeRecovery:View {
     @State private var showAll=false
     @State private var showOptions=false
     @State private var search=""
+    @State private var openDiff:Int?
     @State private var previousSnapshot=""
     @State private var editingFeedback=false
     @State private var feedback=""
@@ -1728,7 +1729,7 @@ private struct MergeRecovery:View {
         .task(id:revision+String(reload)){await load()}
         .task(id:peerKey+revision+target){await loadAdvice()}
         .onChange(of:revision){_,_ in
-            approval=nil;showApproval=false;showAll=false;search="";showOptions=false
+            approval=nil;showApproval=false;showAll=false;search="";showOptions=false;openDiff=nil
             if cloudJob.isEmpty { status="" }
         }
     }
@@ -1897,7 +1898,14 @@ private struct MergeRecovery:View {
                 Text((v.reason=="edits" ? "Changes against task ":"Changes against role ")+String((v.reason=="edits" ? draft.incoming:draft.parent).prefix(8)))
                     .font(.caption.monospaced()).foregroundStyle(Color.quiet)
             }
-        } else if v.files.count>4 {
+        }
+        if let rows=v.draft?.rows,!rows.isEmpty,reviewing {
+            let combined=rows.filter{$0.choice=="combined"}.count
+            let local=rows.filter{$0.choice=="local"}.count
+            Text("\(combined) combined · \(local) local · \(rows.count-combined-local) task")
+                .font(.footnote.weight(.semibold)).foregroundStyle(Color.linkBlue)
+        }
+        if v.files.count>4 {
             TextField("Find a file",text:$search).textInputAutocapitalization(.never).autocorrectionDisabled()
         }
         if shown.isEmpty {Text("No files match your search.").font(.footnote)}
@@ -1921,15 +1929,30 @@ private struct MergeRecovery:View {
                 }
             }
             if let row,!row.diff.isEmpty {
-                Text(verbatim:row.diff).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
-                    .fixedSize(horizontal:false,vertical:true).padding(.vertical,5)
-                    .accessibilityLabel("Proposed diff for "+file.path+"\n"+row.diff)
+                let inline=v.files.count<=4 && row.diff.utf8.count<1800
+                if !inline {
+                    Button {
+                        openDiff = openDiff==i ? nil:i
+                    } label: {
+                        Label(openDiff==i ? "Hide code changes":"Show code changes",systemImage:openDiff==i ? "chevron.up":"chevron.down")
+                            .font(.footnote.weight(.medium)).frame(minHeight:36)
+                    }.buttonStyle(.borderless)
+                        .accessibilityHint(Text(file.path))
+                }
+                if inline || openDiff==i {
+                    Text(verbatim:row.diff).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                        .fixedSize(horizontal:false,vertical:true).padding(.vertical,5)
+                        .accessibilityLabel("Proposed diff for "+file.path+"\n"+row.diff)
+                }
             }
         }
         if !reviewing && search.isEmpty && v.files.count>4 {
             Button(showAll ? "Show fewer files":"Show all \(v.files.count) files"){showAll.toggle()}
         }
-        if reviewing {
+        if reviewing && !search.isEmpty {
+            Button("Clear search to review all \(v.files.count) files"){search="";openDiff=nil}
+        }
+        if reviewing && search.isEmpty {
             if v.agent=="patch" {
                 Button("Request changes instead"){
                     feedback="";feedbackRevision=revision;editingFeedback=true
