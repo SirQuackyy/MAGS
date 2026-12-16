@@ -282,6 +282,7 @@ pub struct NavUi {
     pub film_without_media:bool,
     pub film_sources:std::collections::BTreeMap<String,std::collections::BTreeSet<String>>,
     pub film_focus:String,
+    pub patch_pages: super::studio::PatchPages,
     pub repair_open: Option<(String, String)>,
     pub repair_more: Option<String>,
     pub repair_note: Option<(String, String, gpui::Entity<crate::widgets::TextInput>)>,

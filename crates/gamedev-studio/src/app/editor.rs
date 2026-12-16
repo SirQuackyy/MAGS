@@ -428,9 +428,11 @@ pub(super) struct Editor {
     enabled: bool,
     legacy: bool,
     lab: Option<PathBuf>,
+    #[cfg(debug_assertions)]
+    pub(super) patch_sample: bool,
     lab_target: Option<studio_core::build_targets::BuildTarget>,
     #[cfg(debug_assertions)]
-    lab_targets: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
+    pub(super) lab_targets: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     link: Option<Connection>,
     connected: bool,
     modern: bool,
@@ -848,6 +850,14 @@ impl StudioApp {
                 {
                     self.editor.project.start_sample = true;
                 }
+                #[cfg(debug_assertions)]
+                Ok("merge-preview") if self.backend.studio().is_none()
+                    && self.editor.lab.as_ref().is_some_and(|path| !path.join("ProjectSettings").exists())
+                    && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1") =>
+                {
+                    self.editor.patch_sample = true;
+                    self.tab = Tab::Workflows;
+                }
                 Ok("lighting") => self.tab = Tab::Lighting,
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
@@ -1020,6 +1030,10 @@ impl StudioApp {
                 game,
             });
             // Project browsing is local and remains available with Unity offline.
+            #[cfg(debug_assertions)]
+            if e.patch_sample && e.cached.is_none() && e.cache_request.is_none() {
+                e.show_cached(cx);
+            }
             e.project.configure(&root);
             e.refresh_project(cx);
             e.message = "Connecting to Unity…".into();

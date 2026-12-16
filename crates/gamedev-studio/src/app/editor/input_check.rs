@@ -8,6 +8,10 @@ impl StudioApp {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-preview") {
+            self.check_patch_sample(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("asset-move") {
             self.check_asset_move(cx);
             return;
@@ -449,6 +453,48 @@ impl StudioApp {
                     if step=="focus"{w.focus(&focus,cx)}else{w.dispatch_keystroke(Keystroke::parse(step).unwrap(),cx);}
                 }).unwrap();
             }
+        }));
+    }
+}
+
+impl StudioApp {
+    fn check_patch_sample(&mut self, cx: &mut Context<Self>) {
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            for step in ["Next", "Previous", "Changes only", "Full patch", "Finish"] {
+                cx.background_executor().timer(Duration::from_millis(if step == "Next" { 2000 } else { 1200 })).await;
+                let Ok(Some((handle, target))) = this.update(cx, |app, _| {
+                    let e = &app.editor;
+                    if !e.patch_sample || app.backend.studio().is_some() || app.tab != Tab::Workflows {
+                        return None;
+                    }
+                    let (page, changes) = app.nav.patch_pages.sample_position();
+                    println!("MAGS_PATCH before={step:?} page={page} changes={changes} scene={} confirm={}",
+                        e.cached.is_some(), app.nav.repair_confirm.is_some());
+                    let hit = e.lab_targets.borrow_mut().remove(step);
+                    if matches!(step, "Next" | "Changes only") {
+                        // Inert marker in a lab without an engine. The next observation
+                        // must see the real display handler clear this pending state.
+                        app.nav.repair_confirm = Some(("fixture".into(), "offline-example".into()));
+                        println!("MAGS_PATCH seeded inert confirmation");
+                    }
+                    Some((e.windows.main?, hit))
+                }) else { break };
+                let Some(target) = target else { break };
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let position = target.center();
+                    let button = MouseButton::Left;
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                        position, pressed_button: None, modifiers: Default::default(),
+                    }), cx);
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                        button, position, click_count: 1, first_mouse: false, modifiers: Default::default(),
+                    }), cx);
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        button, position, click_count: 1, modifiers: Default::default(),
+                    }), cx);
+                });
+            }
+            cx.update(|app| app.quit());
         }));
     }
 }

@@ -1,4 +1,6 @@
 //! Project controls, request composer and workflow views.
+mod patch;
+pub(super) use patch::PatchPages;
 use super::*;
 use crate::icons::Icon;
 use workflow::Filter as RunFilter;
@@ -507,13 +509,32 @@ impl StudioApp {
         }
         if let Some(oid)=plan.backup {panel=panel.child(hint(format!("Saved Git backup  ·  {oid}")));}
         if expanded {
+            if reviewing && plan.agent=="patch" && !plan.draft.as_ref().is_some_and(|d|
+                d.question.is_empty() && total>0 && d.rows.len()==total &&
+                d.rows.iter().enumerate().all(|(i,row)|row.index==i && match row.choice.as_str() {
+                    "combined"=>!row.diff.is_empty(),
+                    "local"|"task"=>true,
+                    _=>false,
+                })) {
+                return panel.child(hint("The draft no longer matches the file list. Inspect the conflict again."));
+            }
             for (i,file) in plan.files.iter().enumerate(){
                 if let Some(row)=plan.draft.as_ref().and_then(|d|d.rows.get(i)) {
-                    let label=match row.choice.as_str(){"combined"=>"Combined","local"=>"Keep local",_=>"Keep task"};
-                    panel=panel.child(div().flex().flex_wrap().gap_2().child(chip(label,BLUE)).child(hint(file.path.clone())))
+                    let label=match row.choice.as_str(){
+                        "combined"=>"Combined",
+                        "local" if plan.reason=="conflict"=>"Keep current branch",
+                        "local"=>"Keep local",
+                        "task" if plan.reason=="edits" && file.local!=file.committed=>"Local edits to backup only",
+                        "task"=>"Keep task",
+                        _=>"Unknown choice"
+                    };
+                    panel=panel.child(div().flex().flex_wrap().gap_2()
+                        .child(hint(format!("{} / {total}",i+1)))
+                        .child(chip(label,if label=="Local edits to backup only" {WARN} else {BLUE}))
+                        .child(hint(file.path.clone())))
                         .child(hint(row.why.clone()));
                     if !row.diff.is_empty(){
-                        panel=panel.child(div().px_2().py_1().bg(rgb(BG)).text_xs().child(row.diff.clone()));
+                        panel=panel.child(patch::view(self, &digest, i, &row.diff, cx));
                     }
                     continue;
                 }
@@ -525,7 +546,8 @@ impl StudioApp {
             if reviewing {
                 let key=(id.to_owned(),digest.clone());
                 if self.nav.repair_confirm.as_ref()==Some(&key) {
-                    panel=panel.child(hint("Confirm these exact choices on the role branch? The final project merge is a separate decision."))
+                    let scope=if total==1 {"the reviewed file".to_string()}else{format!("all {total} files")};
+                    panel=panel.child(hint(format!("Confirm {scope} on the role branch? The final project merge is a separate decision.")))
                         .child(div().flex().flex_wrap().gap_2().child(action("repair-apply","Confirm and recheck",true,cx))
                         .child(button(SharedString::from(format!("cancel-draft-{id}")),"Cancel",MUTED)
                         .on_click(cx.listener(|this,_,_,cx|{this.nav.repair_confirm=None;cx.notify();}))));
@@ -540,6 +562,10 @@ impl StudioApp {
     }
 
     pub(super) fn workflows(&self, preview: bool, cx: &mut Context<Self>) -> gpui::Div {
+        #[cfg(debug_assertions)]
+        if !preview && self.editor.patch_sample && self.backend.studio().is_none() {
+            return patch::sample(self, cx);
+        }
         use RunFilter::*;
         let filter = if preview { All } else { self.nav.filter };
         let runs = workflow::ordered(self.model.ideas.iter(), filter);
