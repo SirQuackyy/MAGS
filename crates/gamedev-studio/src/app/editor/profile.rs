@@ -15,6 +15,8 @@ pub(super) use panel::Panel;
 #[cfg(debug_assertions)]
 mod acceptance;
 #[cfg(debug_assertions)]
+mod guards;
+#[cfg(debug_assertions)]
 mod replay;
 
 type Remaps = BTreeMap<String, String>;

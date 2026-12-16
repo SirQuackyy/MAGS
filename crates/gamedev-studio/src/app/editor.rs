@@ -485,6 +485,7 @@ pub(super) struct Editor {
     journal: playtest::Journal,
     still: Option<PathBuf>,
     drag: Option<Drag>,
+    vertex_held: bool,
     panel: Panel,
     mode: Mode,
     tool: usize,

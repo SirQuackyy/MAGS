@@ -37,6 +37,17 @@ pub(super) struct Grip {
 }
 
 impl Grip {
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn guard_fixture() -> Self {
+        Self {
+            field: "position",
+            axis: 0,
+            start: [200., 200.],
+            slope: [0.01, 0.],
+            depth: 0.,
+        }
+    }
+
     pub(super) fn delta(&self, at: Point<Pixels>) -> f64 {
         let raw = dot(sub([at.x.into(), at.y.into()], self.start), self.slope);
         // Don't drag through the projection's vanishing point.
@@ -51,6 +62,36 @@ pub(super) struct Gizmo {
     active: Option<usize>,
 }
 impl Editor {
+    pub(super) fn moving_handle(&self) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|d| d.handle.is_some() && d.field == "position")
+    }
+
+    // A detached Inspector may own its own field drag. A Scene grip always
+    // belongs to the main window, even when that Inspector is detached.
+    pub(super) fn main_focus_lost(&mut self, inspector_detached: bool) {
+        self.vertex_held = false;
+        if !inspector_detached || self.drag.as_ref().is_some_and(|d| d.handle.is_some()) {
+            self.finish(false);
+        }
+    }
+
+    // Handle both initial press and modifier changes during the drag. A late
+    // mouse release cannot promote a pending cancellation to a commit.
+    pub(super) fn reject_unsupported_snap(&mut self, m: gpui::Modifiers) -> bool {
+        let message = if self.vertex_held {
+            "Vertex snap requires Unity. Use Open in Unity to snap vertices."
+        } else if m.shift && (m.control || m.platform) {
+            "Surface snap requires Unity. Use Open in Unity to snap to a surface."
+        } else {
+            return false;
+        };
+        self.finish(false);
+        self.message = message.into();
+        true
+    }
+
     pub(super) fn gizmo(&self, frame: &Picture) -> Option<Gizmo> {
         let axes = frame.axes?;
         if self.state["revision"].as_u64() != Some(axes.revision)
@@ -265,6 +306,64 @@ mod tests {
             },
         }
     }
+    fn moving_editor() -> Editor {
+        Editor {
+            drag: Some(Drag {
+                field: "position",
+                axis: 0,
+                origin: 200.,
+                handle: Some(Grip::guard_fixture()),
+                initial: 0.,
+                value: 1.25,
+                token: None,
+                preview_since: None,
+                finish: None,
+            }),
+            ..Editor::default()
+        }
+    }
+
+    #[test]
+    fn losing_main_focus_cancels_scene_even_with_a_floating_inspector() {
+        let mut e = moving_editor();
+        e.vertex_held = true;
+        e.main_focus_lost(true);
+        e.finish(true);
+        assert!(!e.vertex_held);
+        assert_eq!(e.drag.unwrap().finish, Some(false));
+        let mut e = moving_editor();
+        e.drag.as_mut().unwrap().handle = None;
+        e.main_focus_lost(true);
+        assert!(e.drag.as_ref().unwrap().finish.is_none());
+        e.main_focus_lost(false);
+        assert_eq!(e.drag.unwrap().finish, Some(false));
+    }
+
+    #[test]
+    fn unsupported_snapping_cannot_promote_an_unacknowledged_move() {
+        for (control, platform, shift, vertex, blocked) in [
+            (false, false, false, true, true),
+            (true, false, true, false, true),
+            (false, true, true, false, true),
+            (false, false, true, false, false),
+            (true, false, false, false, false),
+            (false, true, false, false, false),
+        ] {
+            let mut e = moving_editor();
+            e.vertex_held = vertex;
+            assert!(e.moving_handle());
+            let mods = gpui::Modifiers {
+                control,
+                platform,
+                shift,
+                ..Default::default()
+            };
+            assert_eq!(e.reject_unsupported_snap(mods), blocked);
+            e.finish(true);
+            assert_eq!(e.drag.unwrap().finish, Some(!blocked));
+        }
+    }
+
     #[test]
     fn drag_accounts_for_letterbox_and_perspective() {
         let b = Bounds::new(pt([50., 30.]), gpui::size(px(400.), px(400.)));

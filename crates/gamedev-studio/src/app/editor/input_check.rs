@@ -89,6 +89,10 @@ impl StudioApp {
             self.check_sweep(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("keyboard-guards") {
+            self.check_keyboard_guards(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("keyboard-acceptance") {
             self.check_keyboard_acceptance(cx);
             return;

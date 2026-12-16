@@ -313,6 +313,9 @@ impl StudioApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if ev.keystroke.key == "v" {
+            self.editor.vertex_held = false;
+        }
         if self
             .editor
             .fly_key(&ev.keystroke.key, false, ev.keystroke.modifiers.shift)
@@ -480,6 +483,24 @@ impl StudioApp {
             }
         }
         let Some(cmd) = resolve(&ev.keystroke) else {
+            // In Unity this is vertex snapping. Never silently commit a free
+            // move when the attached bridge has no vertex query capability.
+            // A deliberate profile remap wins, as do text, fly and Game input.
+            let k = &ev.keystroke;
+            let m = k.modifiers;
+            if self.editor_visible() && (self.tab == Tab::Home || self.editor.dock.scene_focus)
+                && self.editor.panel == Panel::Scene && self.editor.camera_drag.is_none()
+                && self.editor.state["playing"] != true && self.editor.windows.main == Some(w.window_handle())
+                && k.key == "v" && !m.control && !m.platform && !m.alt && !m.function
+            {
+                self.editor.vertex_held = true;
+                if self.editor.moving_handle() {
+                    self.editor.finish(false);
+                }
+                self.editor.message = "Vertex snap requires Unity. Use Open in Unity to snap vertices.".into();
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         };
         if !self.editor_visible()
@@ -572,7 +593,7 @@ impl StudioApp {
             return;
         }
         #[cfg(debug_assertions)]
-        if e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("keyboard-acceptance") {
+        if e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("keyboard-acceptance" | "keyboard-guards")) {
             println!("MAGS_CONTROL_ROUTE {cmd:?}");
         }
         #[cfg(debug_assertions)]

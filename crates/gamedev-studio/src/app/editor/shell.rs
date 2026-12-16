@@ -254,11 +254,12 @@ impl StudioApp {
                 || e.state["playing"] != false
             {
                 e.cancel_camera();
+                if !w.is_window_active() || !self.focus.is_focused(w) || self.palette_open {
+                    e.vertex_held = false;
+                }
             }
             if !w.is_window_active() {
-                if !e.detached(Group::Inspector) {
-                    e.finish(false);
-                }
+                e.main_focus_lost(e.detached(Group::Inspector));
                 e.resizing = None;
             }
         }
@@ -758,7 +759,17 @@ impl StudioApp {
         if !split || e.lab.is_none() {
             composer = composer
                 .child(div().flex_1())
-                .child(self.prompt.clone())
+                .child({
+                    let field = self.prompt.clone().into_any_element();
+                    #[cfg(debug_assertions)]
+                    let field = if e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("keyboard-guards") {
+                        let targets = e.lab_targets.clone();
+                        div().relative().child(field).child(canvas(|_,_,_| {}, move |bounds, _, _, _| {
+                            targets.borrow_mut().insert("guard-prompt", bounds);
+                        }).absolute().top_0().left_0().size_full()).into_any_element()
+                    } else { field };
+                    field
+                })
                 .child(row().child(div().flex_1()).child(send));
         } else {
             composer = composer.child(div().flex_1()).child(
@@ -983,6 +994,11 @@ impl StudioApp {
                             if e.start_camera(stream,event,(x,y)) {cx.notify();return;}
                             if let (Some(overlay),Some(bounds))=(gizmo,e.camera_bounds.get()) {
                                 if let Some(handle)=overlay.hit(bounds,event.position) {
+                                    if handle.field == "position" && e.reject_unsupported_snap(event.modifiers) {
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                        return;
+                                    }
                                     e.start_handle(handle,overlay.revision(),stream);
                                     cx.stop_propagation();
                                     cx.notify();
@@ -1692,6 +1708,12 @@ impl StudioApp {
                         ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55)
                 }
                 _ => {
+                    if e.moving_handle()
+                        && e.reject_unsupported_snap(ev.modifiers)
+                    {
+                        cx.notify();
+                        return;
+                    }
                     if let Some(d) = &mut e.drag {
                         if d.finish.is_some() {
                             return;
@@ -1735,7 +1757,13 @@ impl StudioApp {
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|s, _, _, cx| {
+            cx.listener(|s, ev: &gpui::MouseUpEvent, _, cx| {
+                if s.editor.moving_handle()
+                    && s.editor.reject_unsupported_snap(ev.modifiers)
+                {
+                    cx.notify();
+                    return;
+                }
                 if s.editor.resizing.take().is_some() {
                     s.editor.save_layout();
                 }
