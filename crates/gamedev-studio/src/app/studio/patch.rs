@@ -13,6 +13,7 @@ struct Page {
 #[derive(Default)]
 pub(in crate::app) struct PatchPages {
     digest: String,
+    filter: Option<(String, Entity<TextInput>)>,
     pages: std::collections::HashMap<usize, Page>,
 }
 
@@ -119,6 +120,134 @@ fn preview(diff: &str, state: Page) -> Preview<'_> {
     out
 }
 
+pub(super) struct Filter {
+    pub bar: gpui::Div,
+    pub active: bool,
+    pub matches: Vec<usize>,
+}
+
+fn matching<'a>(paths: impl Iterator<Item = &'a str>, query: &str) -> Vec<usize> {
+    let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+    paths
+        .enumerate()
+        .filter_map(|(index, path)| {
+            if words.is_empty() {
+                return Some(index);
+            }
+            let name = path.to_lowercase();
+            words
+                .iter()
+                .all(|word| name.contains(word))
+                .then_some(index)
+        })
+        .collect()
+}
+
+pub(super) fn filter<'a>(
+    app: &StudioApp,
+    digest: &str,
+    paths: impl ExactSizeIterator<Item = &'a str>,
+    cx: &mut Context<StudioApp>,
+) -> Filter {
+    let total = paths.len();
+    let field = app
+        .nav
+        .patch_pages
+        .filter
+        .as_ref()
+        .filter(|(key, _)| key == digest)
+        .map(|(_, f)| f.clone());
+    let active = field.is_some();
+    let query = field
+        .as_ref()
+        .map(|f| f.read(cx).text.as_str())
+        .unwrap_or("");
+    let matches = matching(paths, query);
+    let mut bar = div().flex().items_center().flex_wrap().gap_2();
+    if total > 1 {
+        if let Some(field) = field {
+            bar = bar
+                .child(div().min_w(px(115.)).flex_1().child(field))
+                .child(hint(format!("{} of {total}", matches.len())));
+        }
+        let key = digest.to_string();
+        let name = if active {
+            "Show all files"
+        } else {
+            "Find file"
+        };
+        let b = button(SharedString::from(format!("find-{digest}")), name, ACCENT).on_click(
+            cx.listener(move |s, _, w, cx| {
+                s.nav.repair_confirm = None;
+                s.nav.patch_pages.filter = None;
+                if !active {
+                    let input =
+                        cx.new(|cx| TextInput::new(cx, "Filter by path or extension", false));
+                    cx.observe(&input, |app, field, cx| {
+                        if app
+                            .nav
+                            .patch_pages
+                            .filter
+                            .as_ref()
+                            .is_some_and(|(_, f)| f == &field)
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    cx.subscribe(&input, |app, field, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Cancel)
+                            && app
+                                .nav
+                                .patch_pages
+                                .filter
+                                .as_ref()
+                                .is_some_and(|(_, f)| f == &field)
+                        {
+                            app.nav.patch_pages.filter = None;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    w.focus(&input.read(cx).focus_handle(), cx);
+                    s.nav.patch_pages.filter = Some((key.clone(), input));
+                }
+                cx.notify();
+            }),
+        );
+        bar = bar.child(measure(app, b, name));
+    }
+    Filter {
+        bar,
+        active,
+        matches,
+    }
+}
+
+fn measure(
+    _app: &StudioApp,
+    button: gpui::Stateful<gpui::Div>,
+    _name: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    #[cfg(debug_assertions)]
+    if _app.editor.patch_sample {
+        let hit = _app.editor.lab_targets.clone();
+        return button.relative().child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    hit.borrow_mut().insert(_name, bounds);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+    }
+    button
+}
+
 fn gutter(n: Option<usize>) -> String {
     n.map(|v| v.to_string()).unwrap_or_default()
 }
@@ -146,23 +275,7 @@ pub(super) fn view(
             app.nav.patch_pages.set(&digest, index, next);
             cx.notify();
         }));
-        #[cfg(debug_assertions)]
-        if app.editor.patch_sample {
-            let hit = app.editor.lab_targets.clone();
-            return button.relative().child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, _, _| {
-                        hit.borrow_mut().insert(name, bounds);
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            );
-        }
-        button
+        measure(app, button, name)
     };
     let mut bar = div()
         .flex()
@@ -298,6 +411,19 @@ mod tests {
     }
 
     #[test]
+    fn filter_keeps_original_indices_and_supports_multilingual_paths() {
+        let paths = [
+            "Assets/Light.cs",
+            "Assets/UI/燈光.mat",
+            "Assets/UI/Light.cs",
+        ];
+        assert_eq!(matching(paths.into_iter(), " UI  .cs "), vec![2]);
+        assert_eq!(matching(paths.into_iter(), "燈光"), vec![1]);
+        assert_eq!(matching(paths.into_iter(), "  "), vec![0, 1, 2]);
+        assert!(matching(paths.into_iter(), "not-here").is_empty());
+    }
+
+    #[test]
     fn cursor_is_scoped_to_reviewed_digest_and_file() {
         let mut pages = PatchPages::default();
         let changed = Page {
@@ -315,6 +441,9 @@ mod tests {
 
 #[cfg(debug_assertions)]
 impl PatchPages {
+    pub(in crate::app) fn sample_filter(&self) -> Option<Entity<TextInput>> {
+        self.filter.as_ref().map(|(_, f)| f.clone())
+    }
     pub(in crate::app) fn sample_position(&self) -> (usize, bool) {
         let page = self.get("offline-example", 0);
         (page.index, page.changes)
@@ -351,7 +480,12 @@ pub(super) fn sample(app: &StudioApp, cx: &mut Context<StudioApp>) -> gpui::Div 
         "     }\n",
         " }\n",
     );
-    div()
+    let paths = [
+        "Assets/Lighting/PierLight.cs",
+        "Assets/Lighting/LanternSettings.cs",
+    ];
+    let files = filter(app, "offline-example", paths.into_iter(), cx);
+    let mut panel = div()
         .flex()
         .flex_col()
         .gap_2()
@@ -362,21 +496,37 @@ pub(super) fn sample(app: &StudioApp, cx: &mut Context<StudioApp>) -> gpui::Div 
                 .flex_wrap()
                 .gap_2()
                 .child(chip("Offline example", WARN))
-                .child(title("Review proposed changes")),
+                .child(title("Review proposed changes"))
+                .child(div().flex_1())
+                .child(files.bar),
         )
         .child(hint(
             "Read-only sample  ·  No workflow or approval is connected.",
-        ))
-        .child(
+        ));
+    if files.matches.is_empty() {
+        return panel.child(hint("No matching files."));
+    }
+    for index in files.matches {
+        panel = panel.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(chip("Combined", BLUE))
-                .child("Assets/Lighting/PierLight.cs"),
-        )
-        .child(hint(
-            "Reduce the lantern intensity and handle a missing Light component.",
-        ))
-        .child(view(app, "offline-example", 0, EXAMPLE, cx))
+                .child(chip(
+                    if index == 0 { "Combined" } else { "Keep task" },
+                    BLUE,
+                ))
+                .child(paths[index]),
+        );
+        panel = if index == 0 {
+            panel
+                .child(hint(
+                    "Reduce the lantern intensity and handle a missing Light component.",
+                ))
+                .child(view(app, "offline-example", index, EXAMPLE, cx))
+        } else {
+            panel.child(hint("Both versions match."))
+        };
+    }
+    panel
 }

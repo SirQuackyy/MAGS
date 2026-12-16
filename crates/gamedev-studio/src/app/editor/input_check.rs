@@ -460,9 +460,9 @@ impl StudioApp {
 impl StudioApp {
     fn check_patch_sample(&mut self, cx: &mut Context<Self>) {
         self._tasks.push(cx.spawn(async move |this, cx| {
-            for step in ["Next", "Previous", "Changes only", "Full patch", "Finish"] {
+            for step in ["Next", "Previous", "Changes only", "Full patch", "Find file", "Type", "Show all files", "Find file", "Type", "Escape", "Finish"] {
                 cx.background_executor().timer(Duration::from_millis(if step == "Next" { 2000 } else { 1200 })).await;
-                let Ok(Some((handle, target))) = this.update(cx, |app, _| {
+                let Ok(Some((handle, target, field))) = this.update(cx, |app, cx| {
                     let e = &app.editor;
                     if !e.patch_sample || app.backend.studio().is_some() || app.tab != Tab::Workflows {
                         return None;
@@ -471,14 +471,30 @@ impl StudioApp {
                     println!("MAGS_PATCH before={step:?} page={page} changes={changes} scene={} confirm={}",
                         e.cached.is_some(), app.nav.repair_confirm.is_some());
                     let hit = e.lab_targets.borrow_mut().remove(step);
-                    if matches!(step, "Next" | "Changes only") {
+                    let field = app.nav.patch_pages.sample_filter();
+                    println!("MAGS_FILTER open={} selected={}",field.is_some(),
+                        field.as_ref().is_some_and(|f|f.read(cx).text=="Settings.cs"));
+                    if matches!(step, "Next" | "Changes only" | "Find file") {
                         // Inert marker in a lab without an engine. The next observation
                         // must see the real display handler clear this pending state.
                         app.nav.repair_confirm = Some(("fixture".into(), "offline-example".into()));
                         println!("MAGS_PATCH seeded inert confirmation");
                     }
-                    Some((e.windows.main?, hit))
+                    Some((e.windows.main?, hit, field))
                 }) else { break };
+                if matches!(step, "Type" | "Escape") {
+                    let Some(field) = field else { break };
+                    let _ = cx.update_window(handle, |_, w, cx| {
+                        if !field.read(cx).focus_handle().is_focused(w) { return; }
+                        if step=="Escape" {
+                            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                        } else {
+                            use gpui::EntityInputHandler;
+                            field.update(cx,|f,cx|f.replace_text_in_range(None,"Settings.cs",w,cx));
+                        }
+                    });
+                    continue;
+                }
                 let Some(target) = target else { break };
                 let _ = cx.update_window(handle, |_, window, cx| {
                     let position = target.center();

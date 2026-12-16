@@ -471,7 +471,7 @@ impl StudioApp {
             let files=if reviewing && !expanded { primary(tag,if reviewing {"Review proposed changes"} else {"Review files"},ACCENT) }
                 else { button(tag,if expanded {"Hide files"} else {"Compare files"},MUTED) };
             buttons=buttons.child(files.on_click(cx.listener(move |this,_,_,cx| {
-                this.nav.repair_confirm=None;this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
+                this.nav.repair_confirm=None;this.nav.patch_pages=Default::default();this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
             })));
         }
         let editor=self.nav.repair_note.as_ref().filter(|(k,d,_)|k==id && d==&digest);
@@ -518,7 +518,11 @@ impl StudioApp {
                 })) {
                 return panel.child(hint("The draft no longer matches the file list. Inspect the conflict again."));
             }
-            for (i,file) in plan.files.iter().enumerate(){
+            let files=patch::filter(self,&digest,plan.files.iter().map(|f|f.path.as_str()),cx);
+            if total>1 {panel=panel.child(files.bar);}
+            if files.matches.is_empty() && files.active {panel=panel.child(hint("No matching files."));}
+            for i in files.matches {
+                let file=&plan.files[i];
                 if let Some(row)=plan.draft.as_ref().and_then(|d|d.rows.get(i)) {
                     let label=match row.choice.as_str(){
                         "combined"=>"Combined",
@@ -542,6 +546,9 @@ impl StudioApp {
                 panel=panel.child(div().flex().items_center().flex_wrap().gap_2()
                     .child(chip(file.change.clone(),if file.change=="same"{OK}else{WARN}))
                     .child(hint(format!("{}{choice}",file.path))));
+            }
+            if reviewing && files.active {
+                return panel.child(hint("Show all files to confirm the complete proposal."));
             }
             if reviewing {
                 let key=(id.to_owned(),digest.clone());
