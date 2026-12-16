@@ -679,6 +679,14 @@ mod tests {
         s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
         let wt = s.worktrees.ensure_integration(&idea).unwrap().path;
         let role = s.worktrees.ensure(Role::UnitySystems, &idea).unwrap().path;
+        let candidate = s.worktrees.candidate(&idea).unwrap();
+        let task = s.worktrees.ensure_task(Role::QaTelemetry, &idea, "review").unwrap();
+        s.db.meta_set(&format!("task-tree:{idea}:review"), &task.name).unwrap();
+        let note = task.path.join("Uncommitted.txt");
+        fs::write(&note, "local task edit").unwrap();
+        assert!(discard().is_err());
+        assert!(candidate.path.exists() && wt.exists() && role.exists());
+        fs::remove_file(note).unwrap();
         let local = role.join("Local.cs");
         fs::write(&local, "class Local {}").unwrap();
         assert!(discard().is_err());
@@ -693,9 +701,92 @@ mod tests {
         let revised = git(&wt, &["rev-parse","HEAD"]).unwrap();
         assert!(s.discard_reviewed_quick(&idea, &target.head, revised.trim()).is_err());
         s.discard_reviewed_quick(&idea, &target.base, revised.trim()).unwrap();
-        assert!(!wt.exists() && !role.exists());
+        assert!(!wt.exists() && !role.exists() && !candidate.path.exists() && !task.path.exists());
+        for branch in [&candidate.branch, &task.branch, &worktree::integration_branch(&idea),
+                       &worktree::role_branch(&idea, Role::UnitySystems)] {
+            assert!(git(&s.paths.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).is_err());
+        }
         assert_eq!(git(&s.paths.root, &["rev-parse","HEAD"]).unwrap().trim(), target.base);
         assert!(discard().is_err());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn quick_discard_protects_private_candidate_hidden_edits_and_worktree_locks() {
+        let (_dir, s, idea) = fixture().await;
+        let shown = s.checked_merge_target(&idea).unwrap();
+        s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
+        let candidate = s.worktrees.candidate(&idea).unwrap();
+        let integration = s.worktrees.ensure_integration(&idea).unwrap();
+        let role = s.worktrees.ensure(Role::QaTelemetry, &idea).unwrap();
+        let root = &s.paths.root;
+        let refuse = || {
+            assert!(s.discard_reviewed_quick(&idea, &shown.base, &shown.head).is_err());
+            assert!(s.discard(&idea).is_err(), "generic discard must use the same guard");
+            assert!(integration.path.join(SCRIPT).exists() && role.path.exists() && candidate.path.exists());
+            assert!(s.db.meta_get(&format!("discarded:{idea}")).unwrap().is_none());
+            assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap().trim(), shown.base);
+        };
+        let note = candidate.path.join("Draft.cs");
+        fs::write(&note, "private note").unwrap();
+        refuse();
+        git(&candidate.path, &["add", "Draft.cs"]).unwrap();
+        refuse();
+        git(&candidate.path, &["rm", "--cached", "-q", "Draft.cs"]).unwrap();
+        fs::remove_file(&note).unwrap();
+        let staging = candidate.path.join("_Staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("art.psd"), b"unsaved").unwrap();
+        refuse();
+        assert_eq!(fs::read(staging.join("art.psd")).unwrap(), b"unsaved");
+        fs::remove_file(staging.join("art.psd")).unwrap();
+        git(&candidate.path, &["update-index", "--assume-unchanged", SCRIPT]).unwrap();
+        let local = candidate.path.join(SCRIPT);
+        let original = fs::read(&local).unwrap();
+        fs::write(&local, "hidden").unwrap();
+        refuse();
+        assert_eq!(fs::read(&local).unwrap(), b"hidden");
+        fs::write(local, original).unwrap();
+        git(&candidate.path, &["update-index", "--no-assume-unchanged", SCRIPT]).unwrap();
+        let path = candidate.path.to_str().unwrap();
+        git(root, &["worktree", "lock", path]).unwrap();
+        refuse();
+        git(root, &["worktree", "unlock", path]).unwrap();
+        git(&candidate.path, &["checkout", "-q", "--detach"]).unwrap();
+        refuse();
+        git(&candidate.path, &["checkout", "-q", &candidate.branch]).unwrap();
+        let busy = s.write_guard(&format!("queue-{idea}")).unwrap();
+        refuse();
+        drop(busy);
+        fs::write(&note, "independent work").unwrap();
+        commit_all(&candidate.path, "private work after review").unwrap();
+        refuse();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "independent work");
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn quick_discard_requires_the_displayed_private_revert_and_preserves_unrelated_work() {
+        let (_dir, s, idea) = fixture().await;
+        let shown = s.checked_merge_target(&idea).unwrap();
+        s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
+        let (revised, _) = s.review_revert_checked_file(&idea, EXTRA, &shown).unwrap();
+        let candidate = s.worktrees.candidate(&idea).unwrap();
+        let integration = s.worktrees.ensure_integration(&idea).unwrap();
+        let other = s.worktrees.ensure(Role::QaTelemetry, "unrelated-idea").unwrap();
+        fs::write(other.path.join("mine.txt"), b"another worker").unwrap();
+        let unsaved = s.paths.root.join(SCRIPT);
+        fs::write(&unsaved, "project edit").unwrap();
+        assert!(s.discard_reviewed_quick(&idea, &shown.base, &shown.head).is_err());
+        assert!(s.discard(&idea).is_err(), "an unpublished revert needs explicit review");
+        assert!(integration.path.join(EXTRA).exists() && !candidate.path.join(EXTRA).exists());
+        let refreshed = s.review_diff(&idea).unwrap();
+        assert_eq!(refreshed.head, revised);
+        s.discard_reviewed_quick(&idea, &refreshed.base, &refreshed.head).unwrap();
+        assert!(!candidate.path.exists() && !integration.path.exists());
+        assert_eq!(fs::read_to_string(unsaved).unwrap(), "project edit");
+        assert_eq!(fs::read(other.path.join("mine.txt")).unwrap(), b"another worker");
+        assert_eq!(git(&s.paths.root, &["rev-parse", "HEAD"]).unwrap().trim(), shown.base);
         s.shutdown().await;
     }
 

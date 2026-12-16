@@ -1048,6 +1048,9 @@ impl Studio {
     /// Throw a Quick Edit (or any feature that is not running) away: worktrees and
     /// `studio/<idea>/*` branches are deleted, the idea is marked rejected.
     pub fn discard(&self, idea: &str) -> Result<()> {
+        if self.db.meta_get(&format!("quick-edit:{idea}"))?.is_some() {
+            return self.discard_quick(idea, None);
+        }
         if self.running.lock().iter().any(|(i, _)| i == idea) {
             bail!("{idea} still has running tasks — pause or wait before discarding");
         }
@@ -1072,6 +1075,10 @@ impl Studio {
         }
         // branches without a worktree (e.g. the integration branch)
         let _ = worktree::git(&self.paths.root, &["branch", "-D", &worktree::integration_branch(idea)]);
+        self.finish_discard(idea, removed)
+    }
+
+    fn finish_discard(&self, idea: &str, removed: usize) -> Result<()> {
         self.set_gate(idea, GateState::Rejected)?;
         self.db.meta_set(&format!("discarded:{idea}"), &crate::db::now_ms().to_string())?;
         self.log(Level::Info, "quick-edit", format!("discarded {idea} ({removed} worktree(s) removed)"));
