@@ -245,7 +245,12 @@ impl StudioApp {
         self.editor_command(Command::Page(Tab::Forge), cx);
         let writes = self.manual_writes();
         let state = &mut self.editor.variants;
+        let shelf = state
+            .shelf
+            .take()
+            .filter(|s| writes && s.follows(&root, &path));
         state.close(cx);
+        state.shelf = shelf;
         let token = Arc::new(());
         state.root = Some(root.clone());
         state.source = Some(path.clone());
@@ -411,7 +416,7 @@ impl StudioApp {
                         v.notice = Some(message);
                         if action == Act::Discard && v.set.as_ref().is_some_and(|set| set.detached)
                         {
-                            v.close(cx);
+                            app.return_to_forge_list(cx);
                         }
                         if action == Act::Approve {
                             app.editor.refresh_project(cx);
@@ -467,14 +472,32 @@ impl StudioApp {
     pub(in crate::app) fn variant_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let v = &self.editor.variants;
         let path = v.source.clone()?;
+        let shown = v.decision.controls.clone();
         let mut head = row()
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(name(&path)),
+                    .child(
+                        label(name(&path))
+                            .truncate()
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .when(v.shelf.is_some(), |d| {
+                        d.child(
+                            label(
+                                path.parent()
+                                    .unwrap_or_else(|| Path::new("Assets"))
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            )
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .truncate(),
+                        )
+                    }),
             )
             .child(chip("Local", OK));
         if v.archive_only {
@@ -482,32 +505,48 @@ impl StudioApp {
                 measure(
                     self,
                     "all-approvals",
-                    button("all-approvals", "All approvals", ACCENT),
+                    shelf::nav_button("all-approvals", "All approvals", ACCENT),
                 )
-                .on_click(cx.listener(|app, _, _, cx| {
-                    let v = &mut app.editor.variants;
-                    if v.archive_only {
-                        let shelf = v.shelf.take();
-                        v.close(cx);
-                        v.shelf = shelf;
-                        cx.notify();
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let v = &app.editor.variants;
+                    if v.archive_only && Arc::ptr_eq(&shown, &v.decision.controls) {
+                        app.return_to_forge_list(cx);
                     }
                 })),
             );
         } else if v.busy.is_none() {
-            head =
-                head.children(self.history_button(cx))
-                    .child(button("variants-refresh", "Reload", MUTED).on_click(
-                        cx.listener(move |s, _, _, cx| s.open_variants(path.clone(), cx)),
-                    ))
-                    .child(
-                        button("variants-brief", "Asset brief", ACCENT).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.editor.variants.close(cx);
-                                cx.notify();
-                            },
-                        )),
-                    );
+            let back = if v.shelf.is_some() {
+                "Back to staged"
+            } else {
+                "Asset brief"
+            };
+            let reload = shown.clone();
+            head = head
+                .children(self.history_button(cx))
+                .child(
+                    shelf::nav_button("variants-refresh", "Reload", MUTED).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            if s.tab == Tab::Forge
+                                && Arc::ptr_eq(&reload, &s.editor.variants.decision.controls)
+                            {
+                                s.open_variants(path.clone(), cx);
+                            }
+                        },
+                    )),
+                )
+                .child(
+                    measure(
+                        self,
+                        "back-to-staged",
+                        shelf::nav_button("variants-brief", back, ACCENT),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let v = &s.editor.variants;
+                        if v.busy.is_none() && Arc::ptr_eq(&shown, &v.decision.controls) {
+                            s.return_to_forge_list(cx);
+                        }
+                    })),
+                );
         }
         if v.busy.is_none()
             && v.ready(cx)
