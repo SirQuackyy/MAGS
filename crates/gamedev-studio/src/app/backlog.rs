@@ -98,7 +98,8 @@ impl StudioApp {
             }))
         };
         let policies = vec![
-            policy("ap-approve", "Auto-approve blueprints (no blocker/major findings, scope within limits)", ap.auto_approve_blueprints, |a| a.auto_approve_blueprints = !a.auto_approve_blueprints),
+            policy("ap-ahead", "Prepare blueprints ahead of execution", ap.plan_ahead, |a| a.plan_ahead = !a.plan_ahead),
+            policy("ap-approve", "Auto-approve after dependencies, reviews and scope checks pass", ap.auto_approve_blueprints, |a| a.auto_approve_blueprints = !a.auto_approve_blueprints),
             policy("ap-accept", "Auto-accept assets that passed every automated check with zero warnings", ap.auto_accept_passing_assets, |a| a.auto_accept_passing_assets = !a.auto_accept_passing_assets),
             policy("ap-merge", "Auto-merge into my project when QA passed and my tree is clean (local only)", ap.auto_merge_to_main, |a| a.auto_merge_to_main = !a.auto_merge_to_main),
             policy("ap-quick", "Route small tweaks to Quick Edit automatically", ap.quick_edit_auto, |a| a.quick_edit_auto = !a.quick_edit_auto),
@@ -167,6 +168,7 @@ impl StudioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .child(div().text_xs().text_color(rgb(TEXT)).child(p.title.clone()))
+                                    .when(!p.key.is_empty(),|d|d.child(div().text_xs().text_color(rgb(ACCENT)).child(if p.depends_on.is_empty(){format!("{} · independent",p.key)}else{format!("{} · needs {}",p.key,p.depends_on.join(", "))})))
                                     .child(div().text_xs().text_color(rgb(MUTED)).child(p.prompt.clone())),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -182,12 +184,12 @@ impl StudioApp {
                             .gap_1()
                             .child(primary("prop-q", format!("Queue {selected_props} selected"), OK).on_click(cx.listener(|this, _, _, cx| {
                                 let Some(s) = this.backend.studio() else { return };
-                                let picked: Vec<_> = std::mem::take(&mut this.model.proposals).into_iter().filter(|(_, on)| *on).map(|(p, _)| p).collect();
-                                for p in &picked {
-                                    if let Err(e) = s.enqueue(&p.queued_prompt(), &p.labels(), &[], p.priority) {
-                                        this.backend.log(Level::Error, "backlog", format!("{e:#}"));
-                                    }
+                                let picked: Vec<_> = this.model.proposals.iter().filter(|(_, on)| *on).map(|(p, _)| p.clone()).collect();
+                                if let Err(e)=s.enqueue_proposals(&picked){
+                                    this.backend.log(Level::Error,"backlog",format!("{e:#}"));
+                                    return;
                                 }
+                                this.model.proposals.retain(|(_,on)| !*on);
                                 this.backend.log(Level::Info, "backlog", format!("queued {} item(s) from the GDD", picked.len()));
                                 this.refresh_backlog();
                                 cx.notify();
@@ -216,7 +218,13 @@ impl StudioApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(chip(format!("{st:?}"), status_color(st)))
+                            .child(chip(format!("#{id}"), MUTED))
+                            .child(chip(if st==BacklogStatus::Running {match it.note.as_deref().unwrap_or_default(){
+                                n if n.starts_with("Waiting") || n.starts_with("Ready")=>"Waiting".to_string(),
+                                n if n.starts_with("Draft") || n.starts_with("Prepar") || n.starts_with("Revis") || n.starts_with("Unity Systems") || n.starts_with("Recheck")=>"Planning".to_string(),
+                                "Running tasks"|"Approved · starting tasks"=>"Executing".to_string(),
+                                _=>"Review".to_string()
+                            }}else{format!("{st:?}")}, status_color(st)))
                             .child(chip(format!("P{}", it.priority), MUTED))
                             .child(div().flex_1().min_w_0().text_xs().text_color(rgb(TEXT)).truncate().child(first))
                             .when(st == BacklogStatus::Queued, |d| {
@@ -287,7 +295,7 @@ impl StudioApp {
             .child(sections.panel("Automation rules")
                 .child(div().flex().flex_col().gap_1().children(policies))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "Limits: {} feature(s) at a time · ≤ {} scripts · ≤ {} assets per auto-approved blueprint (change in Settings).",
+                "{} executing at once · up to {} scripts and {} assets per approval. Planning shares the agent limit. Use “Depends on: #3” or “Depends on: #3/task-id” in a request.",
                 ap.max_parallel_features, ap.max_scripts, ap.max_assets
             ))))
             .child(sections.panel("Session report")

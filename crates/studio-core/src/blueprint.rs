@@ -141,6 +141,10 @@ pub struct ScopeEstimate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CritiqueFinding {
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    pub owner:String,
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    pub start_gate:String,
     pub role: Role,
     /// `blocker` | `major` | `minor`
     pub severity: String,
@@ -397,6 +401,7 @@ pub fn blueprint_schema() -> Value {
 /// Schema for one critique pass (`unity-systems` / `qa-telemetry`).
 pub fn critique_schema() -> Value {
     let finding = strict_object(json!({
+        "owner":{"type":"string"}, "startGate":{"type":"string","enum":["advisory","fix-before-start","dependency","external"]},
         "severity": {"type":"string","enum":["blocker","major","minor"]},
         "title": {"type":"string"}, "detail": {"type":"string"}, "suggestion": {"type":"string"}
     }));
@@ -410,6 +415,10 @@ pub struct CritiqueOutput {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawFinding {
+    #[serde(default,rename="startGate")]
+    pub start_gate:String,
+    #[serde(default)]
+    pub owner: String,
     pub severity: String,
     pub title: String,
     pub detail: String,
@@ -465,6 +474,9 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
         "Draft a Feature Blueprint Card for this request (classified as {}).\n\nREQUEST:\n{request}\n\n\
          Suggested agents from the router (you may add or remove, but keep the set minimal): {}.\n\
          Call game_context_snapshot first, and gdd_and_symbol_indexer to reuse existing C# systems.\n\
+         Schedule shared contracts and foundations early. Use only true producer-consumer edges. \
+         Independent tasks run concurrently, so name ownership boundaries and shared interfaces. Respect all \
+         external prerequisites, locks, budgets, acceptance criteria and previous decisions. \
          Rules: task ids are short kebab-case; asset-producing tasks come before the unity-systems wiring \
          task that `consumesAssets` them; exactly one qa-telemetry task depends on all implementation tasks; \
          every asset has a budget per .gamedev-agent/GLOBAL_RULES.md; animations list individual clips; \
@@ -497,7 +509,14 @@ pub fn critique_prompt(role: Role, bp: &FeatureBlueprint) -> String {
     };
     format!(
         "ADVERSARIAL CRITIQUE PASS (fast, read-only). Review this Feature Blueprint as the {} agent. \
-         Focus on: {focus}. Report at most 6 findings; use `blocker` only for things that would break \
+         Focus on: {focus}. Report only remaining actionable defects in this exact plan. Do not repeat \
+         a resolved finding or demand implementation evidence at design time. Return an empty list if clean. \
+         Never waive required gates. Use owner = self for issues fixable here. For a deliverable owned by a \
+         declared prerequisite, use its exact workflow reference as owner and name the required contract. \
+         Use owner = external for decisions requiring human authority. startGate is independent of severity. \
+         advisory means implementation or QA can handle it safely in scope. Use fix-before-start only for \
+         an actual launch hazard. Use dependency for a missing prerequisite and external for a necessary \
+         decision, missing permission or protected action. Never clear an explicit dependency or hard safety check. Report at most 6 findings; use `blocker` only for things that would break \
          the build, save data or the frame budget. Respond ONLY with JSON matching the output schema.\n\n{}",
         role.display_name(),
         serde_json::to_string_pretty(bp).unwrap_or_default()

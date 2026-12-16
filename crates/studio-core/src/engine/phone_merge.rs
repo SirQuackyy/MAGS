@@ -324,6 +324,7 @@ impl Studio {
     }
 
     fn merge_offer(&self, idea: &str) -> Result<Offer> {
+        self.require_upstream_merges(idea)?;
         ensure!(
             !idea.is_empty()
                 && idea.len() <= 128

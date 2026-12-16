@@ -10,19 +10,28 @@ use crate::roles::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// Old reviews have no start classification and need a fresh assessment.
+pub fn blocks_start(c:&crate::blueprint::CritiqueFinding)->bool {
+    c.severity=="blocker" || match c.start_gate.as_str(){
+        "advisory"=>false,
+        ""=>c.severity!="minor",
+        _=>true,
+    }
+}
+
 /// Reasons a blueprint may NOT be auto-approved (empty = OK to approve).
 pub fn auto_approve_blockers(bp: &FeatureBlueprint, p: &AutopilotConfig) -> Vec<String> {
     let mut why = vec![];
     if !p.enabled || !p.auto_approve_blueprints {
         why.push("auto-approve is off".to_owned());
     }
-    for c in bp.critique.iter().filter(|c| c.severity == "blocker" || c.severity == "major") {
+    for c in bp.critique.iter().filter(|c| blocks_start(c)) {
         why.push(format!("{} critique finding: {}", c.severity, c.title));
     }
     if bp.scope.scripts > p.max_scripts {
         why.push(format!("{} scripts > limit {}", bp.scope.scripts, p.max_scripts));
     }
-    let assets = (bp.assets.len() as u32).max(bp.scope.models + bp.scope.animations + bp.scope.ui_screens + bp.scope.sfx);
+    let assets = (bp.assets.len() as u32).max(bp.scope.models.saturating_add(bp.scope.animations).saturating_add(bp.scope.ui_screens).saturating_add(bp.scope.sfx));
     if assets > p.max_assets {
         why.push(format!("{assets} assets > limit {}", p.max_assets));
     }
@@ -126,12 +135,13 @@ pub fn backlog_schema() -> Value {
         "required":["scripts","models","animations","uiScreens","sfx"]});
     let item = json!({"type":"object","additionalProperties":false,
         "properties":{
+            "key":{"type":"string"},"dependsOn":{"type":"array","items":{"type":"string"}},
             "title":{"type":"string"},
             "prompt":{"type":"string"},
             "priority":{"type":"integer","minimum":1,"maximum":5},
             "kind":{"type":"string","enum":["quick-edit","code-only","asset-only","full-feature"]},
             "scopeEstimate":scope},
-        "required":["title","prompt","priority","kind","scopeEstimate"]});
+        "required":["key","dependsOn","title","prompt","priority","kind","scopeEstimate"]});
     json!({"type":"object","additionalProperties":false,
         "properties":{"items":{"type":"array","items":item}},
         "required":["items"]})
@@ -140,6 +150,10 @@ pub fn backlog_schema() -> Value {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BacklogProposal {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
     pub title: String,
     pub prompt: String,
     pub priority: i64,
@@ -185,7 +199,12 @@ pub fn gdd_prompt(gdd: &str) -> String {
         "Plan a development BACKLOG from the Game Design Document below. Call game_context_snapshot and \
          gdd_and_symbol_indexer first and SKIP anything the project already has. Produce 5–15 items, each a \
          self-contained, implementable request a studio agent can execute (one feature, asset set or tweak each), \
-         ordered so earlier items unblock later ones (core loop first, polish last). priority: 1 = must-have for \
+         Give each item a unique short kebab-case key. dependsOn lists only direct prerequisite keys. \
+         Put shared contracts and foundations in small early workflows. Keep consumers independent wherever \
+         their inputs allow it. No cycles, duplicate keys, implied queue-order dependencies or transitive \
+         edges. Use key/task-id when a particular committed producer task and its ancestors are sufficient, \
+         and specify that exact task ID in the producer request. Use a whole key for final QA, accepted \
+         content or integration. Put dependencies in dependsOn, keep prompts self-contained. Never remove a required gate. priority: 1 = must-have for \
          a playable vertical slice … 5 = nice to have. kind: quick-edit for one-line tweaks, code-only, asset-only \
          or full-feature. `prompt` must be specific (names, numbers, budgets), not a heading. Respond ONLY with \
          JSON matching the output schema.\n\n--- Docs/GDD.md ---\n{gdd}"
@@ -350,9 +369,9 @@ mod tests {
         let mut bp = crate::blueprint::tests::sample();
         assert!(should_auto_approve(&bp, &on()));
         assert!(!should_auto_approve(&bp, &AutopilotConfig::default()), "off by default");
-        bp.critique.push(CritiqueFinding { role: Role::QaTelemetry, severity: "minor".into(), title: "nit".into(), detail: String::new(), suggestion: String::new() });
+        bp.critique.push(CritiqueFinding { owner:String::new(),start_gate:String::new(),role: Role::QaTelemetry, severity: "minor".into(), title: "nit".into(), detail: String::new(), suggestion: String::new() });
         assert!(should_auto_approve(&bp, &on()), "minor findings are fine");
-        bp.critique.push(CritiqueFinding { role: Role::UnitySystems, severity: "major".into(), title: "save break".into(), detail: String::new(), suggestion: String::new() });
+        bp.critique.push(CritiqueFinding { owner:String::new(),start_gate:String::new(),role: Role::UnitySystems, severity: "major".into(), title: "save break".into(), detail: String::new(), suggestion: String::new() });
         let why = auto_approve_blockers(&bp, &on());
         assert!(why.iter().any(|w| w.contains("save break")), "{why:?}");
         bp.critique.clear();
@@ -438,7 +457,7 @@ mod tests {
         assert_eq!(p[1].labels(), vec!["feature"]);
         assert!(p[1].queued_prompt().starts_with("Polish\n\n"));
         let s = backlog_schema();
-        assert_eq!(s["properties"]["items"]["items"]["required"].as_array().unwrap().len(), 5);
+        assert_eq!(s["properties"]["items"]["items"]["required"].as_array().unwrap().len(), 7);
 
         let item = |id, status, note: Option<&str>| BacklogItem {
             id,
