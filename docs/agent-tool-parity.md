@@ -261,6 +261,7 @@ Engine action rows total 292, including 37 added, 93 covered, 108 human-only and
 | Ship settings / target picker | `save_ship_settings` (engine/ship.rs) | — | human-only | settings |
 | Ship settings / target picker | `set_last_build_target` (engine/ship.rs) | — | human-only | settings |
 | Ship settings / target picker | `ship_settings` (engine/ship.rs) | — | human-only | settings |
+| Run last build | `checked_run_output` (engine/ship/run.rs) | — | human-only | Validate the recorded destination and checkout before the desktop starts a local player or preview server. |
 | ship helpers | `webgl_build_dir` (engine/ship.rs) | — | n/a |  |
 | team review settings / override | `save_team_settings` (engine/team.rs) | — | human-only |  |
 | team review state | `team_assets` (engine/team.rs) | — | n/a | UI state |
