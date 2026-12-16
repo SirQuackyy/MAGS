@@ -1,8 +1,7 @@
 //! Headless wgpu backend: offscreen RGBA8 + Depth32 targets, readback to an image.
 //!
-//! Vertices arrive already in clip space with baked colors (see
-//! [`super::build_frame`]), so the shaders are pass-through and the result
-//! matches the CPU rasterizer.
+//! Opaque maps are sampled in linear space and converted to display bytes.
+//! Solid geometry and overlays retain the existing pass-through path.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -16,19 +15,31 @@ const SHADER: &str = r#"
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
 };
 
 @vertex
-fn vs_main(@location(0) pos: vec4<f32>, @location(1) color: vec4<f32>) -> VOut {
+fn vs_main(@location(0) pos: vec4<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32>) -> VOut {
     var o: VOut;
     o.pos = pos;
     o.color = color;
+    o.uv = uv;
     return o;
 }
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     return i.color;
+}
+
+@group(0) @binding(0) var base_map: texture_2d<f32>;
+@group(0) @binding(1) var base_sampler: sampler;
+
+@fragment
+fn fs_map(i: VOut) -> @location(0) vec4<f32> {
+    let rgb = clamp(textureSample(base_map, base_sampler, i.uv).rgb * i.color.rgb, vec3(0.0), vec3(1.0));
+    let srgb = select(1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, 12.92 * rgb, rgb <= vec3(0.0031308));
+    return vec4(srgb, 1.0);
 }
 "#;
 
@@ -50,6 +61,8 @@ pub(crate) struct GpuRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     tri_pipeline: wgpu::RenderPipeline,
+    map_pipeline: wgpu::RenderPipeline,
+    maps: Option<(u64, Vec<wgpu::BindGroup>)>,
     depth_line_pipeline: wgpu::RenderPipeline,
     top_line_pipeline: wgpu::RenderPipeline,
     targets: Option<Targets>,
@@ -104,16 +117,16 @@ impl GpuRenderer {
             bind_group_layouts: &[],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2];
         let vbl = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ClipVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attrs,
         };
-        let make = |topology, depth_write: bool, compare| {
+        let make = |topology, depth_write: bool, compare, mapped: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("preview pipeline"),
-                layout: Some(&layout),
+                layout: (!mapped).then_some(&layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
@@ -131,7 +144,7 @@ impl GpuRenderer {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if mapped { "fs_map" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
@@ -143,14 +156,17 @@ impl GpuRenderer {
                 cache: None,
             })
         };
-        let tri_pipeline = make(wgpu::PrimitiveTopology::TriangleList, true, wgpu::CompareFunction::Less);
-        let depth_line_pipeline = make(wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::LessEqual);
-        let top_line_pipeline = make(wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::Always);
+        let map_pipeline = make(wgpu::PrimitiveTopology::TriangleList, true, wgpu::CompareFunction::Less, true);
+        let tri_pipeline = make(wgpu::PrimitiveTopology::TriangleList, true, wgpu::CompareFunction::Less, false);
+        let depth_line_pipeline = make(wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::LessEqual, false);
+        let top_line_pipeline = make(wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::Always, false);
         Ok(Self {
             adapter_name: format!("{} / {:?}", info.name, info.backend),
             device,
             queue,
             tri_pipeline,
+            map_pipeline,
+            maps: None,
             depth_line_pipeline,
             top_line_pipeline,
             targets: None,
@@ -203,15 +219,59 @@ impl GpuRenderer {
         });
     }
 
-    pub(crate) fn render(&mut self, geom: &FrameGeometry, p: &RenderParams) -> Result<RgbaImage> {
-        match catch_unwind(AssertUnwindSafe(|| self.render_inner(geom, p))) {
+    fn prepare_maps(&mut self, scene: &crate::scene::Scene) {
+        use gltf::texture::WrappingMode;
+        use wgpu::{AddressMode, FilterMode};
+        if self.maps.as_ref().is_some_and(|(id, _)| *id == scene.id) { return; }
+        self.maps = None;
+        let wrap = |mode| match mode {
+            WrappingMode::Repeat => AddressMode::Repeat,
+            WrappingMode::MirroredRepeat => AddressMode::MirrorRepeat,
+            WrappingMode::ClampToEdge => AddressMode::ClampToEdge,
+        };
+        let layout = self.map_pipeline.get_bind_group_layout(0);
+        let mut views = std::collections::HashMap::new();
+        let mut groups = Vec::new();
+        for map in &scene.maps {
+            let view = views.entry(std::sync::Arc::as_ptr(&map.pixels)).or_insert_with(|| {
+                let (width, height) = map.pixels.dimensions();
+                self.device.create_texture_with_data(&self.queue, &wgpu::TextureDescriptor {
+                    label: Some("Embedded base color"),
+                    size: wgpu::Extent3d {width, height, depth_or_array_layers: 1},
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    mip_level_count: 1, sample_count: 1,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[], texture_binding_view_dimension: None,
+                }, wgpu::util::TextureDataOrder::LayerMajor, map.pixels.as_raw())
+                    .create_view(&Default::default())
+            });
+            let filter = if map.nearest { FilterMode::Nearest } else { FilterMode::Linear };
+            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: wrap(map.wrap[0]), address_mode_v: wrap(map.wrap[1]),
+                mag_filter: filter, min_filter: filter, ..Default::default()
+            });
+            groups.push(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Base color map"), layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {binding: 0, resource: wgpu::BindingResource::TextureView(view)},
+                    wgpu::BindGroupEntry {binding: 1, resource: wgpu::BindingResource::Sampler(&sampler)},
+                ],
+            }));
+        }
+        self.maps = Some((scene.id, groups));
+    }
+
+    pub(crate) fn render(&mut self, geom: &FrameGeometry, p: &RenderParams, scene: &crate::scene::Scene) -> Result<RgbaImage> {
+        match catch_unwind(AssertUnwindSafe(|| self.render_inner(geom, p, scene))) {
             Ok(r) => r,
             Err(_) => Err(anyhow!("wgpu panicked during render")),
         }
     }
 
-    fn render_inner(&mut self, geom: &FrameGeometry, p: &RenderParams) -> Result<RgbaImage> {
+    fn render_inner(&mut self, geom: &FrameGeometry, p: &RenderParams, scene: &crate::scene::Scene) -> Result<RgbaImage> {
         self.ensure_targets(p.width, p.height);
+        self.prepare_maps(scene);
         let t = self.targets.as_ref().expect("targets");
         let make_vb = |data: &[ClipVertex]| {
             (!data.is_empty()).then(|| {
@@ -253,8 +313,26 @@ impl GpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some(vb) = &tri_vb {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                let mut first = 0;
+                let groups = &self.maps.as_ref().expect("prepared maps").1;
+                for (map, group) in scene.maps.iter().zip(groups).take(if p.hide_maps { 0 } else { groups.len() }) {
+                    if first < map.range.start {
+                        pass.set_pipeline(&self.tri_pipeline);
+                        pass.draw(first as u32..map.range.start as u32, 0..1);
+                    }
+                    pass.set_pipeline(&self.map_pipeline);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw(map.range.start as u32..map.range.end as u32, 0..1);
+                    first = map.range.end;
+                }
+                if first < geom.triangles.len() {
+                    pass.set_pipeline(&self.tri_pipeline);
+                    pass.draw(first as u32..geom.triangles.len() as u32, 0..1);
+                }
+            }
             for (vb, pipeline, count) in [
-                (&tri_vb, &self.tri_pipeline, geom.triangles.len()),
                 (&dl_vb, &self.depth_line_pipeline, geom.depth_lines.len()),
                 (&tl_vb, &self.top_line_pipeline, geom.top_lines.len()),
             ] {

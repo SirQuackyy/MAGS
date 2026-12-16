@@ -1,6 +1,7 @@
 //! CPU fallback rasterizer: z-buffered colored triangles + 1px lines.
 
 use glam::{Vec2, Vec4};
+use crate::base_maps::Surface;
 use image::{Rgba, RgbaImage};
 
 use super::{clip_segment_near, ClipVertex, FrameGeometry, RenderParams};
@@ -49,6 +50,7 @@ fn clip_near(tri: &[ClipVertex; 3], out: &mut Vec<ClipVertex>) {
         if ia != ib {
             let t = a.pos[2] / (a.pos[2] - b.pos[2]);
             out.push(ClipVertex {
+                uv: Vec2::from(a.uv).lerp(Vec2::from(b.uv), t).to_array(),
                 pos: Vec4::from(a.pos).lerp(Vec4::from(b.pos), t).to_array(),
                 color: Vec4::from(a.color).lerp(Vec4::from(b.color), t).to_array(),
             });
@@ -57,7 +59,7 @@ fn clip_near(tri: &[ClipVertex; 3], out: &mut Vec<ClipVertex>) {
 }
 
 impl Target {
-    fn tri(&mut self, verts: [ClipVertex; 3]) {
+    fn tri(&mut self, verts: [ClipVertex; 3], map: Option<&Surface>) {
         if verts.iter().any(|v| v.pos[3] <= 0.0) {
             return;
         }
@@ -68,9 +70,10 @@ impl Target {
         }
         // Orient so the edge functions are positive inside.
         let (b, c, vertices) = if area < 0.0 { (c, b, [verts[0], verts[2], verts[1]]) } else { (b, c, verts) };
-        let flat = (verts[0].color == verts[1].color && verts[0].color == verts[2].color)
+        let flat = (map.is_none() && verts[0].color == verts[1].color && verts[0].color == verts[2].color)
             .then(|| to_u8(verts[0].color));
         let inv_w = vertices.map(|v| 1.0 / v.pos[3]);
+        let uv = vertices.map(|v| Vec2::from(v.uv));
         let colors = vertices.map(|v| Vec4::from(v.color));
         let area = area.abs();
         let minx = a.x.min(b.x).min(c.x).floor().max(0.0) as i32;
@@ -102,7 +105,14 @@ impl Target {
                         self.color[i] = flat.unwrap_or_else(|| {
                             // Match the GPU's perspective-correct vertex interpolation.
                             let (u, v, w) = (w0 * inv_w[0], w1 * inv_w[1], w2 * inv_w[2]);
-                            to_u8(((colors[0] * u + colors[1] * v + colors[2] * w) / (u + v + w)).to_array())
+                            let color = (colors[0] * u + colors[1] * v + colors[2] * w) / (u + v + w);
+                            if let Some(map) = map {
+                                let st = (uv[0] * u + uv[1] * v + uv[2] * w) / (u + v + w);
+                                let rgb = (color.truncate() * map.sample(st)).to_array().map(super::display_channel);
+                                to_u8([rgb[0], rgb[1], rgb[2], 1.0])
+                            } else {
+                                to_u8(color.to_array())
+                            }
                         });
                     }
                 }
@@ -142,18 +152,21 @@ impl Target {
 }
 
 /// Rasterize a frame on the CPU.
-pub(crate) fn render(geom: &FrameGeometry, p: &RenderParams) -> RgbaImage {
+pub(crate) fn render(geom: &FrameGeometry, p: &RenderParams, maps: &[Surface]) -> RgbaImage {
     let (w, h) = (p.width as usize, p.height as usize);
     let mut t = Target { w, h, color: vec![p.background; w * h], depth: vec![1.0; w * h] };
     let (wf, hf) = (w as f32, h as f32);
     let mut poly = Vec::with_capacity(4);
-    for tri in geom.triangles.as_chunks::<3>().0 {
+    let mut maps = maps.iter().peekable();
+    for (i, tri) in geom.triangles.as_chunks::<3>().0.iter().enumerate() {
+        while maps.peek().is_some_and(|m|m.range.end <= i * 3) { maps.next(); }
+        let map = maps.peek().copied().filter(|m|m.range.contains(&(i * 3)));
         if tri.iter().all(|c| c.pos[2] >= 0.0) {
-            t.tri(*tri);
+            t.tri(*tri, map);
         } else {
             clip_near(tri, &mut poly);
             for k in 1..poly.len().saturating_sub(1) {
-                t.tri([poly[0], poly[k], poly[k + 1]]);
+                t.tri([poly[0], poly[k], poly[k + 1]], map);
             }
         }
     }
@@ -208,7 +221,7 @@ mod tests {
 
     #[test]
     fn near_plane_clipping_preserves_color_and_reversed_winding() {
-        let v = |pos, color| ClipVertex { pos, color };
+        let v = |pos, color| ClipVertex { pos, color, uv: [0.; 2] };
         let a = v([-0.8, -0.8, 0.5, 1.0], [1., 0., 0., 1.]);
         let b = v([0.8, -0.8, 0.5, 1.0], [0., 1., 0., 1.]);
         let c = v([0., 0.8, -0.5, 1.0], [0., 0., 1., 1.]);
@@ -219,7 +232,7 @@ mod tests {
         assert_eq!(clipped[3].color, [0.5, 0., 0.5, 1.]);
         let params = RenderParams { width: 60, height: 60, ..Default::default() };
         for order in [vec![a, b, c], vec![b, a, c]] {
-            let image = render(&FrameGeometry { triangles: order, ..Default::default() }, &params);
+            let image = render(&FrameGeometry { triangles: order, ..Default::default() }, &params, &[]);
             assert_eq!(image.get_pixel(30, 12).0, params.background);
             assert!(image.get_pixel(14, 50).0[0] > 150);
             assert!(image.get_pixel(46, 50).0[1] > 150);

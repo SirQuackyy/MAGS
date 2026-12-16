@@ -1,0 +1,229 @@
+//! Bounded embedded glTF color maps. A primitive owns its UV stream even when
+//! multiple materials share a name, image or vertex accessor.
+use glam::{Vec2, Vec3};
+use gltf::texture::{MagFilter, WrappingMode as Wrap};
+use image::{GenericImageView, RgbaImage};
+use std::{collections::HashMap, io::Cursor, ops::Range, sync::Arc};
+
+#[derive(Debug, Clone)]
+pub(crate) struct Surface {
+    pub range: Range<usize>,
+    pub pixels: Arc<RgbaImage>,
+    pub wrap: [Wrap; 2],
+    pub nearest: bool,
+    pub base: usize,
+    pub coords: Vec<[f32; 2]>,
+}
+
+#[derive(Default)]
+pub(crate) struct Decoder {
+    images: HashMap<usize, Option<Arc<RgbaImage>>>,
+    pixels: u64,
+    vertices: usize,
+    pub requested: usize,
+    pub maps: Vec<Surface>,
+}
+
+fn decode(data: &[u8], budget: &mut u64) -> Option<Arc<RgbaImage>> {
+    if data.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+    let format = image::guess_format(data).ok()?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return None;
+    }
+    let (w, h) = image::ImageReader::with_format(Cursor::new(data), format)
+        .into_dimensions()
+        .ok()?;
+    let area = u64::from(w) * u64::from(h);
+    if area == 0 || w > 4096 || h > 4096 || area > 16_777_216 - *budget {
+        return None;
+    }
+    *budget += area;
+    let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w);
+    limits.max_image_height = Some(h);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    if img.dimensions() != (w, h) {
+        return None;
+    }
+    Some(Arc::new(img.into_rgba8()))
+}
+
+impl Decoder {
+    pub fn add(
+        &mut self,
+        prim: &gltf::Primitive<'_>,
+        buffers: &[gltf::buffer::Data],
+        base: usize,
+        count: usize,
+        range: Range<usize>,
+    ) {
+        let material = prim.material();
+        let Some(info) = material.pbr_metallic_roughness().base_color_texture() else {
+            return;
+        };
+        self.requested += 1;
+        if range.is_empty()
+            || material.alpha_mode() != gltf::material::AlphaMode::Opaque
+            || count > 2_000_000 - self.vertices
+            || self.maps.len() >= 4096
+        {
+            return;
+        }
+        let tex = info.texture();
+        let source = tex.source();
+        let index = source.index();
+        let gltf::image::Source::View { view, .. } = source.source() else {
+            return;
+        };
+        if !matches!(view.buffer().source(), gltf::buffer::Source::Bin) {
+            return;
+        }
+        let transform = info.texture_transform();
+        let channel = transform
+            .as_ref()
+            .and_then(|t| t.tex_coord())
+            .unwrap_or(info.tex_coord());
+        if !prim
+            .attributes()
+            .any(|(sem, a)| sem == gltf::Semantic::TexCoords(channel) && a.count() == count)
+        {
+            return;
+        }
+        let Some(data) = buffers
+            .get(view.buffer().index())
+            .and_then(|b| b.get(view.offset()..view.offset().saturating_add(view.length())))
+        else {
+            return;
+        };
+        let Some(pixels) = self
+            .images
+            .entry(index)
+            .or_insert_with(|| decode(data, &mut self.pixels))
+            .clone()
+        else {
+            return;
+        };
+        let reader = prim.reader(|b| buffers.get(b.index()).map(|b| b.0.as_slice()));
+        let Some(stream) = reader.read_tex_coords(channel) else {
+            return;
+        };
+        let mut coords: Vec<_> = stream.into_f32().take(count + 1).collect();
+        if coords.len() != count {
+            return;
+        }
+        if let Some(t) = transform {
+            let rot = Vec2::from_angle(t.rotation());
+            for v in &mut coords {
+                *v = (Vec2::from(t.offset()) + rot.rotate(Vec2::from(*v) * Vec2::from(t.scale())))
+                    .to_array();
+            }
+        }
+        if !coords
+            .iter()
+            .flatten()
+            .all(|x| x.is_finite() && x.abs() <= 65536.)
+        {
+            return;
+        }
+        self.vertices += count;
+        let sampler = tex.sampler();
+        self.maps.push(Surface {
+            range,
+            pixels,
+            base,
+            coords,
+            wrap: [sampler.wrap_s(), sampler.wrap_t()],
+            nearest: sampler.mag_filter() == Some(MagFilter::Nearest),
+        });
+    }
+}
+
+fn index(i: i32, n: i32, wrap: Wrap) -> u32 {
+    (match wrap {
+        Wrap::Repeat => i.rem_euclid(n),
+        Wrap::ClampToEdge => i.clamp(0, n - 1),
+        Wrap::MirroredRepeat => {
+            let k = i.rem_euclid(2 * n);
+            k.min(2 * n - 1 - k)
+        }
+    }) as u32
+}
+
+impl Surface {
+    pub fn sample(&self, uv: Vec2) -> Vec3 {
+        let (w, h) = self.pixels.dimensions();
+        let at = |x, y| {
+            let c = self.pixels.get_pixel(
+                index(x, w as i32, self.wrap[0]),
+                index(y, h as i32, self.wrap[1]),
+            );
+            static LUT: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+                std::array::from_fn(|i| {
+                    let x = i as f32 / 255.;
+                    if x <= 0.04045 {
+                        x / 12.92
+                    } else {
+                        ((x + 0.055) / 1.055).powf(2.4)
+                    }
+                })
+            });
+            Vec3::new(LUT[c[0] as usize], LUT[c[1] as usize], LUT[c[2] as usize])
+        };
+        let pos = uv * Vec2::new(w as f32, h as f32);
+        if self.nearest {
+            return at(pos.x.floor() as i32, pos.y.floor() as i32);
+        }
+        let p = pos - Vec2::splat(0.5);
+        let q = p.floor();
+        let (x, y) = (q.x as i32, q.y as i32);
+        let f = p - q;
+        at(x, y)
+            .lerp(at(x + 1, y), f.x)
+            .lerp(at(x, y + 1).lerp(at(x + 1, y + 1), f.x), f.y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampler_wraps_edges_and_filters_in_linear_space() {
+        let mut surface = Surface {
+            range: 0..3,
+            base: 0,
+            coords: vec![],
+            pixels: Arc::new(
+                RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap(),
+            ),
+            wrap: [Wrap::Repeat, Wrap::Repeat],
+            nearest: true,
+        };
+        assert_eq!(surface.sample(Vec2::new(-0.25, 0.)), Vec3::Z);
+        assert_eq!(surface.sample(Vec2::new(1.25, 1.)), Vec3::X);
+        surface.wrap[0] = Wrap::MirroredRepeat;
+        assert_eq!(surface.sample(Vec2::new(1.25, 1.)), Vec3::Z);
+        surface.wrap[0] = Wrap::ClampToEdge;
+        assert_eq!(surface.sample(Vec2::new(-1., 1.)), Vec3::X);
+        surface.nearest = false;
+        assert_eq!(surface.sample(Vec2::new(0.5, 0.5)), Vec3::new(0.5, 0., 0.5));
+    }
+    #[test]
+    fn truncated_images_and_exhausted_preview_budget_are_inert() {
+        let mut cursor = Cursor::new(Vec::new());
+        RgbaImage::new(2, 2)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = cursor.into_inner();
+        assert!(decode(&bytes[..15], &mut 0).is_none());
+        let mut budget = 16_777_213;
+        assert!(decode(&bytes, &mut budget).is_none());
+        assert_eq!(budget, 16_777_213);
+        assert!(decode(&bytes, &mut 0).is_some());
+    }
+}

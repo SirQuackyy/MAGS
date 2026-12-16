@@ -642,6 +642,37 @@ impl StudioApp {
                     cx.notify()
                 })),
             );
+            if selected.report.as_ref().is_some_and(|r| r.maps.0 > 0)
+                && v.viewer
+                    .as_ref()
+                    .is_some_and(|view| !view.read(cx).wireframe())
+            {
+                let active = v
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|view| view.read(cx).variant_maps());
+                caption = caption.child(
+                    measure(
+                        self,
+                        "maps",
+                        button(
+                            "variant-maps",
+                            if active {
+                                "Hide textures"
+                            } else {
+                                "Show textures"
+                            },
+                            ACCENT,
+                        ),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(view) = &s.editor.variants.viewer {
+                            view.update(cx, |p, cx| p.toggle_variant_maps(cx));
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
             caption = caption.child(
                 measure(
                     self,

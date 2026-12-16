@@ -81,7 +81,7 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     pub uv0: Option<Vec<[f32; 2]>>,
     /// Linear glTF COLOR_0 multiplied by the material base color. Missing
-    /// entries use the slot palette. This is a solid preview without textures.
+    /// entries use white for textured primitives, otherwise the slot palette.
     pub preview_colors: Vec<Option<[f32; 3]>>,
     pub indices: Vec<u32>,
     /// Material name per triangle-range slot (see `triangle_material`).
@@ -164,6 +164,8 @@ pub struct Scene {
     pub meshes: Vec<Mesh>,
     pub materials: Vec<String>,
     pub textures: Vec<TextureInfo>,
+    pub(crate) maps: Vec<crate::base_maps::Surface>,
+    requested_maps: usize,
     pub clips: Vec<Clip>,
 }
 
@@ -203,7 +205,23 @@ impl Scene {
             meshes,
             materials,
             textures,
+            maps: Vec::new(),
+            requested_maps: 0,
             clips,
+        }
+    }
+
+    /// Number of primitive instances with a decoded and requested base-color map.
+    pub fn preview_maps(&self) -> (usize, usize) {
+        (self.maps.len(), self.requested_maps)
+    }
+
+    pub fn preview_materials(&self) -> &'static str {
+        match self.preview_maps() {
+            (0, 0) => "Solid colors",
+            (0, _) => "Base maps unavailable · Solid colors",
+            (n, m) if n == m => "Base color textures",
+            _ => "Some base maps unavailable",
         }
     }
 
@@ -338,6 +356,8 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
         .map(|m| m.name().map(str::to_owned).unwrap_or_else(|| format!("material_{}", m.index().unwrap_or(0))))
         .collect();
 
+    let mut maps = crate::base_maps::Decoder::default();
+    let mut first = 0;
     // Meshes (one Mesh per glTF mesh instance node; primitives merged)
     let mut meshes = Vec::new();
     for node in document.nodes() {
@@ -372,7 +392,7 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
                     preview_colors.push(Some(std::array::from_fn(|k| c[k] * factor[k])));
                 }
                 anyhow::ensure!(preview_colors.len() - start == count, "COLOR_0 count differs from POSITION");
-            } else if factor != [1.0; 3] {
+            } else if factor != [1.0; 3] || prim.material().pbr_metallic_roughness().base_color_texture().is_some() {
                 preview_colors.resize(base_v as usize, None);
                 preview_colors.resize(positions.len(), Some(factor));
             }
@@ -430,6 +450,10 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
                 }
             } as u16;
             let tris = prim_idx.len() / 3;
+            if format == SourceFormat::Glb {
+                maps.add(&prim, &buffers, base_v as usize, count, first..first + tris * 3);
+            }
+            first += tris * 3;
             indices.extend_from_slice(&prim_idx[..tris * 3]);
             tri_mat.extend(std::iter::repeat_n(slot, tris));
         }
@@ -546,7 +570,10 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
         });
     }
 
-    Ok(Scene::new(path.to_path_buf(), format, 1.0, nodes, meshes, materials, textures, clips))
+    let mut scene = Scene::new(path.to_path_buf(), format, 1.0, nodes, meshes, materials, textures, clips);
+    scene.maps = maps.maps;
+    scene.requested_maps = maps.requested;
+    Ok(scene)
 }
 
 /// Estimate frames-per-second from the median key spacing of the densest channel.

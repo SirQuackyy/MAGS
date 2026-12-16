@@ -12,6 +12,7 @@ pub(super) struct ModelReport {
     pub meshes: usize,
     pub materials: Vec<String>,
     pub textures: Vec<(u32, u32)>,
+    pub maps: (usize, usize),
     pub uv_meshes: usize,
     pub base: [f32; 3],
     pub longest_side: f32,
@@ -404,6 +405,7 @@ pub(super) fn decode(
                     triangles: tris,
                     meshes: scene.meshes.len(),
                     materials,
+                    maps: scene.preview_maps(),
                     textures: scene.textures.iter().map(|t| (t.width, t.height)).collect(),
                     uv_meshes: scene
                         .meshes
@@ -419,7 +421,7 @@ pub(super) fn decode(
                 });
                 ensure!(tris > 0 && dim.is_finite(), "No finite model geometry");
                 info = format!(
-                    "{tris} tris  ·  {} mat  ·  {} tex  ·  {:.2} × {:.2} × {:.2} m{}",
+                    "{tris} tris  ·  {} mat  ·  {} tex  ·  {:.2} × {:.2} × {:.2} m  {}",
                     report.as_ref().unwrap().materials.len(),
                     scene.textures.len(),
                     dim.x,
@@ -428,7 +430,7 @@ pub(super) fn decode(
                     if scene.textures.is_empty() {
                         ""
                     } else {
-                        "  ·  Color only"
+                        scene.preview_materials()
                     }
                 );
                 tile

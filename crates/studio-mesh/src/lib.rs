@@ -11,6 +11,7 @@
 //!   multi-angle 0/25/50/75/100 % keyframe PNG grids.
 
 pub mod anim;
+mod base_maps;
 pub mod audit;
 pub mod contact_sheet;
 pub mod font;

@@ -150,6 +150,7 @@ impl AssetPreview {
             params.wireframe = view.wireframe;
             params.show_skeleton = view.show_skeleton;
             params.show_grid = view.show_grid;
+            params.hide_maps = view.hide_maps;
         }
         if !scene.clips.is_empty() {
             params.clip = Some(0);
@@ -212,6 +213,19 @@ impl AssetPreview {
             Content::Mesh(m) => m.image.is_some(),
             Content::Audio(a) => !a.waveform.is_empty() && a.duration > 0.0,
             _ => false,
+        }
+    }
+
+    pub(crate) fn variant_maps(&self) -> bool {
+        matches!(&self.content, Content::Mesh(m) if m.scene.preview_maps().0 != 0 && !m.params.hide_maps && !m.params.wireframe)
+    }
+
+    pub(crate) fn toggle_variant_maps(&mut self, cx: &mut Context<Self>) {
+        if let Content::Mesh(m) = &mut self.content {
+            if m.scene.preview_maps().0 == 0 || m.params.wireframe { return; }
+            m.params.hide_maps = !m.params.hide_maps;
+            m.dirty = true;
+            cx.notify();
         }
     }
 
@@ -430,6 +444,9 @@ impl AssetPreview {
             Self::toggle(cx, "wire", "Wireframe", p.wireframe, |p| p.wireframe = !p.wireframe),
             Self::toggle(cx, "grid", "1 m grid", p.show_grid, |p| p.show_grid = !p.show_grid),
         ];
+        if m.scene.preview_maps().0 != 0 && !p.wireframe {
+            toggles.push(Self::toggle(cx, "base-maps", "Textures", !p.hide_maps, |p| p.hide_maps = !p.hide_maps));
+        }
         if m.scene.nodes.iter().any(|n| n.is_joint) {
             toggles.push(Self::toggle(cx, "skel", "Skeleton", p.show_skeleton, |p| {
                 p.show_skeleton = !p.show_skeleton
@@ -506,7 +523,7 @@ impl AssetPreview {
                     .map(|t| format!("   ·   Largest known {} × {}", t.width, t.height))
                     .unwrap_or_default();
                 d.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "Source textures {}{largest}   ·   Solid preview", m.scene.textures.len()
+                    "Source textures {}{largest}   ·   {}", m.scene.textures.len(), if p.wireframe {"Wireframe"} else if p.hide_maps {"Textures hidden"} else {m.scene.preview_materials()}
                 )))
             })
             .when_some(m.rest_size_m, |d,[x,y,z]| d.child(

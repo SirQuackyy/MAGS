@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import time
+import zlib
 from contextlib import closing
 import struct
 import subprocess
@@ -67,6 +68,40 @@ def mapped_lantern(original):
             + doc + struct.pack("<I4s", len(payload), b"BIN\0") + payload)
 
 
+def textured_lantern(original):
+    """An embedded opaque weave on the disposable lantern's second UV set."""
+    data = mapped_lantern(original)
+    body = glb_payload(data)
+    header = json.loads(data[20:len(data) - len(body)])
+    primitive = header["meshes"][0]["primitives"][0]
+    primitive["material"] = 0
+    header["materials"] = [{"name": "Ceramic", "pbrMetallicRoughness":
+                           {"baseColorTexture": {"index": 0, "texCoord": 1}}}]
+    header["textures"] = [{"source": 0, "sampler": 0}]
+    header["samplers"] = [{"magFilter": 9728}]
+
+    def chunk(kind, payload):
+        return (struct.pack(">I", len(payload)) + kind + payload
+                + struct.pack(">I", zlib.crc32(kind + payload)))
+
+    raw = bytearray()
+    for y in range(224):
+        raw.append(0)
+        for x in range(256):
+            raw.extend((255, 231, 174) if ((x // 4) ^ (y // 4)) & 1 else (46, 127, 201))
+    png = (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 224, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    header["images"] = [{"mimeType": "image/png", "bufferView": len(header["bufferViews"])}]
+    header["bufferViews"].append(dict(buffer=0, byteLength=len(png), byteOffset=len(body) - 8))
+    payload = body[8:] + png
+    header["buffers"][0]["byteLength"] = len(payload)
+    payload += bytes(-len(payload) % 4)
+    doc = json.dumps(header, separators=(",", ":")).encode()
+    doc += b" " * (-len(doc) % 4)
+    return (struct.pack("<4sIII4s", b"glTF", 2, 28 + len(doc) + len(payload), len(doc), b"JSON")
+            + doc + struct.pack("<I4s", len(payload), b"BIN" + bytes(1)) + payload)
+
+
 def run(args):
     binary = args.binary.resolve(strict=True)
     sample = args.sample.resolve(strict=True)
@@ -87,6 +122,9 @@ def run(args):
              "04  Pier chime.wav", "05  Lantern notes.md", "06  Pier playtest.mp4")
     for name in names:
         shutil.copyfile(sample_file(sample / "Assets", name), assets / name)
+    if args.texture_only:
+        model = assets / names[2]
+        model.write_bytes(textured_lantern(model.read_bytes()))
     originals = {name: sha((assets / name).read_bytes()) for name in names}
     sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
                "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
@@ -176,6 +214,20 @@ def run(args):
         need(sha(data) == item["sha"] and git("show", "HEAD:" + target) == data, "Changed bytes")
         need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
         return root / target
+
+    if args.texture_only:
+        rows = replay("mesh-texture", 12)
+        need([r["maps"] for r in rows[1:]] == [True, False, False, False, True, False, True,
+                                               True, True, True, True], "Map state across orbit and wireframe")
+        need(rows[2]["view"] != rows[3]["view"] == rows[4]["view"] == rows[8]["view"],
+             "Switching maps or material lost the camera")
+        need(rows[6]["wire"] and not rows[7]["wire"] and rows[8]["take"] == "Jade",
+             "Incorrect wireframe or material")
+        target = verify_commit(rows, base, ".glb")
+        need(glb_payload(target.read_bytes()) == glb_payload((assets / names[2]).read_bytes()),
+             "Applying the tint rewrote geometry or embedded image bytes")
+        print("PASS embedded texture, solid view, matched orbit, wireframe and exact approved bytes")
+        return
 
     if args.catalog_only:
         receipts = {}
@@ -462,4 +514,5 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--geometry-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
+    mode.add_argument("--texture-only", action="store_true")
     run(parser.parse_args())

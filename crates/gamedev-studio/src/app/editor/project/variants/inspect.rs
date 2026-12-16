@@ -145,9 +145,19 @@ impl StudioApp {
             }
             if !r.textures.is_empty() {
                 card = card.child(
-                    label("Color factors only. Inspect textures in Unity.")
-                        .text_color(rgb(WARN))
-                        .text_xs(),
+                    label(match r.maps {
+                        (0, _) => "Solid colors only · Check texture support in Unity".into(),
+                        (n, m) if n < m => {
+                            format!("{n}/{m} base maps · Some materials use solid colors")
+                        }
+                        _ => "Base color only · Check lighting and other maps in Unity".into(),
+                    })
+                    .text_color(rgb(if r.maps.0 == 0 || r.maps.0 < r.maps.1 {
+                        WARN
+                    } else {
+                        MUTED
+                    }))
+                    .text_xs(),
                 );
             }
         } else {

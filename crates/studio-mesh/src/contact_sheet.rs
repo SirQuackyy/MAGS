@@ -225,6 +225,7 @@ pub fn render_contact_sheets_for_scene(
 
 fn cell_params(opts: &ContactSheetOptions, a: &ViewAngle, clip: Option<usize>, t: f32, bounds: (Vec3, Vec3)) -> RenderParams {
     RenderParams {
+        hide_maps: false,
         width: opts.cell_width.max(32),
         height: opts.cell_height.max(32),
         yaw_deg: a.yaw_deg,

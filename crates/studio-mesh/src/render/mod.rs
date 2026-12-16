@@ -32,6 +32,8 @@ pub struct RenderParams {
     /// Zoom factor (1 = auto-framed, 2 = twice as close).
     pub zoom: f32,
     pub wireframe: bool,
+    /// Show material and vertex factors without their embedded image.
+    pub hide_maps: bool,
     pub show_skeleton: bool,
     /// 1 m ground grid on y = 0 plus a 1 m ruler bar.
     pub show_grid: bool,
@@ -52,6 +54,7 @@ impl Default for RenderParams {
             pitch_deg: 15.0,
             zoom: 1.0,
             wireframe: false,
+            hide_maps: false,
             show_skeleton: false,
             show_grid: true,
             clip: None,
@@ -69,6 +72,7 @@ impl Default for RenderParams {
 pub(crate) struct ClipVertex {
     pub pos: [f32; 4],
     pub color: [f32; 4],
+    pub uv: [f32; 2],
 }
 
 /// Everything a backend has to rasterize for one frame.
@@ -145,17 +149,18 @@ impl Previewer {
             None => self.rest_bounds(scene),
         };
         let (geom, overlay) = build_frame(scene, p, bounds);
+        let maps = if p.hide_maps { &[][..] } else { &scene.maps[..] };
         let mut img = match self.gpu.as_mut() {
-            Some(g) => match g.render(&geom, p) {
+            Some(g) => match g.render(&geom, p, scene) {
                 Ok(img) => img,
                 Err(e) => {
                     tracing::warn!("wgpu render failed, switching to CPU rasterizer: {e:#}");
                     self.gpu = None;
                     self.backend = "cpu".to_string();
-                    cpu::render(&geom, p)
+                    cpu::render(&geom, p, maps)
                 }
             },
-            None => cpu::render(&geom, p),
+            None => cpu::render(&geom, p, maps),
         };
         draw_overlay(&mut img, &overlay);
         Ok(img)
@@ -241,6 +246,7 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
     let light = (-cam.forward + cam.up * 0.6 + cam.right * 0.35).normalize();
     let to_clip = |v: Vec3| -> [f32; 4] { (cam.view_proj * v.extend(1.0)).to_array() };
 
+    let mut maps = scene.maps.iter().take(if p.hide_maps { 0 } else { scene.maps.len() }).peekable();
     let wire_color = rgba([150, 200, 255, 255]);
     for (mi, mesh) in scene.meshes.iter().enumerate() {
         let world = anim::skin_positions(scene, &pose, mi);
@@ -257,8 +263,8 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
             let (a, b, c) = (get(t[0]), get(t[1]), get(t[2]));
             if p.wireframe {
                 for (u, v) in [(a, b), (b, c), (c, a)] {
-                    geom.top_lines.push(ClipVertex { pos: to_clip(u), color: wire_color });
-                    geom.top_lines.push(ClipVertex { pos: to_clip(v), color: wire_color });
+                    geom.top_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(u), color: wire_color });
+                    geom.top_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(v), color: wire_color });
                 }
                 continue;
             }
@@ -273,11 +279,20 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
                 light_level *= 0.55;
             }
             let fallback = (base * light_level).min(Vec3::ONE);
+            let start = geom.triangles.len();
+            while maps.peek().is_some_and(|map| map.range.end <= start) { maps.next(); }
+            let map = maps.peek().filter(|m| m.range.contains(&start));
             for (&index, v) in t.iter().zip([a, b, c]) {
-                let rgb = mesh.preview_colors.get(index as usize).copied().flatten()
-                    .map(|c| Vec3::from(c.map(|value| display_channel(value * light_level))))
-                    .unwrap_or(fallback);
-                geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(1.0).to_array() });
+                let i = index as usize;
+                let linear = mesh.preview_colors.get(i).copied().flatten();
+                let (rgb, uv) = if let Some(map) = map {
+                    let uv = i.checked_sub(map.base).and_then(|j|map.coords.get(j)).copied().unwrap_or_default();
+                    (Vec3::from(linear.unwrap_or([1.0; 3])) * light_level, uv)
+                } else {
+                    (linear.map(|c| Vec3::from(c.map(|value| display_channel(value * light_level))))
+                        .unwrap_or(fallback), [0.; 2])
+                };
+                geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(1.0).to_array(), uv });
             }
         }
     }
@@ -293,15 +308,15 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
         let mut x = ext_min.x;
         while x <= ext_max.x + 1e-3 {
             let col = if x.abs() < 1e-3 { z_axis } else { grid };
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(x, 0.0, ext_min.z)), color: col });
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(x, 0.0, ext_max.z)), color: col });
+            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(x, 0.0, ext_min.z)), color: col });
+            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(x, 0.0, ext_max.z)), color: col });
             x += 1.0;
         }
         let mut z = ext_min.z;
         while z <= ext_max.z + 1e-3 {
             let col = if z.abs() < 1e-3 { x_axis } else { grid };
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(ext_min.x, 0.0, z)), color: col });
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(ext_max.x, 0.0, z)), color: col });
+            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(ext_min.x, 0.0, z)), color: col });
+            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(ext_max.x, 0.0, z)), color: col });
             z += 1.0;
         }
         // 1 m ruler beside the asset with 10 cm ticks.
@@ -310,8 +325,8 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
         let rz = (bmin.z + bmax.z) * 0.5;
         let ruler = rgba([235, 200, 80, 255]);
         let push = |g: &mut FrameGeometry, a: Vec3, b: Vec3| {
-            g.depth_lines.push(ClipVertex { pos: to_clip(a), color: ruler });
-            g.depth_lines.push(ClipVertex { pos: to_clip(b), color: ruler });
+            g.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(a), color: ruler });
+            g.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(b), color: ruler });
         };
         push(&mut geom, Vec3::new(rx, 0.0, rz), Vec3::new(rx, 1.0, rz));
         for i in 0..=10 {
