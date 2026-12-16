@@ -70,8 +70,11 @@ impl StudioApp {
                 false,
             ));
         if let Some(r) = &take.report {
-            let hero = self.forge.hero;
-            let budget = crate::app::forge::prop_budget(hero);
+            let tier = v
+                .audit
+                .as_ref()
+                .map_or_else(|| self.default_audit_tier(), |a| a.tier);
+            let budget = studio_mesh::AuditBudget::for_tier(tier);
             let max = budget.max_tris.unwrap() as usize;
             let max_materials = budget.max_materials.unwrap() as usize;
             let (tex, warn) = texture_limit(&r.textures, budget.max_texture_px.unwrap());
@@ -82,11 +85,7 @@ impl StudioApp {
             card = card
                 .child(
                     row()
-                        .child(div().text_xs().child(if hero {
-                            "Hero reference"
-                        } else {
-                            "Prop reference"
-                        }))
+                        .child(div().text_xs().child(format!("{tier:?} reference")))
                         .child(div().flex_1())
                         .child(
                             measure(

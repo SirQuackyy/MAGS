@@ -84,6 +84,17 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "verify",
             "finish",
         ],
+        "mesh-audit" => &[
+            "open",
+            "audit",
+            "audit-hero",
+            "audit-character",
+            "third",
+            "audit",
+            "audit-environment",
+            "audit",
+            "finish",
+        ],
         "mesh-original" => &["open", "geometry", "orbit", "geometry", "finish"],
         "mesh-layout" => &[
             "open", "geometry", "uv-flags", "uv-size", "uv-size", "uv-flags", "second", "orbit",
@@ -217,7 +228,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 let v = &e.variants;
                 let painted = matches!(step, "forge" | "open" | "image" | "audio" | "finish")
                     || e.lab_targets.borrow().contains_key(k);
-                v.error || (painted && v.busy.is_none() && (v.set.is_none() || v.ready(cx)))
+                v.error
+                    || (painted
+                        && v.audit.as_ref().is_none_or(|a| a.result.is_some())
+                        && v.busy.is_none()
+                        && (v.set.is_none() || v.ready(cx)))
             });
             if ready.unwrap_or(true) {
                 break;
@@ -260,6 +275,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     "normals":stats.missing_normals,"partial":stats.partial})
             });
             let trace = json!({
+                "audit":v.audit.as_ref().map(|a|json!({"tier":format!("{:?}",a.tier),"sha":a.sha,"findings":a.result.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.issues.iter().map(|i|&i.code).collect::<Vec<_>>())})),
                 "geometry":geometry,
                 "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
                 "view":sample, "wire":view.is_some_and(|v|v.wireframe()), "busy":v.busy.is_some(),

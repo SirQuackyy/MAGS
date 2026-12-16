@@ -8,6 +8,7 @@ use studio_core::{
     blueprint::AssetKind,
     review::{forge, Recovery},
 };
+mod audit;
 mod geometry;
 #[cfg(debug_assertions)]
 mod input;
@@ -40,6 +41,7 @@ pub(in crate::app::editor) struct Variants {
     unity: Option<verify::Check>,
     usage: usage::Usage,
     geometry: geometry::View,
+    audit: Option<audit::Audit>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -90,6 +92,7 @@ impl Variants {
             return;
         };
         self.unity = None;
+        self.audit = None;
         if !take
             .report
             .as_ref()
@@ -452,7 +455,11 @@ impl StudioApp {
         let mut picture = div()
             .relative()
             .w_full()
-            .h(px(if v.geometry.open { 136. } else { 174. }))
+            .h(px(if v.geometry.open || v.audit.is_some() {
+                136.
+            } else {
+                174.
+            }))
             .flex_none()
             .rounded_md()
             .overflow_hidden()
@@ -476,6 +483,8 @@ impl StudioApp {
         }
         let mut caption = row().child(
             label(selected.info.clone())
+                .id("take-measurements")
+                .tooltip(crate::app::perf::tip(selected.info.clone()))
                 .text_xs()
                 .flex_1()
                 .min_w_0()
@@ -558,6 +567,30 @@ impl StudioApp {
             );
         }
         if set.kind == AssetKind::Model {
+            let tier = self.default_audit_tier();
+            if v.busy.is_none() && v.ready(cx) {
+                caption = caption.child(
+                    measure(
+                        self,
+                        "audit",
+                        button(
+                            "audit",
+                            if v.audit.is_some() {
+                                "Close audit"
+                            } else {
+                                "Audit"
+                            },
+                            ACCENT,
+                        ),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.editor.variants.audit.take().is_none() {
+                            s.audit_take(tier, cx);
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
             caption = caption.flex_wrap().child(
                 measure(
                     self,
@@ -573,6 +606,7 @@ impl StudioApp {
                     ),
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
+                    s.editor.variants.audit = None;
                     let v = &mut s.editor.variants.geometry;
                     v.open = !v.open;
                     cx.notify()
@@ -640,7 +674,7 @@ impl StudioApp {
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover(|d| d.border_color(rgb(0x8eb4ee)))
-                .when(!v.geometry.open, |d| {
+                .when(!v.geometry.open && v.audit.is_none(), |d| {
                     d.child(
                         img(take.image.clone())
                             .w_full()
@@ -661,6 +695,9 @@ impl StudioApp {
             );
         }
         panel = panel.child(choices);
+        if let Some(a) = &v.audit {
+            panel = panel.child(self.audit_panel(a, cx));
+        }
         if v.geometry.open {
             if let Some(report) = &selected.report {
                 panel = panel.child(self.geometry_view(&report.geometry, cx));

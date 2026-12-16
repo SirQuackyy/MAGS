@@ -131,6 +131,15 @@ def run(args):
         return root / target
 
     model = assets / names[2]
+    audit = replay("mesh-audit", 9)
+    for i, tier in [(2, "Prop"), (3, "Hero"), (4, "Character"), (6, "Prop"), (7, "Environment")]:
+        r = audit[i]["audit"]
+        need(r and r["tier"] == tier and r["sha"] == audit[i]["sha"]
+             and {"missing_uv0", "pivot_not_bottom_center"}.issubset(r["findings"]),
+             "Wrong tier, findings or preview digest")
+    need(audit[4]["sha"] != audit[5]["sha"] and not audit[5]["audit"]
+         and not audit[-1]["audit"] and not audit[-1]["pending"] and head() == base,
+         "Audit leaked across variants or mutated the project")
     unmapped = replay("mesh-original", 5)
     need(unmapped[2]["geometry"]["open"] and unmapped[2]["geometry"]["mapped"] == 0
          and not unmapped[-1]["geometry"]["open"] and unmapped[2]["view"] != unmapped[3]["view"],

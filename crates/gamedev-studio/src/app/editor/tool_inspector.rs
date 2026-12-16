@@ -211,6 +211,9 @@ impl StudioApp {
             }
         }
         if let Some(spec) = detail {
+            if spec.id == "mesh_budget_and_rig_auditor" {
+                contents = contents.child(self.audit_link(cx));
+            }
             contents = contents.child(reference(
                 tab,
                 spec,
