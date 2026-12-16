@@ -148,9 +148,28 @@ impl AssetPreview {
         Self { review_panel: true, ..Self::new() }
     }
 
-    #[cfg(debug_assertions)]
     pub(crate) fn wireframe(&self) -> bool {
         matches!(&self.content, Content::Mesh(m) if m.params.wireframe)
+    }
+
+    pub(crate) fn variant_grid(&self) -> bool {
+        matches!(&self.content, Content::Mesh(m) if m.params.show_grid)
+    }
+
+    pub(crate) fn toggle_variant_grid(&mut self, cx: &mut Context<Self>) {
+        if let Content::Mesh(m) = &mut self.content {
+            m.params.show_grid = !m.params.show_grid;
+            m.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_variant_wire(&mut self, cx: &mut Context<Self>) {
+        if let Content::Mesh(m) = &mut self.content {
+            m.params.wireframe = !m.params.wireframe;
+            m.dirty = true;
+            cx.notify();
+        }
     }
 
     pub(crate) fn compact() -> Self {

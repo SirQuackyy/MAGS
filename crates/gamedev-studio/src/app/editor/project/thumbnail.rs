@@ -13,7 +13,14 @@ pub(super) fn media(ext: &str, input: &[u8]) -> Result<image::RgbaImage> {
     }
 }
 
-fn waveform(input: &[u8]) -> Result<image::RgbaImage> {
+pub(super) fn waveform(input: &[u8]) -> Result<image::RgbaImage> {
+    Ok(scaled_waveform(input, None)?.0)
+}
+
+pub(super) fn scaled_waveform(
+    input: &[u8],
+    reference: Option<u32>,
+) -> Result<(image::RgbaImage, u32)> {
     // Keep automatic decoding to standard, uncompressed PCM16 WAV. Allow
     // arbitrary RIFF metadata chunks without interpreting those bytes as audio.
     ensure!(
@@ -55,17 +62,19 @@ fn waveform(input: &[u8]) -> Result<image::RgbaImage> {
             *peak = (*peak).max(i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs());
         }
     }
-    let scale = peaks.iter().copied().max().unwrap_or(0).max(1024) as u32;
+    let scale = reference
+        .unwrap_or_else(|| peaks.iter().copied().max().unwrap_or(0).max(1024) as u32)
+        .max(1);
     for (x, peak) in peaks.into_iter().enumerate() {
-        let dy = u32::from(peak) * 33 / scale;
+        let dy = (u32::from(peak) * 33 / scale).min(33);
         for y in 41 - dy..=42 + dy {
             image.put_pixel(2 * x as u32, y, image::Rgba([96, 214, 184, 255]));
         }
     }
-    Ok(image)
+    Ok((image, scale))
 }
 
-fn model(input: &[u8]) -> Result<image::RgbaImage> {
+pub(super) fn model(input: &[u8]) -> Result<image::RgbaImage> {
     ensure!(
         input.len() >= 20 && input.starts_with(b"glTF") && input[16..20] == *b"JSON",
         "Not a GLB"

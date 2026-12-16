@@ -1,0 +1,234 @@
+//! Explicit Unity validation is separate from a local approval. It cannot
+//! approve a review, start an Editor or replay an uncertain import.
+use super::*;
+use studio_core::review::ImportReceipt;
+
+fn describe(path: &Path, reply: &Value) -> Result<String> {
+    let kind = reply["type"].as_str().unwrap_or("Unknown");
+    let positive = |field: &str| {
+        reply[field]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| anyhow::anyhow!("Missing importer details"))
+    };
+    let ext = path.extension().and_then(|s| s.to_str());
+    if reply["usable"] != true {
+        return Ok(if ext == Some("glb") {
+            "Unity did not load a mesh. Check the GLB importer."
+        } else {
+            "Unity could not load this asset. Check its import settings."
+        }
+        .into());
+    }
+    let info = match (ext, kind) {
+        (Some("glb"), "GameObject") => {
+            let meshes = positive("meshes")?;
+            format!(
+                "{meshes} mesh renderer{}",
+                if meshes == 1 { "" } else { "s" }
+            )
+        }
+        (Some("wav"), "AudioClip") => format!(
+            "{} Hz · {} ch · {:.2} s",
+            positive("rate")?,
+            positive("channels")?,
+            positive("samples")? as f64 / positive("rate")? as f64
+        ),
+        (Some("png"), "Texture2D") => {
+            format!("{} × {} px", positive("width")?, positive("height")?)
+        }
+        _ => anyhow::bail!("Unrecognized Unity import"),
+    };
+    Ok(format!("Unity loaded {kind} · {info}"))
+}
+
+pub(super) struct Check {
+    pub epoch: String,
+    pub note: String,
+    pub fix: Option<String>,
+}
+
+fn sprite_fix(path: &Path, reply: &Value) -> Option<String> {
+    if path.extension()? != "png" || reply["usable"] != false || reply["type"] != "Cubemap" {
+        return None;
+    }
+    let hash = reply["fixSprite"].as_str()?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_string())
+}
+
+async fn inspect(
+    root: PathBuf,
+    epoch: String,
+    receipt: ImportReceipt,
+    fix: Option<String>,
+) -> Result<Check> {
+    let path = Path::new(&receipt.destination);
+    let same =
+        || forge::read_source(&root, path).is_ok_and(|b| forge::digest(&b) == receipt.sha256);
+    let guid = settings::identity(&root, path).ok_or_else(|| anyhow::anyhow!("No Unity ID"))?;
+    ensure!(same(), "Approved bytes changed");
+    let session = EditorSession::attach(&root).await?;
+    ensure!(
+        session.epoch.as_deref() == Some(&epoch),
+        "Editor reconnected"
+    );
+    let meta = PathBuf::from(format!("{}.meta", receipt.destination));
+    let metadata = forge::digest(&forge::read_source(&root, &meta)?);
+    let args = json!({"action":"assetVerify","path":receipt.destination,"guid":guid,"sha256":receipt.sha256,"fixSprite":fix,"metadata":metadata});
+    let result = session.request("editor_objects", args).await?;
+    ensure!(
+        result["epoch"] == epoch
+            && result["path"] == receipt.destination
+            && result["sha256"] == receipt.sha256
+            && result["guid"] == guid
+            && settings::identity(&root, path).as_ref() == Some(&guid)
+            && same(),
+        "Import changed"
+    );
+    let repair = sprite_fix(path, &result);
+    let note = if repair.is_some() {
+        "Unity loaded a cubemap. Set one 2D sprite? This edits local import settings.".to_owned()
+    } else {
+        let mut summary = describe(path, &result)?;
+        if fix.is_some() {
+            summary.push_str(" · Settings changed locally");
+        }
+        summary
+    };
+    Ok(Check {
+        epoch,
+        note,
+        fix: repair,
+    })
+}
+
+impl StudioApp {
+    pub(super) fn forge_epoch(&self) -> Option<String> {
+        let e = &self.editor;
+        (e.connected
+            && e.state["assetVerify"] == true
+            && e.state["playing"] == false
+            && e.project_move_available())
+        .then(|| e.state["epoch"].as_str().map(str::to_owned))
+        .flatten()
+    }
+    pub(super) fn check_import(&mut self, repair: bool, cx: &mut Context<Self>) {
+        let Some(epoch) = self.forge_epoch() else {
+            return;
+        };
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if self.tab != Tab::Forge {
+            return;
+        }
+        let v = &mut self.editor.variants;
+        if v.busy.is_some()
+            || v.error
+            || v.root.as_ref() != Some(&root)
+            || v.history.pending.is_some()
+        {
+            return;
+        }
+        let Some(take) = v.set.as_ref().and_then(|s| s.takes.get(v.selected)) else {
+            return;
+        };
+        if v.history.current.as_ref() != Some(&take.sha) || take.bytes > 16 * 1024 * 1024 {
+            return;
+        }
+        let Some((_, r)) = v
+            .history
+            .receipts
+            .iter()
+            .find(|(_, r)| r.sha256 == take.sha)
+        else {
+            return;
+        };
+        let fix = if repair {
+            let Some(hash) = v
+                .unity
+                .as_ref()
+                .filter(|c| c.epoch == epoch)
+                .and_then(|c| c.fix.clone())
+            else {
+                return;
+            };
+            Some(hash)
+        } else {
+            None
+        };
+        let key = Arc::new(());
+        v.busy = Some(key.clone());
+        v.unity = None;
+        let task = self
+            .backend
+            .rt
+            .spawn(inspect(root, epoch.clone(), r.clone(), fix));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let v = &mut s.editor.variants;
+                if !v.is_current(&key) {
+                    return;
+                }
+                v.busy = None;
+                v.unity = Some(match result {
+                    Ok(Ok(check)) => check,
+                    _ => Check {
+                        epoch,
+                        note: "Unity result unverified. Check the Editor and reload.".into(),
+                        fix: None,
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_an_explicit_cubemap_mismatch_carries_a_repair_hash() {
+        let mut result = json!({"type":"Cubemap","usable":false,"fixSprite":"a".repeat(64)});
+        assert!(sprite_fix(Path::new("image.png"), &result).is_some());
+        assert!(sprite_fix(Path::new("image.wav"), &result).is_none());
+        result["fixSprite"] = json!("old");
+        assert!(sprite_fix(Path::new("image.png"), &result).is_none());
+    }
+
+    #[test]
+    fn never_equate_a_default_asset_or_mismatched_type_with_a_loaded_model() {
+        let model = Path::new("lamp.glb");
+        assert!(
+            describe(model, &json!({"type":"DefaultAsset","usable":false}))
+                .unwrap()
+                .contains("did not load")
+        );
+        assert!(describe(
+            model,
+            &json!({"type":"Texture2D","usable":true,"width":12,"height":23})
+        )
+        .is_err());
+        assert!(describe(
+            model,
+            &json!({"type":"GameObject","usable":true,"meshes":0})
+        )
+        .is_err());
+        assert!(describe(
+            model,
+            &json!({"type":"GameObject","usable":true,"meshes":2})
+        )
+        .unwrap()
+        .contains("2 mesh"));
+        assert!(describe(
+            Path::new("take.wav"),
+            &json!({"type":"AudioClip","usable":true,"rate":48000,"channels":2,"samples":96000})
+        )
+        .unwrap()
+        .contains("2.00 s"));
+    }
+}

@@ -1,0 +1,725 @@
+//! Local material, pixel and gain variants. Keep the agent brief on its existing route.
+use super::*;
+use crate::widgets::{
+    button, chip,
+    theme::{ACCENT, MUTED, OK, WARN},
+};
+use studio_core::{
+    blueprint::AssetKind,
+    review::{forge, Recovery},
+};
+#[cfg(debug_assertions)]
+mod input;
+mod inspect;
+mod recipe;
+mod verify;
+use super::super::shortcuts::Command;
+pub(super) use recipe::supported;
+use recipe::Set;
+
+#[derive(Default)]
+pub(in crate::app::editor) struct Variants {
+    pub(in crate::app::editor) source: Option<PathBuf>,
+    root: Option<PathBuf>,
+    set: Option<Arc<Set>>,
+    viewer: Option<Entity<AssetPreview>>,
+    history: forge::History,
+    selected: usize,
+    compare: usize,
+    fill: bool,
+    busy: Option<Arc<()>>,
+    confirm: Option<Act>,
+    notice: Option<String>,
+    error: bool,
+    unity: Option<verify::Check>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Act {
+    Stage,
+    Discard,
+    Approve,
+}
+
+impl Variants {
+    pub(in crate::app::editor) fn close(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(v) = self.viewer.take() {
+            v.update(cx, |v, cx| v.clear(cx));
+        }
+        if let Some(set) = self.set.take() {
+            for take in &set.takes {
+                cx.drop_image(take.image.clone(), None);
+            }
+        }
+        *self = Self::default();
+    }
+    fn is_current(&self, key: &Arc<()>) -> bool {
+        self.busy.as_ref().is_some_and(|v| Arc::ptr_eq(key, v))
+    }
+    fn choose(&mut self, index: usize, cx: &mut Context<StudioApp>) {
+        let Some(set) = &self.set else { return };
+        let Some(take) = set.takes.get(index) else {
+            return;
+        };
+        self.unity = None;
+        self.selected = index;
+        if index > 0 {
+            self.compare = index;
+        }
+        self.confirm = None;
+        if set.kind != AssetKind::Sprite {
+            let viewer = self
+                .viewer
+                .get_or_insert_with(|| cx.new(|_| AssetPreview::compact()));
+            viewer.update(cx, |v, cx| {
+                if v.path.as_ref() != Some(&take.path) {
+                    v.switch_version(take.path.clone(), set.kind, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+fn short(sha: &str) -> String {
+    sha.chars().take(10).collect()
+}
+
+fn measure(
+    _app: &StudioApp,
+    _name: &'static str,
+    button: gpui::Stateful<gpui::Div>,
+) -> gpui::Stateful<gpui::Div> {
+    #[cfg(debug_assertions)]
+    if _app.editor.lab.is_some()
+        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("forge-variants")
+    {
+        let hit = _app.editor.lab_targets.clone();
+        return button.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    hit.borrow_mut().insert(_name, bounds);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+    }
+    button
+}
+
+impl StudioApp {
+    fn manual_writes(&self) -> bool {
+        if self.editor.lab.is_none() {
+            return self.backend.studio().is_some();
+        }
+        #[cfg(debug_assertions)]
+        if let Some(lab) = &self.editor.lab {
+            return self.backend.studio().is_none()
+                && std::env::var("MAGS_FORGE_LAB").as_deref() == Ok("1")
+                && (!lab.join("ProjectSettings").exists() || input::live_lab(lab))
+                && lab.join(".mags-disposable").is_file()
+                && lab.join(".git/mags-allow-forge").is_file();
+        }
+        false
+    }
+
+    pub(in crate::app::editor) fn open_variants(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if !supported(&path) || self.editor.variants.busy.is_some() {
+            return;
+        }
+        self.editor_command(Command::Page(Tab::Forge), cx);
+        let writes = self.manual_writes();
+        let state = &mut self.editor.variants;
+        state.close(cx);
+        let token = Arc::new(());
+        state.root = Some(root.clone());
+        state.source = Some(path.clone());
+        state.busy = Some(token.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let history = if writes {
+                        forge::history(&root, &path)?
+                    } else {
+                        forge::History::default()
+                    };
+                    let set = recipe::build(&root, path)?;
+                    anyhow::Ok((set, history))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let v = &mut app.editor.variants;
+                if !v.is_current(&token) {
+                    return;
+                }
+                v.busy = None;
+                match result {
+                    Ok((set, history)) => {
+                        let index = history
+                            .pending
+                            .as_ref()
+                            .map(|p| p.item.sha256.as_str())
+                            .or(history.current.as_deref())
+                            .and_then(|sha| set.takes.iter().position(|t| t.sha == sha))
+                            .unwrap_or(1);
+                        v.set = Some(Arc::new(set));
+                        v.history = history;
+                        v.choose(index, cx);
+                    }
+                    Err(e) => {
+                        v.error = true;
+                        v.notice = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn variant_action(&mut self, action: Act, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if self.tab != Tab::Forge || !self.manual_writes() {
+            return;
+        }
+        let v = &mut self.editor.variants;
+        let Some(set) = v.set.clone() else { return };
+        if !v.history.writable || v.busy.is_some() || v.root.as_ref() != Some(&root) || v.error {
+            return;
+        }
+        let index = v.selected;
+        let draft = v.history.pending.clone();
+        match action {
+            Act::Stage
+                if index == 0
+                    || draft.is_some()
+                    || v.history.current.as_ref() == Some(&set.takes[index].sha)
+                    || set.takes[index].sha == set.takes[0].sha =>
+            {
+                return
+            }
+            Act::Approve
+                if !draft.as_ref().is_some_and(|d| {
+                    d.item.sha256 == set.takes[index].sha && d.origin.sha256 == set.takes[0].sha
+                }) =>
+            {
+                return
+            }
+            Act::Discard if draft.is_none() => return,
+            _ => {}
+        }
+        if action != Act::Stage && v.confirm != Some(action) {
+            v.confirm = Some(action);
+            cx.notify();
+            return;
+        }
+        v.confirm = None;
+        let token = Arc::new(());
+        v.busy = Some(token.clone());
+        v.notice = None;
+        let current = root.clone();
+        let work = self.backend.rt.spawn_blocking(move || -> Result<_> {
+            let take = &set.takes[index];
+            let message = match action {
+                Act::Stage => {
+                    let origin = forge::Origin {
+                        source: set.source.clone(),
+                        sha256: set.takes[0].sha.clone(),
+                        recipe: take.title.into(),
+                    };
+                    let staged = forge::stage(
+                        &root,
+                        &origin,
+                        set.kind,
+                        &std::fs::read(&take.path)?,
+                        &take.sha,
+                    )?;
+                    format!(
+                        "Staged revision {} · Original unchanged",
+                        staged.item.revision
+                    )
+                }
+                Act::Approve => {
+                    let receipt = forge::approve(&root, draft.as_ref().unwrap())?;
+                    format!(
+                        "Imported {}  ·  {}  ·  {}",
+                        take.title,
+                        receipt.branch,
+                        short(&receipt.commit)
+                    )
+                }
+                Act::Discard => {
+                    forge::discard(&root, draft.as_ref().unwrap())?;
+                    "Staged copy discarded · Original unchanged".into()
+                }
+            };
+            Ok((message, forge::history(&root, &set.source)?))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.output_root().as_ref() != Some(&current) {
+                    return;
+                }
+                let v = &mut app.editor.variants;
+                if !v.is_current(&token) {
+                    return;
+                }
+                v.busy = None;
+                match result {
+                    Ok(Ok((message, history))) => {
+                        v.history = history;
+                        v.notice = Some(message);
+                        if action == Act::Approve {
+                            app.editor.refresh_project(cx);
+                        }
+                    }
+                    other => {
+                        v.error = true;
+                        v.notice = Some(match other {
+                            Ok(Err(e)) => e.to_string(),
+                            _ => "Result unknown. Reload the receipt before acting.".into(),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(in crate::app) fn variant_sources(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = row().flex_wrap();
+        let selected = self.editor.project.selected();
+        let listed = selected.into_iter().chain(
+            self.editor
+                .files
+                .iter()
+                .map(|p| p.as_path())
+                .filter(|p| Some(*p) != selected),
+        );
+        for (index, path) in listed.filter(|p| supported(p)).take(5).enumerate() {
+            let source = path.to_owned();
+            bar = bar.child(
+                button(("forge-source", index), name(path), ACCENT).on_click(
+                    cx.listener(move |app, _, _, cx| app.open_variants(source.clone(), cx)),
+                ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row().child(chip("Local", OK)).child("Create variants"))
+            .child(label(
+                "Choose a GLB, PNG or WAV below, or select one in Project.",
+            ))
+            .child(bar)
+    }
+
+    pub(in crate::app) fn variant_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let v = &self.editor.variants;
+        let path = v.source.clone()?;
+        let mut head = row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(name(&path)),
+            )
+            .child(chip("Local", OK));
+        if v.busy.is_none() {
+            head = head
+                .child(
+                    button("variants-refresh", "Reload", MUTED).on_click(
+                        cx.listener(move |s, _, _, cx| s.open_variants(path.clone(), cx)),
+                    ),
+                )
+                .child(
+                    button("variants-brief", "Asset brief", ACCENT).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.editor.variants.close(cx);
+                            cx.notify();
+                        },
+                    )),
+                );
+        }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .text_sm()
+            .child(head);
+        if v.busy.is_some() {
+            panel = panel.child(label("Verifying files…"));
+        }
+        if let Some(msg) = v
+            .notice
+            .as_ref()
+            .filter(|_| v.error || v.history.pending.is_none() && v.history.receipts.is_empty())
+        {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(if v.error { WARN } else { OK }))
+                    .child(msg.clone()),
+            );
+        }
+        let Some(set) = v.set.as_ref() else {
+            return Some(panel);
+        };
+        let selected = &set.takes[v.selected];
+        let mut picture = div()
+            .relative()
+            .w_full()
+            .h(px(174.))
+            .flex_none()
+            .rounded_md()
+            .overflow_hidden()
+            .bg(rgb(0x111419));
+        if let Some(viewer) = &v.viewer {
+            picture = picture.child(viewer.clone());
+        } else {
+            picture = picture.child(
+                img(selected.image.clone())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(174.))
+                    .object_fit(if v.fill {
+                        gpui::ObjectFit::Cover
+                    } else {
+                        gpui::ObjectFit::Contain
+                    }),
+            );
+        }
+        let mut caption = row().child(
+            label(selected.info.clone())
+                .text_xs()
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        );
+        let ab = if v.selected == 0 { v.compare } else { 0 };
+        if ab < set.takes.len() && ab != v.selected {
+            caption = caption.child(
+                measure(
+                    self,
+                    "compare",
+                    button(
+                        "variant-compare",
+                        format!("A/B · {}", set.takes[ab].title),
+                        ACCENT,
+                    ),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let v = &mut s.editor.variants;
+                    if v.busy.is_none() {
+                        v.choose(ab, cx);
+                    }
+                })),
+            );
+        }
+        if set.kind == AssetKind::Sprite {
+            caption = caption.child(
+                measure(
+                    self,
+                    "fill",
+                    button(
+                        "variant-fill",
+                        if v.fill { "Fit image" } else { "Fill frame" },
+                        ACCENT,
+                    ),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    let v = &mut s.editor.variants;
+                    v.fill = !v.fill;
+                    cx.notify();
+                })),
+            );
+        }
+        if set.kind == AssetKind::Model {
+            caption = caption.child(
+                measure(
+                    self,
+                    "wire",
+                    button(
+                        "variant-wire",
+                        if v.viewer
+                            .as_ref()
+                            .is_some_and(|view| view.read(cx).wireframe())
+                        {
+                            "Solid"
+                        } else {
+                            "Wireframe"
+                        },
+                        ACCENT,
+                    ),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(view) = &s.editor.variants.viewer {
+                        view.update(cx, |p, cx| p.toggle_variant_wire(cx));
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        #[cfg(debug_assertions)]
+        if self.editor.lab.is_some()
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("forge-variants")
+        {
+            let hit = self.editor.lab_targets.clone();
+            picture = picture.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        hit.borrow_mut().insert("preview", bounds);
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        }
+        panel = panel.child(picture).child(caption);
+        let mut choices = row().gap_2();
+        for (i, take) in set.takes.iter().enumerate() {
+            let active = i == v.selected;
+            let card = div()
+                .id(("variant-choice", i))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .text_xs()
+                .text_center()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if active { 0x669fff } else { 0x363d47 }))
+                .bg(rgb(if active { 0x284a8f } else { 0x171b21 }))
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover(|d| d.border_color(rgb(0x8eb4ee)))
+                .child(
+                    img(take.image.clone())
+                        .w_full()
+                        .h(px(49.))
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .child(div().py_1().child(take.title));
+            choices = choices.child(
+                measure(self, ["original", "first", "second", "third"][i], card).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        let v = &mut s.editor.variants;
+                        if v.busy.is_none() {
+                            v.choose(i, cx);
+                        }
+                    }),
+                ),
+            );
+        }
+        panel = panel.child(choices).child(
+            row()
+                .flex_wrap()
+                .child(label(selected.detail.clone()).text_xs())
+                .child(div().flex_1())
+                .child(
+                    label(format!(
+                        "{}   ·   SHA-256 {}",
+                        byte_label(selected.bytes as u64),
+                        short(&selected.sha)
+                    ))
+                    .text_xs(),
+                ),
+        );
+        if v.busy.is_some() || v.error {
+            return Some(panel);
+        }
+        let action = |tag: &'static str, text: &'static str, act: Act, cx: &mut Context<Self>| {
+            let btn = if act == Act::Discard {
+                button(tag, text, WARN)
+            } else {
+                primary(tag, text, 0x3569dd).text_color(rgb(0xffffff))
+            };
+            measure(self, tag, btn)
+                .on_click(cx.listener(move |s, _, _, cx| s.variant_action(act, cx)))
+        };
+        if let Some(p) = &v.history.pending {
+            let (branch, head) = p.plan.base().unwrap();
+            let change = &p.plan.files[0];
+            let matches = p.item.sha256 == selected.sha && set.takes[0].sha == p.origin.sha256;
+            let changed = p.origin.sha256 != set.takes[0].sha
+                || p.item.auto_report["stagedBranch"] != branch
+                || p.item.auto_report["stagedHead"] != head
+                || p.item.auto_report["previous"]
+                    != json!(change.current.as_ref().map(|f| &f.sha256));
+            let restore = matches!(p.plan.recovery, Some(Recovery::Confirm(_)));
+            panel = panel
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(chip(
+                            format!("Staged · {} · r{}", p.origin.recipe, p.item.revision),
+                            ACCENT,
+                        ))
+                        .child(label(format!(
+                            "{} · {}   {}",
+                            change.action(),
+                            branch,
+                            short(head)
+                        ))),
+                )
+                .child(div().text_xs().child(change.destination.clone()));
+            if let Some(action_type) = v.confirm {
+                let (note, cta) = match action_type {
+                    Act::Discard => ("Remove only the staged copy?", "Discard copy"),
+                    _ if restore => ("Restore the existing Git receipt?", "Restore receipt"),
+                    _ => (
+                        "Import the reviewed bytes and commit locally on the branch shown?",
+                        "Confirm import",
+                    ),
+                };
+                panel = panel.child(label(note).text_xs()).child(
+                    row()
+                        .justify_end()
+                        .child(
+                            measure(self, "cancel", button("variant-cancel", "Cancel", MUTED))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.editor.variants.confirm = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(action("variant-confirm", cta, action_type, cx)),
+                );
+            } else if matches!(p.plan.recovery, Some(Recovery::Inspect)) {
+                panel = panel.child(label("Inspect the earlier Git import before deciding."));
+            } else {
+                let mut bar = row().flex_wrap().justify_end();
+                if !restore {
+                    bar = bar.child(action("variant-discard", "Discard…", Act::Discard, cx));
+                }
+                if changed && !restore {
+                    bar = bar.child(
+                        label("Source, branch or target changed. Discard and restage.")
+                            .text_xs()
+                            .text_color(rgb(WARN)),
+                    );
+                } else if matches {
+                    bar = bar.child(action(
+                        "variant-approve",
+                        if restore {
+                            "Recover receipt…"
+                        } else {
+                            "Approve & import…"
+                        },
+                        Act::Approve,
+                        cx,
+                    ));
+                } else {
+                    bar = bar.child(label("Select the staged version to approve.").text_xs());
+                }
+                panel = panel.child(bar);
+            }
+        } else if !self.manual_writes() || !v.history.writable {
+            panel = panel.child(
+                label("Preview only · Staging needs a writable project on a named Git branch.")
+                    .text_xs(),
+            );
+        } else if selected.sha != set.takes[0].sha
+            && v.history.current.as_ref() != Some(&selected.sha)
+        {
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .child(label("Keeps the original intact").flex_1().text_xs())
+                    .child(action("variant-stage", "Send to staging", Act::Stage, cx)),
+            );
+        }
+        if v.history.pending.is_none() && v.history.current.as_ref() == Some(&selected.sha) {
+            let epoch = self.forge_epoch();
+            let mut status = row().flex_wrap();
+            let text=match &v.unity {
+                Some(check) if epoch.as_ref()==Some(&check.epoch)=>check.note.as_str(),
+                _ if selected.bytes>16*1024*1024=>"Local commit · Verify files over 16 MiB in Unity.",
+                _ if epoch.is_none()=>"Local commit · Unity import unverified. Connect a supported Editor in Edit Mode.",
+                _=>"Local commit · Unity import unverified.",
+            };
+            status = status.child(label(text.to_owned()).text_xs().flex_1());
+            if epoch.is_some() && selected.bytes <= 16 * 1024 * 1024 {
+                if v.unity
+                    .as_ref()
+                    .is_some_and(|c| Some(&c.epoch) == epoch.as_ref() && c.fix.is_some())
+                {
+                    status = status.child(
+                        button("fix-sprite", "Set 2D sprite", WARN)
+                            .on_click(cx.listener(|s, _, _, cx| s.check_import(true, cx))),
+                    );
+                }
+                status = status.child(
+                    measure(
+                        self,
+                        "verify",
+                        button("verify-unity", "Reimport & check", ACCENT),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.check_import(false, cx))),
+                );
+            }
+            panel = panel.child(status);
+        }
+        for (origin, receipt) in &v.history.receipts {
+            let matched = set
+                .takes
+                .iter()
+                .position(|t| t.sha == receipt.sha256 && origin.sha256 == set.takes[0].sha);
+            panel = panel
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(chip(format!("Approved · {}", origin.recipe), OK))
+                        .when_some(matched.filter(|i| *i != v.selected), |r, i| {
+                            r.child(
+                                button(("revisit", receipt.id as usize), "Compare", ACCENT)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.editor.variants.choose(i, cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            label(format!(
+                                "r{}   {}   {}   ·   {}",
+                                receipt.revision,
+                                receipt.branch,
+                                short(&receipt.commit),
+                                short(&receipt.sha256)
+                            ))
+                            .text_xs(),
+                        ),
+                )
+                .child(label(receipt.destination.clone()).text_xs());
+        }
+        Some(panel)
+    }
+}

@@ -1,5 +1,6 @@
 //! Tier-2 per-asset review gate: accept & import, reject, send back.
 
+pub mod forge;
 mod import;
 pub use import::{ImportFailure, ImportReceipt};
 pub use import::recovery::{recover_receipt, Recovery};

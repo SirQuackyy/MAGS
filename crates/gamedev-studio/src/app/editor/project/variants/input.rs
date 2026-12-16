@@ -1,0 +1,274 @@
+//! Exercise real render targets in a disposable checkout. Never send OS input.
+use super::*;
+use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollEvent};
+
+fn live_source() -> &'static str {
+    if std::env::var("MAGS_FORGE_TEST").as_deref() == Ok("live") {
+        "Assets/00  Forge lantern.glb"
+    } else {
+        "Assets/00  Forge proof.glb"
+    }
+}
+pub(super) fn live_lab(root: &Path) -> bool {
+    std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("forge-variants")
+        && std::env::var("MAGS_FORGE_TEST")
+            .as_deref()
+            .is_ok_and(|v| matches!(v, "live" | "live-recheck"))
+        && root.file_name().is_some_and(|n| n == "Lab")
+        && root.join("Library/allow-forge-check").is_file()
+        && root.join("Assets/North Pier.unity").is_file()
+        && root.join(live_source()).is_file()
+}
+
+impl StudioApp {
+    pub(in crate::app::editor) fn check_variants(&mut self, cx: &mut Context<Self>) {
+        if !self.manual_writes()
+            || self.editor.lab.is_none()
+            || self.backend.studio().is_some()
+            || (std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+                && !self.editor.lab.as_deref().is_some_and(live_lab))
+        {
+            return;
+        }
+        self._tasks.push(cx.spawn(replay));
+    }
+}
+
+async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    let task = std::env::var("MAGS_FORGE_TEST").unwrap_or_default();
+    let live = matches!(task.as_str(), "live" | "live-recheck");
+    if live {
+        cx.background_executor()
+            .timer(Duration::from_millis(3500))
+            .await;
+        if this
+            .update(cx, |app, cx| {
+                let e = &mut app.editor;
+                if !e.lab.as_deref().is_some_and(live_lab)
+                    || !e.connected
+                    || e.state["dirty"] != false
+                    || e.state["activeScene"] != "Assets/North Pier.unity"
+                    || e.state["assetVerify"] != true
+                    || e.state["playing"] != false
+                    || e.picture.is_none()
+                    || !e.files.iter().any(|p| p == Path::new(live_source()))
+                {
+                    return false;
+                }
+                e.inspect_asset(PathBuf::from(live_source()), cx);
+                true
+            })
+            .ok()
+            != Some(true)
+        {
+            cx.update(|app| app.quit());
+            return;
+        }
+    }
+    let steps: &[&str] = match task.as_str() {
+        "live" => &[
+            "open",
+            "orbit",
+            "second",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "verify",
+            "finish",
+        ],
+        "live-recheck" => &["open", "grid", "verify", "finish"],
+        "stage" => &[
+            "open",
+            "second",
+            "orbit",
+            "zoom",
+            "grid",
+            "wire",
+            "third",
+            "wire",
+            "variant-stage",
+            "variant-approve",
+            "cancel",
+            "finish",
+        ],
+        "approve" => &[
+            "open",
+            "compare",
+            "compare",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "receipt" => &["open", "finish"],
+        "replace" => &[
+            "open",
+            "first",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "stale" => &["open", "variant-discard", "variant-confirm", "finish"],
+        "approve-image" => &[
+            "image",
+            "open",
+            "third",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "image" => &[
+            "image",
+            "open",
+            "fill",
+            "second",
+            "fill",
+            "variant-stage",
+            "variant-discard",
+            "variant-confirm",
+            "finish",
+        ],
+        "audio" => &[
+            "audio",
+            "open",
+            "play",
+            "second",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        _ => &[],
+    };
+    for (n, &step) in steps.iter().enumerate() {
+        cx.background_executor()
+            .timer(Duration::from_millis(if live {
+                2300
+            } else if n == 0 {
+                1900
+            } else {
+                1000
+            }))
+            .await;
+        let Ok(Some((handle, target))) = this.update(cx, |app, cx| {
+            let e = &app.editor;
+            if !app.manual_writes()
+                || e.lab.is_none()
+                || app.backend.studio().is_some()
+                || e.connected!=live
+                || (live && (!e.lab.as_deref().is_some_and(live_lab) || e.state["dirty"]!=false || e.state["playing"]!=false || e.state["activeScene"]!="Assets/North Pier.unity" || e.picture.is_none()))
+            {
+                return None;
+            }
+            let v = &e.variants;
+            let view = v.viewer.as_ref().map(|x| x.read(cx));
+            let sample = view.map(|v| v.review_sample());
+            let t = v.set.as_ref().map(|set| &set.takes[v.selected]);
+            let k = match step {
+                "orbit" | "zoom" | "play" => "preview",
+                _ => step,
+            };
+            let mut targets = e.lab_targets.borrow_mut();
+            let hit = targets.get(k).copied();
+            let selected = e
+                .project
+                .selected()
+                .and_then(|s| s.file_name())
+                .and_then(|s| s.to_str());
+            let expected = match task.as_str() {
+                "live" | "live-recheck" => Path::new(live_source()).file_name()?.to_str()?,
+                "audio" => "04  Pier chime.wav",
+                "approve-image" | "image" => "01  Pier before.png",
+                _ => "03  Lantern.glb",
+            };
+            let trace = json!({
+                "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
+                "view":sample, "wire":view.is_some_and(|v|v.wireframe()), "busy":v.busy.is_some(),
+                "pending":v.history.pending.as_ref().map(|p|&p.item.sha256),
+                "receipt":v.history.receipts.first().map(|(_,r)|&r.commit),
+                "current":v.history.current, "history":v.history.receipts.len(),
+                "confirm":v.confirm.is_some(), "error":v.error, "message":v.notice,
+                "grid":view.is_some_and(|v|v.variant_grid()),"live":e.connected,"seq":e.picture.as_ref().map(|p|p.seq),"unity":v.unity.as_ref().map(|u|&u.note),
+                "scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
+            });
+            println!("MAGS_FORGE {trace}");
+            targets.clear();
+            if !matches!(step, "audio" | "image" | "finish") && selected != Some(expected) {
+                return None;
+            }
+            if live && e.project.selected()!=Some(Path::new(live_source())){return None;}
+            if step.starts_with("variant-")
+                && (app.tab != Tab::Forge
+                    || v.source.as_deref() != e.project.selected()
+                    || v.busy.is_some()
+                    || v.error
+                    || t.is_none())
+            {
+                return None;
+            }
+            let target = match step {
+                "open" => point(px(767.), px(702.)),
+                "image" => point(px(280.), px(592.)),
+                "audio" => point(px(280.), px(665.)),
+                "finish" => return None,
+                "play" => {
+                    let b = hit?;
+                    point(b.origin.x + px(28.), b.origin.y + b.size.height - px(18.))
+                }
+                _ => hit?.center(),
+            };
+            Some((e.windows.main?, target))
+        }) else {
+            break;
+        };
+        let _ = cx.update_window(handle, |_, w, cx| {
+            let button = MouseButton::Left;
+            let mov = |position, pressed_button| {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button,
+                    modifiers: Default::default(),
+                })
+            };
+            w.dispatch_event(mov(target, None), cx);
+            if step == "zoom" {
+                w.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: target,
+                        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(60.))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            } else {
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: target,
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                let mut position = target;
+                if step == "orbit" {
+                    position.x += px(52.);
+                    w.dispatch_event(mov(position, Some(button)), cx);
+                }
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            }
+            w.dispatch_event(mov(point(px(440.), px(302.)), None), cx);
+        });
+    }
+    cx.update(|app| app.quit());
+}

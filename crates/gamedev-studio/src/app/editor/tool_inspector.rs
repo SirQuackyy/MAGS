@@ -202,6 +202,9 @@ impl StudioApp {
                     .child(div().flex_1())
                     .child(label(route.group)),
             );
+        if tab==Tab::Forge && detail.is_none() {
+            if let Some(report)=self.variant_report(cx) {contents=contents.child(report);}
+        }
         if let Some(spec) = detail {
             contents = contents.child(reference(
                 tab,

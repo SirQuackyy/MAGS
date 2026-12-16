@@ -1,0 +1,161 @@
+//! Keep the variant, its limits and the Scene visible together.
+use super::*;
+
+fn check(name: &'static str, value: String, warning: bool) -> Div {
+    row()
+        .flex_none()
+        .text_xs()
+        .child(label(name).text_xs())
+        .child(div().flex_1())
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(if warning { WARN } else { 0xd4deef }))
+                .child(value),
+        )
+}
+
+fn texture_limit(textures: &[(u32, u32)], limit: u32) -> (String, bool) {
+    if textures.is_empty() {
+        return ("None".into(), false);
+    }
+    if textures.iter().any(|(x, y)| *x == 0 || *y == 0) {
+        return ("Size unknown".into(), true);
+    }
+    let longest = textures
+        .iter()
+        .map(|(x, y)| x.max(y))
+        .max()
+        .copied()
+        .unwrap_or(0);
+    (
+        format!("{} · {} px max / {}", textures.len(), longest, limit),
+        longest > limit,
+    )
+}
+
+impl StudioApp {
+    pub(in crate::app::editor) fn variant_report(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let v = &self.editor.variants;
+        let set = v.set.as_ref()?;
+        let take = set.takes.get(v.selected)?;
+        let source = &set.takes[0];
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .p_2()
+            .bg(rgb(0x191e28))
+            .rounded_md()
+            .child(
+                row()
+                    .child(chip(take.title, ACCENT))
+                    .child(div().flex_1())
+                    .child(label(format!("Source · {}", short(&source.sha))).text_xs()),
+            )
+            .child(check(
+                "Source → selection",
+                format!(
+                    "{} → {}",
+                    byte_label(source.bytes as u64),
+                    byte_label(take.bytes as u64)
+                ),
+                false,
+            ));
+        if let Some(r) = &take.report {
+            let hero = self.forge.hero;
+            let max = if hero { 50_000 } else { 3_000 };
+            let (tex, warn) = texture_limit(&r.textures, if hero { 4096 } else { 1024 });
+            let grid = v
+                .viewer
+                .as_ref()
+                .is_some_and(|view| view.read(cx).variant_grid());
+            card = card
+                .child(
+                    row()
+                        .child(div().text_xs().child(if hero {
+                            "Hero reference"
+                        } else {
+                            "Prop reference"
+                        }))
+                        .child(div().flex_1())
+                        .child(
+                            measure(
+                                self,
+                                "grid",
+                                button(
+                                    "scale-grid",
+                                    if grid { "Hide grid" } else { "1 m grid" },
+                                    ACCENT,
+                                ),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(view) = &s.editor.variants.viewer {
+                                    view.update(cx, |p, cx| p.toggle_variant_grid(cx));
+                                    cx.notify();
+                                }
+                            })),
+                        ),
+                )
+                .child(check(
+                    "Triangles",
+                    format!("{}  /  < {}", r.triangles, max),
+                    r.triangles >= max,
+                ))
+                .child(check("Vertices", r.vertices.to_string(), false))
+                .child(check(
+                    "Meshes with UVs",
+                    format!("{} / {}", r.uv_meshes, r.meshes),
+                    r.uv_meshes != r.meshes,
+                ))
+                .child(check(
+                    "Materials",
+                    format!("{} / 2", r.materials.len()),
+                    r.materials.len() > 2,
+                ))
+                .child(check("Textures", tex, warn))
+                .child(check(
+                    "Base center (m)",
+                    format!("{:.2}, {:.2}, {:.2}", r.base[0], r.base[1], r.base[2]),
+                    r.base.iter().any(|v| v.abs() > 0.001),
+                ))
+                .child(label("Rest bounds relative to the model origin").text_xs());
+            if !r.materials.is_empty() {
+                let names = r
+                    .materials
+                    .iter()
+                    .take(4)
+                    .map(|s| s.chars().take(36).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                card = card.child(label(names).text_xs().truncate());
+            }
+            if !r.textures.is_empty() {
+                card = card.child(
+                    label("Color factors only. Inspect textures in Unity.")
+                        .text_color(rgb(WARN))
+                        .text_xs(),
+                );
+            }
+        } else {
+            card = card
+                .child(label(take.info.clone()).text_xs())
+                .child(label(take.detail.clone()).text_xs());
+        }
+        Some(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_and_unknown_textures_are_distinguished_from_missing_textures() {
+        assert!(!texture_limit(&[], 1024).1);
+        assert!(texture_limit(&[(0, 512)], 1024).1);
+        assert!(texture_limit(&[(128, 2048), (1024, 512)], 1024).1);
+        assert!(!texture_limit(&[(1024, 1024)], 1024).1);
+    }
+}

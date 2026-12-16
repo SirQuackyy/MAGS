@@ -1,0 +1,633 @@
+//! Human-created variants use the same verified import, journal and receipt as
+//! Tier 2. Their local queue belongs to this Git checkout. It must never unlock
+//! a role task, request a provider or be auto-accepted by the workflow runner.
+use super::*;
+use anyhow::ensure;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+
+pub const LIMIT: u64 = 32 * 1024 * 1024;
+const SERIES: &str = "forge";
+
+pub fn digest(data: &[u8]) -> String {
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn plain(root: &Path, rel: &Path) -> Result<PathBuf> {
+    let mut p = root.to_path_buf();
+    for component in rel.components() {
+        ensure!(
+            matches!(component, std::path::Component::Normal(_)),
+            "Invalid asset path"
+        );
+        p.push(component);
+        ensure!(
+            !p.symlink_metadata()?.is_symlink(),
+            "Linked assets cannot be staged"
+        );
+    }
+    ensure!(p.is_file(), "Missing asset");
+    Ok(p)
+}
+
+pub fn read_source(root: &Path, source: &Path) -> Result<Vec<u8>> {
+    ensure!(source.starts_with("Assets"), "Choose a Project asset");
+    let path = plain(root, source)?;
+    let mut data = Vec::new();
+    File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    ensure!(
+        !data.is_empty() && data.len() as u64 <= LIMIT,
+        "Choose a file up to 32 MiB"
+    );
+    ensure!(
+        crate::gitops::inspection::lfs_pointer(&data).is_none(),
+        "Restore this LFS file in Workspace first"
+    );
+    Ok(data)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub source: PathBuf,
+    pub sha256: String,
+    pub recipe: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub item: ReviewItem,
+    pub plan: ImportPlan,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    pub writable: bool,
+    /// Digest of the latest receipt on this branch, if the local file still matches.
+    pub current: Option<String>,
+    pub pending: Option<Pending>,
+    pub receipts: Vec<(Origin, ImportReceipt)>,
+}
+
+struct Queue {
+    db: Db,
+    root: PathBuf,
+    lock: File,
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
+}
+
+fn git_dir(root: &Path) -> Result<PathBuf> {
+    let repo = git2::Repository::open(root)?;
+    ensure!(
+        repo.workdir().is_some_and(
+            |d| crate::guard::dunce_canonical(d) == crate::guard::dunce_canonical(root)
+        ),
+        "Select the checkout root"
+    );
+    Ok(repo.path().canonicalize()?)
+}
+
+fn open(root: &Path) -> Result<Queue> {
+    let dir = git_dir(root)?;
+    let path = dir.join("mags-forge-v1.sqlite");
+    let guard = dir.join("mags-forge-v1.lock");
+    for p in [&guard, &path] {
+        if let Ok(meta) = p.symlink_metadata() {
+            ensure!(meta.is_file(), "Invalid local review storage");
+        }
+    }
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(guard)?;
+    lock.try_lock()
+        .context("Another Forge operation is active. Refresh shortly.")?;
+    Ok(Queue {
+        db: Db::open(&path)?,
+        root: crate::guard::dunce_canonical(root),
+        lock,
+    })
+}
+
+fn origin(item: &ReviewItem) -> Result<Origin> {
+    Ok(serde_json::from_value(
+        item.auto_report["manualVariant"].clone(),
+    )?)
+}
+
+fn stage_path(source: &Path, kind: AssetKind) -> Result<String> {
+    let path = source
+        .to_str()
+        .context("Non-Unicode file name")?
+        .replace('\\', "/");
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("Missing file name")?;
+    let label: String = stem
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-')
+        .take(32)
+        .collect();
+    let ext = match kind {
+        AssetKind::Model => "glb",
+        AssetKind::Audio => "wav",
+        AssetKind::Sprite => "png",
+        _ => bail!("Unsupported variant"),
+    };
+    ensure!(
+        source
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case(ext)),
+        "File type does not match variant"
+    );
+    Ok(format!(
+        "_Staging/{SERIES}/{}/{}-{}.{}",
+        kind.staging_dir(),
+        if label.is_empty() { "Variant" } else { &label },
+        &digest(path.as_bytes())[..12],
+        ext
+    ))
+}
+
+fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
+    let recipe = origin(&item)?;
+    ensure!(
+        item.worktree == q.root
+            && item.idea_id == SERIES
+            && item.path == stage_path(&recipe.source, item.kind)?,
+        "Unexpected staging location"
+    );
+    let path = plain(&q.root, Path::new(&item.path))?;
+    ensure!(
+        path.metadata()?.len() <= LIMIT && sha256_file(&path)? == item.sha256,
+        "The staged bytes changed. Inspect staging before proceeding."
+    );
+    ensure!(
+        verify_included_files(&item)?.is_empty(),
+        "Unexpected sidecar in staging"
+    );
+    let plan = import_plan(&item)?;
+    ensure!(
+        plan.files.len() == 1 && plan.base().is_some(),
+        "Review requires a named branch"
+    );
+    Ok(Pending {
+        item,
+        plan,
+        origin: recipe,
+    })
+}
+
+// Browsing a project with no history never creates a queue or touches Git.
+pub fn history(root: &Path, source: &Path) -> Result<History> {
+    let Ok(Some(base)) = import::target(root) else {
+        return Ok(History::default());
+    };
+    let mut result = History {
+        writable: true,
+        ..History::default()
+    };
+    if !git_dir(root)?.join("mags-forge-v1.sqlite").try_exists()? {
+        return Ok(result);
+    }
+    let q = open(root)?;
+    for item in q.db.review_items(None)?.into_iter().rev() {
+        let recipe = origin(&item)?;
+        if recipe.source != source || item.worktree != q.root {
+            continue;
+        }
+        if item.status == ReviewStatus::Pending {
+            ensure!(
+                result.pending.is_none(),
+                "Multiple pending variants. Inspect staging."
+            );
+            result.pending = Some(pending(&q, item)?);
+        } else if item.status == ReviewStatus::Imported && result.receipts.len() < 8 {
+            if let Some(r) = ImportReceipt::read(&q.db, &item)? {
+                result.receipts.push((recipe, r))
+            }
+        }
+    }
+    result
+        .receipts
+        .sort_by_key(|(_, r)| std::cmp::Reverse(r.id));
+    if let Some((_, r)) = result
+        .receipts
+        .iter()
+        .find(|(_, r)| r.branch == base.branch)
+    {
+        if read_source(&q.root, Path::new(&r.destination))
+            .is_ok_and(|bytes| digest(&bytes) == r.sha256)
+        {
+            result.current = Some(r.sha256.clone());
+        }
+    }
+    Ok(result)
+}
+
+pub fn stage(
+    root: &Path,
+    recipe: &Origin,
+    kind: AssetKind,
+    bytes: &[u8],
+    expected: &str,
+) -> Result<Pending> {
+    let q = open(root)?;
+    let base = import::target(&q.root)?.context("A named project branch is required")?;
+    ensure!(
+        import::recovery::journal(&q.root)?.is_none(),
+        "Resolve the earlier import before staging"
+    );
+    ensure!(
+        digest(&read_source(&q.root, &recipe.source)?) == recipe.sha256,
+        "Source changed. Reload the asset before staging."
+    );
+    ensure!(
+        !bytes.is_empty()
+            && bytes.len() as u64 <= LIMIT
+            && digest(bytes) == expected
+            && expected != recipe.sha256,
+        "Choose a changed, verified variant"
+    );
+    let rel = stage_path(&recipe.source, kind)?;
+    let dest = destination_for(kind, SERIES, &rel)?;
+    ensure!(
+        Path::new(&dest) != recipe.source,
+        "The original must stay untouched"
+    );
+    let prior = q
+        .db
+        .review_items(Some(ReviewStatus::Imported))?
+        .into_iter()
+        .rev()
+        .find(|r| r.path == rel && r.worktree == q.root && r.destination.as_deref() == Some(&dest));
+    let mut previous = None;
+    // A deleted tracked file is an artist edit, even when the working path is absent.
+    if !q.root.join(&dest).try_exists()? {
+        let repo = git2::Repository::open(&q.root)?;
+        let tree = repo.head()?.peel_to_tree()?;
+        ensure!(
+            tree.get_path(Path::new(&dest)).is_err(),
+            "The destination was removed locally. Check Project before staging."
+        );
+    }
+    if q.root.join(&dest).try_exists()? {
+        let prior = prior
+            .context("The destination already exists outside Forge. Choose a different source.")?;
+        let receipt =
+            ImportReceipt::read(&q.db, &prior)?.context("Missing earlier approval receipt")?;
+        let old = plain(&q.root, Path::new(&dest))?;
+        ensure!(
+            old.metadata()?.len() <= LIMIT
+                && sha256_file(&old)? == receipt.sha256
+                && receipt.branch == base.branch,
+            "The destination has edits outside Forge. Check it in Project first."
+        );
+        ensure!(
+            receipt.sha256 != expected,
+            "This version is already imported."
+        );
+        previous = Some(receipt.sha256);
+    }
+    for item in q.db.review_items(Some(ReviewStatus::Pending))? {
+        ensure!(
+            item.path != rel && origin(&item)?.source != recipe.source,
+            "Review or discard the pending variant first"
+        );
+    }
+    let path = q.root.join(&rel);
+    // Never follow an existing component, including an empty staging symlink.
+    let mut dir = q.root.clone();
+    for c in Path::new(&rel).parent().unwrap().components() {
+        dir.push(c);
+        match fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                ensure!(dir.symlink_metadata()?.is_dir(), "Unsafe staging folder")
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    ensure!(
+        adjacent(&path)?.is_empty(),
+        "Move unexpected staging companions aside first"
+    );
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(&path)
+        .map_err(|e| e.error)
+        .context("That staging path is occupied. Inspect it before retrying.")?;
+    let report = serde_json::json!({"manualVariant":recipe,"stagedBranch":base.branch,"stagedHead":base.head,"previous":previous});
+    let inserted = q.db.insert_review_item(
+        SERIES,
+        None,
+        kind,
+        kind.owner(),
+        &q.root,
+        &rel,
+        &report,
+        false,
+        "Manual variant · human approval required",
+        &[],
+        expected,
+    );
+    let id = match inserted {
+        Ok(id) => id,
+        Err(e) => {
+            // Never remove a submission with an ambiguous database result or altered bytes.
+            if q.db
+                .review_items(Some(ReviewStatus::Pending))
+                .is_ok_and(|rows| rows.iter().all(|r| r.path != rel))
+                && plain(&q.root, Path::new(&rel))
+                    .is_ok_and(|p| sha256_file(&p).is_ok_and(|sha| sha == expected))
+            {
+                fs::remove_file(&path).context("Check the unregistered file in staging")?;
+            }
+            return Err(e);
+        }
+    };
+    pending(&q, q.db.review_item(id)?.context("Missing review")?)
+}
+
+fn recheck(q: &Queue, shown: &Pending) -> Result<Pending> {
+    let row = q.db.review_item(shown.item.id)?.context("Missing review")?;
+    let now = pending(q, row)?;
+    ensure!(
+        now.origin == shown.origin
+            && now.plan == shown.plan
+            && now.item.sha256 == shown.item.sha256
+            && now.item.auto_report == shown.item.auto_report,
+        "Review changed. Refresh Forge."
+    );
+    Ok(now)
+}
+
+pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
+    let q = open(root)?;
+    let now = recheck(&q, shown)?;
+    let item = match &now.plan.recovery {
+        Some(Recovery::Confirm(receipt)) => recover_receipt(&q.db, now.item.id, receipt)?,
+        Some(Recovery::Inspect) => bail!("Inspect the prior Git import first"),
+        None => {
+            ensure!(
+                digest(&read_source(&q.root, &now.origin.source)?) == now.origin.sha256,
+                "Source changed. Discard and rebuild the variant."
+            );
+            let (branch, head) = now.plan.base().unwrap();
+            ensure!(
+                now.item.auto_report["previous"]
+                    == serde_json::json!(now.plan.files[0].current.as_ref().map(|f| &f.sha256)),
+                "Destination changed after staging. Review it in Project."
+            );
+            ensure!(
+                now.item.auto_report["stagedBranch"] == branch
+                    && now.item.auto_report["stagedHead"] == head,
+                "The branch advanced. Discard and stage a fresh review."
+            );
+            accept_compared(&q.db, now.item.id, &now.plan)?.0
+        }
+    };
+    ImportReceipt::read(&q.db, &item)?.context("Inspect the import receipt before continuing")
+}
+
+pub fn discard(root: &Path, shown: &Pending) -> Result<()> {
+    let q = open(root)?;
+    let now = recheck(&q, shown)?;
+    ensure!(
+        now.plan.recovery.is_none(),
+        "Inspect the import receipt before discarding"
+    );
+    let path = plain(&q.root, Path::new(&now.item.path))?;
+    reject(&q.db, now.item.id, "Discarded by the artist")?;
+    ensure!(
+        sha256_file(&path)? == now.item.sha256,
+        "Staging changed. File retained."
+    );
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::git;
+
+    fn fixture() -> (tempfile::TempDir, Origin) {
+        let tmp = crate::worktree::tests::init_repo();
+        let source = PathBuf::from("Assets/Brass Lamp.glb");
+        fs::write(tmp.path().join(&source), b"original").unwrap();
+        (
+            tmp,
+            Origin {
+                source,
+                sha256: digest(b"original"),
+                recipe: "Copper".into(),
+            },
+        )
+    }
+    fn send(r: &Path, o: &Origin) -> Result<Pending> {
+        stage(r, o, AssetKind::Model, b"copper", &digest(b"copper"))
+    }
+    #[test]
+    fn manual_review_persists_and_only_commits_the_verified_asset_once() {
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        fs::write(root.join("Unrelated.txt"), "mine").unwrap();
+        git(root, &["add", "Unrelated.txt"]).unwrap();
+        let head = git(root, &["rev-parse", "HEAD"]).unwrap();
+        let draft = send(root, &o).unwrap();
+        assert!(send(root, &o).is_err());
+        let target = root.join(&draft.plan.files[0].destination);
+        assert!(!target.exists());
+        let reloaded = history(root, &o.source).unwrap().pending.unwrap();
+        let receipt = approve(root, &reloaded).unwrap();
+        assert_eq!(receipt.parent, head.trim());
+        assert_eq!(
+            receipt.commit,
+            git(root, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        assert_eq!(
+            git(root, &["diff", "--cached", "--name-only"])
+                .unwrap()
+                .trim(),
+            "Unrelated.txt"
+        );
+        assert_eq!(fs::read(target).unwrap(), b"copper");
+        assert_eq!(fs::read(root.join(&o.source)).unwrap(), b"original");
+        assert!(approve(root, &draft).is_err());
+        assert!(send(root, &o).is_err());
+        let history = history(root, &o.source).unwrap();
+        assert!(history.pending.is_none());
+        assert_eq!(history.receipts, vec![(o, receipt)]);
+    }
+
+    #[test]
+    fn stale_staged_source_and_unreviewed_companion_cannot_be_imported() {
+        let (tmp, o) = fixture();
+        let r = tmp.path();
+        let plan = send(r, &o).unwrap();
+        let staged = r.join(&plan.item.path);
+        let companion = staged.with_extension("png");
+        fs::write(&companion, "extra").unwrap();
+        assert!(approve(r, &plan).is_err());
+        fs::remove_file(companion).unwrap();
+        fs::write(&staged, "changed").unwrap();
+        assert!(approve(r, &plan).is_err());
+        assert!(discard(r, &plan).is_err());
+        assert_eq!(fs::read(&staged).unwrap(), b"changed");
+        fs::write(&staged, "copper").unwrap();
+        fs::write(r.join(&o.source), "changed").unwrap();
+        assert!(approve(r, &plan).is_err());
+        discard(r, &plan).unwrap();
+        assert!(!staged.exists());
+        assert!(!r.join(&plan.plan.files[0].destination).exists());
+        assert!(send(r, &o).is_err());
+    }
+
+    #[test]
+    fn discard_and_restage_invalidates_the_former_choice_and_branch() {
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        let draft = send(root, &o).unwrap();
+        discard(root, &draft).unwrap();
+        let new = send(root, &o).unwrap();
+        assert_eq!(new.item.revision, 2);
+        assert!(approve(root, &draft).is_err());
+        git(root, &["checkout", "-q", "-b", "elsewhere"]).unwrap();
+        assert!(approve(root, &new).is_err());
+        let refreshed = history(root, &o.source).unwrap().pending.unwrap();
+        assert!(approve(root, &refreshed).is_err());
+        assert!(!root.join(&new.plan.files[0].destination).exists());
+    }
+
+    #[test]
+    fn never_overwrite_a_destination_that_appears_during_review() {
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        let draft = send(root, &o).unwrap();
+        let dest = root.join(&draft.plan.files[0].destination);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, "artist").unwrap();
+        assert!(approve(root, &draft).is_err());
+        let reloaded = history(root, &o.source).unwrap().pending.unwrap();
+        assert!(approve(root, &reloaded).is_err());
+        discard(root, &reloaded).unwrap();
+        assert!(send(root, &o).is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"artist");
+    }
+
+    #[test]
+    fn replaced_version_has_its_own_receipt_and_preserves_the_unity_id() {
+        let (tmp, mut o) = fixture();
+        let root = tmp.path();
+        let first = approve(root, &send(root, &o).unwrap()).unwrap();
+        let dest = root.join(&first.destination);
+        let meta = dest.with_extension("glb.meta");
+        let id = fs::read(&meta).unwrap();
+        o.recipe = "Jade".into();
+        let next = stage(root, &o, AssetKind::Model, b"jade", &digest(b"jade")).unwrap();
+        assert_eq!(next.plan.files[0].action(), "Replace");
+        let last = approve(root, &next).unwrap();
+        assert_eq!(last.parent, first.commit);
+        assert_eq!(last.revision, 2);
+        assert_eq!(fs::read(&meta).unwrap(), id);
+        let h = history(root, &o.source).unwrap();
+        assert_eq!(h.current, Some(digest(b"jade")));
+        assert_eq!(h.receipts.len(), 2);
+        assert_eq!(h.receipts[0].1, last);
+        fs::write(&dest, b"painted").unwrap();
+        assert!(history(root, &o.source).unwrap().current.is_none());
+        assert!(send(root, &o).is_err());
+        fs::remove_file(&dest).unwrap();
+        assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn interrupted_receipt_recovers_exactly_one_commit_and_never_replays() {
+        let (tmp, o) = fixture();
+        let r = tmp.path();
+        let staged = send(r, &o).unwrap();
+        let run = |sql: &str| open(r).unwrap().db.with(|c| c.execute_batch(sql)).unwrap();
+        run("CREATE TRIGGER interrupt BEFORE INSERT ON meta WHEN NEW.key LIKE 'review-import-v1:%' BEGIN SELECT RAISE(ABORT, 'test interruption'); END;");
+        assert!(approve(r, &staged).is_err());
+        let committed = git(r, &["rev-parse", "HEAD"]).unwrap();
+        assert_ne!(committed.trim(), staged.plan.base().unwrap().1);
+        run("DROP TRIGGER interrupt");
+        assert!(approve(r, &staged).is_err());
+        let pending = history(r, &o.source).unwrap().pending.unwrap();
+        assert!(matches!(pending.plan.recovery, Some(Recovery::Confirm(_))));
+        assert!(discard(r, &pending).is_err());
+        let receipt = approve(r, &pending).unwrap();
+        assert_eq!(receipt.commit, committed.trim());
+        assert!(approve(r, &pending).is_err());
+        assert_eq!(git(r, &["rev-parse", "HEAD"]).unwrap(), committed);
+    }
+
+    #[test]
+    fn failed_queue_insert_rolls_back_and_competing_operations_are_refused() {
+        let (tmp, o) = fixture();
+        let r = tmp.path();
+        let q = open(r).unwrap();
+        assert!(send(r, &o).is_err());
+        q.db.with(|c|c.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON review_items BEGIN SELECT RAISE(ABORT, 'interrupted'); END;")).unwrap();
+        drop(q);
+        assert!(send(r, &o).is_err());
+        assert!(!r
+            .join(stage_path(&o.source, AssetKind::Model).unwrap())
+            .exists());
+        open(r)
+            .unwrap()
+            .db
+            .with(|c| c.execute_batch("DROP TRIGGER interrupt"))
+            .unwrap();
+        assert!(send(r, &o).is_ok());
+    }
+
+    #[test]
+    fn preview_without_git_never_creates_a_queue_or_stages_a_pointer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        fs::create_dir(r.join("Assets")).unwrap();
+        let path = Path::new("Assets/lamp.glb");
+        fs::write(
+            r.join(path),
+            format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 2048\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        assert!(read_source(r, path).is_err());
+        assert!(!history(r, path).unwrap().writable);
+        assert!(!r.join(".git").exists());
+        assert!(stage_path(path, AssetKind::Audio).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_source_or_staging_folder_is_refused() {
+        let (tmp, mut o) = fixture();
+        let r = tmp.path();
+        std::os::unix::fs::symlink(r.join(&o.source), r.join("Assets/link.glb")).unwrap();
+        let src = std::mem::replace(&mut o.source, "Assets/link.glb".into());
+        assert!(send(r, &o).is_err());
+        o.source = src;
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), r.join("_Staging")).unwrap();
+        assert!(send(r, &o).is_err());
+        assert!(outside.path().read_dir().unwrap().next().is_none());
+    }
+}

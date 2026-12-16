@@ -118,6 +118,9 @@ pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&s
 
 impl StudioApp {
     pub(super) fn forge_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor_visible() {
+            if let Some(panel) = self.variant_panel(cx) { return panel; }
+        }
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         let kind = self.forge.kind;
@@ -148,6 +151,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_3()
+            .when(self.editor_visible(), |d| d.child(self.variant_sources(cx)))
             .child(crate::app::desk::pair(wide,
                 sections.panel("Asset brief")
                 .when(self.editor_visible(), |d| d.child(button("forge-outputs", "Preview outputs and compare variants", ACCENT)

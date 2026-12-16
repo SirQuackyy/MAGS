@@ -349,6 +349,13 @@ impl Peek {
                     .px_1()
                     .h(px(24.))
                     .child(label(note).flex_1().min_w_0().truncate().text_xs())
+                    .when(variants::supported(&self.path), |d| {
+                        let src = self.path.clone();
+                        d.child(div().id("forge-variants").px_1().cursor_pointer().text_color(rgb(0x9bc1ff))
+                            .child("Variants").on_click(cx.listener(move |s, _, _, cx| {
+                                if s.editor.project.selected() == Some(&src) { s.open_variants(src.clone(), cx); }
+                            })))
+                    })
                     .child(
                         div()
                             .id("asset-review")

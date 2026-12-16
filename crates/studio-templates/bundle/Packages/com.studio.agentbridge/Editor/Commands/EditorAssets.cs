@@ -94,11 +94,92 @@ namespace Studio.AgentBridge
             };
         }
 
+        // A local Git receipt is independent of the Editor import result. Require
+        // the exact approved path, GUID and content before asking Unity to reload it.
+        static JObject VerifyVariant(JObject args)
+        {
+            string path = CliArgs.RequireStr(args, "path");
+            string guid = CliArgs.RequireStr(args, "guid");
+            string sha = CliArgs.RequireStr(args, "sha256");
+            CheckParts(path);
+            var ext = Path.GetExtension(path);
+            if (!path.StartsWith("Assets/_Project/", StringComparison.Ordinal) ||
+                !path.Contains("/forge/") || !new[]{".glb", ".png", ".wav"}.Contains(ext))
+                throw new CliException("Select an imported Forge variant.");
+            CheckLocal(path);
+            CheckLocal(path + ".meta");
+            if (Hash(path) != sha || guid.Length != 32 || !guid.All(Uri.IsHexDigit))
+                throw new CliException("The variant changed. Refresh Project.");
+            // An unfocused Editor may not have seen this new file. A GUID
+            // lookup alone cannot distinguish that from an external move.
+            var known = !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets));
+            if (known)
+            {
+                if (GuidAt(path) != guid) throw new CliException("The imported GUID changed.");
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(AssetDatabase.GUIDToAssetPath(guid)) ||
+                    Hash(path+".meta") != CliArgs.RequireStr(args, "metadata") ||
+                    !File.ReadLines(ProjectPaths.Full(path+".meta")).Take(8).Any(line=>line.TrimEnd()=="guid: "+guid))
+                    throw new CliException("The pending Unity identity changed. Refresh Project.");
+            }
+            var before = known ? AssetDatabase.LoadMainAssetAtPath(path) : null;
+            var importer = known ? AssetImporter.GetAtPath(path) : null;
+            if ((before && EditorUtility.IsDirty(before)) || (importer && EditorUtility.IsDirty(importer)))
+                throw new CliException("Save pending import settings in Unity before checking this variant.");
+            if (args["fixSprite"] != null && args["fixSprite"].Type != JTokenType.Null)
+            {
+                if (ext != ".png" || !(before is Cubemap) || !(importer is TextureImporter texture) ||
+                    !AssetDatabase.IsOpenForEdit(path+".meta") || Hash(path+".meta") != (string)args["fixSprite"])
+                    throw new CliException("Texture import settings changed. Inspect the variant again.");
+                // Only the explicit correction changes settings. Keep the texture bytes intact.
+                texture.textureShape = TextureImporterShape.Texture2D;
+                texture.textureType = TextureImporterType.Sprite;
+                texture.spriteImportMode = SpriteImportMode.Single;
+                texture.SaveAndReimport();
+            }
+            else AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            CheckLocal(path);
+            CheckLocal(path + ".meta");
+            if (Hash(path) != sha || GuidAt(path) != guid)
+                throw new CliException("The file or importer changed during verification.");
+            var asset = AssetDatabase.LoadMainAssetAtPath(path);
+            var result = new JObject {
+                ["path"]=path, ["guid"]=guid, ["sha256"]=sha, ["epoch"]=Bridge.Epoch,
+                ["type"]=asset ? asset.GetType().Name : "Unknown", ["usable"]=false
+            };
+            if (ext == ".png" && asset is Cubemap)
+                result["fixSprite"] = Hash(path + ".meta");
+            if (ext == ".png" && asset is Texture2D tex)
+            {
+                result["width"]=tex.width;
+                result["height"]=tex.height;
+                result["usable"]=tex.width>0 && tex.height>0;
+            }
+            else if (ext == ".wav" && asset is AudioClip clip)
+            {
+                result["samples"]=clip.samples;
+                result["rate"]=clip.frequency;
+                result["channels"]=clip.channels;
+                result["usable"]=clip.samples>0 && clip.channels>0 && clip.frequency>0;
+            }
+            else if (ext == ".glb" && asset is GameObject model)
+            {
+                int meshes = model.GetComponentsInChildren<MeshFilter>(true).Count(m=>m.sharedMesh && m.sharedMesh.vertexCount>0)
+                    + model.GetComponentsInChildren<SkinnedMeshRenderer>(true).Count(m=>m.sharedMesh && m.sharedMesh.vertexCount>0);
+                result["meshes"]=meshes;
+                result["usable"]=meshes>0;
+            }
+            return result;
+        }
+
         internal static JObject Run(string op, JObject args)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                 throw new CliException("Finish the current Unity operation and return to Edit Mode.");
+            if (op=="assetVerify") return VerifyVariant(args);
             if (op=="assetLocate")
             {
                 var ids=args["guids"] as JArray;

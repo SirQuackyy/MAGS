@@ -8,6 +8,7 @@ mod organize;
 mod peek;
 mod settings;
 mod thumbnail;
+pub(super) mod variants;
 use peek::Peek;
 use settings::{Scale, Settings};
 use std::cell::RefCell;

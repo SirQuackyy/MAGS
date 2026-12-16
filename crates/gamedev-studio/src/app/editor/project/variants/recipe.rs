@@ -1,0 +1,474 @@
+//! Deterministic local edits. The GLB binary payload (geometry, animation,
+//! embedded resources) is copied verbatim. No external URI is dereferenced.
+use super::*;
+use anyhow::{bail, Context as _};
+use serde_json::{json, Value};
+use std::io::Cursor;
+
+pub(super) struct ModelReport {
+    pub vertices: usize,
+    pub triangles: usize,
+    pub meshes: usize,
+    pub materials: Vec<String>,
+    pub textures: Vec<(u32, u32)>,
+    pub uv_meshes: usize,
+    pub base: [f32; 3],
+}
+
+pub(super) struct Take {
+    pub title: &'static str,
+    pub detail: String,
+    pub info: String,
+    pub report: Option<ModelReport>,
+    pub path: PathBuf,
+    pub sha: String,
+    pub bytes: usize,
+    pub image: Arc<RenderImage>,
+}
+pub(super) struct Set {
+    pub source: PathBuf,
+    pub kind: AssetKind,
+    pub takes: Vec<Take>,
+    pub _temp: tempfile::TempDir,
+}
+pub(in crate::app::editor) fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "glb" | "wav" | "png"))
+}
+
+const PALETTES: [(&str, [f32; 3]); 3] = [
+    ("Copper", [1., 0.38, 0.17]),
+    ("Glacier", [0.23, 0.70, 1.]),
+    ("Jade", [0.23, 1., 0.49]),
+];
+
+fn u32_at(b: &[u8], pos: usize) -> Result<usize> {
+    Ok(u32::from_le_bytes(
+        b.get(pos..pos + 4)
+            .context("Incomplete media header")?
+            .try_into()?,
+    ) as usize)
+}
+
+fn tint_glb(source: &[u8], tint: [f32; 3]) -> Result<Vec<u8>> {
+    ensure!(
+        source.get(..4) == Some(b"glTF")
+            && u32_at(source, 4)? == 2
+            && u32_at(source, 8)? == source.len()
+            && source.get(16..20) == Some(b"JSON"),
+        "Choose a complete GLB 2 model"
+    );
+    let offset = 20 + u32_at(source, 12)?;
+    ensure!(
+        offset <= source.len() && offset % 4 == 0 && offset <= 512 * 1024 + 20,
+        "Invalid or very large GLB manifest"
+    );
+    let mut doc: Value = serde_json::from_slice(&source[20..offset])?;
+    ensure!(doc.is_object(), "Invalid GLB manifest");
+    for list in ["buffers", "images"] {
+        for row in doc[list].as_array().into_iter().flatten() {
+            ensure!(
+                row.get("uri").is_none(),
+                "Use a self-contained GLB with embedded resources"
+            );
+        }
+    }
+    let count = doc["materials"].as_array().map_or(0, Vec::len);
+    let mut add = false;
+    for mesh in doc["meshes"].as_array_mut().context("Missing geometry")? {
+        ensure!(mesh.is_object(), "Invalid mesh");
+        for p in mesh["primitives"]
+            .as_array_mut()
+            .context("Missing primitives")?
+        {
+            ensure!(p.is_object(), "Invalid mesh primitive");
+            if p.get("material").is_none() {
+                p["material"] = json!(count);
+                add = true;
+            } else {
+                ensure!(
+                    p["material"].as_u64().is_some_and(|v| v < count as u64),
+                    "Invalid material"
+                );
+            }
+        }
+    }
+    if doc.get("materials").is_none() {
+        doc["materials"] = json!([]);
+    }
+    let materials = doc["materials"]
+        .as_array_mut()
+        .context("Invalid materials")?;
+    if add {
+        materials.push(json!({"name":"Forge Tint"}));
+    }
+    for m in materials {
+        ensure!(m.is_object(), "Invalid material");
+        if m.get("pbrMetallicRoughness").is_none() {
+            m["pbrMetallicRoughness"] = json!({});
+        }
+        let pbr = m["pbrMetallicRoughness"]
+            .as_object_mut()
+            .context("Invalid PBR settings")?;
+        let mut rgba: [f32; 4] = if let Some(v) = pbr.get("baseColorFactor") {
+            serde_json::from_value(v.clone())?
+        } else {
+            [1.; 4]
+        };
+        ensure!(rgba.iter().all(|v| (0.0..=1.).contains(v)), "Invalid color");
+        for i in 0..3 {
+            rgba[i] *= tint[i];
+        }
+        pbr.insert("baseColorFactor".into(), json!(rgba));
+    }
+    let mut header = serde_json::to_vec(&doc)?;
+    while header.len() % 4 != 0 {
+        header.push(b' ');
+    }
+    let total = 20 + header.len() + source.len() - offset;
+    ensure!(
+        total as u64 <= forge::LIMIT,
+        "Variant exceeds the preview budget"
+    );
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&source[..8]);
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend(header);
+    out.extend_from_slice(&source[offset..]);
+    Ok(out)
+}
+
+fn png(bytes: &[u8]) -> Result<image::RgbaImage> {
+    // APNG and high-bit-depth sources must not silently become single 8-bit frames.
+    ensure!(
+        bytes.get(24) == Some(&8) && matches!(bytes.get(25), Some(2 | 6)),
+        "Use an 8-bit RGB or RGBA PNG"
+    );
+    let mut off = 8;
+    while let Some(header) = bytes.get(off..off + 8) {
+        ensure!(
+            &header[4..8] != b"acTL",
+            "Animated PNGs need an animation preview"
+        );
+        if &header[4..8] == b"IDAT" {
+            break;
+        }
+        off += 12 + u32::from_be_bytes(header[..4].try_into()?) as usize;
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode()?;
+    ensure!(
+        matches!(
+            decoded.color(),
+            image::ColorType::Rgba8 | image::ColorType::Rgb8
+        ),
+        "Use an 8-bit RGB or RGBA image"
+    );
+    Ok(decoded.into_rgba8())
+}
+fn tint_png(pixels: &image::RgbaImage, factor: [f32; 3]) -> Result<Vec<u8>> {
+    let mut result = pixels.clone();
+    for p in result.pixels_mut() {
+        for c in 0..3 {
+            p[c] = (p[c] as f32 * factor[c]).round() as u8;
+        }
+    }
+    let mut bytes = Cursor::new(vec![]);
+    result.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(bytes.into_inner())
+}
+
+fn gain(input: &[u8], db: f32) -> Result<Vec<u8>> {
+    ensure!(
+        input.get(..4) == Some(b"RIFF")
+            && input.get(8..12) == Some(b"WAVE")
+            && u32_at(input, 4)? + 8 == input.len(),
+        "Choose a PCM16 WAV"
+    );
+    let mut out = input.to_vec();
+    let (mut start, mut channels, mut found) = (12, 0, false);
+    while start < input.len() {
+        let end = start + 8 + u32_at(input, start + 4)?;
+        ensure!(end <= input.len(), "Incomplete WAV chunk");
+        let body = &input[start + 8..end];
+        match &input[start..start + 4] {
+            b"fmt " => {
+                ensure!(
+                    body.len() >= 16
+                        && body[..2] == [1, 0]
+                        && body[14..16] == [16, 0]
+                        && channels == 0,
+                    "Use an uncompressed PCM16 WAV"
+                );
+                channels = u16::from_le_bytes(body[2..4].try_into()?) as usize;
+                ensure!(
+                    u16::from_le_bytes(body[12..14].try_into()?) as usize == channels * 2
+                        && u32_at(body, 8)? == u32_at(body, 4)? * channels * 2,
+                    "Inconsistent PCM header"
+                );
+                ensure!(
+                    (1..=8).contains(&channels) && (8000..=192000).contains(&u32_at(body, 4)?),
+                    "Unsupported WAV format"
+                );
+            }
+            b"data" => {
+                ensure!(
+                    channels > 0 && !found && !body.is_empty() && body.len() % (channels * 2) == 0,
+                    "Expected one complete audio take"
+                );
+                found = true;
+                let factor = 10f32.powf(db / 20.);
+                for pair in out[start + 8..end].chunks_exact_mut(2) {
+                    let v = i16::from_le_bytes([pair[0], pair[1]]);
+                    pair.copy_from_slice(&((v as f32 * factor).round() as i16).to_le_bytes());
+                }
+            }
+            _ => {}
+        }
+        start = end + body.len() % 2;
+    }
+    ensure!(found && start == input.len(), "Missing PCM samples");
+    Ok(out)
+}
+
+fn image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for px in pixels.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+pub(super) fn build(root: &Path, source: PathBuf) -> Result<Set> {
+    let bytes = forge::read_source(root, &source)?;
+    let ext = source
+        .extension()
+        .and_then(|s| s.to_str())
+        .context("Missing format")?
+        .to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "glb" => AssetKind::Model,
+        "png" => AssetKind::Sprite,
+        "wav" => AssetKind::Audio,
+        _ => bail!("Choose a GLB, PNG or WAV file"),
+    };
+    let temp = tempfile::tempdir()?;
+    let mut takes = vec![];
+    let mut audio_scale = None;
+    let picture = if kind == AssetKind::Sprite {
+        Some(png(&bytes)?)
+    } else {
+        None
+    };
+    for i in 0..4 {
+        let (title, detail, body) = if i == 0 {
+            (
+                "Original",
+                "Source · read only".to_owned(),
+                std::borrow::Cow::Borrowed(bytes.as_slice()),
+            )
+        } else if kind == AssetKind::Audio {
+            let (label, db) = [("Soft", -3.), ("Quiet", -6.), ("Distant", -12.)][i - 1];
+            (
+                label,
+                format!("{db} dB · PCM16"),
+                std::borrow::Cow::Owned(gain(&bytes, db)?),
+            )
+        } else {
+            let (label, factor) = PALETTES[i - 1];
+            let data = match &picture {
+                Some(p) => tint_png(p, factor)?,
+                None => tint_glb(&bytes, factor)?,
+            };
+            (
+                label,
+                format!(
+                    "RGB × {:.2} / {:.2} / {:.2}",
+                    factor[0], factor[1], factor[2]
+                ),
+                std::borrow::Cow::Owned(data),
+            )
+        };
+        ensure!(body.len() as u64 <= forge::LIMIT, "Output exceeds 32 MiB");
+        let path = temp.path().join(format!("{title}.{ext}"));
+        std::fs::write(&path, &body)?;
+        let info;
+        let mut report = None;
+        let preview = match kind {
+            AssetKind::Sprite => {
+                let pixels = png(&body)?;
+                info = format!(
+                    "{} × {} px   ·   RGBA   ·   Alpha preserved",
+                    pixels.width(),
+                    pixels.height()
+                );
+                image::DynamicImage::ImageRgba8(pixels)
+                    .thumbnail(1024, 768)
+                    .into_rgba8()
+            }
+            AssetKind::Model => {
+                let tile = thumbnail::model(&body)?;
+                let scene = studio_mesh::scene::load_scene(&path)?;
+                let tris = scene.triangle_count();
+                let size =
+                    studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene))
+                        .context("Invalid bounds")?;
+                let dim = size.1 - size.0;
+                let center = (size.0 + size.1) * 0.5;
+                report = Some(ModelReport {
+                    vertices: scene.meshes.iter().map(|m| m.source_vertex_count).sum(),
+                    triangles: tris,
+                    meshes: scene.meshes.len(),
+                    materials: scene.materials.clone(),
+                    textures: scene.textures.iter().map(|t| (t.width, t.height)).collect(),
+                    uv_meshes: scene
+                        .meshes
+                        .iter()
+                        .filter(|m| {
+                            m.uv0
+                                .as_ref()
+                                .is_some_and(|uv| !uv.is_empty() && uv.len() == m.positions.len())
+                        })
+                        .count(),
+                    base: [center.x, size.0.y, center.z],
+                });
+                ensure!(tris > 0 && dim.is_finite(), "No finite model geometry");
+                info = format!(
+                    "{tris} tris  ·  {} mat  ·  {} tex  ·  {:.2} × {:.2} × {:.2} m{}",
+                    scene.materials.len(),
+                    scene.textures.len(),
+                    dim.x,
+                    dim.y,
+                    dim.z,
+                    if scene.textures.is_empty() {
+                        ""
+                    } else {
+                        "  ·  Color only"
+                    }
+                );
+                tile
+            }
+            AssetKind::Audio => {
+                let (tile, scale) = thumbnail::scaled_waveform(&body, audio_scale)?;
+                audio_scale = Some(scale);
+                info = "PCM16   ·   Same timing and channels   ·   Shared waveform scale".into();
+                tile
+            }
+            _ => unreachable!(),
+        };
+        takes.push(Take {
+            title,
+            detail,
+            info,
+            report,
+            path,
+            sha: forge::digest(&body),
+            bytes: body.len(),
+            image: image(preview),
+        });
+    }
+    Ok(Set {
+        source,
+        kind,
+        takes,
+        _temp: temp,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glb(doc: Value) -> Vec<u8> {
+        let mut manifest = serde_json::to_vec(&doc).unwrap();
+        while manifest.len() % 4 != 0 {
+            manifest.push(b' ');
+        }
+        let mut data = b"glTF\x02\0\0\0".to_vec();
+        data.extend_from_slice(&((32 + manifest.len()) as u32).to_le_bytes());
+        data.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+        data.extend_from_slice(b"JSON");
+        data.extend(manifest);
+        data.extend_from_slice(b"\x04\0\0\0BIN\0test");
+        data
+    }
+
+    #[test]
+    fn material_factors_keep_alpha_roughness_and_binary_payload() {
+        let src = glb(json!({"meshes":[{"primitives":[{"material":0},{}]}],
+          "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0.5,0.25,0.75],"roughnessFactor":0.25}}]}));
+        let result = tint_glb(&src, [0.5, 0.5, 1.]).unwrap();
+        let end = 20 + u32_at(&result, 12).unwrap();
+        assert_eq!(u32_at(&result, 8).unwrap(), result.len());
+        assert_eq!(&result[end..], &src[src.len() - 12..]);
+        let doc: Value = serde_json::from_slice(&result[20..end]).unwrap();
+        let material = &doc["materials"][0]["pbrMetallicRoughness"];
+        assert_eq!(material["baseColorFactor"], json!([0.5, 0.25, 0.25, 0.75]));
+        assert_eq!(material["roughnessFactor"], 0.25);
+        assert_eq!(doc["meshes"][0]["primitives"][1]["material"], 1);
+        assert_eq!(
+            doc["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"],
+            json!([0.5, 0.5, 1.0, 1.0])
+        );
+        assert_eq!(result, tint_glb(&src, [0.5, 0.5, 1.]).unwrap());
+    }
+
+    #[test]
+    fn malformed_or_external_models_are_never_resolved() {
+        for bad in [
+            json!({"meshes":[{"primitives":[{}]}],"images":[{"uri":"file:///outside.png"}]}),
+            json!({"meshes":[{"primitives":[{}]}],"buffers":[{"uri":"https://example.invalid/mesh"}]}),
+            json!({"meshes":[{"primitives":[{"material":12}]}]}),
+            json!({"meshes":[null]}),
+            json!({"meshes":[0]}),
+            json!([]),
+        ] {
+            assert!(tint_glb(&glb(bad), [1.; 3]).is_err());
+        }
+        let valid = glb(json!({"meshes":[{"primitives":[{}]}]}));
+        for n in 0..valid.len() {
+            assert!(tint_glb(&valid[..n], [1.; 3]).is_err());
+        }
+    }
+
+    #[test]
+    fn png_compare_preserves_alpha_dimensions_and_source() {
+        let pixels = image::RgbaImage::from_pixel(4, 2, image::Rgba([240, 140, 60, 125]));
+        let bytes = tint_png(&pixels, [0.5, 1., 0.25]).unwrap();
+        let changed = png(&bytes).unwrap();
+        assert_eq!(changed.dimensions(), (4, 2));
+        assert_eq!(changed.get_pixel(1, 1).0, [120, 140, 15, 125]);
+        assert_eq!(pixels.get_pixel(1, 1).0, [240, 140, 60, 125]);
+        let mut animated = bytes.clone();
+        animated.splice(33..33, b"\0\0\0\0acTL\0\0\0\0".iter().copied());
+        assert!(png(&animated).unwrap_err().to_string().contains("Animated"));
+        let mut high = bytes;
+        high[24] = 16;
+        assert!(png(&high).is_err());
+    }
+
+    #[test]
+    fn pcm_preserves_metadata_and_time_and_uses_one_waveform_scale() {
+        let mut src=b"RIFF\0\0\0\0WAVEJUNK\x01\0\0\0X\0fmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0w\x01\0\x02\0\x10\0data\x04\0\0\0\0\x80\xff\x7f".to_vec();
+        let size = src.len() as u32 - 8;
+        src[4..8].copy_from_slice(&size.to_le_bytes());
+        let quiet = gain(&src, -6.).unwrap();
+        assert_eq!(src.len(), quiet.len());
+        assert_eq!(src[..src.len() - 4], quiet[..quiet.len() - 4]);
+        let sample = i16::from_le_bytes(quiet[quiet.len() - 2..].try_into().unwrap());
+        assert!((16420..16425).contains(&sample));
+        let (a, scale) = thumbnail::scaled_waveform(&src, None).unwrap();
+        let (b, _) = thumbnail::scaled_waveform(&quiet, Some(scale)).unwrap();
+        assert_ne!(a, b);
+        src[36] = 1;
+        assert!(gain(&src, -6.).is_err());
+        src.pop();
+        assert!(gain(&src, -6.).is_err());
+    }
+}

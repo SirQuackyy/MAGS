@@ -452,6 +452,7 @@ pub(super) struct Editor {
     files: Vec<PathBuf>,
     files_limited: bool,
     project: project::Browser,
+    variants: project::variants::Variants,
     cached: Option<cached_still::Capture>,
     missing_capture: bool,
     cache_request: Option<Arc<()>>,
@@ -927,6 +928,7 @@ impl StudioApp {
             || e.retry_at.is_some_and(|at| Instant::now() >= at);
         if reset || (!visible && e.link.is_some()) {
             e.dismiss_cached(cx);
+            e.variants.close(cx);
             e.project.clear(cx);
             e.project.close_preview(cx);
             let mut next = Editor::new();
@@ -973,6 +975,9 @@ impl StudioApp {
             e.project.suspend(cx);
         } else if visible {
             e.project.animate(cx);
+        }
+        if self.tab != Tab::Forge && e.variants.source.is_some() {
+            e.variants.close(cx);
         }
         if self.tab != Tab::Review && e.outputs.root.is_some() {
             e.outputs.return_view(&mut e.project, cx);
