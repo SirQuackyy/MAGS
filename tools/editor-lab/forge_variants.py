@@ -570,7 +570,8 @@ def run(args):
             moved.rename(source)
         originals[names[2]] = original_sha
     image = replay("image", 11)
-    need(all(expanded(r) for r in image[3:7])
+    need(all(expanded(r) and r["height"] > image[2]["height"]
+             and 0 < r["stage_bottom"] <= r["window_height"] for r in image[3:7])
          and not image[7]["enlarged"] and image[7]["height"] == 174, "Image frame size lost")
     need(image[4]["fill"] and image[5]["fill"] and not image[6]["fill"]
          and not image[-1]["pending"] and not image[-1]["receipt"] and head() == prev, "Image discard")

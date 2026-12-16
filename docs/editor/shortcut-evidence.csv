@@ -19,10 +19,10 @@ K17,Hierarchy / Project,Select or extend range,Shift+Click,Shift+Click,partial,"
 K18,Hierarchy / Project,Toggle selection,Ctrl+Click,Cmd+Click,partial,"combined64/dev69a/project_selection/input.log · Project Ctrl/Cmd-click toggle, empty selection and multiple-file move guard. Hierarchy group selection remains open."
 K19,Hierarchy / Project,Navigate rows / branches,Arrow keys,Arrow keys,partial,"hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. combined64/dev69e/keys/input.log covers arrows across Project pages. Right moved from the model to audio in project49/integrated/first.log."
 K20,Hierarchy / Project,Reveal / open selection,Double-click,Double-click,partial,hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open.
-K21,Scene,View tool,Q,Q,partial,input-c.log tool selection and Inspector guidance only
-K22,Scene,Move tool,W,W,partial,input-c.log tool selection and Inspector guidance only · scene30/handles2/input.log · projected Unity handle and changed pixels
-K23,Scene,Rotate tool,E,E,partial,input-c.log tool selection and Inspector guidance only and Inspector drag · scene30/handles2/input.log · projected Unity handle and changed pixels
-K24,Scene,Scale tool,R,R,partial,input-c.log tool selection and Inspector guidance only · scene30/handles2/input.log · projected Unity handle and changed pixels
+K21,Scene,View tool,Q,Q,partial,input-c.log tool state
+K22,Scene,Move tool,W,W,partial,input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels
+K23,Scene,Rotate tool,E,E,partial,input-c.log tool state and Inspector drag · scene30/handles2/input.log · projected Unity handle and changed pixels
+K24,Scene,Scale tool,R,R,partial,input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels
 K25,Scene,Rect tool,T,T,partial,input-c.log Unity fallback only
 K26,Scene,Combined transform tool,Y,Y,partial,input-c.log tool selection and Inspector guidance only
 K27,Scene,Frame selection,F,F,partial,panels-final.log and panels1-small.png

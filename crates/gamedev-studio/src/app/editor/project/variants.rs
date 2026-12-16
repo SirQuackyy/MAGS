@@ -530,8 +530,6 @@ impl StudioApp {
         let deciding_image = v.confirm.is_some() && set.kind == AssetKind::Sprite;
         let height = if deciding_image {
             (self.nav.window_height - 530.).clamp(110., 250.)
-        } else if v.enlarged && selected.channels.is_some() {
-            (self.nav.window_height - 540.).clamp(166., 304.)
         } else if v.enlarged {
             // Keep the variant rail and staging action in the window on a laptop.
             // Taller displays can use the full 304-point inspection area.
@@ -840,7 +838,10 @@ impl StudioApp {
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover(|d| d.border_color(rgb(0x8eb4ee)))
-                .when(!v.geometry.open && v.audit.is_none(), |d| {
+                // In a larger image preview, trade thumbnail height for the
+                // channel row. Keep every variant selectable by name.
+                .when(!v.geometry.open && v.audit.is_none()
+                    && !(v.enlarged && selected.channels.is_some()), |d| {
                     d.child(
                         img(take.image.clone())
                             .w_full()
