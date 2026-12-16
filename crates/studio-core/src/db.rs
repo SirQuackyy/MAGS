@@ -876,19 +876,60 @@ impl Db {
             tx.commit()?;
             return Ok(None)
         };
-        let (status,note,destination)=match decision {
-            ReviewDecision::Accept=>(ReviewStatus::Imported,None,Some(crate::phone_assets::import(root,&item,expected)?)),
-            ReviewDecision::Reject{reason}=>(ReviewStatus::Rejected,Some(reason),None),
-            ReviewDecision::SendBack{feedback}=>(ReviewStatus::SentBack,Some(feedback),None),
+        if matches!(decision, ReviewDecision::Accept) {
+            // File publication and SQL cannot commit atomically. The exact
+            // bytes, private index and recovery record stay on disk until the
+            // review, receipt and idempotency key have all committed together.
+            let (receipt, dir, included) = match crate::phone_assets::import(root, &item, expected) {
+                Ok(result) => result,
+                Err(e) => {
+                    if matches!(e.downcast_ref::<crate::review::ImportFailure>(),
+                        Some(crate::review::ImportFailure::Inspect))
+                    {
+                        tx.execute("INSERT INTO meta(key,value) VALUES(?1,'uncertain')", [ticket])?;
+                        tx.commit()?;
+                    }
+                    return Err(e);
+                }
+            };
+            item.status = ReviewStatus::Imported;
+            item.destination = Some(receipt.destination.clone());
+            let persist = (|| -> Result<()> {
+                anyhow::ensure!(receipt.matches(&item), "Unexpected import receipt");
+                let changed = tx.execute(
+                    "UPDATE review_items SET status='imported',destination=?2,decided_ms=?3
+                     WHERE id=?1 AND status='pending' AND revision=?4 AND sha256=?5",
+                    params![id, receipt.destination, now_ms(), item.revision, item.sha256],
+                )?;
+                anyhow::ensure!(changed == 1, "Review changed during import");
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",
+                    params![crate::review::ImportReceipt::key(id), serde_json::to_string(&receipt)?, ticket])?;
+                tx.commit()?;
+                Ok(())
+            })();
+            if persist.is_err() {
+                // A failed COMMIT can have an unknown outcome. Never overwrite
+                // a confirmed ticket. The worktree journal independently prevents
+                // replay if SQLite remains unavailable.
+                let _ = conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'uncertain')", [ticket]);
+                return Err(crate::review::ImportFailure::Inspect.into());
+            }
+            crate::review::cleanup_import(&item, &included, &dir);
+            return Ok(Some(item));
+        }
+        let (status,note)=match decision {
+            ReviewDecision::Accept=>unreachable!(),
+            ReviewDecision::Reject{reason}=>(ReviewStatus::Rejected,reason),
+            ReviewDecision::SendBack{feedback}=>(ReviewStatus::SentBack,feedback),
         };
-        if let Some(note)=note {anyhow::ensure!(!note.trim().is_empty()&&note.len()<=4000&&!note.contains('\0'),"Include feedback")}
+        anyhow::ensure!(!note.trim().is_empty()&&note.len()<=4000&&!note.contains('\0'),"Include feedback");
         tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')",[ticket])?;
-        tx.execute("UPDATE review_items SET status=?2,feedback=COALESCE(?3,feedback),destination=?4,decided_ms=?5 WHERE id=?1 AND status='pending'",
-            params![id,enum_str(&status),note,destination,now_ms()])?;
+        tx.execute("UPDATE review_items SET status=?2,feedback=?3,destination=NULL,decided_ms=?4 WHERE id=?1 AND status='pending'",
+            params![id,enum_str(&status),note,now_ms()])?;
         tx.commit()?;
         item.status=status;
-        item.destination=destination;
-        if let Some(note)=note {item.feedback=Some(note.clone());}
+        item.destination=None;
+        item.feedback=Some(note.clone());
         Ok(Some(item))
     }
 

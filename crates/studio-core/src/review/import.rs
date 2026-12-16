@@ -1,4 +1,4 @@
-//! A desktop approval spans Git, the working tree and SQLite. Git cannot join
+//! A desktop or Companion approval spans Git, the working tree and SQLite. Git cannot join
 //! the database transaction. Keep the staged inputs and a private recovery
 //! record until all three agree. Never replay a commit after an ambiguous exit.
 use super::*;
@@ -348,6 +348,23 @@ pub(super) fn commit(
     item: &ReviewItem,
     expected: Option<&ImportPlan>,
 ) -> Result<(ImportReceipt, PathBuf)> {
+    commit_inner(item, expected, false)
+}
+
+/// Companion offers are add-only. Re-establish this restriction inside the
+/// journaled importer, after rebuilding the human comparison.
+pub(crate) fn commit_new(
+    item: &ReviewItem,
+    expected: &ImportPlan,
+) -> Result<(ImportReceipt, PathBuf)> {
+    commit_inner(item, Some(expected), true)
+}
+
+fn commit_inner(
+    item: &ReviewItem,
+    expected: Option<&ImportPlan>,
+    new_only: bool,
+) -> Result<(ImportReceipt, PathBuf)> {
     let plan = import_plan(item)?;
     if let Some(shown) = expected {
         ensure!(
@@ -364,6 +381,16 @@ pub(super) fn commit(
         return Err(ImportFailure::Inspect.into());
     }
     let (paths, tracked) = record.paths(&root)?;
+    if new_only {
+        ensure!(
+            tracked.is_empty()
+                && record.entries.iter().all(|e| e.previous.is_none()
+                    && record
+                        .metadata
+                        .contains_key(&format!("{}.meta", e.destination))),
+            "Companion import would replace a file or reuse an existing importer"
+        );
+    }
     let mut all = paths.clone();
     all.extend(tracked.iter().cloned());
     // An already staged deletion disappears from ls-files, but still
@@ -439,6 +466,26 @@ pub(super) fn commit(
             git_index(&root, &index, &rm)?;
         }
         let tree = git_index(&root, &index, &["write-tree"])?;
+        let repo = git2::Repository::open(&root)?;
+        let proposed = repo.find_tree(tree.parse()?)?;
+        for file in &plan.files {
+            blobs::verify(
+                &repo,
+                &proposed,
+                &file.destination,
+                &file.proposed.sha256,
+                Some(file.proposed.bytes),
+            )?;
+        }
+        for (name, hash) in &record.metadata {
+            blobs::verify(
+                &repo,
+                &proposed,
+                name,
+                hash,
+                Some(record.bodies[name].len() as u64),
+            )?;
+        }
         record.verify_base(&root)?;
         clean_index(&root, &record.base.head, &guarded)?;
         let verify = || -> Result<()> {
@@ -477,10 +524,12 @@ pub(super) fn commit(
         )?;
         committed = true;
         let after = target(&root)?.context("Missing branch after import")?;
+        let committed_head = repo.find_commit(after.head.parse()?)?;
         ensure!(
             after.branch == record.base.branch
-                && git(&root, &["rev-parse", "HEAD^"])?.trim() == record.base.head
-                && git(&root, &["rev-parse", "HEAD^{tree}"])?.trim() == tree,
+                && committed_head.parent_count() == 1
+                && committed_head.parent_id(0)?.to_string() == record.base.head
+                && committed_head.tree_id() == proposed.id(),
             "Unexpected commit contents"
         );
         verify()?;
@@ -532,7 +581,7 @@ pub(super) fn commit(
     }
 }
 
-pub(super) fn cleanup(item: &ReviewItem, files: &[IncludedFile], dir: &Path) {
+pub(crate) fn cleanup(item: &ReviewItem, files: &[IncludedFile], dir: &Path) {
     let root = crate::guard::dunce_canonical(&item.worktree);
     let main = root.join(&item.path);
     let mut sources = vec![(main.clone(), &item.sha256)];

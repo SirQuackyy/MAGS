@@ -1,8 +1,10 @@
 //! Tier-2 per-asset review gate: accept & import, reject, send back.
 
 pub mod forge;
+pub(crate) mod blobs;
 mod import;
 pub use import::{ImportFailure, ImportReceipt};
+pub(crate) use import::{cleanup as cleanup_import, commit_new};
 pub use import::recovery::{recover_receipt, Recovery};
 pub(crate) use import::recovery::require_clear;
 mod plan;

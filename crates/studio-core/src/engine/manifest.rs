@@ -90,43 +90,26 @@ fn asset(repo: &Repository, commit: Oid, r: &ReviewItem) -> Result<Value> {
         .destination
         .as_deref()
         .context("Accepted asset has no import destination")?;
-    let (object, sha) = blob(repo, commit, dest)?;
-    ensure!(
-        sha == r.sha256,
-        "Accepted asset changed: {dest}. Review the new revision."
-    );
+    let tree = repo.find_commit(commit)?.tree()?;
+    crate::review::blobs::verify(repo, &tree, dest, &r.sha256, None)
+        .with_context(|| format!("Accepted asset changed: {dest}. Review the new revision."))?;
+    let object = tree.get_path(Path::new(dest))?.id().to_string();
+    let sha = &r.sha256;
     let meta = blob(repo, commit, &format!("{dest}.meta"))?;
-    // Imported companion textures and styles participate in the same receipt.
-    // Look them up on the reviewed tree even if the checkout has since moved.
-    let path = Path::new(dest);
-    let parent = path.parent().context("Missing asset folder")?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("Invalid asset name")?;
-    let dir = repo.find_tree(repo.find_commit(commit)?.tree()?.get_path(parent)?.id())?;
+    // Only explicitly reviewed attachments can appear on the receipt.
     let mut companions = BTreeMap::new();
-    for e in dir.iter() {
-        let name = e.name().context("Invalid asset filename")?;
-        if e.kind() != Some(git2::ObjectType::Blob)
-            || name.ends_with(".meta")
-            || !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_")))
-        {
-            continue;
-        }
-        let rel = parent
-            .join(name)
+    for f in crate::review::included_files(r)? {
+        let path = Path::new(dest).with_file_name(&f.name);
+        let path = path
             .to_str()
-            .context("Invalid asset path")?
+            .context("Invalid reviewed companion")?
             .replace('\\', "/");
-        if rel != dest {
-            companions.insert(
-                rel.clone(),
-                (
-                    blob(repo, commit, &rel)?,
-                    blob(repo, commit, &format!("{rel}.meta"))?,
-                ),
-            );
+        crate::review::blobs::verify(repo, &tree, &path, &f.sha256, Some(f.bytes))
+            .with_context(|| format!("Reviewed companion changed: {path}"))?;
+        if !path.ends_with(".meta") {
+            let object = tree.get_path(Path::new(&path))?.id().to_string();
+            let importer = blob(repo, commit, &format!("{path}.meta"))?;
+            companions.insert(path, ((object, f.sha256), importer));
         }
     }
     Ok(
@@ -134,6 +117,7 @@ fn asset(repo: &Repository, commit: Oid, r: &ReviewItem) -> Result<Value> {
         "destination":dest,"importer":meta,"companions":companions,"recipe":planning::digest(&r.auto_report)?}),
     )
 }
+
 fn fallback(repo: &Repository, plan: &Plan, id: &str) -> Result<Value> {
     match plan.fallbacks.get(id).with_context(|| {
         format!("Required asset {id} was rejected. A replacement needs approval.")
@@ -864,16 +848,22 @@ mod tests {
         let read = || asset(&repo, repo.head()?.peel_to_commit()?.id(), &item);
         let approved = read()?;
         assert_eq!(approved["companions"].as_object().unwrap().len(), 1);
+        fs::write(root.join(dest.replace("crate.glb", "crate_extra.png")), b"unreviewed")?;
+        commit_all(root, "another same-prefix file")?;
+        assert_eq!(approved, read()?, "a prefix match must never become an approved output");
         fs::write(
             root.join(dest.replace("crate.glb", "crate_base.png")),
             b"replacement",
         )?;
         commit_all(root, "texture changed")?;
-        let changed = read()?;
-        assert_ne!(approved, changed);
+        assert!(read().is_err(), "changed sidecar cannot seed a fresh receipt");
+        fs::remove_file(root.join(dest.replace("crate.glb", "crate_base.png")))?;
+        commit_all(root, "texture removed")?;
+        assert!(read().is_err(), "missing sidecar cannot seed a fresh receipt");
+        fs::write(root.join(dest.replace("crate.glb", "crate_base.png")), b"texture")?;
         fs::write(root.join(format!("{dest}.meta")), "different settings")?;
         commit_all(root, "import changed")?;
-        assert_ne!(changed, read()?);
+        assert_ne!(approved, read()?);
         fs::write(root.join(&dest), b"different model")?;
         commit_all(root, "unapproved revision")?;
         assert!(read().is_err());

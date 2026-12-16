@@ -95,7 +95,13 @@ fn verify(item: &ReviewItem, plan: &ImportPlan, dir: &Path) -> Result<ImportRece
             ensure!(p.starts_with("Assets"), "Invalid import path");
             allowed_meta.insert(format!("{}.meta", p.to_string_lossy().replace('\\', "/")));
         }
-        check_blob(&root, &tree, &change.destination)?;
+        blobs::verify(
+            &repo,
+            &tree,
+            &change.destination,
+            &e.sha256,
+            Some(change.proposed.bytes),
+        )?;
         guarded.push(e.destination.clone());
         guarded.push(e.source.clone());
     }
@@ -104,7 +110,13 @@ fn verify(item: &ReviewItem, plan: &ImportPlan, dir: &Path) -> Result<ImportRece
             allowed_meta.contains(name) && unchanged(&root, &root.join(name), h),
             "Metadata changed"
         );
-        check_blob(&root, &tree, name)?;
+        blobs::verify(
+            &repo,
+            &tree,
+            name,
+            h,
+            Some(root.join(name).metadata()?.len()),
+        )?;
         guarded.push(name.clone());
     }
     let changed = git(
@@ -128,20 +140,6 @@ fn verify(item: &ReviewItem, plan: &ImportPlan, dir: &Path) -> Result<ImportRece
     clean_index(&root, &r.commit, &guarded)?;
     ensure!(target(&root)? == plan.base, "The role checkout changed");
     Ok(r)
-}
-
-fn check_blob(root: &Path, tree: &git2::Tree<'_>, path: &str) -> Result<()> {
-    // Compare Git's filtered representation so LFS objects stay supported.
-    let oid = git(
-        root,
-        &["hash-object", &format!("--path={path}"), "--", path],
-    )?;
-    let entry = tree.get_path(Path::new(path))?;
-    ensure!(
-        matches!(entry.filemode(), 0o100644 | 0o100755) && entry.id().to_string() == oid.trim(),
-        "The committed asset differs from the verified bytes"
-    );
-    Ok(())
 }
 
 pub fn recover_receipt(db: &Db, id: i64, expected: &ImportReceipt) -> Result<ReviewItem> {
