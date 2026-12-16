@@ -2801,10 +2801,21 @@ fn inspect_animation_steps_without_touching_source() {
         loaded: Some(data),
         ..Default::default()
     };
+    b.reset();
+    b.reference = b.loaded.as_ref().unwrap().photo.clone();
+    b.probe = Some((1., 1.));
+    let area = (8., 8.);
+    assert_eq!(b.pixel(area).unwrap().compact(), "A frame #000000 A255");
     b.advance(2);
     assert_eq!(b.frame, 2);
+    assert_eq!(b.pixel(area).unwrap().compact(), "A frame #000000 A255");
+    b.probe = Some((6., 1.));
+    assert_eq!(b.pixel(area).unwrap().compact(), "B frame #FF0000 A255");
     b.advance(1);
     assert_eq!(b.frame, 0);
+    assert_eq!(b.pixel(area).unwrap().compact(), "B frame #000000 A255");
+    b.origin.set((5., 0.));
+    assert_eq!(b.pixel(area).unwrap().compact(), "A frame #000000 A255");
     assert_eq!(bytes, std::fs::read(path).unwrap());
 }
 

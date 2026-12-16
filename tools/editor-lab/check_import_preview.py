@@ -39,5 +39,22 @@ def check(trace):
 
 
 if __name__ == '__main__':
-    check(Path(sys.argv[1]).read_text())
+    trace = Path(sys.argv[1]).read_text()
+    check(trace)
+    if "--pixels" in sys.argv[2:]:
+        from PIL import Image
+        root = Path(sys.argv[1]).parent / "Project"
+        images = {"Current": root / "Assets/_Project/Art/Models/pier/Lantern_reference.png",
+                  "Proposed": root / "_Staging/pier/models/Lantern_reference.png"}
+        seen = set()
+        for side, x, y, color, alpha in re.findall(
+                r"^MAGS_PIXEL (Current|Proposed)  ·  (\d+), (\d+)  ·  #([0-9A-F]{6})  ·  A (\d+)$", trace, re.M):
+            with Image.open(images[side]) as image:
+                actual = image.convert("RGBA").getpixel((int(x), int(y)))
+            if actual != (*bytes.fromhex(color), int(alpha)):
+                raise ValueError(f"{side} RGBA mismatch at {x}, {y}")
+            seen.add(side)
+        if seen != set(images):
+            raise ValueError("Missing hover evidence for both sides of the wipe")
+        print("Current and proposed pixels match the corresponding PNG files")
     print('Offline folders, review set, wipe, sound, pointer and return passed')
