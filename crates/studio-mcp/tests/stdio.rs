@@ -121,10 +121,19 @@ fn audio_role_end_to_end() {
     assert_eq!(mcp.tool("submit_for_review", json!({"path": "../../etc/passwd"}))["isError"], true);
     let mem = mcp.tool("memory_append", json!({"bullet": "Whooshes: 0.3 s pre-roll gets trimmed; author tight.", "heading": "Pitfalls"}));
     assert_eq!(mem["isError"], false, "{mem}");
-    let memory = std::fs::read_to_string(root.join(".gamedev-agent/audio-sound/MEMORY.md")).unwrap();
-    assert!(memory.contains("pre-roll"));
+    assert_eq!(mem["structuredContent"]["storage"], "project-role-journal");
+    assert!(mem["structuredContent"].get("file").is_none());
+    // Worker notes belong to the project database, even from a role checkout.
+    // Retrying the same note must leave both the source tree and sibling roles alone.
+    let retry = mcp.tool("memory_append", json!({"bullet": "Whooshes: 0.3 s pre-roll gets trimmed; author tight.", "heading": "Pitfalls"}));
+    assert_eq!(retry["isError"], false, "{retry}");
+    assert!(!root.join(".gamedev-agent/audio-sound/MEMORY.md").exists());
 
     let db = studio_core::db::Db::open(&root.join(".gamedev-studio/studio.db")).unwrap();
+    use studio_core::roles::Role;
+    let notes = db.role_notes(Role::AudioSound).unwrap();
+    assert_eq!(notes.matches("[Pitfalls] Whooshes: 0.3 s pre-roll").count(), 1);
+    assert!(!db.role_notes(Role::UnitySystems).unwrap().contains("pre-roll"));
     let items = db.review_items(Some(studio_core::db::ReviewStatus::Pending)).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].asset_id.as_deref(), Some("whoosh"));
