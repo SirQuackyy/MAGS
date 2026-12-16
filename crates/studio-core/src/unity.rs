@@ -157,7 +157,7 @@ fn signed_editor(exe: &Path) -> bool {
 
 // Independent worktrees have separate project locks but compete for the same
 // physical memory. Share a kernel lock across the Studio and its MCP processes.
-struct BatchSlot(std::fs::File);
+pub(crate) struct BatchSlot(std::fs::File);
 impl Drop for BatchSlot {
     fn drop(&mut self) {
         // A descriptor duplicated during a concurrent fork can outlive this
@@ -183,7 +183,7 @@ async fn batch_slot(path: &Path, wait: Duration) -> Result<BatchSlot> {
     }
 }
 
-pub(crate) async fn verification_slot()->Result<std::fs::File>{
+pub(crate) async fn verification_slot() -> Result<BatchSlot> {
     let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
     batch_slot(&dir.join("unity-batch.lock"),Duration::MAX).await

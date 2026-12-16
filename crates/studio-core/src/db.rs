@@ -1211,18 +1211,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checked_merge_pin_and_timestamp_are_atomic() {
+    fn checked_merge_pin_timestamp_and_proof_are_atomic() {
         let db = Db::open_in_memory().unwrap();
-        db.record_merge_checks("a", "1", "before").unwrap();
+        db.record_merge_checks("a", "1", "before", "first-proof").unwrap();
         db.with(|c| c.execute_batch(
             "CREATE TRIGGER interrupted BEFORE UPDATE ON meta WHEN NEW.key='merge-done:a'
              BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
         )).unwrap();
-        assert!(db.record_merge_checks("a", "2", "after").is_err());
+        assert!(db.record_merge_checks("a", "2", "after", "lost-proof").is_err());
         assert_eq!(db.meta_get("phone-merge-pin:a").unwrap().as_deref(), Some("1:before"));
         assert_eq!(db.meta_get("merge-done:a").unwrap().as_deref(), Some("1"));
-        db.record_merge_checks("b", "3", "other").unwrap();
+        assert_eq!(db.meta_get("verified-v1:a").unwrap().as_deref(), Some("first-proof"));
+        db.record_merge_checks("b", "3", "other", "other-proof").unwrap();
         assert_eq!(db.meta_get("phone-merge-pin:b").unwrap().as_deref(), Some("3:other"));
+        assert_eq!(db.meta_get("verified-v1:b").unwrap().as_deref(), Some("other-proof"));
         assert_eq!(db.meta_get("merge-done:b").unwrap().as_deref(), Some("3"));
     }
 
