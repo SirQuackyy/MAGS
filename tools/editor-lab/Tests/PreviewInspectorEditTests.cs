@@ -255,8 +255,23 @@ public class PreviewInspectorEditTests
     }
 
     public enum Choice { First=5, Second=19 }
-    public class Values : ScriptableObject
+    [Serializable]
+    public struct BoundsSettings
     {
+        [UnityEngine.Range(-.25f,1.25f)] public float weight;
+        [Min(-1)] public Vector3 offsets;
+    }
+
+    public class BaseValues : ScriptableObject
+    {
+        [SerializeField,Min(2)] int count=3;
+        public int Count => count;
+    }
+
+    public class Values : BaseValues
+    {
+        [UnityEngine.Range(-2.5f,3.5f)] public int steps;
+        public BoundsSettings settings;
         public int number;
         public float scalar;
         public bool flag;
@@ -266,6 +281,39 @@ public class PreviewInspectorEditTests
         public Vector3 triple;
         public Vector4 quad;
         public Color tint;
+    }
+
+    [Test]
+    public void ScriptLimitsAreCheckedBeforeChangingInheritedOrNestedFields()
+    {
+        var values=ScriptableObject.CreateInstance<Values>();
+        try
+        {
+            using var so=new SerializedObject(values);
+            void Assign(string path,string kind,string raw)
+            {
+                using var p=so.FindProperty(path);
+                Assert.IsNotNull(p,path);
+                Call(edit,"Assign",p,kind,Value(raw));
+            }
+            Rejected(()=>Assign("count","int","1"));
+            Rejected(()=>Assign("steps","int","4"));
+            Rejected(()=>Assign("steps","int","-3"));
+            Rejected(()=>Assign("settings.weight","float","-0.26"));
+            Rejected(()=>Assign("settings.weight","float","1.26"));
+            Rejected(()=>Assign("settings.offsets","vector3","[2,-1.25,0]"));
+            Assert.IsFalse(so.hasModifiedProperties);
+            Assign("count","int","2");
+            Assign("steps","int","3");
+            Assign("settings.weight","float","1.25");
+            Assign("settings.offsets","vector3","[-1,0,2]");
+            so.ApplyModifiedPropertiesWithoutUndo();
+            Assert.AreEqual(2,values.Count);
+            Assert.AreEqual(3,values.steps);
+            Assert.AreEqual(1.25f,values.settings.weight);
+            Assert.AreEqual(new Vector3(-1,0,2),values.settings.offsets);
+        }
+        finally { Object.DestroyImmediate(values); }
     }
 
     [Test]

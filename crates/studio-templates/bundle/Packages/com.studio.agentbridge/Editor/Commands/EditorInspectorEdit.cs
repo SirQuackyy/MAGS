@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -160,13 +161,52 @@ namespace Studio.AgentBridge
             return (bool)token;
         }
 
+        // SerializedProperty bypasses the built-in Range and Min drawers.
+        // Only resolve the value fields exposed by Visible (no arrays or
+        // managed references). Never invoke a custom inspector to validate.
+        static void CheckLimits(SerializedProperty p,double value)
+        {
+            var owner=p.serializedObject.targetObject;
+            if (!(owner is MonoBehaviour) && !(owner is ScriptableObject)) return;
+            var type=owner.GetType();
+            FieldInfo field=null;
+            foreach (var part in p.propertyPath.Split('.'))
+            {
+                field=null;
+                for (var t=type;t!=null && field==null;t=t.BaseType)
+                    field=t.GetField(part,BindingFlags.Instance|BindingFlags.DeclaredOnly|
+                        BindingFlags.Public|BindingFlags.NonPublic);
+                if (field==null) return;
+                type=field.FieldType;
+            }
+            bool integer=p.propertyType==SerializedPropertyType.Integer;
+            double Bound(float n) => integer ? Math.Truncate(n) : n;
+            var min=field?.GetCustomAttribute<MinAttribute>();
+            if (min!=null && !(value>=Bound(min.min)))
+                throw new CliException($"Enter a value of at least {Bound(min.min)}.");
+            var range=field?.GetCustomAttribute<RangeAttribute>();
+            if (range==null) return;
+            if (!integer && p.propertyType!=SerializedPropertyType.Float)
+                throw new CliException("Open this range field in Unity.");
+            if (!(value>=Bound(range.min) && value<=Bound(range.max)))
+                throw new CliException($"Enter a value between {Bound(range.min)} and {Bound(range.max)}.");
+        }
+
         static void Assign(SerializedProperty p,string kind,JToken value)
         {
             switch (kind)
             {
                 case "bool": p.boolValue=Flag(value); break;
-                case "int": p.intValue=Integer(value); break;
-                case "float": p.floatValue=Scalar(value); break;
+                case "int":
+                    int number=Integer(value);
+                    CheckLimits(p,number);
+                    p.intValue=number;
+                    break;
+                case "float":
+                    float scalar=Scalar(value);
+                    CheckLimits(p,scalar);
+                    p.floatValue=scalar;
+                    break;
                 case "enum":
                     int index=Integer(value);
                     if (index<0 || index>=p.enumDisplayNames.Length)
@@ -183,6 +223,7 @@ namespace Studio.AgentBridge
                     if (!(value is JArray fields) || fields.Count!=size)
                         throw new CliException($"Expected exactly {size} values.");
                     var numbers=fields.Select(Scalar).ToArray();
+                    if (kind!="color") CheckLimits(p,numbers.Min());
                     if (kind=="vector2") p.vector2Value=new Vector2(numbers[0],numbers[1]);
                     else if (kind=="vector3") p.vector3Value=new Vector3(numbers[0],numbers[1],numbers[2]);
                     else if (kind=="vector4") p.vector4Value=new Vector4(numbers[0],numbers[1],numbers[2],numbers[3]);
