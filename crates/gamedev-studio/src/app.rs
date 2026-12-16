@@ -4,7 +4,7 @@ mod studio;
 mod render_check;
 pub(crate) mod editor;
 mod workflow;
-mod cloud_records;
+pub(crate) mod cloud_records;
 mod ai_playtest;
 mod accessibility;
 mod backlog;

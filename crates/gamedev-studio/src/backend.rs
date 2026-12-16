@@ -10,6 +10,7 @@ pub mod l10n;
 pub mod voice;
 pub mod deps;
 pub mod narrative;
+pub mod film;
 pub mod music;
 pub mod voice_dub;
 pub mod systems;
@@ -44,7 +45,7 @@ pub struct Backend {
     pub config_path: Option<PathBuf>,
     pub config: Mutex<StudioConfig>,
     pub toolchain_cfg: Mutex<toolchain_manager::ToolchainConfig>,
-    pub vault: toolchain_manager::SecretsVault,
+    pub vault: Arc<toolchain_manager::SecretsVault>,
     pub codex: Mutex<CodexStatus>,
     admin: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
     /// One engine per open project (multi-project workspace); `studio` mirrors the active one.
@@ -74,7 +75,7 @@ impl Backend {
             config_path,
             config: Mutex::new(config),
             toolchain_cfg: Mutex::new(toolchain_cfg),
-            vault: toolchain_manager::SecretsVault::new(vec![]),
+            vault: Arc::new(toolchain_manager::SecretsVault::new(vec![])),
             // last model/list answer, so Settings → Models works before Codex is reachable
             codex: Mutex::new(CodexStatus { models: studio_core::models::load_catalog().into_iter().filter(|m| !m.hidden).collect(), ..Default::default() }),
             admin: Default::default(),
@@ -119,11 +120,6 @@ impl Backend {
                 let _ = tx.send(StudioEvent::log(Level::Error, what, format!("{e:#}"))).await;
             }
         });
-    }
-
-    fn secret_env(&self) -> Vec<(String, String)> {
-        let names: Vec<&str> = toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| *n).collect();
-        toolchain_manager::secret_env(&self.vault, &names).iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
     }
 
     // ------------------------------------------------------------ toolchain
@@ -212,7 +208,8 @@ impl Backend {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let mut opts = SpawnOptions::new(home);
         opts.codex_path = self.config().codex.path.clone();
-        opts.env = self.secret_env();
+        // Sign-in, sandbox setup and model discovery do not use asset-provider
+        // credentials. Do not hold the admin mutex across a native vault prompt.
         opts.request_timeout = Duration::from_secs(60);
         let s = CodexAppServer::spawn(opts).await.context("starting codex app-server — install the Codex CLI in Setup first")?;
         *g = Some(s.clone());
@@ -368,10 +365,20 @@ impl Backend {
             let resumed = if sw.reused {
                 0
             } else {
-                let backend = this.clone();
-                let secrets = tokio::task::spawn_blocking(move || backend.secret_env()).await?;
+                film::interrupt(&studio);
+                let vault = this.vault.clone();
+                let owner = Arc::downgrade(&studio);
+                let ready = warm_providers(Duration::from_secs(2), move || {
+                    let names: Vec<_> = toolchain_manager::KNOWN_SECRETS.iter().map(|(n, _)| *n).collect();
+                    let env = toolchain_manager::secret_env(&vault, &names);
+                    if let Some(owner) = owner.upgrade() {
+                        owner.set_secret_env(env.iter().map(|(k,v)| (k.to_owned(), v.to_owned())).collect());
+                    }
+                }).await;
                 if !this.engines.get(&root).is_some_and(|s| Arc::ptr_eq(&s, &studio)) { return Ok(()); }
-                studio.set_secret_env(secrets);
+                if !ready {
+                    this.log(Level::Warn, "project", "Optional tool credentials are still locked. Resuming workflows. Tools that need those credentials may require a new session.");
+                }
                 studio.resume_incomplete()?
             };
             this.log_switch(&sw);
@@ -565,5 +572,37 @@ impl Backend {
         if let Some(a) = self.rt.block_on(self.admin.lock()).take() {
             self.rt.block_on(a.shutdown());
         }
+    }
+}
+
+// A native credential dialog may never return. The detached reader holds only
+// the vault and a weak project handle, so it cannot prevent shutdown or recovery.
+async fn warm_providers(wait: Duration, read: impl FnOnce() + Send + 'static) -> bool {
+    let (done, ready) = tokio::sync::oneshot::channel();
+    if std::thread::Builder::new().name("provider-vault".into()).spawn(move || {
+        read();
+        let _ = done.send(());
+    }).is_err() {
+        return false;
+    }
+    matches!(tokio::time::timeout(wait, ready).await, Ok(Ok(())))
+}
+
+#[cfg(test)]
+mod provider_startup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_locked_vault_cannot_hold_workflow_recovery() {
+        let (release, wait) = std::sync::mpsc::channel();
+        let (finished, late) = tokio::sync::oneshot::channel();
+        let slow = warm_providers(Duration::from_millis(25), move || {
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _ = finished.send(());
+        });
+        assert!(!tokio::time::timeout(Duration::from_secs(2), slow).await.unwrap());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), late).await.unwrap().unwrap();
+        assert!(warm_providers(Duration::from_secs(2), || {}).await);
     }
 }

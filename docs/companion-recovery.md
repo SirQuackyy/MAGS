@@ -27,7 +27,7 @@ For a failed or safely cancelled project job, open its details and choose **Send
 
 ## Parallel execution
 
-Independent tasks use distinct worker sessions, subject to the configured worker limit. A role with independent tasks gets separate worktrees. Local workers exchange short notes under the ignored Library/MAGS-Team directory. Dependencies and asset approvals gate consumers. The merge queue checks each task’s own files before integrating branches. On a conflict, preserve the task commits, reconcile the changes, then retry merge checks. Completed tasks do not need another run.
+Independent tasks use distinct worker sessions, subject to the configured worker limit. A role with independent tasks gets separate worktrees. Local workers exchange short notes under the ignored `Library/MAGS-Team` directory. When the scheduler assigns a mailbox, the worker can write its own `outbox.txt` and read its peers’ notes from `inbox.json`. The inbox and other Library files remain protected. Neither file is eligible for integration. Dependencies and asset approvals gate consumers. The merge queue checks each task’s own files before integrating branches. On a conflict, preserve the task commits, reconcile the changes, then retry merge checks. Completed tasks do not need another run.
 
 ## Pause, resume and review a workflow
 
@@ -37,3 +37,11 @@ Use Workflows on a desktop or select the workflow under its owning desktop on th
 * **Resume workflow** uses the scheduler in the version currently open. After upgrading, quit and reopen MAGS before resuming. The scheduler reads saved task states and dependencies, skips completed work and starts eligible workers up to the configured limit. An interrupted turn can continue from its checkout and checkpoint. An individual pause stays in force until **Resume task**. Cloud pickup, review and budget holds have separate controls.
 * Open a task to read its assignment, dependencies, latest saved result or error, and available checkpoints. Older runs may have no saved summary. Review each task's result separately from the final workflow merge.
 * **Cancel workflow** stops unfinished tasks. Once the workers stop, use **Delete** to remove the entry from desktop and synced history. Failed workflows with no active tasks can be removed directly. These operations preserve project files, Git history, recovery records and usage accounting. Deletion clears the list and does not reclaim Git worktree space.
+
+## When a desktop appears busy
+
+Check the task detail and the latest worker activity. MAGS can be preparing dependency branches before a worker thread starts. On updated desktops, automatic merges keep the Unity resolver inside MAGS. They combine role notes only when both workers appended independent entries. Conflicting edits to earlier notes and genuine asset conflicts still require review. To keep temporary test metadata out of new commits, MAGS skips untracked default Unity test sidecars only when no corresponding scene exists.
+
+A native credential prompt for an optional tool can stay open during recovery. After a short wait MAGS continues scheduling work and leaves that prompt for the owner. If a running tool session was started while credentials were locked, that tool can require a new session after unlocking. Signing in to Codex and connecting the desktop to Companion are separate from unlocking media providers.
+
+New Unity worktrees restore locally cached Git LFS files under `Assets` and `Packages` before their first import. This step leaves reused worktrees alone and requires Git LFS. Missing objects still require a fetch from the project’s configured LFS server.

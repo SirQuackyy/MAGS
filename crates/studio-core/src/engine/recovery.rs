@@ -218,7 +218,10 @@ mod tests {
             let tree=s.worktrees.ensure_task(role,&id,task).unwrap();
             s.db.meta_set(&format!("task-tree:{id}:{task}"),&tree.name).unwrap();
             s.team_instructions(&id,task,&tree.path).unwrap();
-            std::fs::write(tree.path.join("Library/MAGS-Team/outbox.txt"),task).unwrap();
+            let guard = crate::guard::WriteGuard::new(role, Some(&id));
+            assert!(guard.check(&tree.path, crate::guard::TEAM_OUTBOX).is_allowed());
+            assert!(!guard.check(&tree.path, "Library/MAGS-Team/inbox.json").is_allowed());
+            std::fs::write(tree.path.join(crate::guard::TEAM_OUTBOX),task).unwrap();
             std::fs::write(tree.path.join(format!("Assets/_Project/Scripts/{task}.cs")),task).unwrap();
             worktree::commit_all(&tree.path,task).unwrap();
             trees.push(tree);

@@ -119,6 +119,35 @@ impl StudioApp {
             .child(command("ap", if self.backend.config().autopilot.enabled { "Autopilot on" } else { "Autopilot off" }, Cmd::Tab(Tab::Backlog), cx))
     }
 
+    pub(in crate::app) fn film_controls(&self,id:&str,cx:&mut Context<Self>) -> gpui::Div {
+        let film=self.backend.studio().map(|s|crate::backend::film::state(&s,id)).unwrap_or_default();
+        let movie_id=film["id"].as_str().unwrap_or("").to_owned();
+        let film_phase=film["state"].as_str().unwrap_or("");
+        let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
+        let mut d=div().flex().items_center().flex_wrap().gap_2();
+                if matches!(film_phase,"queued"|"rendering"){return d.child(hint("Rendering devlog…"))}
+                if film_phase=="ready" {
+                    let key=movie_id.clone();
+                    d=d.child(button(SharedString::from(format!("watch-film-{id}")),"Show video",ACCENT)
+                        .on_click(cx.listener(move|_,_,_,cx|if let Some(p)=crate::backend::film::output(&key){cx.reveal_path(&p)})));
+                }else if matches!(film_phase,"failed"|"interrupted"){d=d.child(hint("Video stopped · see Activity"))}
+                for (mode,label) in [("preview","Film devlog"),("narrate",if video_confirm{"Confirm ElevenLabs credits"}else{"Narrate…"})] {
+                    let target=id.to_owned();let previous=movie_id.clone();
+                    d=d.child(button(SharedString::from(format!("film-{mode}-{id}")),label,MUTED)
+                        .on_click(cx.listener(move|this,_,_,cx|{
+                            if mode=="narrate"&&!video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
+                            else if let Some(s)=this.backend.studio(){
+                                this.nav.confirm_workflow=None;
+                                this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone());
+                            }
+                            cx.notify();
+                        })));
+                }
+                if video_confirm {d=d.child(hint("Send script to ElevenLabs · up to 1,600 characters · sync video to paired devices"))
+                    .child(button(SharedString::from(format!("no-film-{id}")),"Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
+        d
+    }
+
     fn run_row(&self, id: &str, v: &crate::state::IdeaView, status: workflow::Status, cx: &mut Context<Self>) -> gpui::Div {
         let (symbol, color) = match status.group {
             RunFilter::Attention if status.label == "Failed" => (Icon::Alert, ERR),
@@ -171,6 +200,7 @@ impl StudioApp {
             .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
             .hover(|d| d.border_color(rgb(0x506077)));
         row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
+            .child(self.film_controls(id,cx))
             .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
                 button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
                 .on_click(cx.listener(move|this,_,_,cx|{

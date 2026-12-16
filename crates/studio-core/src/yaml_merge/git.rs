@@ -274,7 +274,7 @@ pub fn apply_session(s: &SceneSession, res: &BTreeMap<String, BTreeMap<usize, Re
         planned.insert(f.path.clone(), (f.mode.clone(), text));
     }
     let mut args: Vec<&str> = identity.to_vec();
-    args.extend(["merge", "--no-ff", "--no-commit", "-m", &s.message, &s.branch]);
+    args.extend(["-c", "merge.unityyamlmerge.driver=false", "merge", "--no-ff", "--no-commit", "-m", &s.message, &s.branch]);
     let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(wt).stdin(Stdio::null()).output().context("running git merge")?;
     let result = (|| -> Result<String> {
         if out.status.success() {

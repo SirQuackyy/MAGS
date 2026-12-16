@@ -512,3 +512,56 @@ extension Transport {
         _=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
     }
 }
+
+struct FilmFeed:Decodable {
+    struct Cut:Decodable {
+        let id:String,idea:String,state:String,mode:String
+        let hash:String?,bytes:Int?,parts:[String]?,duration:Double?,voice:String?
+        func valid(_ workflow:String)->Bool {
+            guard id.isDigest, idea==workflow, ["preview","narrate"].contains(mode),
+                  ["requested","queued","rendering","failed","interrupted","ready"].contains(state) else {return false}
+            if state != "ready" {return true}
+            guard let hash,hash.isDigest,let bytes,bytes>0,bytes<=67108864,
+                  let parts,parts.count==(bytes+4194303)/4194304,parts.allSatisfy(\.isDigest),
+                  let voice,["Guide voice","Captions","ElevenLabs"].contains(voice),
+                  let duration,(0.01...120).contains(duration) else {return false}
+            return true
+        }
+    }
+    let capable:Bool
+    let cut:Cut?
+}
+extension Transport {
+    func film(_ idea:String,feed:String,scope:String,mode:String?=nil,session:String?=nil,previous:String?=nil) async throws -> FilmFeed {
+        guard scope.isRef,UUID(uuidString:feed) != nil,idea.matches("[A-Za-z0-9_-]{1,128}") else {throw Issue.invalid}
+        var body=["op":"film-get","idea":idea]
+        if let mode {
+            guard ["preview","narrate"].contains(mode),let session,UUID(uuidString:session) != nil else {throw Issue.stale}
+            body["op"]="film-start"
+            body["mode"]=mode
+            body["session"]=session
+            body["previous"]=previous ?? ""
+            body["id"]=Data(UUID().uuidString.utf8).digest
+        }
+        let data=try await request("desktop-requests/"+scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let reply=try JSONDecoder().decode(FilmFeed.self,from:data)
+        guard reply.cut?.valid(idea) != false,mode==nil || reply.cut?.id==body["id"] else {throw Issue.stale}
+        return reply
+    }
+
+    func movie(_ film:FilmFeed.Cut,scope:String) async throws -> URL {
+        guard film.valid(film.idea),film.state=="ready",let bytes=film.bytes,let parts=film.parts,let digest=film.hash else {throw Issue.invalid}
+        var result=Data()
+        result.reserveCapacity(bytes)
+        for part in parts {
+            try Task.checkCancellation()
+            let block=try await object(scope,part)
+            guard block.count==min(4194304,bytes-result.count) else {throw Issue.invalid}
+            result.append(block)
+        }
+        guard result.count==bytes,result.digest==digest,result.dropFirst(4).prefix(4)==Data("ftyp".utf8) else {throw Issue.invalid}
+        let path=FileManager.default.temporaryDirectory.appendingPathComponent("Devlog-"+UUID().uuidString+".mp4")
+        try result.write(to:path,options:[.atomic,.completeFileProtection])
+        return path
+    }
+}

@@ -117,6 +117,7 @@ fn glob(pattern: &str) -> Glob {
 #[derive(Debug, Clone)]
 pub struct WriteGuard {
     pub role: Role,
+    worker: bool,
     allow: GlobSet,
     deny: GlobSet,
     allow_patterns: Vec<String>,
@@ -136,7 +137,7 @@ impl WriteGuard {
         for g in GLOBAL_DENY {
             db.add(glob(g));
         }
-        Self { role, allow: ab.build().expect("allow set"), deny: db.build().expect("deny set"), allow_patterns }
+        Self { role, worker: role.needs_worktree() && idea_id.is_some(), allow: ab.build().expect("allow set"), deny: db.build().expect("deny set"), allow_patterns }
     }
 
     pub fn allow_patterns(&self) -> &[String] {
@@ -170,9 +171,27 @@ impl WriteGuard {
     /// Check an agent-supplied path (absolute or relative) against `root`.
     pub fn check(&self, root: &Path, input: &str) -> Verdict {
         match resolve_in_root(root, input) {
+            // The scheduler creates the inbox only for local workers with peers.
+            // Keep check_rel strict: a mailbox must never pass the Git merge gate.
+            Ok((_, rel)) if self.worker && rel == TEAM_OUTBOX && has_team_mailbox(root) => Verdict::Allowed,
             Ok((_, rel)) => self.check_rel(&rel),
             Err(e) => Verdict::Denied(e.to_string()),
         }
+    }
+}
+
+pub(crate) const TEAM_OUTBOX: &str = "Library/MAGS-Team/outbox.txt";
+
+fn has_team_mailbox(root: &Path) -> bool {
+    use std::fs::symlink_metadata as metadata;
+    if ![".git", "Library/MAGS-Team/inbox.json"].iter().all(|p| metadata(root.join(p)).is_ok_and(|m| m.is_file()))
+        || !["Library", "Library/MAGS-Team"].iter().all(|p| metadata(root.join(p)).is_ok_and(|m| m.is_dir()))
+    {
+        return false;
+    }
+    match metadata(root.join(TEAM_OUTBOX)) {
+        Ok(m) => m.is_file(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -202,6 +221,30 @@ mod tests {
         assert!(m.check_rel("_Staging/idea-0001-dash/models/crate.fbx").is_allowed());
         assert!(!m.check_rel("_Staging/idea-0002-other/models/crate.fbx").is_allowed());
         assert!(!m.check_rel("Assets/_Project/Art/Models/crate.fbx").is_allowed());
+    }
+
+    #[test]
+    fn only_the_local_workers_own_team_outbox_is_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let guard = WriteGuard::new(Role::UnitySystems, Some("idea-test"));
+        let inbox = "Library/MAGS-Team/inbox.json";
+        std::fs::create_dir_all(root.join("Library/MAGS-Team")).unwrap();
+        std::fs::write(root.join(".git"), "gitdir: ../test").unwrap();
+        assert!(!guard.check(root, TEAM_OUTBOX).is_allowed());
+        std::fs::write(root.join(inbox), "[]").unwrap();
+        assert!(guard.check(root, TEAM_OUTBOX).is_allowed());
+        assert!(!guard.check_rel(TEAM_OUTBOX).is_allowed());
+        assert!(!WriteGuard::new(Role::Orchestrator, Some("idea-test")).check(root, TEAM_OUTBOX).is_allowed());
+        assert!(!WriteGuard::new(Role::UnitySystems, None).check(root, TEAM_OUTBOX).is_allowed());
+        for path in [inbox, "Library/MAGS-Team/outbox.txt.bak", "Library/outbox.txt"] {
+            assert!(!guard.check(root, path).is_allowed());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join(inbox), root.join(TEAM_OUTBOX)).unwrap();
+            assert!(!guard.check(root, TEAM_OUTBOX).is_allowed());
+        }
     }
 
     #[test]

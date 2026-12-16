@@ -177,6 +177,23 @@ pub(super) fn read(root: &Path) -> Result<Vec<CloudFlow>> {
 }
 
 
+// Resolve a cloud selection from the same validated records as the desktop
+// board. A phone request supplies only an identity, never a path or a script.
+pub(crate) fn film_evidence(root:&Path, id:&str) -> Result<Option<serde_json::Value>> {
+    use crate::backend::film::excerpt;
+    use serde_json::json;
+    if !valid_job(id){return Ok(None)}
+    let Some(flow)=read(root)?.into_iter().find(|r| r.source==id) else{return Ok(None)};
+    let tasks=flow.blueprint.tasks.iter().map(|t|{
+        let state=flow.execution.as_ref().and_then(|e|e.tasks.iter().find(|a|a.id==t.id));
+        json!({"title":excerpt(&t.title,108),"status":state.map(|a|a.state.as_str()).unwrap_or("planned"),
+               "attempts":state.and_then(|a|a.attempts).unwrap_or(0),
+               "summary":excerpt(state.and_then(|a|a.summary.as_deref()).unwrap_or_default(),230)})
+    }).collect::<Vec<_>>();
+    Ok(Some(json!({"title":excerpt(&flow.blueprint.title,130),"goal":excerpt(&flow.blueprint.summary,200),
+                   "gate":flow.gate,"tasks":tasks,"source":"cloud"})))
+}
+
 pub(super) fn reviewed_file(root: &Path, source: &str, relative: &str, expected: &str) -> Result<std::path::PathBuf> {
     use std::io::Read;
     ensure!(valid_job(source) && relative.starts_with(&format!("_Staging/Workflows/{source}/")), "Invalid workflow preview");
@@ -382,4 +399,26 @@ pub(super) fn remove_history(root:&Path,digest:&str)->Result<()> {
     f.write_all(b"removed\n")?;
     f.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod film_record_tests {
+    use super::*;
+    #[test]
+    fn cloud_film_uses_pinned_report_and_no_local_task() -> Result<()> {
+        let root=tempfile::tempdir()?;
+        let id="cloud-00000000-1111-2222-3333-444444444444";
+        let folder=root.path().join("Docs/Blueprints");
+        fs::create_dir_all(&folder)?;
+        let card=serde_json::json!({"gate":"completed","blueprintDigest":"a".repeat(64),
+            "blueprint":{"title":"Menu audio","summary":"Listen on the title screen.",
+                "tasks":[{"id":"sound","title":"Balance the chime","role":"audio","detail":"","deps":[]}]},
+            "execution":{"tasks":[{"id":"sound","state":"done","summary":"Reduced clipping."}]}});
+        fs::write(folder.join(format!("{id}.json")),serde_json::to_vec(&card)?)?;
+        let evidence=film_evidence(root.path(),id)?.unwrap();
+        assert_eq!(evidence["tasks"][0]["summary"],"Reduced clipping.");
+        assert!(film_evidence(root.path(),"../cloud-invalid")?.is_none());
+        assert!(film_evidence(root.path(),"cloud-11111111-1111-2222-3333-444444444444")?.is_none());
+        Ok(())
+    }
 }

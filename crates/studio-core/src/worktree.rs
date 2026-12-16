@@ -5,8 +5,9 @@
 //!
 //! DAG edges are realised as git merges: before a task starts, the branches of
 //! its finished dependencies are merged into its worktree branch, so outputs
-//! flow downstream. Merges use the `git` CLI so `.gitattributes` merge drivers
-//! (UnityYAMLMerge) apply.
+//! flow downstream. MAGS handles Unity conflicts without launching a GUI.
+
+mod automatic;
 
 use crate::roles::Role;
 use anyhow::{bail, Context, Result};
@@ -131,6 +132,13 @@ impl WorktreeManager {
         opts.reference(Some(&reference));
         repo.worktree(name, &path, Some(&opts))
             .with_context(|| format!("git worktree add {} ({branch})", path.display()))?;
+        // libgit2 leaves LFS pointers in place. Restore cached Unity inputs before
+        // the first import. Never fetch, change the index or refill a reused tree.
+        if repo.commondir().join("lfs/objects").is_dir() {
+            if let Err(error) = git(&path, &["lfs", "checkout", "Assets/**", "Packages/**"]) {
+                tracing::warn!(%error, worktree = %path.display(), "Could not restore cached Unity LFS files");
+            }
+        }
         let linked = self.link_package_cache(&path).unwrap_or(false);
         Ok(WorktreeInfo { name: name.into(), path, branch: branch.into(), created: true, package_cache_linked: linked })
     }
@@ -325,9 +333,13 @@ pub(crate) fn carry_mac_packages(root: &Path, wt: &Path) -> Result<bool> {
 /// conflict the merge is aborted and conflicted paths are returned.
 pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<MergeOutcome> {
     let before = git(worktree, &["rev-parse", "HEAD"])?;
-    let out = studio_proc::std_command(studio_proc::Tool::Git.default_program())
-        .args(["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"])
-        .args(["merge", "--no-ff", "--no-edit", "-m", message, branch])
+    let mut command = studio_proc::std_command(studio_proc::Tool::Git.default_program());
+    command.args(["-c", "user.name=MAGS", "-c", "user.email=studio@localhost",
+        "-c", "merge.unityyamlmerge.driver=false"]);
+    if automatic::only_test_renames(worktree, branch).unwrap_or(false) {
+        command.args(["-c", "merge.renames=false"]);
+    }
+    let out = command.args(["merge", "--no-ff", "--no-edit", "-m", message, branch])
         .current_dir(worktree)
         .output()?;
     if out.status.success() {
@@ -339,6 +351,9 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
         .lines()
         .map(str::to_owned)
         .collect();
+    if automatic::join_notes(worktree, &conflicts, message).unwrap_or(false) {
+        return Ok(MergeOutcome::Merged);
+    }
     // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
     if !conflicts.is_empty() {
         let id = ["-c", "user.name=MAGS", "-c", "user.email=studio@localhost"];
@@ -355,7 +370,10 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
 
 /// Stage everything (respecting .gitignore) and commit if there are changes.
 pub fn commit_all(worktree: &Path, message: &str) -> Result<Option<String>> {
-    git(worktree, &["add", "-A", "--", ".", ":(exclude,glob)**/Library/MAGS-Team/**", ":(exclude,glob)**/.mags-workspace.json"])?;
+    let exclusions = automatic::test_exclusions(worktree)?;
+    let mut args = vec!["add", "-A", "--", ".", ":(exclude,glob)**/Library/MAGS-Team/**", ":(exclude,glob)**/.mags-workspace.json"];
+    args.extend(exclusions.iter().map(String::as_str));
+    git(worktree, &args)?;
     let status = git(worktree, &["diff", "--cached", "--name-only"])?;
     if status.trim().is_empty() {
         return Ok(None);
@@ -441,6 +459,27 @@ pub(crate) mod tests {
         assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]).unwrap().trim(), "notes.txt");
         assert_eq!(std::fs::read_to_string(wt.join("Packages/manifest.json")).unwrap(), manifest.to_string());
         assert_eq!(std::fs::read(wt.join("Packages").join(crate::capabilities::JOLT_ARCHIVE)).unwrap(), b"archive");
+    }
+
+    #[test]
+    fn new_worktree_restores_local_lfs_but_reuse_preserves_edits() {
+        let dir = init_repo();
+        let root = dir.path();
+        if git(root, &["lfs", "version"]).is_err() { return; }
+        git(root, &["lfs", "install", "--local", "--skip-repo"]).unwrap();
+        std::fs::write(root.join(".gitattributes"), "*.png filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        const ICON: &str = "Packages/fixture/Icons/Light/icon.png";
+        std::fs::create_dir_all(root.join("Packages/fixture/Icons/Light")).unwrap();
+        std::fs::write(root.join(ICON), b"original cached bytes").unwrap();
+        commit_all(root, "cached icon").unwrap();
+        assert!(git(root, &["show", &format!("HEAD:{ICON}")]).unwrap().contains("oid sha256:"));
+        let manager = WorktreeManager::new(root);
+        let a = manager.ensure(Role::UnitySystems, "idea-0002-lfs").unwrap();
+        assert_eq!(std::fs::read(a.path.join(ICON)).unwrap(), b"original cached bytes");
+        assert!(git(&a.path, &["status", "--porcelain"]).unwrap().is_empty());
+        std::fs::write(a.path.join(ICON), b"edited").unwrap();
+        let b = manager.ensure(Role::UnitySystems, "idea-0002-lfs").unwrap();
+        assert_eq!(std::fs::read(b.path.join(ICON)).unwrap(), b"edited");
     }
 
     #[test]
