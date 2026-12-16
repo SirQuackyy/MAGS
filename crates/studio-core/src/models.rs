@@ -543,7 +543,7 @@ pub struct AbSide {
     pub idea: String,
     pub choice: ModelChoice,
     pub state: AbState,
-    pub tokens: i64,
+    pub tokens: Option<i64>,
     pub elapsed_ms: Option<i64>,
     pub diff: Option<crate::gitops::DiffSummary>,
     pub summary: Option<String>,
@@ -558,8 +558,8 @@ fn member_key(idea: &str) -> String {
 }
 
 /// Add the latest cumulative total once for each Codex thread owned by this idea.
-pub fn idea_tokens(db: &Db, idea: &str) -> i64 {
-    crate::usage::idea_total(db, idea).unwrap_or(0)
+pub fn idea_tokens(db: &Db, idea: &str) -> Option<i64> {
+    crate::usage::idea_total(db, idea).ok().flatten()
 }
 /// Both arms must differ, or the comparison says nothing.
 pub fn validate_arms(a: &ModelChoice, b: &ModelChoice) -> Result<()> {
@@ -874,12 +874,14 @@ mod tests {
         record("b1", Some("idea-b"), 1200, 1200);
         record("unrelated-chat", None, 5000, 5000);
         db.telemetry(Some("idea-a"), None, None, "tokens", Some(1340.0), None).unwrap();
-        assert_eq!(idea_tokens(&db, "idea-a"), 900);
-        assert_eq!(idea_tokens(&db, "idea-b"), 1200);
-        assert_eq!(idea_tokens(&db, "no-usage"), 0);
+        assert_eq!(idea_tokens(&db, "idea-a"), Some(900));
+        assert_eq!(idea_tokens(&db, "idea-b"), Some(1200));
+        assert_eq!(idea_tokens(&db, "no-usage"), None);
+        record("zero", Some("reported-zero"), 0, 0);
+        assert_eq!(idea_tokens(&db, "reported-zero"), Some(0));
         record("a2", Some("idea-a"), 240, 240); // a retry in a new thread also counts
         record("a2", Some("idea-a"), 240, 240);
-        assert_eq!(idea_tokens(&db, "idea-a"), 1140);
+        assert_eq!(idea_tokens(&db, "idea-a"), Some(1140));
 
         // Local provider accounting is stored separately. If a snapshot landed
         // before the provider was marked, the same thread must still count once.
@@ -889,8 +891,8 @@ mod tests {
         record("local", Some("idea-local"), 290, 200);
         crate::local_models::mark_thread(&db, "local-retry", Some("fixture-local")).unwrap();
         record("local-retry", Some("idea-local"), 150, 150);
-        assert_eq!(idea_tokens(&db, "idea-local"), 440);
-        assert_eq!(idea_tokens(&db, "idea-a"), 1140);
+        assert_eq!(idea_tokens(&db, "idea-local"), Some(440));
+        assert_eq!(idea_tokens(&db, "idea-a"), Some(1140));
     }
 
     // ---- wire shapes against the vendored official schema (codex rust-v0.177.0) ----

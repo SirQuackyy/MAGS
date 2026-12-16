@@ -113,11 +113,11 @@ pub fn record(db: &Db, thread_id: &str, idea: Option<&str>, task: Option<&str>, 
 }
 
 /// Total cumulative tokens across the threads attributed to an idea.
-pub fn idea_total(db: &Db, idea: &str) -> Result<i64> {
+pub fn idea_total(db: &Db, idea: &str) -> Result<Option<i64>> {
     db.with(|c| {
         c.execute(crate::local_models::LOCAL_USAGE_SCHEMA, [])?;
         c.query_row(
-            "SELECT COALESCE(SUM(thread_total),0) FROM (
+            "SELECT SUM(thread_total) FROM (
                SELECT MAX(total) AS thread_total FROM (
                  SELECT thread_id,total FROM token_usage WHERE idea_id=?1
                  UNION ALL

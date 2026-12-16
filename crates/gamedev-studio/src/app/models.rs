@@ -313,8 +313,8 @@ impl StudioApp {
             .border_color(rgb(if side.state == AbState::Kept { OK } else { BORDER }))
             .child(div().flex().items_center().gap_1().child(chip(format!("{letter} · {}", side.choice.label()), ACCENT)).child(chip(side.state.label(), state_color(&side.state))))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{} tokens · {} · {}",
-                fmt_tokens(side.tokens),
+                "{} · {} · {}",
+                side.tokens.map(|n| format!("{} tokens", fmt_tokens(n))).unwrap_or_else(|| "Tokens unreported".into()),
                 side.elapsed_ms.map(secs).unwrap_or_else(|| "—".into()),
                 side.idea
             )))
