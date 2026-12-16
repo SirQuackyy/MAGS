@@ -12,12 +12,31 @@ use std::{
 
 pub const RATE: usize = 48_000;
 const MAX_SECONDS: usize = 120;
+const PEAK_BINS: usize = 160;
+
+/// One stereo sample before the preview gain. `frame` is zero-based at RATE.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Peak {
+    pub frame: usize,
+    pub left: f32,
+    pub right: f32,
+}
+
+impl Peak {
+    pub fn magnitude(self) -> f32 {
+        self.left.abs().max(self.right.abs())
+    }
+
+    pub fn seconds(self) -> f64 {
+        self.frame as f64 / RATE as f64
+    }
+}
 
 pub struct Builder {
     stereo: Vec<f32>,
     work: usize,
     pub rates: std::collections::BTreeSet<u32>,
-    count: usize,
+    ranges: Vec<std::ops::Range<usize>>,
     cropped: usize,
 }
 
@@ -33,7 +52,7 @@ impl Builder {
             stereo: vec![0.; frames * 2],
             work: 0,
             rates: Default::default(),
-            count: 0,
+            ranges: Vec::new(),
             cropped: 0,
         })
     }
@@ -82,18 +101,42 @@ impl Builder {
         self.work += span;
         self.cropped += usize::from(span != n);
         self.rates.insert(spec.sample_rate);
-        self.count += 1;
+        self.ranges.push(first..first + span);
         Ok(())
     }
 
     pub fn finish(self) -> Result<Mix> {
-        ensure!(self.count > 0, "No audio cues");
+        ensure!(!self.ranges.is_empty(), "No audio cues");
+        let frames = self.stereo.len() / 2;
+        let mut bins = vec![None::<Peak>; PEAK_BINS.min(frames)];
         let mut peak = 0f32;
         let mut over = 0;
-        for pair in self.stereo.chunks_exact(2) {
-            let v = pair[0].abs().max(pair[1].abs());
-            peak = peak.max(v);
-            over += usize::from(v > 1.);
+        let mut first_over = None;
+        let mut loudest = None;
+        for (frame, pair) in self.stereo.chunks_exact(2).enumerate() {
+            let sample = Peak {
+                frame,
+                left: pair[0],
+                right: pair[1],
+            };
+            let v = sample.magnitude();
+            if v == 0. {
+                continue;
+            }
+            if v > 1. {
+                over += 1;
+                first_over.get_or_insert(sample);
+            }
+            if v > peak {
+                peak = v;
+                loudest = Some(sample);
+            }
+            // Keep the earliest equally loud sample, both globally and within
+            // each interval. Silent regions have no peak to snap to.
+            let bin = frame * bins.len() / frames;
+            if bins[bin].is_none_or(|old| old.magnitude() < v) {
+                bins[bin] = Some(sample);
+            }
         }
         // A single monitor-only gain preserves exact relative balances.
         let gain = 0.5f32 / peak.max(1.);
@@ -102,7 +145,11 @@ impl Builder {
             peak,
             over,
             gain,
-            count: self.count,
+            count: self.ranges.len(),
+            ranges: self.ranges,
+            bins: bins.into(),
+            first_over,
+            loudest,
             cropped: self.cropped,
             rates: self.rates.into_iter().collect(),
         })
@@ -117,11 +164,25 @@ pub struct Mix {
     pub count: usize,
     pub cropped: usize,
     pub rates: Vec<u32>,
+    /// Equal-duration peak envelope, measured before the monitor gain.
+    pub bins: Arc<[Option<Peak>]>,
+    pub first_over: Option<Peak>,
+    pub loudest: Option<Peak>,
+    ranges: Vec<std::ops::Range<usize>>,
 }
 impl Mix {
     pub fn frames(&self) -> usize {
         self.samples.len() / 2
     }
+    /// Cue indices in insertion order, including a silent clip if it spans
+    /// this sample. This describes overlap, not attribution of clipping.
+    pub fn overlapping(&self, frame: usize) -> impl Iterator<Item = usize> + '_ {
+        self.ranges
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, r)| r.contains(&frame).then_some(i))
+    }
+
     pub fn play(&self, position: f64, silent: bool, now: Instant) -> Result<Sink> {
         ensure!(position.is_finite() && position >= 0., "Invalid playhead");
         let frame = (position * RATE as f64).round() as usize;
@@ -306,6 +367,39 @@ mod tests {
         assert_eq!(sink.silent_peak(), Some(0.5));
         assert_eq!(sink.position(start + Duration::from_secs(2)), (0.01, true));
         assert!(mix.play(0.01, true, start).is_err());
+    }
+
+    #[test]
+    fn peak_inspection_finds_first_over_and_loudest_with_exact_overlaps() {
+        let mut b = Builder::new(8. / RATE as f64).unwrap();
+        b.add(0., &wav(48_000, 1, &[0, 8192, 8192, 16384, 16384, 0, 0, 0]))
+            .unwrap();
+        b.add(
+            1. / RATE as f64,
+            &wav(48_000, 2, &[0, 24576, 0, 28672, 0, 28672, 0, 28672]),
+        )
+        .unwrap();
+        let m = b.finish().unwrap();
+        assert_eq!(m.over, 3);
+        assert_eq!(m.bins.len(), 8);
+        assert_eq!(m.bins[0], None);
+        assert_eq!(m.bins[1].unwrap().magnitude(), 1.);
+        assert_eq!(m.first_over.unwrap().frame, 2);
+        let p = m.loudest.unwrap();
+        assert_eq!((p.frame, p.left, p.right), (3, 0.5, 1.375));
+        assert_eq!(m.overlapping(3).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(m.overlapping(5).collect::<Vec<_>>(), [0]);
+        assert!(m.overlapping(8).next().is_none());
+        let now = Instant::now();
+        let mut sink = m.play(p.seconds(), true, now).unwrap();
+        assert_eq!(sink.position(now), (p.seconds(), false));
+
+        let mut b = Builder::new(1.).unwrap();
+        b.add(0., &wav(48_000, 1, &[0; 512])).unwrap();
+        let m = b.finish().unwrap();
+        assert_eq!(m.bins.len(), PEAK_BINS);
+        assert!(m.bins.iter().all(Option::is_none));
+        assert!(m.first_over.is_none() && m.loudest.is_none());
     }
 
     #[test]

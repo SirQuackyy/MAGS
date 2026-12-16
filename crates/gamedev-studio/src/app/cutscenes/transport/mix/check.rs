@@ -17,6 +17,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ("hold", ""),
         ("seek", "time"),
         ("go", "space"),
+        ("find-peak", "peak"),
+        ("first-over", "first"),
+        ("bar", "bar"),
+        ("bar-play", "space"),
         ("scrub", "cue"),
         ("continue", "space"),
         ("palette", "ctrl-k"),
@@ -47,6 +51,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             if m.open && !m.silent{return None;}
             let position=match key{
                 "mix"=>m.button.get()?.center(),
+                "peak"|"first"=>m.jumps[usize::from(key=="first")].get()?.center(),
+                "bar"=>{
+                    let bounds=t.ruler.get()?;
+                    point(bounds.origin.x+bounds.size.width*(3.011/plan.duration)as f32,bounds.origin.y+px(t.tracks.height()+8.))
+                }
                 "cue"|"time"=>{
                     let bounds=t.ruler.get()?;
                     let (seconds,y)=if key=="cue"{(plan.audio.first()?.time,t.tracks.row(tracks::Lane::Voice)+8.)}else{(1.4,8.)};
@@ -59,6 +68,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "peak":m.mix.as_ref().map(|mix|mix.peak),"rates":m.mix.as_ref().map(|mix|&mix.rates),
                 "over":m.mix.as_ref().map(|mix|mix.over),"monitor":m.sink.as_ref().and_then(|v|v.silent_peak()),
                 "seconds":t.position(),"frame":t.frame,"palette":s.palette_open,
+                "sample":m.inspected.map(|p|p.frame),"info":m.inspection(plan),
                 "error":m.error,"editing":t.draft.is_some(),"job":s.cutscene_ui.busy.is_some(),
             });
             println!("MAGS_VOICE {state}");
@@ -68,7 +78,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             continue;
         }
         let _ = cx.update_window(window, |_, w, cx| {
-            if !matches!(key, "mix" | "cue" | "time") {
+            if !matches!(key, "mix" | "cue" | "time" | "peak" | "first" | "bar") {
                 w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                 return;
             }

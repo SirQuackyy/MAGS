@@ -23,18 +23,37 @@ def expected_peaks(path):
     with wave.open(str(path)) as clip:
         need(clip.getframerate() == 44100 and clip.getnchannels() == 1, "Fixture source")
         samples = array.array("h", clip.readframes(clip.getnframes()))
-    peak = over = 0
+    peak = over = bar_peak = 0
+    loudest = first = bar_sample = None
     for frame in range(96000):
         i, fract = divmod(frame * 44100, 48000)
         mono = samples[i] + (samples[min(i + 1, len(samples)-1)] - samples[i]) * fract / 48000
-        peak = max(peak, abs(mono))
+        sample = round(2.517 * 48000) + frame
+        if abs(mono) > peak:
+            peak, loudest = abs(mono), sample
+        if abs(mono) + 24000 > 32768 and first is None:
+            first = sample
+        if sample * 160 // round(9.4 * 48000) == int(3.011 * 160 / 9.4) and abs(mono) > bar_peak:
+            bar_peak, bar_sample = abs(mono), sample
         # Second.wav has +24000 on the left and -24000 on the right.
         over += abs(mono) + 24000 > 32768
-    return (peak + 24000) / 32768, over, peak / 32768
+    return (peak + 24000) / 32768, over, peak / 32768, (loudest, first, bar_sample)
 
 
 def verify(trace, expected):
-    mixed, over, solo = expected
+    mixed, over, solo, sample_positions = expected
+    # Keep the original transport regression independent of the new inspection actions.
+    added = ["find-peak", "first-over", "bar", "bar-play"]
+    need([r["before"] for r in trace[7:11]] == added, "Missing interactive peak navigation")
+    need(trace[7]["running"] and trace[7]["seconds"] > 1.4, "No playback before peak inspection")
+    for r, target in zip(trace[8:11], sample_positions):
+        need(r["audio"] and r["silent"] and r["scene"] and not r["editing"] and not r["job"]
+             and not r["palette"] and not r["running"], "Peak navigation must pause locally")
+        need(r["sample"] == target and abs(r["seconds"] - target / 48000) < 1e-9
+             and r["frame"] == int(target * 30 / 48000), "Peak did not select the exact sample")
+        need("beacon_lit" in r["info"] and "second_bell" in r["info"], "Overlapping lines missing")
+    trace = trace[:7] + trace[11:]
+    need(all(r["sample"] is None for r in trace), "Inspection survived playback or invalidation")
     steps = ["voice", "open", "play", "pause", "hold", "seek", "go", "scrub", "continue",
              "palette", "dismiss", "resume", "replace", "invalidated", "close", "reopen",
              "replay", "stop", "finish"]
@@ -109,7 +128,7 @@ def run(args, observe=None):
                 app.wait(timeout=10)
     verify(rows(log), expected_peaks(root / "Assets/Cue.wav"))
     need(replaced and snapshot(root) == before, "Project changed outside the replacement fixture")
-    print("Passed 19 silent-sink GPUI checks, mixed-rate clipping, scrubbing and stale recovery")
+    print("Passed 23 silent-sink GPUI checks, exact peak jumps, mixed-rate clipping, scrubbing and stale recovery")
 
 
 def options():

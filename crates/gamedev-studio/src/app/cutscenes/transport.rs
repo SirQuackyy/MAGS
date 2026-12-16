@@ -132,6 +132,7 @@ impl Transport {
         let Some((_, _, plan)) = &self.source else {
             return;
         };
+        let duration = plan.duration;
         let width = f32::from(bounds.size.width);
         if width <= 0. || !width.is_finite() || !x.is_finite() {
             return;
@@ -139,13 +140,19 @@ impl Transport {
         let ratio = f64::from(((x - f32::from(bounds.origin.x)) / width).clamp(0., 1.));
         // GPUI reports f32 positions. Undo sub-pixel roundoff at an exact
         // boundary without snapping the rest of a frame to the next shot.
-        let frame = ratio * plan.duration * RATE;
-        let tolerance = (4. * f64::from(f32::EPSILON) * plan.duration * RATE).min(0.001);
-        if let Some(index) = self.tracks.near(
-            y - f32::from(bounds.origin.y),
-            ratio * plan.duration,
-            5. * plan.duration / f64::from(width),
-        ) {
+        let frame = ratio * duration * RATE;
+        let tolerance = (4. * f64::from(f32::EPSILON) * duration * RATE).min(0.001);
+        let local_y = y - f32::from(bounds.origin.y);
+        if (self.tracks.height()..self.tracks.height() + mix::peaks::HEIGHT).contains(&local_y)
+            && self.inspect_peak(Some(ratio), false)
+        {
+            self.dragging = true;
+            return;
+        }
+        if let Some(index) =
+            self.tracks
+                .near(local_y, ratio * duration, 5. * duration / f64::from(width))
+        {
             self.select(index);
         } else {
             self.seek((frame + tolerance).floor() as u64);
@@ -176,7 +183,13 @@ impl Transport {
         let tracks = self.tracks.clone();
         let waves = self.waves.snapshot();
         let selected = self.selected;
-        let height = tracks.height();
+        let bins = self.mix.bins();
+        let height = tracks.height()
+            + if bins.is_some() {
+                mix::peaks::HEIGHT
+            } else {
+                0.
+            };
         let plan = plan.clone();
         let pos = ratio(self.position());
         let seconds = end.ceil() as u32;
@@ -232,6 +245,26 @@ impl Transport {
                                 w.paint_quad(bar(x, y, dx, dy, color));
                             }
                         });
+                        if let Some(bins) = &bins {
+                            let y = tracks.height() + 1.;
+                            let h = mix::peaks::HEIGHT - 2.;
+                            let dx = width / bins.len() as f32;
+                            w.paint_quad(bar(0., y, width, h, 0x1b2736));
+                            for (i, sample) in bins.iter().enumerate() {
+                                let Some(sample) = sample else { continue };
+                                let level = sample.magnitude();
+                                let dy = (h * 0.8 * level).clamp(1., h);
+                                let color = if level > 1. { 0xf57870 } else { 0x7eafff };
+                                w.paint_quad(bar(
+                                    i as f32 * dx,
+                                    y + h - dy,
+                                    dx - (dx * 0.2).min(1.),
+                                    dy,
+                                    color,
+                                ));
+                            }
+                            w.paint_quad(bar(0., y + h * 0.2, width, 1., 0x627377));
+                        }
                         let x = (width * pos).min(width - 2.);
                         w.paint_quad(bar(x, 1., 2., height - 1., 0xe5efff));
                         w.paint_quad(bar((x - 3.).max(0.), 0., 8., 5., 0xe5efff));
@@ -296,7 +329,7 @@ impl Transport {
         self.dragging = false;
         match action {
             Command::PreviewPlayback if self.mix.open => {
-                if !self.mix.playing() && self.frame >= self.last() {
+                if !self.mix.playing() && self.mix.at_end(self.position()) {
                     self.seek(0);
                 }
                 self.mix.toggle();
@@ -434,39 +467,46 @@ impl StudioApp {
         let index = t.shot();
         let shot = &plan.shots[index];
         let running = t.started.is_some() || t.mix.playing();
-        let mut details = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .min_w_0()
-            .flex_1()
-            .child(div().text_color(rgb(ACCENT)).text_xs().child(format!(
-                "SHOT {:02} / {:02}    ·    {}",
-                index + 1,
-                plan.shots.len(),
-                shot.camera.preset.name()
-            )))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TEXT))
-                    .truncate()
-                    .child(shot.id.clone()),
-            )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{:.2} – {:.2} s   ·   {:.0}° FOV",
-                shot.start, shot.end, shot.camera.fov
-            )))
-            .child(
-                div().text_xs().text_color(rgb(TEXT)).child(
-                    t.selected_event()
-                        .map_or_else(|| shot.description.clone(), |m| m.details(plan, &t.waves)),
-                ),
-            );
+        let inspection = t.mix.inspection(plan);
+        let mut details =
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .flex_1()
+                .child(div().text_color(rgb(ACCENT)).text_xs().child(format!(
+                    "SHOT {:02} / {:02}    ·    {}",
+                    index + 1,
+                    plan.shots.len(),
+                    shot.camera.preset.name()
+                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT))
+                        .truncate()
+                        .child(shot.id.clone()),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "{:.2} – {:.2} s   ·   {:.0}° FOV",
+                    shot.start, shot.end, shot.camera.fov
+                )))
+                .child(div().text_xs().text_color(rgb(TEXT)).child(
+                    inspection.clone().unwrap_or_else(|| {
+                        t.selected_event()
+                            .map_or_else(|| shot.description.clone(), |m| m.details(plan, &t.waves))
+                    }),
+                ));
         if let Some(line) = plan
             .audio
             .iter()
-            .filter(|a| t.selected.is_none() && a.shot == shot.id && a.time <= t.position())
+            .filter(|a| {
+                inspection.is_none()
+                    && t.selected.is_none()
+                    && a.shot == shot.id
+                    && a.time <= t.position()
+            })
             .max_by(|a, b| a.time.total_cmp(&b.time))
         {
             details = details.child(chip(format!("Voice cue   {}", line.line), OK));
@@ -635,7 +675,9 @@ impl StudioApp {
                 .iter()
                 .filter(|a| t.waves.status(&a.path).is_err())
                 .count();
-            event_bar = event_bar.child(if missing > 0 {
+            event_bar = event_bar.child(if t.mix.playable() {
+                "Click a peak · Red exceeds 0 dBFS".to_owned()
+            } else if missing > 0 {
                 format!("{missing} unavailable · Select an audio cue for details")
             } else {
                 "Drag to scrub · Select a marker for details".to_owned()
@@ -689,7 +731,7 @@ impl StudioApp {
                     .child(details),
             )
             .child(if t.mix.open {
-                t.mix.status()
+                t.mix.status(cx)
             } else {
                 div()
                     .flex()
@@ -710,7 +752,16 @@ impl StudioApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(t.tracks.labels())
+                    .child(t.tracks.labels().when(t.mix.playable(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(mix::peaks::HEIGHT))
+                                .text_color(rgb(0x7eafff))
+                                .child("Mix peak"),
+                        )
+                    }))
                     .child(t.seek_bar(cx)),
             )
             .child(commands)

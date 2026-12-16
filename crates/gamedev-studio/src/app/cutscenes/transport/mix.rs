@@ -4,10 +4,11 @@ use super::*;
 use anyhow::{ensure, Context as _, Result};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
-use studio_media::player::timeline::{Builder, Mix, Sink};
+use studio_media::player::timeline::{Builder, Mix, Peak, Sink};
 
 #[cfg(debug_assertions)]
 mod check;
+pub(super) mod peaks;
 struct Revision {
     root: PathBuf,
     script: String,
@@ -85,6 +86,9 @@ pub(super) struct Monitor {
     check_due: Option<Instant>,
     sink: Option<Sink>,
     pub cursor: Option<f64>,
+    inspected: Option<Peak>,
+    #[cfg(debug_assertions)]
+    jumps: [Rc<Cell<Option<Bounds<Pixels>>>>; 2],
     start_requested: bool,
     checking_start: bool,
     activation: Option<gpui::Subscription>,
@@ -100,6 +104,7 @@ impl Monitor {
     pub(super) fn cue(&mut self) {
         self.pause();
         self.cursor = None;
+        self.inspected = None;
     }
     pub(super) fn pause(&mut self) {
         if let Some(mut active) = self.sink.take() {
@@ -115,6 +120,7 @@ impl Monitor {
         if self.playing() || self.start_requested || self.checking_start {
             self.pause();
         } else if self.mix.is_some() {
+            self.inspected = None;
             self.start_requested = true;
             self.pending = None;
         }
@@ -122,6 +128,7 @@ impl Monitor {
     fn fail(&mut self, reason: String) {
         self.pause();
         self.pending = None;
+        self.inspected = None;
         self.receipt = None;
         self.mix = None;
         self.error = Some(reason);
@@ -188,48 +195,6 @@ impl Monitor {
         .detach();
     }
 
-    pub(super) fn status(&self) -> Div {
-        let (colour, label) = if let Some(e) = &self.error {
-            (WARN, e.clone())
-        } else if let Some(m) = &self.mix {
-            let peak = if m.peak == 0. {
-                "−∞".to_string()
-            } else {
-                format!("{:+.1}", 20. * m.peak.log10())
-            };
-            let rates = m
-                .rates
-                .iter()
-                .map(|r| format!("{}", *r as f64 / 1000.))
-                .collect::<Vec<_>>()
-                .join("/");
-            let warning = if m.over > 0 {
-                format!(" · {} frames over 0 dBFS", m.over)
-            } else {
-                "".into()
-            };
-            let tail = if m.cropped > 0 {
-                format!(" · {} cut short", m.cropped)
-            } else {
-                "".into()
-            };
-            (
-                if m.over > 0 || m.cropped > 0 {
-                    WARN
-                } else {
-                    MUTED
-                },
-                format!(
-                    "{} voices · {rates} kHz · Peak {peak} dBFS{warning}{tail} · Monitor {:.1} dB",
-                    m.count,
-                    20. * m.gain.log10()
-                ),
-            )
-        } else {
-            (MUTED, "Preparing local voice clips…".into())
-        };
-        div().text_xs().text_color(rgb(colour)).child(label)
-    }
     pub(super) fn label(&self) -> &'static str {
         if self.silent {
             "Voice mix · Silent lab"
@@ -239,6 +204,11 @@ impl Monitor {
     }
     pub(super) fn checking(&self) -> bool {
         self.start_requested || self.checking_start
+    }
+    pub(super) fn at_end(&self, seconds: f64) -> bool {
+        self.mix.as_ref().is_some_and(|m| {
+            (seconds * studio_media::player::timeline::RATE as f64).round() as usize >= m.frames()
+        })
     }
     pub(super) fn playable(&self) -> bool {
         self.mix.is_some()
