@@ -1,6 +1,7 @@
 //! Local Workspace browser. All labels are inert. No action here accepts a
 //! shortened hash or a displayed filename as a target for a Git operation.
 mod compare;
+mod lfs;
 use super::shell::{col, label, row};
 use super::*;
 use gpui::{Div, FontWeight};
@@ -15,6 +16,7 @@ pub(super) struct Browser {
     pub(super) view: usize,
     pub(super) index: usize,
     compare: compare::Compare,
+    download: lfs::Download,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
 }
@@ -33,6 +35,7 @@ impl Browser {
     pub(super) fn invalidate(&mut self) {
         self.index = 0;
         self.compare = Default::default();
+        self.download = Default::default();
         self.checked = None;
         self.checking = None;
     }
@@ -59,6 +62,7 @@ impl Browser {
     fn select(&mut self, view: usize, index: usize) {
         if (view, index) != (self.view, self.index) {
             self.compare = Default::default();
+            self.download = Default::default();
         }
         self.view = view;
         self.index = index;
@@ -301,6 +305,7 @@ impl StudioApp {
         let browser = &mut e.repo_browser;
         if browser.view != 3
             || browser.checking.is_some()
+            || browser.download.busy()
             || e.repo_pending
             || e.repo_checked.is_none()
         {
@@ -321,6 +326,7 @@ impl StudioApp {
         let ticket = Arc::new(());
         browser.checking = Some(ticket.clone());
         browser.checked = None;
+        browser.download = Default::default();
         let trace = e.lab.is_some();
         cx.spawn(async move |this, cx| {
             let (target, result) = cx
@@ -528,7 +534,8 @@ impl StudioApp {
             if let Some(pointer) = data.pointers.get(index) {
                 let cmd = Command::VerifyLocalLfs;
                 panel = panel.child(label(e.repo_browser.receipt(pointer)));
-                if e.repo_browser.checking.is_none() && !e.repo_pending {
+                panel = self.lfs_panel(panel, pointer, cx);
+                if e.repo_browser.checking.is_none() && !e.repo_pending && !e.repo_browser.download.busy() {
                     panel = panel.child(
                         div()
                             .id("verify-cache")
@@ -555,7 +562,7 @@ impl StudioApp {
                 false,
             ));
         }
-        panel.child(label("← → Views    ↑ ↓ Items    ·    Local only"))
+        panel.child(label("← → Views    ↑ ↓ Items    ·    Local status"))
     }
 }
 

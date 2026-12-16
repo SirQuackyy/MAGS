@@ -33,6 +33,8 @@ pub enum Command {
     Find,
     FindBelow,
     VerifyLocalLfs,
+    ReviewLfs,
+    FetchLfs,
     CompareConflict,
     Still,
     Console,
@@ -94,6 +96,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
         "Verify local LFS object",
         "ctrl-alt-l",
     ),
+    (Command::ReviewLfs, "Review LFS download", "ctrl-shift-alt-l"),
+    (Command::FetchLfs, "Download reviewed object", ""),
     (Command::CompareConflict, "Compare Git versions", "ctrl-alt-i"),
     (Command::Console, "Unity Console", "ctrl-shift-c"),
     (Page(Tab::Ship), "Build Profiles", "ctrl-shift-b"),
@@ -212,6 +216,8 @@ pub fn install(cx: &mut gpui::App) {
             | Command::Cycle(_)
             | Command::Console
             | Command::VerifyLocalLfs
+            | Command::ReviewLfs
+            | Command::FetchLfs
             | Command::CompareConflict
             | Command::OpenAsset
             | Command::Playtests => 3,
@@ -471,7 +477,7 @@ impl StudioApp {
         {
             return;
         }
-        if cmd == Command::VerifyLocalLfs
+        if matches!(cmd,Command::VerifyLocalLfs | Command::ReviewLfs | Command::FetchLfs)
             && (!repository || self.editor.dock.scene_focus || self.editor.repo_browser.view != 3)
         {
             return;
@@ -741,6 +747,11 @@ impl StudioApp {
                 if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>
             {
                 self.compare_git_versions(cx);
+            }
+            Command::ReviewLfs | Command::FetchLfs
+                if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>
+            {
+                self.lfs_transfer(cmd, cx);
             }
             Command::VerifyLocalLfs
                 if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus =>

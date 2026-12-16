@@ -51,6 +51,10 @@ impl StudioApp {
             self.check_asset_dock(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lfs-fetch") {
+            self.check_lfs_transfer(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workspace") {
             self.check_repository(cx);
             return;
