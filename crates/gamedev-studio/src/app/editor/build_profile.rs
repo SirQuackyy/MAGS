@@ -2,6 +2,8 @@
 //! A camera attached to a disposable lab does not grant a build workspace.
 mod chooser;
 mod preflight;
+#[cfg(debug_assertions)]
+mod run_last;
 use super::*;
 use gpui::{Div, FontWeight};
 pub(super) use preflight::Profile;

@@ -190,6 +190,11 @@ impl StudioApp {
 
     /// Build the selected target (the main Build button and Ctrl+B use this).
     pub(super) fn ship_build(&mut self, idea: Option<String>, development: bool) {
+        #[cfg(debug_assertions)]
+        if self.editor.run_last_sandbox() {
+            eprintln!("MAGS_RUN_LAST_BLOCKED build");
+            return;
+        }
         let Some(s) = self.backend.studio() else { return };
         let target = self.ship.target.unwrap_or_else(|| s.last_build_target());
         let signing = (target == BuildTarget::Android).then(|| self.ship_signing());
@@ -247,6 +252,13 @@ impl StudioApp {
             }
         };
         if !self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, &owner)) {
+            return;
+        }
+        // The input lab stops before *every* external effect, even if its
+        // observer has been dropped or the selected target unexpectedly changed.
+        #[cfg(debug_assertions)]
+        if self.editor.run_last_sandbox() {
+            self.editor.observe_last_build(&owner, target, &path);
             return;
         }
         match target {

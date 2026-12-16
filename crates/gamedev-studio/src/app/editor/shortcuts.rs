@@ -774,6 +774,8 @@ impl StudioApp {
             }
             Command::ManageLayouts => self.open_layouts(cx),
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
+            #[cfg(debug_assertions)]
+            Command::RunBuild if e.run_last_lab_enabled() => self.run_cmd(palette::Cmd::RunGame, cx),
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
             Command::BuildPreview | Command::BuildProfiles => {
                 if self.editor_visible() {

@@ -127,6 +127,8 @@ async fn check(scope: Scope) -> std::result::Result<Report, Issue> {
 
 #[derive(Default)]
 pub(in crate::app::editor) struct Profile {
+    #[cfg(debug_assertions)]
+    pub(super) run_last: Option<super::run_last::Observer>,
     pub(super) chooser: Option<super::chooser::Chooser>,
     pub(super) follow_issue: bool,
     pub(super) scope: Option<Scope>,
