@@ -384,6 +384,7 @@ impl Editor {
             first,
             filter.is_some().then_some(cursor),
             &self.search.scroll,
+            self.asset_epoch().is_some() && self.project_move_available(),
             cx,
         ))
         .when(self.files_limited, |d| {

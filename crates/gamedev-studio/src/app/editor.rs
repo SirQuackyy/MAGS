@@ -980,6 +980,7 @@ impl StudioApp {
             Instant::now(),
         );
         e.reconcile(visible, cx);
+        if visible { e.observe_project_assets(cx); }
         if !visible {
             e.cancel_camera();
             return;

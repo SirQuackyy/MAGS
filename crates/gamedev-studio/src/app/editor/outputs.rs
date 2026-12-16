@@ -2380,6 +2380,77 @@ mod tests {
     }
 }
 
+async fn unity_photo(
+    root: PathBuf, epoch: String, path: String, digest: String, name: String,
+    expected_guid: Option<String>, active: impl Fn() -> bool,
+) -> Result<(Photo, String)> {
+    let session = EditorSession::attach(&root).await?;
+    ensure!(session.epoch.as_deref() == Some(&epoch), "Session changed");
+    for _ in 0..8 {
+        ensure!(active(), "Preview closed");
+        let r = session
+            .request(
+                "editor_objects",
+                json!({"action":"thumbnail","path":path,"sha256":digest}),
+            )
+            .await?;
+        ensure!(r["sha256"] == digest && expected_guid.as_ref().is_none_or(|id|r["guid"] == id.as_str()), "Asset changed");
+        if r["pending"] == true {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            continue;
+        }
+        let file = r["image"].as_str().unwrap_or("");
+        ensure!(
+            file.starts_with("editor-")
+                && file.ends_with(".png")
+                && file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'),
+            "Invalid thumbnail"
+        );
+        let thumb = Item {
+            root,
+            rel: PathBuf::from("Library/AgentBridge/thumbs").join(file),
+            source: "Unity thumbnail",
+            review: None,
+        };
+        let Some(mut photo) = inspect(&thumb)?.photo else {
+            anyhow::bail!("Unreadable thumbnail")
+        };
+        photo.name = name;
+        let caption = if let Some(shader) = r["shader"].as_str() {
+            format!("Unity thumbnail   ·   {shader}")
+        } else if r["renderers"].is_number() {
+            format!(
+                "Unity thumbnail   ·   {} renderers   ·   {} colliders",
+                r["renderers"], r["colliders"]
+            )
+        } else {
+            format!(
+                "Unity thumbnail   ·   {}",
+                r["type"].as_str().unwrap_or("Asset")
+            )
+        };
+        return anyhow::Ok((photo, caption));
+    }
+    anyhow::bail!("No preview available")
+}
+
+pub(super) async fn dock_thumbnail(
+    root: PathBuf, epoch: String, rel: PathBuf, guid: String, active: impl Fn() -> bool,
+) -> Result<(Arc<RenderImage>, String)> {
+    let path = project_path(&root, &rel)?;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(16 * 1024 * 1024 + 1).read_to_end(&mut buf)?;
+    ensure!(active() && buf.len() <= 16 * 1024 * 1024, "Preview unavailable");
+    ensure!(studio_core::gitops::inspection::lfs_pointer(&buf).is_none(), "Unresolved LFS pointer");
+    let digest = Sha256::digest(&buf).iter().map(|b| format!("{b:02x}")).collect();
+    let path = rel.to_string_lossy().replace('\\', "/");
+    let (photo, caption) = unity_photo(root, epoch, path, digest, String::new(), Some(guid), active).await?;
+    Ok((photo.image, caption))
+}
+
 impl StudioApp {
     fn fetch_thumbnail(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
@@ -2410,57 +2481,9 @@ impl StudioApp {
         let token = Arc::new(());
         b.request = Some(token.clone());
         b.loading = true;
-        let task = self.backend.rt.spawn(async move {
-            let session = EditorSession::attach(&root).await?;
-            ensure!(session.epoch.as_deref() == Some(&epoch), "Session changed");
-            for _ in 0..8 {
-                let r = session
-                    .request(
-                        "editor_objects",
-                        json!({"action":"thumbnail","path":path,"sha256":digest}),
-                    )
-                    .await?;
-                ensure!(r["sha256"] == digest, "Asset changed");
-                if r["pending"] == true {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    continue;
-                }
-                let file = r["image"].as_str().unwrap_or("");
-                ensure!(
-                    file.starts_with("editor-")
-                        && file.ends_with(".png")
-                        && file
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'),
-                    "Invalid thumbnail"
-                );
-                let thumb = Item {
-                    root,
-                    rel: PathBuf::from("Library/AgentBridge/thumbs").join(file),
-                    source: "Unity thumbnail",
-                    review: None,
-                };
-                let Some(mut photo) = inspect(&thumb)?.photo else {
-                    anyhow::bail!("Unreadable thumbnail")
-                };
-                photo.name = name;
-                let caption = if let Some(shader) = r["shader"].as_str() {
-                    format!("Unity thumbnail   ·   {shader}")
-                } else if r["renderers"].is_number() {
-                    format!(
-                        "Unity thumbnail   ·   {} renderers   ·   {} colliders",
-                        r["renderers"], r["colliders"]
-                    )
-                } else {
-                    format!(
-                        "Unity thumbnail   ·   {}",
-                        r["type"].as_str().unwrap_or("Asset")
-                    )
-                };
-                return anyhow::Ok((photo, caption));
-            }
-            anyhow::bail!("No preview available")
-        });
+        let weak = Arc::downgrade(&token);
+        let task = self.backend.rt.spawn(unity_photo(root, epoch, path, digest, name, None,
+            move || weak.strong_count() > 0));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {

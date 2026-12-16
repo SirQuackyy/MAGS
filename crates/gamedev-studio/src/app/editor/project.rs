@@ -4,6 +4,7 @@ use super::shell::{col, label, row};
 mod clip;
 #[cfg(debug_assertions)]
 mod input;
+mod organize;
 mod peek;
 mod settings;
 mod thumbnail;
@@ -112,6 +113,11 @@ pub(super) struct Browser {
     children: Vec<PathBuf>,
     first_child: usize,
     settings: Settings,
+    form: Option<organize::MoveForm>,
+    moving: Option<Arc<()>>,
+    reveal: Option<PathBuf>,
+    last_revision: Option<(String, u64)>,
+    managed: bool,
     favorites_only: bool,
     kind: usize,
     filters_open: bool,
@@ -166,6 +172,7 @@ impl Browser {
         self.peek.as_ref().map(|p| p.path.as_path())
     }
     pub(super) fn close_preview(&mut self, cx: &mut Context<StudioApp>) {
+        self.form = None;
         if let Some(old) = self.peek.take() {
             old.retire(cx);
             cx.notify();
@@ -180,6 +187,7 @@ impl Browser {
         }
     }
     pub(super) fn configure(&mut self, root: &Path) {
+        self.managed = root.join("ProjectSettings/ProjectVersion.txt").is_file();
         self.settings = Settings::path(root)
             .and_then(|p| Settings::read(&p))
             .unwrap_or_default();
@@ -207,7 +215,7 @@ impl Browser {
             return false;
         }
         if self.favorites_only {
-            return self.settings.favorites.contains(path);
+            return self.settings.pinned(path);
         }
 
         self.folder.as_deref().is_none_or(|folder| {
@@ -354,7 +362,7 @@ impl Browser {
         })
         .detach();
     }
-    fn picture(&self, index: usize, kind: String, category: &str) -> Div {
+    fn picture(&self, index: usize, kind: String, category: &str, selected: bool) -> Div {
         let frame = div()
             .flex()
             .items_center()
@@ -364,6 +372,11 @@ impl Browser {
             .min_h_0()
             .overflow_hidden()
             .bg(rgb(0x1a1d22));
+        if selected && matches!(self.tiles.get(&index), Some(Tile::File)) {
+            if let Some(im) = self.peek.as_ref().and_then(Peek::picture) {
+                return frame.child(img(im).size_full().object_fit(ObjectFit::Contain));
+            }
+        }
         match self.tiles.get(&index) {
             Some(Tile::Image(image)) => frame.child(
                 img(image.clone())
@@ -407,16 +420,26 @@ impl Browser {
         }
         let mut missing = self
             .settings
-            .favorites
+            .unity
             .iter()
-            .filter(|p| files.binary_search(p).is_err());
-        let path = missing.next()?.clone();
+            .filter(|(id, p)| {
+                self.settings.verified.get(*p) != Some(*id) || files.binary_search(p).is_err()
+            })
+            .map(|(id, p)| (Some(id.clone()), p.clone()))
+            .chain(
+                self.settings
+                    .favorites
+                    .iter()
+                    .filter(|p| files.binary_search(p).is_err())
+                    .map(|p| (None, p.clone())),
+            );
+        let (id, path) = missing.next()?;
         let name = path.to_string_lossy().into_owned();
         let rest = missing.count();
         let prefix = if rest == 0 {
-            "Outside index".to_owned()
+            "Unavailable".to_owned()
         } else {
-            format!("{} outside index", rest + 1)
+            format!("{} unavailable", rest + 1)
         };
         Some(
             row()
@@ -445,8 +468,11 @@ impl Browser {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             let e = &mut s.editor;
                             if e.project.favorites_only
-                                && e.files.binary_search(&path).is_err()
-                                && e.project.settings.favorites.remove(&path)
+                                && (e.files.binary_search(&path).is_err()
+                                    || id.as_ref().is_some_and(|g| {
+                                        e.project.settings.verified.get(&path) != Some(g)
+                                    }))
+                                && e.project.settings.forget(&path, id.as_deref())
                             {
                                 e.save_project_settings();
                                 cx.notify();
@@ -456,7 +482,7 @@ impl Browser {
         )
     }
     pub(super) fn empty_label(&self) -> &'static str {
-        if self.favorites_only && self.settings.favorites.is_empty() {
+        if self.favorites_only && self.settings.count() == 0 {
             "Select an asset and click ☆ to save a favorite."
         } else if self.favorites_only {
             "No matching favorites. Check the filter or refresh moved files."
@@ -475,6 +501,7 @@ impl Browser {
         first: usize,
         cursor: Option<usize>,
         scroll: &gpui::ScrollHandle,
+        can_move: bool,
         cx: &mut Context<StudioApp>,
     ) -> Div {
         let mut grid = div()
@@ -505,7 +532,7 @@ impl Browser {
                 .to_string_lossy()
                 .to_uppercase();
             let selected = self.selected() == Some(path.as_path());
-            let pinned = self.settings.favorites.contains(&path);
+            let pinned = self.settings.pinned(&path);
             let active = selected || cursor == Some(first + j);
             let category = outputs::category(&path);
             let tip = path.to_string_lossy().into_owned();
@@ -523,7 +550,7 @@ impl Browser {
                     .border_color(rgb(if active { 0x659bff } else { 0x30343c }))
                     .bg(rgb(if active { 0x254c98 } else { 0x292d34 }))
                     .hover(|d| d.border_color(rgb(0x709bea)))
-                    .child(self.picture(i, kind, category))
+                    .child(self.picture(i, kind, category, selected))
                     .child(
                         row()
                             .w_full()
@@ -563,7 +590,11 @@ impl Browser {
             .gap_0()
             .child(grid)
             .when_some(self.peek.as_ref(), |d, p| {
-                d.child(p.render(self.settings.favorites.contains(&p.path), cx))
+                if let Some(form) = self.form.as_ref() {
+                    d.child(form.render(p.picture(), cx))
+                } else {
+                    d.child(p.render(self.settings.pinned(&p.path), can_move, cx))
+                }
             })
     }
 
@@ -656,7 +687,7 @@ impl Browser {
             )));
         }
         let pinned = self.favorites_only;
-        let favorite_count = self.settings.favorites.len();
+        let favorite_count = self.settings.count();
         let mut bar = bar
             .child(
                 div()
@@ -799,7 +830,13 @@ impl Editor {
         if self.project.selected() != Some(path) {
             return;
         }
-        if !self.project.settings.toggle(path) {
+        let id = self.project.peek.as_ref().and_then(|p| p.guid.as_deref());
+        if self.project.managed && id.is_none() && !self.project.settings.pinned(path) {
+            self.message = "Wait for Unity to import this asset before pinning it".into();
+            cx.notify();
+            return;
+        }
+        if !self.project.settings.pin(path, id) {
             self.message =
                 "Unable to save this favorite · check the path or remove a bookmark".into();
         } else {
@@ -819,15 +856,50 @@ impl Editor {
         }
         let root = link.root.clone();
         let check = root.clone();
+        let epoch = self.asset_epoch();
+        let snapshot = self.project.settings.unity.clone();
         let request = Arc::new(());
         let token = Arc::downgrade(&request);
         self.project.refreshing = Some(request);
         cx.notify();
         cx.spawn(async move |app, cx| {
             let worker = token.clone();
-            let Some((files, limited)) = cx
+            let mut locations = None;
+            if !snapshot.is_empty() {
+                if let Some(epoch) = epoch {
+                    let base = root.clone();
+                    let ids = snapshot.keys().cloned().collect::<Vec<_>>();
+                    if let Ok(task) = app.update(cx, |s, _| {
+                        s.backend.rt.spawn(organize::locate(base, epoch, ids))
+                    }) {
+                        locations = task.await.ok().and_then(Result::ok);
+                    }
+                }
+            }
+            let old = snapshot.clone();
+            let Some((files, limited, resolved)) = cx
                 .background_executor()
-                .spawn(async move { outputs::project_files(&root, || worker.strong_count() != 0) })
+                .spawn(async move {
+                    let (files, partial) =
+                        outputs::project_files(&root, || worker.strong_count() != 0)?;
+                    let mut resolved = std::collections::BTreeMap::new();
+                    for (id, last) in old {
+                        if worker.strong_count() == 0 {
+                            return None;
+                        }
+                        let candidate = match locations.as_ref() {
+                            Some(table) => table.get(&id).cloned(),
+                            None => Some(last),
+                        };
+                        if let Some(path) = candidate.filter(|p| {
+                            files.binary_search(p).is_ok()
+                                && settings::identity(&root, p).as_ref() == Some(&id)
+                        }) {
+                            resolved.insert(path, id);
+                        }
+                    }
+                    Some((files, partial, resolved))
+                })
                 .await
             else {
                 return;
@@ -846,7 +918,26 @@ impl Editor {
                 e.project.refreshing = None;
                 e.project.clear(cx);
                 e.project.matches.get_mut().take();
-                let selected = e.project.selected().map(Path::to_owned);
+                let old_id = e
+                    .project
+                    .selected()
+                    .and_then(|p| e.project.settings.verified.get(p))
+                    .cloned();
+                if e.project.settings.reconcile(&snapshot, resolved) {
+                    e.save_project_settings();
+                }
+                let follow = old_id
+                    .as_ref()
+                    .and_then(|g| e.project.settings.unity.get(g))
+                    .filter(|p| e.project.settings.verified.get(*p) == old_id.as_ref())
+                    .cloned();
+                let selected = e.project.reveal.take().or_else(|| {
+                    if old_id.is_some() {
+                        follow
+                    } else {
+                        e.project.selected().map(Path::to_owned)
+                    }
+                });
                 e.project.close_preview(cx);
                 if e.project
                     .folder

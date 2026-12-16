@@ -97,7 +97,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let wire = e.outputs.model_wireframe(cx);
             let tiles = project.tiles.values().filter(|t| matches!(t, Tile::Image(_))).count();
             println!("MAGS_GRID before={step} tab={:?} panel={:?} files={} count={} favorites={} only={} size={:?} filter={} preview={kind} a={a:.2} b={b:.2} saved={} offline={} media_tiles={tiles} review_frame={frame} yaw={yaw:.2} zoom={zoom:.2} wire={wire}",
-                app.tab, e.panel, e.files.len(), e.lower_matches().len(), project.settings.favorites.len(),
+                app.tab, e.panel, e.files.len(), e.lower_matches().len(), project.settings.count(),
                 project.favorites_only, project.settings.scale, project.kind, e.cached.is_some(), !e.connected);
             e.windows.main
         }).unwrap();

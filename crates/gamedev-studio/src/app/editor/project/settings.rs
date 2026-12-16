@@ -3,7 +3,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum Scale {
@@ -26,16 +26,128 @@ impl Scale {
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Settings {
     pub(super) favorites: BTreeSet<PathBuf>,
+    // Older path-only bookmarks continue to work in offline media folders.
+    #[serde(default)]
+    pub(super) unity: BTreeMap<String, PathBuf>,
+    #[serde(skip)]
+    pub(super) verified: BTreeMap<PathBuf, String>,
     pub(super) scale: Scale,
 }
 const MAX: usize = 512;
 const MAX_BYTES: u64 = 256 * 1024;
-fn allowed(path: &Path) -> bool {
+pub(super) fn allowed(path: &Path) -> bool {
     path.starts_with("Assets") && path.components().count()>1 && path.to_str().is_some()
         && path.components().all(|p| matches!(p, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.')))
 }
 
+pub(super) fn valid_guid(id: &str) -> bool {
+    id.len() == 32
+        && id.bytes().all(|c| c.is_ascii_hexdigit())
+        && id != "00000000000000000000000000000000"
+}
+
+// Only read the identity header. Never interpret or write Unity serialization.
+// Every read passes the same containment and symlink checks as the preview.
+pub(super) fn identity(root: &Path, path: &Path) -> Option<String> {
+    if !allowed(path) {
+        return None;
+    }
+    outputs::project_path(root, path).ok()?;
+    let mut sidecar = path.as_os_str().to_owned();
+    sidecar.push(".meta");
+    let path = outputs::project_path(root, Path::new(&sidecar)).ok()?;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(1024)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let id = buf.split(|&c| c == b'\n').take(8).find_map(|line| {
+        let text = std::str::from_utf8(line).ok()?;
+        text.strip_prefix("guid: ").map(str::trim_end)
+    })?;
+    valid_guid(id).then(|| id.to_ascii_lowercase())
+}
+
 impl Settings {
+    pub(super) fn count(&self) -> usize {
+        self.unity.len() + self.favorites.len()
+    }
+    pub(super) fn pinned(&self, p: &Path) -> bool {
+        self.verified.contains_key(p) || self.favorites.contains(p)
+    }
+    pub(super) fn forget(&mut self, path: &Path, id: Option<&str>) -> bool {
+        if let Some(id) = id {
+            if self.unity.get(id).map(PathBuf::as_path) != Some(path) {
+                return false;
+            }
+            self.unity.remove(id);
+            self.verified.retain(|_, g| g != id);
+            true
+        } else {
+            self.favorites.remove(path)
+        }
+    }
+    pub(super) fn pin(&mut self, path: &Path, id: Option<&str>) -> bool {
+        if let Some(g) = self.verified.get(path).cloned() {
+            if Some(g.as_str()) != id {
+                return false;
+            }
+            return self.forget(path, Some(&g));
+        }
+        if self.favorites.contains(path) || id.is_none() {
+            return self.toggle(path);
+        }
+        let id = id.unwrap();
+        if !valid_guid(id)
+            || !allowed(path)
+            || (self.count() >= MAX && !self.unity.contains_key(id))
+        {
+            return false;
+        }
+        self.verified.retain(|_, g| g != id);
+        self.verified.insert(path.to_owned(), id.to_owned());
+        self.unity.insert(id.to_owned(), path.to_owned());
+        true
+    }
+    pub(super) fn reconcile(
+        &mut self,
+        snapshot: &BTreeMap<String, PathBuf>,
+        resolved: BTreeMap<PathBuf, String>,
+    ) -> bool {
+        // A star changed during the scan must win over the older snapshot.
+        let mut changed = false;
+        for (id, old) in snapshot {
+            if self.unity.get(id) != Some(old) {
+                continue;
+            }
+            if self.verified.get(old) == Some(id) {
+                self.verified.remove(old);
+            }
+        }
+        for (path, id) in resolved {
+            if snapshot.get(&id).is_none() || self.unity.get(&id) != snapshot.get(&id) {
+                continue;
+            }
+            if self
+                .verified
+                .get(&path)
+                .is_some_and(|current| current != &id)
+            {
+                continue;
+            }
+            if self.unity[&id] != path {
+                self.unity.insert(id.clone(), path.clone());
+                changed = true;
+            }
+            if self.favorites.remove(&path) {
+                changed = true;
+            }
+            self.verified.insert(path, id);
+        }
+        changed
+    }
+
     pub(super) fn path(root: &Path) -> Option<PathBuf> {
         let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
             .iter()
@@ -51,13 +163,14 @@ impl Settings {
         let mut data: Self =
             serde_json::from_reader(std::fs::File::open(path).ok()?.take(MAX_BYTES + 1)).ok()?;
         data.favorites.retain(|p| allowed(p));
-        (data.favorites.len() <= MAX).then_some(data)
+        data.unity.retain(|id, p| valid_guid(id) && allowed(p));
+        (data.count() <= MAX).then_some(data)
     }
     pub(super) fn toggle(&mut self, rel: &Path) -> bool {
         if self.favorites.remove(rel) {
             return true;
         }
-        if self.favorites.len() >= MAX || !allowed(rel) {
+        if self.count() >= MAX || !allowed(rel) {
             return false;
         }
         self.favorites.insert(rel.to_owned())
@@ -118,5 +231,52 @@ mod tests {
         assert_eq!(Settings::read(&prefs).unwrap().favorites.len(), 1);
         std::fs::write(&prefs, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
         assert!(Settings::read(&prefs).is_none());
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    const GUID: &str = "1234567890abcdef1234567890abcdef";
+    const OTHER: &str = "abcdef1234567890abcdef1234567890";
+
+    #[test]
+    fn moved_favorite_never_attaches_to_a_reused_path_and_unpin_wins() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        let old = Path::new("Assets/Amber.mat");
+        let new = Path::new("Assets/Lighting/Glow.mat");
+        assert!(s.pin(old, Some(GUID)));
+        let prefs = d.path().join("state.json");
+        s.save(&prefs).unwrap();
+        let mut s = Settings::read(&prefs).unwrap();
+        assert!(!s.pinned(old));
+        assert_eq!(s.count(), 1);
+        let prev = s.unity.clone();
+        assert!(s.reconcile(&prev, BTreeMap::from([(new.into(), GUID.into())])));
+        assert!(!s.pinned(old) && s.pinned(new));
+        assert!(s.pin(old, Some(OTHER)));
+        assert!(s.pinned(old) && s.pinned(new));
+        let prev = s.unity.clone();
+        assert!(s.pin(new, Some(GUID)));
+        s.reconcile(
+            &prev,
+            BTreeMap::from([(new.into(), GUID.into()), (old.into(), OTHER.into())]),
+        );
+        assert!(s.pinned(old) && !s.pinned(new));
+        assert_eq!(s.count(), 1);
+    }
+    #[test]
+    fn unresolved_id_does_not_adopt_replacement_or_malformed_id() {
+        let mut s = Settings::default();
+        let old = Path::new("Assets/Amber.mat");
+        assert!(!s.pin(old, Some("bad")));
+        assert!(s.pin(old, Some(GUID)));
+        let prev = s.unity.clone();
+        s.reconcile(&prev, BTreeMap::new());
+        assert!(!s.pinned(old));
+        assert!(s.pin(old, Some(OTHER)));
+        assert!(s.forget(old, Some(GUID)));
+        assert_eq!(s.verified.get(old).unwrap(), OTHER);
     }
 }

@@ -34,6 +34,7 @@ pub(super) fn stamp(root: &Path, rel: &Path) -> Option<Stamp> {
 
 enum Preview {
     Photo(Arc<RenderImage>, u32, u32),
+    Unity(Arc<RenderImage>, String),
     Clip(Clip),
     Excerpt(String),
     Media(tempfile::NamedTempFile, AssetKind, String),
@@ -152,6 +153,7 @@ pub(super) struct Peek {
     preview: Option<Preview>,
     viewer: Option<Entity<AssetPreview>>,
     pub(super) stamp: Option<Stamp>,
+    pub(super) guid: Option<String>,
 }
 
 impl Peek {
@@ -160,9 +162,17 @@ impl Peek {
             viewer.update(cx, |v, cx| v.clear(cx));
         }
         match self.preview {
-            Some(Preview::Photo(image, ..)) => cx.defer(move |cx| cx.drop_image(image, None)),
+            Some(Preview::Photo(image, ..) | Preview::Unity(image, _)) => {
+                cx.defer(move |cx| cx.drop_image(image, None))
+            }
             Some(Preview::Clip(clip)) => clip.retire(cx),
             _ => (),
+        }
+    }
+    pub(super) fn picture(&self) -> Option<Arc<RenderImage>> {
+        match &self.preview {
+            Some(Preview::Unity(im, _) | Preview::Photo(im, ..)) => Some(im.clone()),
+            _ => None,
         }
     }
     pub(super) fn loaded(&self) -> bool {
@@ -211,7 +221,7 @@ impl Peek {
     pub(super) fn current(&self, token: &Weak<()>) -> bool {
         token.ptr_eq(&Arc::downgrade(&self.request))
     }
-    pub(super) fn render(&self, pinned: bool, cx: &mut Context<StudioApp>) -> Div {
+    pub(super) fn render(&self, pinned: bool, can_move: bool, cx: &mut Context<StudioApp>) -> Div {
         let filename = self
             .path
             .file_name()
@@ -228,6 +238,12 @@ impl Peek {
             .unwrap_or_default();
         let mut body = col().flex_1().justify_center().bg(rgb(0x16191e)).p_1();
         match &self.preview {
+            Some(Preview::Unity(im, caption)) => {
+                note = caption
+                    .trim_start_matches("Unity thumbnail   ·   ")
+                    .replace("Universal Render Pipeline/", "URP / ");
+                body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
+            }
             Some(Preview::Photo(im, width, height)) => {
                 note = format!("{width} × {height}   ·   {note}");
                 body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
@@ -295,6 +311,25 @@ impl Peek {
                             .tooltip(crate::app::perf::tip(tip))
                             .child(filename),
                     )
+                    .when(
+                        can_move && self.guid.is_some() && organize::supported(&self.path),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("move-asset")
+                                    .px_1()
+                                    .flex_none()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .rounded_sm()
+                                    .hover(|d| d.bg(rgb(0x374767)))
+                                    .text_color(rgb(0x9bc1ff))
+                                    .tooltip(crate::app::perf::tip("Move or rename through Unity"))
+                                    .child("Move…")
+                                    .on_click(cx.listener(|s, _, w, cx| s.start_asset_move(w, cx))),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .id("asset-close")
@@ -338,6 +373,7 @@ impl Peek {
             return v.read(cx).review_sample();
         }
         match &self.preview {
+            Some(Preview::Unity(_, _)) => ("unity", 0., 0.),
             Some(Preview::Photo(_, w, h)) => ("image", *w as f32, *h as f32),
             Some(Preview::Clip(clip)) => clip.sample(),
             Some(Preview::Excerpt(_)) => ("text", 0., 0.),
@@ -357,6 +393,20 @@ impl Editor {
             return;
         };
         self.project.close_preview(cx);
+        let thumb = if self.connected
+            && self.state["assetThumbnails"] == true
+            && self.state["playing"] == false
+            && path
+                .extension()
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| matches!(v, "mat" | "prefab" | "anim" | "asset" | "controller"))
+        {
+            self.state["epoch"]
+                .as_str()
+                .map(|epoch| (root.clone(), epoch.to_owned(), path.clone()))
+        } else {
+            None
+        };
         let request = Arc::new(());
         let token = Arc::downgrade(&request);
         self.project.peek = Some(Peek {
@@ -365,11 +415,12 @@ impl Editor {
             preview: None,
             viewer: None,
             stamp: None,
+            guid: None,
         });
         cx.notify();
         cx.spawn(async move |app, cx| {
             let stop = token.clone();
-            let (preview, stamp_value) = cx
+            let (preview, stamp_value, guid) = cx
                 .background_executor()
                 .spawn(async move {
                     let before = stamp(&root, &path);
@@ -381,8 +432,10 @@ impl Editor {
                                 "File moved or changed. Refresh Project to locate it.".into(),
                             ),
                             None,
+                            None,
                         );
                     }
+                    let guid = settings::identity(&root, &path);
                     (
                         preview.unwrap_or_else(|_| {
                             Preview::Note(
@@ -390,9 +443,13 @@ impl Editor {
                             )
                         }),
                         after,
+                        guid,
                     )
                 })
                 .await;
+            let thumb = thumb
+                .zip(guid.clone())
+                .filter(|_| token.strong_count() != 0 && stamp_value.is_some());
             let _ = app.update(cx, |s, cx| {
                 let Some(p) = s.editor.project.peek.as_mut().filter(|p| p.current(&token)) else {
                     return;
@@ -406,8 +463,35 @@ impl Editor {
                 }
                 p.preview = Some(preview);
                 p.stamp = stamp_value;
+                p.guid = guid;
                 cx.notify();
             });
+            if let Some(((root, epoch, path), id)) = thumb {
+                let valid = token.clone();
+                let check_epoch = epoch.clone();
+                let Ok(task) = app.update(cx, |s, _| {
+                    s.backend
+                        .rt
+                        .spawn(outputs::dock_thumbnail(root, epoch, path, id, move || {
+                            valid.strong_count() != 0
+                        }))
+                }) else {
+                    return;
+                };
+                if let Ok(Ok((image, caption))) = task.await {
+                    let _ = app.update(cx, |s, cx| {
+                        if !s.editor.connected || s.editor.state["epoch"] != check_epoch {
+                            return;
+                        }
+                        if let Some(p) =
+                            s.editor.project.peek.as_mut().filter(|p| p.current(&token))
+                        {
+                            p.preview = Some(Preview::Unity(image, caption));
+                            cx.notify();
+                        }
+                    });
+                }
+            }
         })
         .detach();
     }

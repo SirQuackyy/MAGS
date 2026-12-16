@@ -1,0 +1,597 @@
+//! A reviewed move is owned by the attached Editor. A timeout only refreshes
+//! the catalog. Never fall back to std::fs::rename, batch Unity or a retry.
+use super::*;
+use crate::widgets::{InputEvent, TextInput};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+pub(super) fn supported(p: &Path) -> bool {
+    matches!(
+        p.extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "prefab"
+            | "mat"
+            | "anim"
+            | "controller"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "tga"
+            | "wav"
+            | "ogg"
+            | "mp3"
+            | "fbx"
+            | "glb"
+    )
+}
+
+fn destination(from: &Path, raw: &str) -> Result<PathBuf> {
+    let raw = raw.trim();
+    let name = raw.strip_prefix("Assets/").unwrap_or(raw);
+    ensure!(
+        !name.is_empty()
+            && name.len() < 760
+            && !name
+                .chars()
+                .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
+            && name.split('/').all(|p| !p.is_empty()
+                && !p.starts_with('.')
+                && !p.ends_with('.')
+                && p == p.trim()),
+        "Choose a path under Assets with an existing folder."
+    );
+    let dest = Path::new("Assets").join(name);
+    ensure!(
+        settings::allowed(&dest)
+            && !dest
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&from.to_string_lossy()),
+        "Choose a different name or folder."
+    );
+    ensure!(
+        supported(from) && from.extension() == dest.extension(),
+        "Keep the original file extension."
+    );
+    Ok(dest)
+}
+fn wire(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+fn source_hash(root: &Path, path: &Path) -> Result<String> {
+    let file = std::fs::File::open(outputs::project_path(root, path)?)?;
+    let mut buf = Vec::new();
+    file.take(16 * 1024 * 1024 + 1).read_to_end(&mut buf)?;
+    ensure!(
+        buf.len() <= 16 * 1024 * 1024,
+        "Use Unity for files larger than 16 MB."
+    );
+    ensure!(
+        studio_core::gitops::inspection::lfs_pointer(&buf).is_none(),
+        "Restore the Git LFS object first."
+    );
+    Ok(Sha256::digest(&buf)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+async fn session(root: &Path, epoch: &str) -> Result<EditorSession> {
+    let s = EditorSession::attach(root).await?;
+    ensure!(
+        s.epoch.as_deref() == Some(epoch),
+        "Unity changed. Refresh Project."
+    );
+    Ok(s)
+}
+pub(super) async fn locate(
+    root: PathBuf,
+    epoch: String,
+    ids: Vec<String>,
+) -> Result<BTreeMap<String, PathBuf>> {
+    let s = session(&root, &epoch).await?;
+    let reply = s
+        .request(
+            "editor_objects",
+            json!({"action":"assetLocate","guids":ids}),
+        )
+        .await?;
+    ensure!(reply["epoch"] == epoch, "Unity changed");
+    Ok(serde_json::from_value(reply["paths"].clone())?)
+}
+
+pub(super) struct MoveForm {
+    source: PathBuf,
+    epoch: String,
+    guid: String,
+    field: Entity<TextInput>,
+    stamp: peek::Stamp,
+    review: Option<Value>,
+    notice: String,
+    checking: bool,
+    committing: bool,
+}
+impl MoveForm {
+    pub(super) fn render(
+        &self,
+        image: Option<Arc<RenderImage>>,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        let source = wire(&self.source);
+        let mut panel = col()
+            .w(gpui::relative(0.57))
+            .min_w(px(218.))
+            .max_w(px(430.))
+            .flex_none()
+            .h_full()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .bg(rgb(0x191e26))
+            .overflow_hidden()
+            .text_xs()
+            .child(
+                row()
+                    .flex_none()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_color(rgb(0x9bc1ff))
+                            .child(if self.review.is_some() {
+                                "Review move"
+                            } else {
+                                "Move or rename"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("move-from")
+                            .text_color(rgb(0xbfc7d1))
+                            .min_w_0()
+                            .truncate()
+                            .ml_2()
+                            .tooltip(crate::app::perf::tip(source.clone()))
+                            .child(source),
+                    ),
+            );
+        if let Some(reply) = &self.review {
+            let path = reply["plan"]["destination"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            panel = panel.child(
+                div()
+                    .id("move-destination")
+                    .flex_none()
+                    .px_1()
+                    .py_1()
+                    .bg(rgb(0x232f43))
+                    .rounded_sm()
+                    .truncate()
+                    .tooltip(crate::app::perf::tip(path.clone()))
+                    .child(format!("→ {path}")),
+            );
+        } else {
+            panel = panel.child(self.field.clone());
+        }
+        let ready = self.review.is_some();
+        let pending = self.checking || self.committing;
+        let note = if self.committing {
+            "Moving in Unity…"
+        } else if self.checking {
+            "Checking in Unity…"
+        } else if !self.notice.is_empty() {
+            &self.notice
+        } else if ready {
+            "Unity keeps the asset GUID and references."
+        } else {
+            "Use an existing folder under Assets."
+        };
+        let details = col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .id("move-message")
+                    .truncate()
+                    .text_color(rgb(if self.notice.is_empty() {
+                        0xbbc8d9
+                    } else {
+                        WARN
+                    }))
+                    .tooltip(crate::app::perf::tip(note.to_owned()))
+                    .child(note.to_owned()),
+            )
+            .child(div().text_color(rgb(0x8c9daf)).truncate().child(format!(
+                "Unity GUID   {}…{}",
+                &self.guid[..8],
+                &self.guid[26..]
+            )));
+        panel
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .gap_2()
+                    .when_some(image, |d, im| {
+                        d.child(
+                            img(im)
+                                .size(px(46.))
+                                .rounded_sm()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    .child(details),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .gap_2()
+                    .justify_end()
+                    .when(!self.committing, |d| {
+                        d.child(
+                            div()
+                                .id("move-cancel")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .hover(|d| d.bg(rgb(0x384255)))
+                                .child("Cancel")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.editor.project.form = None;
+                                    w.focus(&s.pane_focus(w), cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!pending && ready, |d| {
+                        d.child(
+                            div()
+                                .id("move-edit")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .child("Edit")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if let Some(f) = s.editor.project.form.as_mut() {
+                                        f.review = None;
+                                        w.focus(&f.field.read(cx).focus_handle(), cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!pending, |d| {
+                        d.child(
+                            div()
+                                .id("move-next")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgb(0x2958c5))
+                                .hover(|d| d.bg(rgb(0x366bea)))
+                                .child(if ready { "Move in Unity" } else { "Review" })
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    w.focus(&s.pane_focus(w), cx);
+                                    s.review_asset_move(ready, cx);
+                                })),
+                        )
+                    }),
+            )
+    }
+}
+
+impl Editor {
+    pub(in crate::app::editor) fn asset_epoch(&self) -> Option<String> {
+        (self.connected
+            && self.state["assetMoves"] == true
+            && self.state["assetReceipt"] == 2
+            && self.state["playing"] == false)
+            .then(|| self.state["epoch"].as_str().map(str::to_owned))
+            .flatten()
+    }
+    pub(in crate::app::editor) fn project_move_available(&self) -> bool {
+        self.project.moving.is_none()
+            && self.project.refreshing.is_none()
+            && self.drag.is_none()
+            && !self.busy
+    }
+    pub(in crate::app::editor) fn observe_project_assets(&mut self, cx: &mut Context<StudioApp>) {
+        let Some(rev) = self.state["assetRevision"].as_u64() else {
+            return;
+        };
+        if self.project.refreshing.is_some()
+            || self.project.moving.is_some()
+            || self.project.form.is_some()
+            || self.busy
+            || self.drag.is_some()
+        {
+            return;
+        }
+        let Some(epoch) = self.asset_epoch() else {
+            return;
+        };
+        let stamp = (epoch, rev);
+        if self.project.last_revision.as_ref() != Some(&stamp) {
+            let refresh =
+                self.project.last_revision.is_some() || !self.project.settings.unity.is_empty();
+            self.project.last_revision = Some(stamp);
+            if refresh {
+                self.refresh_project(cx);
+            }
+        }
+    }
+}
+
+impl StudioApp {
+    pub(super) fn start_asset_move(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        if !e.project_move_available() {
+            return;
+        }
+        let Some(epoch) = e.asset_epoch() else { return };
+        let Some(p) = e.project.peek.as_ref() else {
+            return;
+        };
+        let (Some(guid), Some(stamp)) = (p.guid.clone(), p.stamp.clone()) else {
+            return;
+        };
+        let source = p.path.clone();
+        if !supported(&source) {
+            return;
+        }
+        let field = cx.new(|cx| {
+            let mut f = TextInput::new(cx, "Folder/Name.ext", false);
+            f.text = wire(source.strip_prefix("Assets").unwrap_or(&source));
+            f
+        });
+        cx.subscribe(&field, |s, field, event: &InputEvent, cx| {
+            if !s
+                .editor
+                .project
+                .form
+                .as_ref()
+                .is_some_and(|f| f.field == field && !f.committing && f.review.is_none())
+            {
+                return;
+            }
+            match event {
+                InputEvent::Cancel => s.editor.project.form = None,
+                InputEvent::Submit(_) => s.review_asset_move(false, cx),
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
+        w.focus(&field.read(cx).focus_handle(), cx);
+        e.project.suspend(cx);
+        e.project.form = Some(MoveForm {
+            source,
+            epoch,
+            guid,
+            field,
+            stamp,
+            review: None,
+            notice: String::new(),
+            checking: false,
+            committing: false,
+        });
+        cx.notify();
+    }
+    fn review_asset_move(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        if !e.project_move_available() || self.tab != Tab::Home || e.lower != Panel::Project {
+            return;
+        }
+        let Some(link) = &e.link else { return };
+        let root = link.root.clone();
+        let Some(epoch) = e.asset_epoch() else {
+            e.message = "Reconnect Unity to move assets".into();
+            cx.notify();
+            return;
+        };
+        let Some(form) = e.project.form.as_mut() else {
+            return;
+        };
+        if form.checking || form.committing || apply != form.review.is_some() || epoch != form.epoch
+        {
+            return;
+        }
+        let text = form.field.read(cx).text.clone();
+        let to = match destination(&form.source, &text) {
+            Ok(p) => p,
+            Err(error) => {
+                form.notice = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let id = form.guid.clone();
+        let from = form.source.clone();
+        let stamp = form.stamp.clone();
+        let field = form.field.clone();
+        let plan = form.review.clone();
+        form.checking = !apply;
+        form.committing = apply;
+        form.notice.clear();
+        let guard = Arc::new(());
+        if apply {
+            e.project.moving = Some(guard.clone());
+        }
+        let dest = to.clone();
+        let expected = epoch.clone();
+        let task = self.backend.rt.spawn(async move {
+            let s=session(&root,&epoch).await?;
+            let from=from.as_path();
+            ensure!(peek::stamp(&root,from).as_ref()==Some(&stamp) && settings::identity(&root,from).as_ref()==Some(&id),"Asset changed. Refresh Project.");
+            let result=if let Some(mut confirmed)=plan {
+                ensure!(confirmed["plan"]["destination"]==wire(&dest) && confirmed["plan"]["guid"]==id,"Review changed.");
+                confirmed["action"]=json!("assetMove");
+                let done=s.request("editor_objects",confirmed).await?;
+                ensure!(done["path"]==wire(&dest) && done["guid"]==id && done["epoch"]==epoch,"Unverified result.");
+                ensure!(settings::identity(&root,&dest).as_ref()==Some(&id)
+                    && done["sha256"] == source_hash(&root,&dest)?, "The moved asset changed. Verify in Unity.");
+                done
+            } else {
+                let sha = source_hash(&root,from)?;
+                let reply=s.request("editor_objects",json!({"action":"assetPlan","source":wire(from),"destination":wire(&dest),"guid":id,"sha256":sha})).await?;
+                let r=&reply["plan"];
+                ensure!(r["epoch"]==epoch && r["guid"]==id && r["source"]==wire(from) && r["destination"]==wire(&dest) && r["sha256"]==sha && reply["token"].as_str().is_some_and(|v|!v.is_empty()),"Unity returned different move details.");
+                reply
+            };
+            Ok::<_,anyhow::Error>(result)
+        });
+        cx.notify();
+        cx.spawn(async move |app, cx| {
+            let outcome = task
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Unable to reach Unity.")));
+            let _ = app.update(cx, |s, cx| {
+                let e = &mut s.editor;
+                if apply {
+                    if !e
+                        .project
+                        .moving
+                        .as_ref()
+                        .is_some_and(|t| Arc::ptr_eq(t, &guard))
+                    {
+                        return;
+                    }
+                    e.project.moving = None;
+                    let original = e.project.form.as_ref().is_some_and(|f| f.field == field);
+                    if original {
+                        e.project.form = None;
+                    }
+                    if outcome.is_ok() && e.asset_epoch().as_ref() == Some(&expected) {
+                        e.message = format!("Moved to {}", wire(&to));
+                        if original && e.lower == Panel::Project && s.tab == Tab::Home {
+                            e.search.clear();
+                            e.project.folder = to.parent().map(Path::to_owned);
+                            e.project.reveal = Some(to);
+                        }
+                    } else {
+                        e.message =
+                            "Move unconfirmed. Check the asset in Unity before trying again."
+                                .into();
+                    }
+                    e.refresh_project(cx);
+                } else {
+                    let same = e.asset_epoch().as_ref() == Some(&expected);
+                    let Some(f) = e.project.form.as_mut().filter(|f| f.field == field) else {
+                        return;
+                    };
+                    f.checking = false;
+                    if !same || f.field.read(cx).text != text {
+                        f.notice = "Details changed. Review again.".into();
+                    } else {
+                        match outcome {
+                            Ok(plan) => f.review = Some(plan),
+                            Err(err) => f.notice = err.to_string(),
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn move_input_requires_an_existing_asset_type_below_assets() {
+        let f = Path::new("Assets/Amber.mat");
+        for p in [
+            "",
+            "../a.mat",
+            "Assets/../a.mat",
+            "./a.mat",
+            "Assets/Amber.mat",
+            "amber.mat",
+            "Assets/.cache/a.mat",
+            "a.meta",
+            "a.prefab",
+            "/x.mat",
+            "X:\\a.mat",
+            "x//a.mat",
+            "x /a.mat",
+        ] {
+            assert!(destination(f, p).is_err(), "{p}");
+        }
+        for p in ["Assets/Lighting/Pier Glow.mat", "Lighting/Pier Glow.mat"] {
+            assert_eq!(
+                destination(f, p).unwrap(),
+                Path::new("Assets/Lighting/Pier Glow.mat")
+            );
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl StudioApp {
+    // Only the marked, explicitly opted-in Pier fixture accepts this replay.
+    pub(in crate::app::editor) fn check_asset_move(&mut self, cx: &mut Context<Self>) {
+        use gpui::{
+            AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
+            MouseUpEvent, PlatformInput,
+        };
+        if self.backend.studio().is_some()
+            || self.editor.lab.as_ref().is_none_or(|root| {
+                !root.join(".mags-disposable").is_file()
+                    || !root.join("Library/allow-pier-move-check").is_file()
+                    || !root.join("Assets/North Pier.unity").is_file()
+            })
+        {
+            return;
+        }
+        self._tasks.push(cx.spawn(async move |this,cx|{
+            let reopen=std::env::var_os("MAGS_CHECK_FAVORITES").is_some();
+            let steps:&[(&str,f32,f32)]=if reopen{
+                &[("favorites",648.,537.),("select",280.,588.),("external",0.,0.),("finish",0.,0.)]
+            }else{
+                &[("select",280.,588.),("pin",611.,563.),("start",802.,563.),("cancel",0.,0.),
+                  ("again",802.,563.),("type",0.,0.),("review",0.,0.),("commit",807.,695.),
+                  ("moved",0.,0.),("finish",0.,0.)]
+            };
+            for &(step,x,y) in steps {
+                let delay=if step==steps[0].0 {3400} else if matches!(step,"moved"|"finish"|"pin"|"external"|"commit"){2300}else{1100};
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                let Ok((Some(handle),field,ok))=this.update(cx,|s,cx|{
+                    let e=&s.editor;
+                    let b=&e.project;
+                    let selected=b.selected().map(wire).unwrap_or_default();
+                    let preview=b.peek.as_ref().map(|p|p.sample(cx).0).unwrap_or("none");
+                    let form=b.form.as_ref();
+                    let ready=form.is_some_and(|f|f.review.is_some());
+                    let info=json!({"step":step,"path":selected,"preview":preview,"pins":b.settings.count(),"shown":e.lower_matches().len(),"favorites":b.favorites_only,"verified":b.settings.verified.keys().map(|p|wire(p)).collect::<Vec<_>>(),"form":form.is_some(),"ready":ready,"connected":e.connected,"notice":form.map(|f|f.notice.clone()),"dirty":e.state["dirty"],"message":e.message});
+                    println!("MAGS_MOVE {}",info);
+                    let safe=e.asset_epoch().is_some() && e.state["dirty"]==false && (!matches!(step,"pin"|"start"|"cancel"|"again"|"type"|"review"|"commit") || selected=="Assets/Amber.mat")
+                        && (step!="commit" || form.is_some_and(|f| f.review.as_ref().is_some_and(|r|r["plan"]["destination"]=="Assets/Lighting/Pier Glow.mat")));
+                    (e.windows.main, form.map(|f|f.field.clone()),safe)
+                }) else{return};
+                if step=="finish" || !ok {cx.update(|app|app.quit());return;}
+                let _=cx.update_window(handle,|_,w,cx|{
+                    if step=="type" {
+                        if let Some(f)=field.filter(|f|f.read(cx).focus_handle().is_focused(w)){
+                            f.update(cx,|f,cx|f.replace_text_in_range(Some(0..f.text.encode_utf16().count()),"Lighting/Pier Glow.mat",w,cx));
+                        }
+                    }else if matches!(step,"cancel"|"review"){
+                        w.dispatch_keystroke(Keystroke::parse(if step=="cancel"{"escape"}else{"enter"}).unwrap(),cx);
+                    }else if x>0.{
+                        let position=point(px(x),px(y));
+                        w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent{position,pressed_button:None,modifiers:Default::default()}),cx);
+                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,first_mouse:false,modifiers:Default::default()}),cx);
+                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);
+                    }
+                });
+            }
+        }));
+    }
+}
