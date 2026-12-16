@@ -29,7 +29,7 @@ pub(super) fn blocked_reason(message: &str) -> Option<String> {
 impl Studio {
     /// Called only with no running workers and no runnable tasks. Recheck state after
     /// the scheduler's separate task and running-set reads to avoid stale decisions.
-    pub(super) fn recover_wait(&self, idea: &str) -> Result<bool> {
+    pub(super) async fn recover_wait(&self, idea: &str) -> Result<bool> {
         let mut dag = self.load_dag(idea)?;
         let (satisfied, _) = self.satisfied_assets(idea)?;
         if dag.is_finished() || !dag.ready_workers(&satisfied, &HashSet::new()).is_empty() {
@@ -44,7 +44,7 @@ impl Studio {
         for n in &waiting {
             let (wt,_)=self.task_checkout(idea,n)?;
             if self.pending_reviews(idea, n.role,&wt)? == 0 {
-                self.settle_asset_task(idea, n.role,&wt)?;
+                self.settle_asset_task(idea, n.role,&wt).await?;
                 return Ok(true);
             }
         }
@@ -215,7 +215,7 @@ mod tests {
         let (_repo, s, id) = workflow().await;
         s.cfg.write().autopilot.enabled = true;
         s.cfg.write().autopilot.stop_on_failure = false;
-        assert!(s.recover_wait(&id).unwrap());
+        assert!(s.recover_wait(&id).await.unwrap());
         let tasks = s.db.tasks(&id).unwrap();
         assert_eq!(tasks[1].0.status, TaskStatus::Pending);
         assert_eq!(tasks[1].0.attempts, 1);
@@ -235,13 +235,13 @@ mod tests {
         let (repo, s, id) = workflow().await;
         let review = s.db.insert_review_item(&id, Some("hook-model"), crate::blueprint::AssetKind::Model,
             Role::Modeling3d, repo.path(), "_Staging/game/hook.glb", &json!({}), true, "", &[], "h").unwrap();
-        assert!(s.recover_wait(&id).unwrap());
-        assert!(!s.recover_wait(&id).unwrap());
+        assert!(s.recover_wait(&id).await.unwrap());
+        assert!(!s.recover_wait(&id).await.unwrap());
         let dag = s.load_dag(&id).unwrap();
         assert_eq!(dag.get("hook").unwrap().status, TaskStatus::AwaitingReview);
         assert_eq!(dag.get("hook").unwrap().attempts, 0);
         s.db.decide_review(review, ReviewStatus::Imported, None, Some("Assets/Hook.glb")).unwrap();
-        assert!(s.recover_wait(&id).unwrap());
+        assert!(s.recover_wait(&id).await.unwrap());
         assert_eq!(s.load_dag(&id).unwrap().ready(&s.satisfied_assets(&id).unwrap().0), ["wire"]);
         s.shutdown().await;
     }
@@ -250,7 +250,7 @@ mod tests {
     async fn interrupted_cancellation_and_orphaned_inputs_settle_instead_of_spinning() {
         let (_repo, s, id) = workflow().await;
         s.db.set_task_status(&id, "core", TaskStatus::Failed).unwrap();
-        assert!(s.recover_wait(&id).unwrap());
+        assert!(s.recover_wait(&id).await.unwrap());
         assert!(s.load_dag(&id).unwrap().is_finished());
         let mut bp = crate::blueprint::tests::sample();
         bp.tasks.remove(1);
@@ -264,7 +264,7 @@ mod tests {
         }
         let dag=Dag::from_nodes(nodes).unwrap();
         s.db.upsert_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>()).unwrap();
-        assert!(s.recover_wait(&id).unwrap());
+        assert!(s.recover_wait(&id).await.unwrap());
         let dag = s.load_dag(&id).unwrap();
         assert_eq!(dag.get("wire").unwrap().status, TaskStatus::Failed);
         assert!(dag.is_finished());

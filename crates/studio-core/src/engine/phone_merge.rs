@@ -260,8 +260,8 @@ impl Studio {
                             .is_some()
                         && self.executing.lock().insert(id.clone())
                     {
+                        let _slot=self.executing_reservation(&id);
                         self.clone().resolve_new_block(&id).await;
-                        self.executing.lock().remove(&id);
                     }
                 }
             }
@@ -289,12 +289,12 @@ impl Studio {
         let (current, target, head): (String, String, String) =
             serde_json::from_str(&self.phone_pin(id)?)?;
         if current != branch
-            || (target == base && head == old_head && !interrupted)
+            || (target == base && head == old_head && !interrupted && self.verified(id).is_ok())
             || branch.starts_with("studio/")
         {
             return Ok(false);
         }
-        let root = self.worktrees.path_for(&format!("integration-{id}"));
+        let root = self.worktrees.ensure_integration(id)?.path;
         let repo = Repository::open(&root)?;
         let h = head.parse()?;
         Ok(repo.is_worktree()
@@ -325,6 +325,7 @@ impl Studio {
 
     fn merge_offer(&self, idea: &str) -> Result<Offer> {
         self.require_upstream_merges(idea)?;
+        self.verified(idea)?;
         ensure!(
             !idea.is_empty()
                 && idea.len() <= 128
@@ -497,6 +498,7 @@ impl Studio {
         if self.db.meta_get(ticket)?.is_some() {
             return Ok(());
         }
+        let _write=self.write_guard("project")?;
         let plan = match self.merge_offer(idea) {
             Ok(plan)
                 if encode(&plan).is_ok_and(|v| crate::phone_assets::digest(&v) == expected) =>
@@ -557,26 +559,11 @@ impl Studio {
                         && branch_head(&repo, idea)? == plan.head,
                     "Review changed branches"
                 );
-                let mut args = gitops::identity_args(root);
-                args.extend([
-                    "merge",
-                    "--ff-only",
-                    "--no-edit",
-                    "--no-autostash",
-                    "--no-overwrite-ignore",
-                    &prepared,
-                ]);
-                git(root, &args)?;
-                ensure!(
-                    repo.head()?.peel_to_commit()?.id().to_string() == prepared,
-                    "Merge not applied"
-                );
+                super::evidence::advance(root,&plan.branch,&plan.base,&prepared)?;
                 Ok(prepared)
             })?;
         if let Some(commit) = record {
-            // Keep this action local and exact. The desktop's normal follow-ups
-            // can add a separate decision-record commit and post a GitHub comment.
-            self.mark_merged_docs_stale(idea, &title);
+            self.docs_on_merge(idea,&title,&commit);
             self.toast(
                 "Merged from Companion",
                 &format!("{title} — use Undo merge on this Mac to revert it."),
@@ -637,6 +624,7 @@ mod tests {
             role: Role::QaTelemetry,
         };
         studio.db.save_tasks(&id, &[task], None).unwrap();
+        studio.worktrees.ensure(Role::QaTelemetry,&id).unwrap();
         let wt = studio.worktrees.ensure_integration(&id).unwrap();
         fs::write(
             wt.path.join(SCRIPT),
@@ -645,16 +633,10 @@ mod tests {
         .unwrap();
         fs::write(wt.path.join(EXTRA), "class Orchard {}\n").unwrap();
         commit_all(&wt.path, "ten pears").unwrap();
-        let at = crate::db::now_ms();
-        let pin = studio.phone_pin(&id).unwrap();
-        studio
-            .db
-            .meta_set(&format!("phone-merge-pin:{id}"), &format!("{at}:{pin}"))
-            .unwrap();
-        studio
-            .db
-            .meta_set(&format!("merge-done:{id}"), &at.to_string())
-            .unwrap();
+        studio.clone().merge_queue(&id,false).await;
+        // The offer can display a legacy report without any diagnostic rows,
+        // but application still needs independent native verification.
+        studio.db.meta_delete(&format!("merge-evidence:{id}")).unwrap();
         (dir, studio, id)
     }
 
@@ -736,6 +718,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_stale_approval_combination_fails_before_desktop_or_phone_apply()->Result<()>{
+        let (dir,s,id)=fixture().await;
+        let root=dir.path();
+        let verified=s.verified(&id)?;
+        let project=format!("refs/heads/{}",verified.inputs.branch);
+        let green=format!("refs/heads/{}",worktree::integration_branch(&id));
+        let initial=s.config();
+        let alternate=git(root,&["rev-parse",&format!("{}^{{tree}}",verified.head)])?;
+        let mut args=gitops::identity_args(root);
+        args.extend(["commit-tree",alternate.trim(),"-p",&verified.head,"-m","advanced"]);
+        let other=git(root,&args)?;
+        for mask in 0..16{
+            let head=if mask&1!=0{other.trim()}else{&verified.head};
+            let base=if mask&2!=0{other.trim()}else{&verified.inputs.base};
+            git(root,&["update-ref",&green,head])?;
+            git(root,&["update-ref",&project,base])?;
+            s.cfg.write().autopilot.enabled=initial.autopilot.enabled^(mask&4!=0);
+            s.cfg.write().unity.version=if mask&8!=0{"other".into()}else{initial.unity.version.clone()};
+            assert_eq!(s.verified(&id).is_ok(),mask==0,"mask {mask}");
+            assert_eq!(s.merge_offer(&id).is_ok(),mask==0,"phone {mask}");
+            if mask!=0{assert!(s.merge_to_main(&id).is_err());}
+            assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),base);
+            assert!(!root.join(EXTRA).exists());
+        }
+        git(root,&["update-ref",&green,&verified.head])?;
+        git(root,&["update-ref",&project,&verified.inputs.base])?;
+        *s.cfg.write()=initial;
+        s.merge_to_main(&id)?;
+        assert_eq!(git(root,&["rev-parse","HEAD^{tree}"])?.trim(),verified.tree);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hidden_candidate_edits_do_not_replace_the_last_verified_ref()->Result<()>{
+        let (_dir,s,id)=fixture().await;
+        let old=s.verified(&id)?;
+        let candidate=s.worktrees.candidate(&id)?;
+        fs::write(candidate.path.join(SCRIPT),"class Hidden {}\n")?;
+        commit_all(&candidate.path,"unplanned change")?;
+        assert!(s.clone().check_finished_merge(&id).await.is_err());
+        assert!(s.verified(&id).is_err());
+        assert_eq!(git(&s.paths.root,&["rev-parse",&worktree::integration_branch(&id)])?.trim(),old.head);
+        assert_eq!(fs::read_to_string(s.paths.root.join(SCRIPT))?,"class A {}\n");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn project_updates_are_checked_before_the_phone_can_approve() {
         let (dir, s, id) = fixture().await;
         let root = dir.path();
@@ -750,7 +779,7 @@ mod tests {
         assert_eq!(fresh.base, base.trim());
         assert_eq!(fresh.files.len(), 2);
         assert!(!root.join(EXTRA).exists());
-        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        let wt = s.worktrees.ensure(Role::QaTelemetry,&id).unwrap();
         let note = wt.path.join(".gamedev-agent/qa-telemetry/MEMORY.md");
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, "Local details stay private.\n").unwrap();

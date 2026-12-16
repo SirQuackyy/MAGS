@@ -579,8 +579,11 @@ impl crate::engine::Studio {
     pub fn start_ab(self: &Arc<Self>, prompt: &str, source_idea: Option<&str>, a: ModelChoice, b: ModelChoice) -> Result<AbGroup> {
         validate_arms(&a, &b)?;
         let id = format!("ab-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let idea_a = self.start_quick_edit_opts(prompt, Some(format!("{id}:A")), Some(&a))?;
-        let idea_b = match self.start_quick_edit_opts(prompt, Some(format!("{id}:B")), Some(&b)) {
+        // Capture once before either worker can run. A project advance
+        // between arm creation calls cannot change the comparison baseline.
+        let base=git2::Repository::open(&self.paths.root)?.head()?.peel_to_commit()?.id();
+        let idea_a = self.start_quick_edit_opts(prompt, Some(format!("{id}:A")), Some(&a),Some(base))?;
+        let idea_b = match self.start_quick_edit_opts(prompt, Some(format!("{id}:B")), Some(&b),Some(base)) {
             Ok(i) => i,
             Err(e) => {
                 self.log(crate::events::Level::Warn, "a/b", format!("{id}: side B did not start ({e:#}); side A ({idea_a}) keeps running as a normal Quick Edit"));
@@ -639,9 +642,9 @@ impl crate::engine::Studio {
             AbState::Kept
         } else if meta(format!("discarded:{idea}")).is_some() {
             AbState::Discarded
-        } else if done_ms.is_some() {
+        } else if done_ms.is_some() && self.has_current_proof(idea) {
             AbState::Ready
-        } else if failed {
+        } else if failed || meta(format!("merge-blocked:{idea}")).is_some() {
             AbState::Failed
         } else {
             AbState::Running
@@ -670,7 +673,7 @@ impl crate::engine::Studio {
             bail!("this A/B run was already decided");
         }
         let (win, lose) = (g.arm(pick).clone(), g.other(pick).clone());
-        if self.db.meta_get(&format!("merge-done:{}", win.idea))?.is_none() {
+        if !self.has_current_proof(&win.idea) {
             bail!("side {} is not ready yet", pick.letter().to_uppercase());
         }
         let msg = self.merge_to_main(&win.idea)?;
@@ -983,6 +986,11 @@ mod tests {
         assert!(studio.start_ab("x", None, ModelChoice::new(Some("m"), None), ModelChoice::new(Some("m"), None)).is_err());
         let g = studio.start_ab("increase Dash speed", None, ModelChoice::new(Some("gpt-a"), None), ModelChoice::new(Some("gpt-b"), Some("high"))).unwrap();
         assert_eq!(studio.ab_group_of(&g.b.idea).unwrap(), g);
+        let pin=|arm:&str|->String{
+            let raw=studio.db.meta_get(&format!("plan-v1:{arm}")).unwrap().unwrap();
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap()["base"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(pin(&g.a.idea),pin(&g.b.idea));
         let mut threads = std::collections::HashMap::new(); // idea → (thread, worktree)
         // both arms run concurrently: A's turn/start can arrive before B's thread/start
         let (mut starts, mut turns) = (0, 0);

@@ -1098,6 +1098,8 @@ mod tests {
         assert_eq!(view.task, "qa-telemetry");
         assert_eq!(view.stage, "inspected");
         let current = rev(&tree);
+        assert_eq!(current,main);
+        let private = rev(&s.worktrees.candidate(&id).unwrap().path);
         let mut broken = s.repair_seed(&id).unwrap();
         broken.mark("inspected");
         broken.backup = Some(main.clone());
@@ -1143,7 +1145,7 @@ mod tests {
             git(&tree, &["show", "-s", "--format=%P", "HEAD"])
                 .unwrap()
                 .trim(),
-            format!("{} {}", current, heads[1])
+            format!("{} {}", private, heads[1])
         );
         assert_eq!(
             std::fs::read_to_string(tree.join(test)).unwrap(),

@@ -81,6 +81,16 @@ impl WorktreeManager {
         format!("{}-task-{}",role.dir(), &digest[..24])
     }
 
+    pub(crate) fn ensure_task_at(&self,role:Role,idea:&str,task:&str,base:&str)->Result<WorktreeInfo>{
+        let name=Self::task_name(idea,role,task);
+        let branch=format!("studio/{idea}/{name}");
+        let repo=self.repo()?;
+        if repo.find_branch(&branch,BranchType::Local).is_err(){
+            repo.branch(&branch,&repo.find_commit(base.parse()?)?,false)?;
+        }
+        self.ensure_named(&name,&branch,None,idea)
+    }
+
     pub fn ensure_task(&self, role: Role, idea: &str, task: &str) -> Result<WorktreeInfo> {
         let name = Self::task_name(idea, role, task);
         let branch = format!("studio/{idea}/{name}");
@@ -91,6 +101,11 @@ impl WorktreeManager {
         Ok(info)
     }
 
+    /// Private working ref. Only the verifier may promote it to integration.
+    pub(crate) fn candidate(&self,idea:&str)->Result<WorktreeInfo>{
+        let base=self.ensure_integration_branch(idea)?;
+        self.ensure_named(&format!("candidate-{idea}"),&format!("studio/{idea}/candidate"),Some(&base),idea)
+    }
     /// Worktree on the integration branch itself (used by the merge queue).
     pub fn ensure_integration(&self, idea: &str) -> Result<WorktreeInfo> {
         let branch = self.ensure_integration_branch(idea)?;

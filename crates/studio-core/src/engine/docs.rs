@@ -369,7 +369,12 @@ impl Studio {
             let existing = kb::find_by_source(&self.paths.root, &format!("blueprint:{idea}")).map(|(_, d)| d);
             let summary = self.db.idea(idea).ok().flatten().and_then(|r| r.blueprint.map(|b| b.summary)).unwrap_or_default();
             let files = crate::worktree::git(&self.paths.root, &["diff", "--shortstat", &format!("{commit}^1"), commit]).unwrap_or_default();
-            self.write_adr(kb::adr_implemented(existing, idea, title, &summary, commit, files.trim()));
+            // The approved tree must remain HEAD. Preserve the decision and
+            // exact commit locally without a second, unverified project write.
+            let record=kb::adr_implemented(existing, idea, title, &summary, commit, files.trim());
+            if let Err(e)=serde_json::to_string(&record).map_err(anyhow::Error::from).and_then(|v|self.db.meta_set(&format!("merge-decision:{idea}"),&v)){
+                self.log(Level::Warn,"knowledge",format!("Could not save the local merge decision: {e:#}"));
+            }
         }
         let n: u32 = self.db.meta_get(DISTILL_COUNTER).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0) + 1;
         let _ = self.db.meta_set(DISTILL_COUNTER, &n.to_string());
@@ -610,11 +615,13 @@ mod tests {
         assert_eq!((d.number, d.status.as_str()), (1, "Accepted"));
         assert!(clean(root), "ADR committed");
 
-        // merge → the same ADR becomes Implemented
+        // The searchable record is updated, while the reviewed tree stays fixed.
         let head = crate::worktree::git(root, &["rev-parse", "HEAD"]).unwrap();
         s.docs_on_merge(&idea, "Grapple Hook", head.trim());
         let (_, d) = kb::find_by_source(root, &format!("blueprint:{idea}")).unwrap();
-        assert!(d.number == 1 && d.status.starts_with("Implemented"), "{d:?}");
+        assert_eq!((d.number,d.status.as_str()),(1,"Accepted"));
+        assert_eq!(crate::worktree::git(root,&["rev-parse","HEAD"]).unwrap(),head);
+        assert!(s.kb_get("ADR-0001").unwrap().title.contains("Implemented"));
         assert_eq!(kb::decisions(root).len(), 1);
 
         // rejection + remember

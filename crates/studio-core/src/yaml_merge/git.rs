@@ -46,6 +46,10 @@ pub struct SceneSession {
     /// HEAD of `worktree` and tip of `branch` when the conflict was found.
     pub head: String,
     pub branch_head: String,
+    /// Exact index records for every conflict, including auto-resolved paths.
+    /// Older sessions cannot provide this evidence and must be reinspected.
+    #[serde(default)]
+    pub stages: String,
     pub files: Vec<SessionFile>,
     /// Unity YAML files the smart merge resolved on its own.
     pub auto_resolved: Vec<String>,
@@ -96,6 +100,16 @@ fn stage(wt: &Path, n: u8, path: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(String::from_utf8(out.stdout).with_context(|| format!("{path} (stage {n}) is not UTF-8 text"))?))
+}
+
+fn index_stages(wt: &Path) -> Result<String> {
+    let rows=git(wt,&["ls-files","--unmerged","-z"])?;
+    anyhow::ensure!(!rows.is_empty(), "Missing conflict stages");
+    for row in rows.split_terminator('\0') {
+        let (header,_) = row.split_once('\t').context("Malformed Git stage")?;
+        anyhow::ensure!(matches!(header.split_whitespace().next(),Some("100644"|"100755")), "Opaque or linked object needs native review");
+    }
+    Ok(rows)
 }
 
 fn stage_mode(wt: &Path, path: &str) -> String {
@@ -184,7 +198,7 @@ pub fn finish_merge(wt: &Path, branch: &str, message: &str, identity: &[&str]) -
         return Ok(SmartOutcome::Committed { files: clean.into_iter().map(|(p, _, _)| p).collect() });
     }
     let head = rev(wt, "HEAD")?;
-    let branch_head = rev(wt, &format!("refs/heads/{branch}")).or_else(|_| rev(wt, "MERGE_HEAD"))?;
+    let branch_head = rev(wt, "MERGE_HEAD")?;
     let wt_abs = std::fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
     // one open session per (checkout, branch)
     for s in list_sessions(wt)? {
@@ -201,6 +215,7 @@ pub fn finish_merge(wt: &Path, branch: &str, message: &str, identity: &[&str]) -
         message: message.to_owned(),
         head,
         branch_head,
+        stages: index_stages(wt)?,
         files: pending,
         auto_resolved: clean.into_iter().map(|(p, _, _)| p).collect(),
     };
@@ -248,10 +263,10 @@ pub fn discard_session(any_checkout: &Path, id: &str) -> Result<()> {
 
 /// The session is out of date: the checkout or the branch moved since it was saved.
 pub fn is_stale(s: &SceneSession) -> bool {
-    if !s.worktree.is_dir() {
+    if s.stages.is_empty() || !s.worktree.is_dir() {
         return true;
     }
-    rev(&s.worktree, "HEAD").ok().as_deref() != Some(s.head.as_str()) || rev(&s.worktree, &format!("refs/heads/{}", s.branch)).ok().as_deref() != Some(s.branch_head.as_str())
+    rev(&s.worktree, "HEAD").ok().as_deref() != Some(s.head.as_str()) || (s.branch!=s.branch_head && rev(&s.worktree, &format!("refs/heads/{}", s.branch)).ok().as_deref() != Some(s.branch_head.as_str()))
 }
 
 /// Redo the session's merge with the user's choices (`path → conflict id → resolution`) and
@@ -274,12 +289,16 @@ pub fn apply_session(s: &SceneSession, res: &BTreeMap<String, BTreeMap<usize, Re
         planned.insert(f.path.clone(), (f.mode.clone(), text));
     }
     let mut args: Vec<&str> = identity.to_vec();
-    args.extend(["-c", "merge.unityyamlmerge.driver=false", "merge", "--no-ff", "--no-commit", "-m", &s.message, &s.branch]);
+    args.extend(["-c", "merge.unityyamlmerge.driver=false", "merge", "--no-ff", "--no-commit","--no-autostash","--no-overwrite-ignore", "-m", &s.message, &s.branch_head]);
     let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(wt).stdin(Stdio::null()).output().context("running git merge")?;
     let result = (|| -> Result<String> {
-        if out.status.success() {
-            // nothing conflicts any more (e.g. the merge driver handled it this time)
-            return commit_merge(wt, identity);
+        anyhow::ensure!(!out.status.success() && !is_stale(s) && rev(wt,"MERGE_HEAD")?==s.branch_head
+            && index_stages(wt)?==s.stages, "The reviewed conflict stages or modes changed. Inspect again.");
+        anyhow::ensure!(planned.len()==s.files.len() && res.keys().all(|p| planned.contains_key(p)), "Unexpected or duplicate scene decision");
+        for f in &s.files {
+            anyhow::ensure!(stage(wt,1,&f.path)?==f.base && stage(wt,2,&f.path)?.as_ref()==Some(&f.ours)
+                && stage(wt,3,&f.path)?.as_ref()==Some(&f.theirs) && stage_mode(wt,&f.path)==f.mode,
+                "Reviewed scene input changed for {}",f.path);
         }
         let now = conflicted(wt)?;
         if now.is_empty() {
@@ -396,6 +415,18 @@ Transform:
         assert!(apply_session(s, &BTreeMap::new(), &ID).is_err());
         assert_eq!(rev(root, "HEAD").unwrap(), before);
         let res = BTreeMap::from([("Assets/_Project/Main.unity".to_owned(), BTreeMap::from([(0usize, Resolution::Edit("{x: 4, y: 1, z: 0}".into()))]))]);
+        for mode in 0..4 {
+            let mut forged=s.clone();
+            match mode {
+                0=>forged.stages.clear(),
+                1=>forged.stages.push('x'),
+                2=>forged.files[0].mode="100755".into(),
+                _=>forged.files[0].ours.push_str("\n# different content"),
+            }
+            assert!(apply_session(&forged,&res,&ID).is_err());
+            assert_eq!(rev(root,"HEAD").unwrap(),before);
+            assert!(git(root,&["status","--porcelain"]).unwrap().trim().is_empty());
+        }
         let commit = apply_session(s, &res, &ID).unwrap();
         assert_eq!(rev(root, "HEAD").unwrap(), commit);
         let out = std::fs::read_to_string(root.join("Assets/_Project/Main.unity")).unwrap();

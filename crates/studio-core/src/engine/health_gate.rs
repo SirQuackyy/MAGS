@@ -6,8 +6,7 @@
 use super::*;
 
 impl Studio {
-    pub(super) fn code_health_gate(&self, idea: &str, base: &str, report: &mut forge::MergeReport) -> Option<usize> {
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return None };
+    pub(super) fn code_health_gate(&self, idea: &str, base: &str, report: &mut forge::MergeReport, integ:&crate::worktree::WorktreeInfo) -> Option<usize> {
         match crate::code_health::gate::check(&integ.path, base) {
             Ok(g) => {
                 let _ = self.db.meta_set(&format!("code-health:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
@@ -21,7 +20,7 @@ impl Studio {
                 Some(g.introduced.len())
             }
             Err(e) => {
-                self.log(Level::Warn, "code-health", format!("{idea}: code-health gate skipped: {e:#}"));
+                report.gate_violations.push(format!("code-health could not verify candidate: {e:#}"));
                 None
             }
         }

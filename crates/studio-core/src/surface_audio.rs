@@ -691,7 +691,7 @@ pub fn agent_task(cells: &[Cell], max_clips: usize) -> Option<(String, crate::bl
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: crate::Role::AudioSound, title: format!("Generate {take} surface audio take(s)"), detail: prompt.clone(), deps: vec![], produces_assets: vec![], consumes_assets: vec![], persona: None }],
+        tasks: vec![BlueprintTask { contract: Default::default(), id: QUICK_EDIT_TASK.into(), role: crate::Role::AudioSound, title: format!("Generate {take} surface audio take(s)"), detail: prompt.clone(), deps: vec![], produces_assets: vec![], consumes_assets: vec![], persona: None }],
         risks: vec![],
         scope: ScopeEstimate { scripts: 0, models: 0, animations: 0, ui_screens: 0, sfx: take as u32 },
         critique: vec![],

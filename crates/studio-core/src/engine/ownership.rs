@@ -11,6 +11,9 @@ pub struct ProjectLease {
     _guard: File,
 }
 
+impl Drop for ProjectLease {
+    fn drop(&mut self){let _=self._guard.unlock();}
+}
 impl ProjectLease {
     pub fn try_acquire(root: &Path) -> Result<Option<Self>> {
         let paths = ProjectPaths::new(root);

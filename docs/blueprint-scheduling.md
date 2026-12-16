@@ -4,6 +4,8 @@ Open **Backlog → Automation rules**. Enable **Autopilot** to work through queu
 
 **Auto-approve** lets MAGS start an eligible plan. With this off, the team or project owner reviews plans manually. A manual review from the desktop or Companion still checks declared prerequisites. Direct requests submitted with both Autopilot and auto-approval enabled are included. Older standalone drafts remain manual. Team approval, asset review, Unity checks and final project approval keep their own policies.
 
+See [Execution and verification](execution-evidence.md) for task contracts, usage resets, worker slots and evidence required before merge.
+
 ## How work is scheduled
 
 The queue explains which input a card is waiting for, whether it is under revision, and whether it is ready for an execution slot. A waiting plan takes no execution slot. MAGS can prepare up to four plans at a time within the configured agent limit. Drafting and all assigned reviewers use the same worker pool as implementation. **Workflows executing at once** applies to automatic execution. Set it above one to allow independent workflows to execute together. **Concurrent agents** bounds agents across workflows.

@@ -68,9 +68,36 @@ impl Studio {
         Ok(p)
     }
     pub(super) fn active_features(&self) -> Result<usize> {
-        self.db.with(|c|c.query_row("SELECT count(*) FROM ideas i WHERE gate='approved'
-            AND EXISTS(SELECT 1 FROM tasks t WHERE t.idea_id=i.id AND t.status IN ('pending','ready','running','paused','awaiting-review'))
-            AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||i.id,'mags-cancelled:'||i.id,'discarded:'||i.id,'merge-done:'||i.id))",[],|r|r.get::<_,i64>(0).map(|n|n as usize)))
+        // A task that is parked on review, a predecessor, a resource backoff,
+        // or a manual hold owns no execution capacity. A worker winding down
+        // still owns its agent permit, even after the last result is saved.
+        let rows = self.db.with(|c| {
+            let mut st = c.prepare("SELECT t.idea_id,t.status,t.consumes
+                FROM tasks t JOIN ideas i ON i.id=t.idea_id
+                WHERE i.gate='approved' AND (t.status='running' OR (
+                    t.status IN ('pending','ready')
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-pause:'||i.id,'mags-pause:'||i.id||'/'||t.task_id))
+                    AND NOT EXISTS(SELECT 1 FROM resource_wait w WHERE w.idea_id=t.idea_id AND w.task_id=t.task_id AND w.ready_ms>?1)
+                    AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) d LEFT JOIN tasks p ON p.idea_id=t.idea_id AND p.task_id=d.value WHERE p.status IS NOT 'done')))
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||i.id,'mags-cancelled:'||i.id,'discarded:'||i.id))")?;
+            let rows = st.query_map([crate::db::now_ms()], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        let mut active = HashSet::new();
+        let mut accepted = HashMap::new();
+        for (id,status,assets) in rows {
+            if active.contains(&id) {continue;}
+            if status != "running" {
+                if self.budget.blocks_idea(&id) {continue;}
+                let needs:Vec<String>=serde_json::from_str(&assets)?;
+                if !needs.is_empty() {
+                    if !accepted.contains_key(&id) {accepted.insert(id.clone(),self.satisfied_assets(&id)?.0);}
+                    if !needs.iter().all(|a|accepted[&id].contains(a)) {continue;}
+                }
+            }
+            active.insert(id);
+        }
+        Ok(active.len())
     }
     pub(super) fn checked_inputs(&self, id: &str, auto: bool, bp: &FeatureBlueprint) -> Result<()> {
         self.ensure_open_workflow(id)?;
@@ -153,7 +180,9 @@ impl Studio {
         self.emit(StudioEvent::Gate { idea:id.to_owned(),state:GateState::Drafting });
         let (studio,idea,key)=(self.clone(),id.to_owned(),item.id);
         let class=router::classify_opts(&item.prompt,&item.labels,self.cfg.read().autopilot.quick_edit_auto);
+        let planning_slot=self.planning_reservation(key);
         tokio::spawn(async move {
+            let _slot=planning_slot;
             let result=async {
                 studio.can_automate()?;
                 studio.clone().plan_checked(&idea,&class,false).await
@@ -167,9 +196,7 @@ impl Studio {
                     AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?2,'mags-deleted:'||?2))",
                     rusqlite::params![key,idea,crate::db::now_ms(),why]));
             }
-            studio.autopilot.lock().submitting.remove(&key);
-            studio.emit(StudioEvent::BacklogChanged);
-            studio.wake.notify_waiters();
+            drop(_slot);
         });
         Ok(())
     }

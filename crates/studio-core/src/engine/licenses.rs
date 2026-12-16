@@ -33,8 +33,7 @@ impl Studio {
         self.db.meta_get(&format!("license-gate:{idea}")).ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
     }
 
-    pub(super) fn license_gate(&self, idea: &str, base: &str) -> Option<usize> {
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return None };
+    pub(super) fn license_gate(&self, idea: &str, base: &str, integ:&crate::worktree::WorktreeInfo) -> Option<usize> {
         match licenses::gate_check(&integ.path, base) {
             Ok(g) => {
                 let _ = self.db.meta_set(&format!("license-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());

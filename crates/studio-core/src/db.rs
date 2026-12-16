@@ -321,13 +321,13 @@ impl Db {
     }
 
     /// Publish both halves of the checked merge receipt in one SQLite statement.
-    pub(crate) fn record_merge_checks(&self, idea: &str, checked: &str, pin: &str) -> Result<()> {
+    pub(crate) fn record_merge_checks(&self, idea: &str, checked: &str, pin: &str, proof: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)
+                "INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4),(?5,?6)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 params![format!("phone-merge-pin:{idea}"), format!("{checked}:{pin}"),
-                        format!("merge-done:{idea}"), checked],
+                        format!("merge-done:{idea}"), checked,format!("verified-v1:{idea}"),proof],
             ).map(|_| ())
         })
     }
@@ -553,6 +553,29 @@ impl Db {
             "UPDATE tasks SET summary=?3,status=?4,updated_ms=?5 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
             params![idea,task,summary,enum_str(&status),now_ms()]))?;
         anyhow::ensure!(n == 1, "Attempt is no longer active");
+        Ok(())
+    }
+
+    /// A crash may leave an unreferenced Git pin, but never a published
+    /// delivery with an active task or a completed task missing its receipt.
+    pub(crate) fn finish_delivery(&self, idea:&str, task:&str, expected:TaskStatus, summary:&str, receipt:Option<&str>)->Result<()> {
+        anyhow::ensure!(matches!(expected,TaskStatus::Running|TaskStatus::AwaitingReview),"Task is no longer active");
+        let saved=self.with(|c|{
+            let tx=c.unchecked_transaction()?;
+            let count=tx.execute("UPDATE tasks SET status='done',summary=?4,updated_ms=?5
+                WHERE idea_id=?1 AND task_id=?2 AND status=?3
+                AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))",
+                params![idea,task,enum_str(&expected),summary,now_ms()])?;
+            if count==1 {
+                if let Some(proof)=receipt {
+                    tx.execute("INSERT INTO meta(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        params![format!("output-v1:{idea}:{task}"),proof])?;
+                }
+            }
+            tx.commit()?;
+            Ok(count)
+        })?;
+        anyhow::ensure!(saved==1,"Task changed before the result could be saved");
         Ok(())
     }
 
@@ -795,7 +818,7 @@ impl Db {
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT 1 FROM meta WHERE key=?1",[ticket],|_|Ok(())).optional()?.is_some(){return Ok(None)}
         let row=tx.query_row("SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",[id],row_to_review).optional()?;
-        let Some(mut item)=row.filter(|i|crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
+        let Some(mut item)=row.filter(|i|crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
             tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
             tx.commit()?;
             return Ok(None)

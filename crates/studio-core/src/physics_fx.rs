@@ -597,7 +597,7 @@ pub fn fracture_task(input: &str, chunks: u32, method: FractureMethod, seed: u64
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask {
+        tasks: vec![BlueprintTask { contract: Default::default(),
             id: QUICK_EDIT_TASK.into(),
             role: crate::Role::Modeling3d,
             title: format!("Fracture {} into {chunks} chunks", asset_stem(input)),

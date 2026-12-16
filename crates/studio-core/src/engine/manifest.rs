@@ -1,0 +1,905 @@
+//! Approved plans and exact delivery receipts. Metadata is local to the
+//! harness. Workers cannot add dependencies through their final response.
+use super::*;
+use crate::{dag::TaskNode, db::ReviewItem};
+use anyhow::ensure;
+use git2::{Oid, Repository};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use worktree::git;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+enum Fallback {
+    Optional,
+    ApprovedPlaceholder {
+        path: String,
+        sha256: String,
+        importer_sha256: String,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(super) struct Plan {
+    base: String,
+    revision: String,
+    // Read only from the committed project before execution, never model output.
+    fallbacks: BTreeMap<String, Fallback>,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct Input {
+    plan: Plan,
+    task: String,
+    role: Role,
+    predecessors: BTreeMap<String, String>,
+    assets: BTreeMap<String, Value>,
+    snapshot: String,
+    scope: blueprint::TaskContract,
+    outputs: Vec<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Delivery {
+    input: Input,
+    pub commit: String,
+    tree: String,
+    changes: BTreeMap<String, Option<String>>,
+    assets: BTreeMap<String, Value>,
+    result: String,
+    runs: Vec<verification::Run>,
+}
+fn blob(repo: &Repository, commit: Oid, path: &str) -> Result<(String, String)> {
+    use sha2::{Digest, Sha256};
+    let tree = repo.find_commit(commit)?.tree()?;
+    let e = tree
+        .get_path(Path::new(path))
+        .with_context(|| format!("Missing declared output {path}"))?;
+    ensure!(
+        matches!(e.filemode(), 0o100644 | 0o100755),
+        "Expected a regular artifact at {path}"
+    );
+    let b = repo.find_blob(e.id())?;
+    ensure!(b.size() > 0, "Empty artifact {path}");
+    let hash = if b
+        .content()
+        .starts_with(b"version https://git-lfs.github.com/spec/v1\n")
+    {
+        let pointer = std::str::from_utf8(b.content())?;
+        let hash = pointer
+            .lines()
+            .find_map(|s| s.strip_prefix("oid sha256:"))
+            .context("Invalid LFS pointer")?;
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid LFS hash"
+        );
+        hash.to_owned()
+    } else {
+        Sha256::digest(b.content())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    Ok((e.id().to_string(), hash))
+}
+fn asset(repo: &Repository, commit: Oid, r: &ReviewItem) -> Result<Value> {
+    ensure!(
+        matches!(r.status, ReviewStatus::Accepted | ReviewStatus::Imported),
+        "Asset #{} has no accepted revision",
+        r.id
+    );
+    let dest = r
+        .destination
+        .as_deref()
+        .context("Accepted asset has no import destination")?;
+    let (object, sha) = blob(repo, commit, dest)?;
+    ensure!(
+        sha == r.sha256,
+        "Accepted asset changed: {dest}. Review the new revision."
+    );
+    let meta = blob(repo, commit, &format!("{dest}.meta"))?;
+    // Imported companion textures and styles participate in the same receipt.
+    // Look them up on the reviewed tree even if the checkout has since moved.
+    let path = Path::new(dest);
+    let parent = path.parent().context("Missing asset folder")?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("Invalid asset name")?;
+    let dir = repo.find_tree(repo.find_commit(commit)?.tree()?.get_path(parent)?.id())?;
+    let mut companions = BTreeMap::new();
+    for e in dir.iter() {
+        let name = e.name().context("Invalid asset filename")?;
+        if e.kind() != Some(git2::ObjectType::Blob)
+            || name.ends_with(".meta")
+            || !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_")))
+        {
+            continue;
+        }
+        let rel = parent
+            .join(name)
+            .to_str()
+            .context("Invalid asset path")?
+            .replace('\\', "/");
+        if rel != dest {
+            companions.insert(
+                rel.clone(),
+                (
+                    blob(repo, commit, &rel)?,
+                    blob(repo, commit, &format!("{rel}.meta"))?,
+                ),
+            );
+        }
+    }
+    Ok(
+        json!({"review":r.id,"revision":r.revision,"object":object,"sha256":sha,"source":r.path,
+        "destination":dest,"importer":meta,"companions":companions,"recipe":planning::digest(&r.auto_report)?}),
+    )
+}
+fn fallback(repo: &Repository, plan: &Plan, id: &str) -> Result<Value> {
+    match plan.fallbacks.get(id).with_context(|| {
+        format!("Required asset {id} was rejected. A replacement needs approval.")
+    })? {
+        Fallback::Optional => Ok(json!({"optional":true})),
+        Fallback::ApprovedPlaceholder {
+            path,
+            sha256,
+            importer_sha256,
+        } => {
+            ensure!(
+                path.starts_with("Assets/")
+                    && blob(repo, plan.base.parse()?, path)?.1 == *sha256
+                    && blob(repo, plan.base.parse()?, &format!("{path}.meta"))?.1
+                        == *importer_sha256,
+                "Placeholder or import settings changed for {id}"
+            );
+            Ok(json!({"placeholder":path,"sha256":sha256,"importer":importer_sha256}))
+        }
+    }
+}
+impl Studio {
+    pub(super) fn bind_plan(&self, id: &str, bp: &FeatureBlueprint) -> Result<()> {
+        let repo = Repository::open(&self.paths.root)?;
+        let original =
+            repo.refname_to_id(&format!("refs/heads/{}", worktree::integration_branch(id)))?;
+        let base = if let Some(prepared) = self.db.meta_get(&format!("prepared-input:{id}"))? {
+            let oid = prepared.parse()?;
+            ensure!(
+                repo.graph_descendant_of(oid, original)?,
+                "Prepared revision is not based on this project"
+            );
+            oid
+        } else {
+            original
+        };
+        let revision = planning::digest(bp)?;
+        let tree = repo.find_commit(base)?.tree()?;
+        let fallbacks = match tree.get_path(Path::new(".gamedev-agent/asset-fallbacks.json")) {
+            Ok(e) => {
+                let policies: BTreeMap<String, BTreeMap<String, Fallback>> =
+                    serde_json::from_slice(repo.find_blob(e.id())?.content())?;
+                policies.get(id).cloned().unwrap_or_default()
+            }
+            Err(e) if e.code() == git2::ErrorCode::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let plan = Plan {
+            base: base.to_string(),
+            revision,
+            fallbacks,
+        };
+        for asset in plan.fallbacks.keys() {
+            ensure!(
+                bp.assets.iter().any(|a| a.id == *asset),
+                "Unknown fallback asset"
+            );
+            fallback(&repo, &plan, asset)?;
+        }
+        self.db
+            .meta_set(&format!("plan-v1:{id}"), &serde_json::to_string(&plan)?)
+    }
+    pub(super) fn execution_plan(&self, id: &str) -> Result<Option<Plan>> {
+        Ok(self
+            .db
+            .meta_get(&format!("plan-v1:{id}"))?
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?)
+    }
+    pub(super) fn latest_assets(&self, id: &str) -> Result<BTreeMap<String, ReviewItem>> {
+        Ok(self
+            .db
+            .review_items(None)?
+            .into_iter()
+            .filter(|r| r.idea_id == id && r.status != ReviewStatus::Superseded)
+            .filter_map(|r| r.asset_id.clone().map(|a| (a, r)))
+            .collect())
+    }
+    pub(super) fn waived(&self, id: &str, asset: &str) -> Result<bool> {
+        let Some(plan) = self.execution_plan(id)? else {
+            return Ok(false);
+        };
+        if !plan.fallbacks.contains_key(asset) {
+            return Ok(false);
+        }
+        fallback(&Repository::open(&self.paths.root)?, &plan, asset)?;
+        Ok(true)
+    }
+    pub(super) fn delivery(&self, id: &str, task: &str) -> Result<Option<Delivery>> {
+        let Some(raw) = self.db.meta_get(&format!("output-v1:{id}:{task}"))? else {
+            return Ok(None);
+        };
+        let d: Delivery = serde_json::from_str(&raw)?;
+        let repo = Repository::open(&self.paths.root)?;
+        ensure!(
+            d.input.task == task
+                && self.execution_plan(id)?.as_ref() == Some(&d.input.plan)
+                && repo.find_commit(d.commit.parse()?)?.tree_id().to_string() == d.tree,
+            "Invalid output receipt for {task}"
+        );
+        ensure!(
+            repo.refname_to_id(&format!(
+                "refs/mags/outputs/{}",
+                planning::digest(&(id, task, &d.commit))?
+            ))?
+            .to_string()
+                == d.commit,
+            "Output pin changed for {task}"
+        );
+        let current = self.latest_assets(id)?;
+        for (a, expected) in d.assets.iter().chain(&d.input.assets) {
+            let rev = current.get(a).context("Asset approval missing")?;
+            let actual = if rev.status == ReviewStatus::Rejected {
+                fallback(&repo, &d.input.plan, a)?
+            } else {
+                asset(&repo, d.commit.parse()?, rev)?
+            };
+            ensure!(
+                &actual == expected,
+                "Asset {a} changed since {task} was verified. Revalidate its consumers."
+            );
+        }
+        Ok(Some(d))
+    }
+
+    /// Only the output of a declared producer is an authorized side parent.
+    /// A role worktree is a derived rollup, never a source of new task inputs.
+    pub(super) fn check_rollups(&self, id: &str) -> Result<()> {
+        let Some(plan) = self.execution_plan(id)? else {
+            return Ok(());
+        };
+        let repo = Repository::open(&self.paths.root)?;
+        let tasks = self.db.tasks(id)?;
+        let mut declared: BTreeMap<Role, Vec<Oid>> = BTreeMap::new();
+        for (node, _, _) in &tasks {
+            let d = self
+                .delivery(id, &node.id)?
+                .context("Missing verified delivery")?;
+            for dep in &node.deps {
+                let current = self.delivery(id, dep)?.context("Missing predecessor")?;
+                ensure!(
+                    d.input.predecessors.get(dep) == Some(&current.commit),
+                    "{} used an older output of {dep}. Revalidate only its affected dependents.",
+                    node.id
+                );
+            }
+            if node.role.needs_worktree()
+                || crate::coordination::admission::needs_doc_checkout(&node)
+            {
+                declared
+                    .entry(node.role)
+                    .or_default()
+                    .push(d.commit.parse()?);
+            }
+        }
+        for (role, outputs) in declared {
+            let mut tip =
+                repo.refname_to_id(&format!("refs/heads/{}", worktree::role_branch(id, role)))?;
+            let start = tip;
+            for output in &outputs {
+                ensure!(
+                    start == *output || repo.graph_descendant_of(start, *output)?,
+                    "Missing {role} output in role integration"
+                );
+            }
+            while tip.to_string() != plan.base && !outputs.contains(&tip) {
+                let c = repo.find_commit(tip)?;
+                ensure!(c.parent_count()==2 && outputs.contains(&c.parent_id(1)?),
+                    "Unverified changes in {role} rollup at {tip}. The checked task outputs were preserved.");
+                tip = c.parent_id(0)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn verify_outputs_in_tree(&self, id: &str, head: &str) -> Result<()> {
+        if self.execution_plan(id)?.is_none() {
+            return Ok(());
+        }
+        self.check_rollups(id)?;
+        let repo = Repository::open(&self.paths.root)?;
+        let rev = head.parse()?;
+        let reviews = self.latest_assets(id)?;
+        for (node, _, _) in self.db.tasks(id)? {
+            let d = self
+                .delivery(id, &node.id)?
+                .context("Missing verified delivery")?;
+            if node.role.needs_worktree()
+                || crate::coordination::admission::needs_doc_checkout(&node)
+            {
+                ensure!(
+                    d.commit == head || repo.graph_descendant_of(rev, d.commit.parse()?)?,
+                    "Candidate omitted task {}",
+                    node.id
+                );
+            }
+            for p in &d.input.scope.required_files {
+                blob(&repo, rev, p)?;
+            }
+            for (key, expected) in &d.assets {
+                if expected.get("review").is_some() {
+                    ensure!(
+                        asset(
+                            &repo,
+                            rev,
+                            reviews.get(key).context("Missing accepted revision")?
+                        )? == *expected,
+                        "Candidate changes approved asset {key}"
+                    );
+                } else if let Some(p) = expected["placeholder"].as_str() {
+                    ensure!(
+                        blob(&repo, rev, p)?.1 == expected["sha256"]
+                            && blob(&repo, rev, &format!("{p}.meta"))?.1 == expected["importer"],
+                        "Approved placeholder for {key} changed during integration"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Display recorded evidence without performing a Git audit on the UI thread.
+    /// This is never a grant to merge.
+    pub fn task_evidence(&self, id: &str, task: &str) -> Result<Option<Vec<String>>> {
+        let Some(raw) = self.db.meta_get(&format!("output-v1:{id}:{task}"))? else {
+            return Ok(None);
+        };
+        let d: Delivery = serde_json::from_str(&raw)?;
+        ensure!(d.input.task == task, "Mismatched receipt");
+        let short = |s: &str| s.chars().take(10).collect::<String>();
+        let mut lines = vec![format!(
+            "Input {} · plan {}",
+            short(&d.input.snapshot),
+            short(&d.input.plan.revision)
+        )];
+        for (name, rev) in &d.input.predecessors {
+            lines.push(format!("Uses {name} · {}", short(rev)));
+        }
+        lines.push(format!(
+            "Output {} · {} paths · {} assets",
+            short(&d.commit),
+            d.changes.len(),
+            d.assets.len()
+        ));
+        lines.extend(d.changes.keys().take(16).cloned());
+        for (name, a) in &d.assets {
+            lines.push(format!(
+                "Asset {name} · {}",
+                a.get("revision")
+                    .map(|r| format!("revision {r}"))
+                    .unwrap_or_else(|| "approved fallback".into())
+            ));
+        }
+        if d.runs.is_empty() {
+            lines.push("No Unity runs recorded for this task".into());
+        }
+        for run in d.runs {
+            lines.push(format!("{} · {}", run.stage, run.result));
+        }
+        Ok(Some(lines))
+    }
+
+    pub(super) fn handoff(&self, id: &str, task: &str) -> Result<String> {
+        let d = self.delivery(id, task)?.context("No verified handoff")?;
+        let paths = d.changes.iter().take(32).collect::<BTreeMap<_, _>>();
+        Ok(serde_json::to_string(
+            &json!({"task":task,"pinnedCommit":d.commit,"tree":d.tree,
+            "changedObjects":paths,"totalPaths":d.changes.len(),"assets":d.assets,"actualRuns":d.runs}),
+        )?)
+    }
+
+    pub(super) fn snapshot(
+        &self,
+        id: &str,
+        n: &TaskNode,
+        bp: &FeatureBlueprint,
+        plan: Plan,
+    ) -> Result<PathBuf> {
+        ensure!(
+            planning::digest(bp)? == plan.revision,
+            "Blueprint changed since approval. Revalidate the plan."
+        );
+        let repo = Repository::open(&self.paths.root)?;
+        let spec = bp
+            .tasks
+            .iter()
+            .find(|t| t.id == n.id)
+            .context("Task missing from approved plan")?;
+        let approved = bp.to_dag()?;
+        let original = approved.get(&n.id).context("Missing approved task")?;
+        ensure!(
+            original.deps == n.deps
+                && original.role == n.role
+                && original.consumes_assets == n.consumes_assets,
+            "Task edges or capabilities changed since approval"
+        );
+        let mut predecessors = BTreeMap::new();
+        let mut assets = BTreeMap::new();
+        for dep in &n.deps {
+            ensure!(
+                self.load_dag(id)?
+                    .get(dep)
+                    .is_some_and(|d| d.status == TaskStatus::Done)
+                    && !self.db.manually_paused(id, Some(dep))?,
+                "Prerequisite {dep} is not complete"
+            );
+            let out = self
+                .delivery(id, dep)?
+                .with_context(|| format!("Missing immutable output from {dep}"))?;
+            predecessors.insert(dep.clone(), out.commit);
+            for (a, r) in out.assets {
+                if n.consumes_assets.contains(&a) {
+                    assets.insert(a, r);
+                }
+            }
+        }
+        ensure!(
+            n.consumes_assets.iter().all(|a| assets.contains_key(a)),
+            "No pinned producer for required input"
+        );
+        let isolated = bp.tasks.len() > 1 || !n.role.needs_worktree();
+        let key = format!("inputs-v1:{id}:{}", n.id);
+        let old: Option<Input> = self
+            .db
+            .meta_get(&key)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        let info = if isolated {
+            let info = self
+                .worktrees
+                .ensure_task_at(n.role, id, &n.id, &plan.base)?;
+            self.db
+                .meta_set(&format!("task-tree:{id}:{}", n.id), &info.name)?;
+            info
+        } else {
+            self.worktrees.ensure(n.role, id)?
+        };
+        let wt = info.path;
+        let r = Repository::open(&wt)?;
+        ensure!(
+            r.is_worktree()
+                && r.head()?.shorthand()? == info.branch
+                && r.commondir().canonicalize()? == repo.commondir().canonicalize()?,
+            "Unexpected task checkout"
+        );
+        let start = r.head()?.peel_to_commit()?.id();
+        let snapshot = if let Some(prior) = old {
+            ensure!(
+                plan == prior.plan
+                    && predecessors == prior.predecessors
+                    && assets == prior.assets
+                    && (start.to_string() == prior.snapshot
+                        || r.graph_descendant_of(start, prior.snapshot.parse()?)?),
+                "Inputs changed. Preserve this checkout and replan the affected task."
+            );
+            prior.snapshot
+        } else {
+            ensure!(
+                start.to_string() == plan.base
+                    && git(&wt, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+                "Unexpected preexisting work in {}. Archive it before starting a clean snapshot.",
+                n.id
+            );
+            // Compute the entire closure without touching the task checkout.
+            // A conflicting final predecessor cannot leave a partial snapshot.
+            let mut next = r.find_commit(start)?;
+            let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+            for dep in &n.deps {
+                let predecessor = r.find_commit(predecessors[dep].parse()?)?;
+                if predecessor.id() == next.id()
+                    || r.graph_descendant_of(next.id(), predecessor.id())?
+                {
+                    continue;
+                }
+                let mut index = r.merge_commits(&next, &predecessor, None)?;
+                ensure!(
+                    !index.has_conflicts(),
+                    "Conflict preparing {} from {dep}. Both inputs retained.",
+                    n.id
+                );
+                let tree = r.find_tree(index.write_tree_to(&r)?)?;
+                let oid = r.commit(
+                    None,
+                    &sig,
+                    &sig,
+                    &format!("Verified input {dep} for {}", n.id),
+                    &tree,
+                    &[&next, &predecessor],
+                )?;
+                next = r.find_commit(oid)?;
+            }
+            let sha = next.id().to_string();
+            if next.id() != start {
+                super::evidence::advance(&wt, &info.branch, &plan.base, &sha)?;
+            }
+            sha
+        };
+        // Check the actual composed tree too. Another dependency may have
+        // replaced the same artifact or importer.
+        let reviews = self.latest_assets(id)?;
+        for (name, expected) in &assets {
+            if expected["review"].is_number() {
+                ensure!(
+                    asset(
+                        &r,
+                        snapshot.parse()?,
+                        reviews.get(name).context("Missing review")?
+                    )? == *expected,
+                    "Composed input changed asset {name}"
+                );
+            }
+        }
+        let input = Input {
+            plan,
+            task: n.id.clone(),
+            role: n.role,
+            predecessors,
+            assets,
+            snapshot,
+            scope: spec.contract.clone(),
+            outputs: spec.produces_assets.clone(),
+        };
+        self.db.meta_set(&key, &serde_json::to_string(&input)?)?;
+        Ok(wt)
+    }
+
+    pub(super) async fn seal_delivery(
+        &self,
+        id: &str,
+        n: &TaskNode,
+        wt: &Path,
+        summary: &str,
+    ) -> Result<()> {
+        if self.execution_plan(id)?.is_none() {
+            return self.db.finish_delivery(id, &n.id, n.status, summary, None);
+        }
+        let expected = git(wt, &["rev-parse", "HEAD"])?.trim().to_owned();
+        let runs = self.verify_runs(id, Some(&n.id), &expected).await?;
+        let input: Input = serde_json::from_str(
+            &self
+                .db
+                .meta_get(&format!("inputs-v1:{id}:{}", n.id))?
+                .context("Missing task input receipt")?,
+        )?;
+        let r = Repository::open(wt)?;
+        let head = r.head()?.peel_to_commit()?;
+        ensure!(
+            head.id().to_string() == expected,
+            "Task advanced during validation"
+        );
+        let base = r.find_commit(input.snapshot.parse()?)?;
+        ensure!(
+            r.head()?.shorthand()? == self.task_checkout(id, n)?.1
+                && r.state() == git2::RepositoryState::Clean
+                && git(wt, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+            "Save work before certifying {}",
+            n.id
+        );
+        let mut cur = head.clone();
+        while cur.id() != base.id() {
+            ensure!(
+                cur.parent_count() == 1,
+                "Unplanned history in {}. Review the new inputs before continuing.",
+                n.id
+            );
+            cur = cur.parent(0)?;
+        }
+        let mut changes = BTreeMap::new();
+        let approved = self.latest_assets(id)?;
+        let mut assets = BTreeMap::new();
+        for a in &input.outputs {
+            let review = approved
+                .get(a)
+                .with_context(|| format!("Missing review for {a}"))?;
+            ensure!(
+                review.worktree == wt && review.role == n.role,
+                "Wrong producer for {a}"
+            );
+            assets.insert(
+                a.clone(),
+                if review.status == ReviewStatus::Rejected {
+                    fallback(&r, &input.plan, a)?
+                } else {
+                    asset(&r, head.id(), review)?
+                },
+            );
+        }
+        let guard = crate::guard::WriteGuard::new(n.role, Some(id));
+        let mut paths = forge::bridge_paths(&self.db, id, n.role);
+        paths.extend(
+            assets
+                .values()
+                .filter_map(|a| a["destination"].as_str().map(str::to_owned)),
+        );
+        for a in assets.values() {
+            if let Some(files) = a["companions"].as_object() {
+                paths.extend(files.keys().cloned());
+            }
+        }
+        let folder_meta = |path: &str| {
+            path.strip_suffix(".meta").is_some_and(|dir| {
+                paths
+                    .iter()
+                    .any(|file| file.starts_with(&format!("{dir}/")))
+            })
+        };
+        for delta in r
+            .diff_tree_to_tree(Some(&base.tree()?), Some(&head.tree()?), None)?
+            .deltas()
+        {
+            let file = delta.new_file();
+            let path = file
+                .path()
+                .and_then(Path::to_str)
+                .context("Unverifiable task path")?;
+            ensure!(
+                (n.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(n))
+                    && forge::gate_allows(&guard, id, &paths, path)
+                    && (input.scope.allows(path)
+                        || (delta.old_file().id().is_zero() && folder_meta(path))
+                        || path.starts_with(".gamedev-agent/")
+                        || paths
+                            .iter()
+                            .any(|p| p == path || path.strip_suffix(".meta") == Some(p))),
+                "Undeclared write {path} in {}. Review scope before continuing.",
+                n.id
+            );
+            changes.insert(
+                path.to_owned(),
+                (!file.id().is_zero()).then(|| file.id().to_string()),
+            );
+        }
+        for path in &input.scope.required_files {
+            blob(&r, head.id(), path)?;
+        }
+        let prepared = self
+            .db
+            .meta_get(&format!("prepared-input:{id}"))?
+            .as_deref()
+            == Some(&input.plan.base);
+        if input.scope.checks.iter().any(|c| c == "changed-files")
+            || !prepared
+                && (n.role.needs_worktree()
+                    || crate::coordination::admission::needs_doc_checkout(n))
+                && n.role != Role::QaTelemetry
+                && assets.is_empty()
+                && runs.is_empty()
+        {
+            ensure!(
+                changes
+                    .keys()
+                    .any(|p| !p.starts_with(".gamedev-agent/") && !p.ends_with(".meta")),
+                "{} did not produce a deliverable",
+                n.id
+            );
+        }
+        ensure!(
+            prepared
+                || !changes.is_empty()
+                || !assets.is_empty()
+                || !runs.is_empty()
+                || !summary.trim().is_empty(),
+            "Missing task result"
+        );
+        let d = Delivery {
+            input,
+            runs,
+            commit: head.id().to_string(),
+            tree: head.tree_id().to_string(),
+            changes,
+            assets,
+            result: planning::digest(&summary)?,
+        };
+        let key = planning::digest(&(id, &n.id, &d.commit))?;
+        let pin = r
+            .reference(
+                &format!("refs/mags/outputs/{key}"),
+                head.id(),
+                false,
+                "verified task output",
+            )
+            .or_else(|e| {
+                if e.code() == git2::ErrorCode::Exists {
+                    r.find_reference(&format!("refs/mags/outputs/{key}"))
+                } else {
+                    Err(e)
+                }
+            })?;
+        ensure!(
+            pin.target() == Some(head.id()),
+            "The output reference changed during delivery"
+        );
+        self.db.finish_delivery(
+            id,
+            &n.id,
+            n.status,
+            summary,
+            Some(&serde_json::to_string(&d)?),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::{commit_all, tests::init_repo};
+    use std::fs;
+    const FILE: &str = "Assets/_Project/Scripts/A.cs";
+    const EXTRA: &str = "Assets/_Project/Scripts/Extra.cs";
+    #[tokio::test]
+    async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(
+    ) -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id =
+            s.db.create_idea("Receipt", "Snapshot", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into()],
+        };
+        let mut later = bp.tasks[0].clone();
+        later.id = "later".into();
+        later.deps = vec!["core".into()];
+        later.contract.targets = vec![EXTRA.into()];
+        later.contract.required_files = vec![EXTRA.into()];
+        let mut consumer = later.clone();
+        consumer.id = "consumer".into();
+        consumer.role = Role::QaTelemetry;
+        bp.tasks.extend([later, consumer]);
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut running = dag.get("core").unwrap().clone();
+        assert!(s.db.reserve_task(&id, &running.id)?);
+        running.status = TaskStatus::Running;
+        let first = &running;
+        let a = s.snapshot(&id, first, &bp, plan.clone())?;
+        assert!(s.seal_delivery(&id, first, &a, "All done").await.is_err());
+        fs::write(a.join(FILE), "class Declared {}\n")?;
+        commit_all(&a, "deliver core")?;
+        s.seal_delivery(&id, first, &a, "Ready").await?;
+        let saved = s.db.tasks(&id)?;
+        assert_eq!(saved[0].0.status, TaskStatus::Done);
+        assert_eq!(saved[0].2.as_deref(), Some("Ready"));
+        assert!(s
+            .db
+            .finish_delivery(
+                &id,
+                "core",
+                TaskStatus::Running,
+                "late write",
+                Some("stale")
+            )
+            .is_err());
+        let original = s.delivery(&id, "core")?.unwrap().commit;
+        let role = s.worktrees.ensure(first.role, &id)?;
+        fs::write(role.path.join(FILE), "class WrongVersion {}\n")?;
+        fs::write(role.path.join(EXTRA), "class Unrelated {}\n")?;
+        commit_all(&role.path, "later role work")?;
+        let peer = dag.get("later").unwrap();
+        let b = s.snapshot(&id, peer, &bp, plan.clone())?;
+        assert!(s
+            .seal_delivery(&id, peer, &b, "I produced Extra.cs")
+            .await
+            .is_err());
+        let use_it = dag.get("consumer").unwrap();
+        let c = s.snapshot(&id, use_it, &bp, plan.clone())?;
+        assert_eq!(fs::read_to_string(c.join(FILE))?, "class Declared {}\n");
+        assert!(!c.join(EXTRA).exists());
+        assert_eq!(s.task_input(&id, "core")?, original);
+        let mut changed = use_it.clone();
+        changed.deps.clear();
+        assert!(s.snapshot(&id, &changed, &bp, plan.clone()).is_err());
+        fs::write(b.join(EXTRA), "class Real {}\n")?;
+        fs::write(b.join(FILE), "class Undeclared {}\n")?;
+        commit_all(&b, "outside scope")?;
+        assert!(s.seal_delivery(&id, peer, &b, "ready").await.is_err());
+        assert_eq!(s.snapshot(&id, use_it, &bp, plan)?, c);
+        s.shutdown().await;
+        Ok(())
+    }
+    #[test]
+    fn approved_bytes_metadata_and_companions_are_bound() -> Result<()> {
+        let tmp = init_repo();
+        let root = tmp.path();
+        let db = crate::db::Db::open_in_memory()?;
+        let repo = Repository::open(root)?;
+        let idea = "idea-0003-crate";
+        let path = format!("_Staging/{idea}/models/props/crate.glb");
+        fs::create_dir_all(root.join(&path).parent().unwrap())?;
+        fs::write(root.join(&path), b"model")?;
+        fs::write(
+            root.join(path.replace("crate.glb", "crate_base.png")),
+            b"texture",
+        )?;
+        let id = db.insert_review_item(
+            idea,
+            Some("crate"),
+            blueprint::AssetKind::Model,
+            Role::Modeling3d,
+            root,
+            &path,
+            &json!({}),
+            true,
+            "",
+            &[],
+            &review::sha256_file(&root.join(&path))?,
+        )?;
+        let (item, dest) = review::accept(&db, id)?;
+        let read = || asset(&repo, repo.head()?.peel_to_commit()?.id(), &item);
+        let approved = read()?;
+        assert_eq!(approved["companions"].as_object().unwrap().len(), 1);
+        fs::write(
+            root.join(dest.replace("crate.glb", "crate_base.png")),
+            b"replacement",
+        )?;
+        commit_all(root, "texture changed")?;
+        let changed = read()?;
+        assert_ne!(approved, changed);
+        fs::write(root.join(format!("{dest}.meta")), "different settings")?;
+        commit_all(root, "import changed")?;
+        assert_ne!(changed, read()?);
+        fs::write(root.join(&dest), b"different model")?;
+        commit_all(root, "unapproved revision")?;
+        assert!(read().is_err());
+        Ok(())
+    }
+    #[test]
+    fn rejection_needs_explicit_fallback_and_placeholder_importer() -> Result<()> {
+        let tmp = init_repo();
+        let root = tmp.path();
+        fs::write(root.join(format!("{FILE}.meta")), "settings")?;
+        let base = commit_all(root, "approved settings")?.unwrap();
+        let repo = Repository::open(root)?;
+        let mut p = Plan {
+            base: base.clone(),
+            revision: "one".into(),
+            fallbacks: Default::default(),
+        };
+        assert!(fallback(&repo, &p, "rig").is_err());
+        p.fallbacks.insert("sound".into(), Fallback::Optional);
+        assert_eq!(fallback(&repo, &p, "sound")?["optional"], true);
+        let mut a = Fallback::ApprovedPlaceholder {
+            path: FILE.into(),
+            sha256: blob(&repo, base.parse()?, FILE)?.1,
+            importer_sha256: blob(&repo, base.parse()?, &format!("{FILE}.meta"))?.1,
+        };
+        p.fallbacks.insert("rig".into(), a.clone());
+        assert!(fallback(&repo, &p, "rig").is_ok());
+        if let Fallback::ApprovedPlaceholder {
+            importer_sha256, ..
+        } = &mut a
+        {
+            importer_sha256.clear();
+        }
+        p.fallbacks.insert("rig".into(), a);
+        assert!(fallback(&repo, &p, "rig").is_err());
+        Ok(())
+    }
+}

@@ -103,14 +103,15 @@ pub struct MergeReport {
 /// branch, after a final diff audit of the role's *own* commits against its
 /// write allowlist. `accepted_dirs` = destination folders of Tier-2 items
 /// the studio imported for each role (those files are harness-written).
-pub fn run_merge_queue(
+#[cfg(test)]
+fn run_merge_queue(
     mgr: &WorktreeManager,
     idea: &str,
     roles_in_order: &[Role],
     base: &str,
     accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
 ) -> Result<MergeReport> {
-    run_reviewed_queue(mgr, idea, roles_in_order, base, accepted_dirs, |_| Ok(()))
+    run_reviewed_queue(mgr, idea, roles_in_order, base, accepted_dirs, &mgr.ensure_integration(idea)?, |_| Ok(()))
 }
 
 /// A reviewed role patch must wait until the task, plugin and role audits have
@@ -121,17 +122,16 @@ pub(crate) fn run_reviewed_queue(
     roles_in_order: &[Role],
     base: &str,
     accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
+    integ: &worktree::WorktreeInfo,
     apply: impl FnOnce(&[(Role, String, String)]) -> Result<()>,
 ) -> Result<MergeReport> {
-    let integ = mgr.ensure_integration(idea)?;
     let mut audited = vec![];
     let mut report = MergeReport { integration_branch: integ.branch.clone(), merged: vec![], conflicts: vec![], gate_violations: vec![] };
     for role in roles_in_order {
         let branch = worktree::role_branch(idea, *role);
         let wt = mgr.path_for(&format!("{}-{idea}", role.dir()));
-        if !wt.exists() {
-            continue;
-        }
+        anyhow::ensure!(wt.join(".git").is_file(), "Missing {role} checkout. Cannot audit its changes.");
+        anyhow::ensure!(worktree::git(&wt,&["status","--porcelain","--untracked-files=all"])?.is_empty(), "Uncommitted role changes for {role}");
         anyhow::ensure!(worktree::git(&wt, &["symbolic-ref", "--short", "HEAD"])?.trim() == branch, "Role checkout changed");
         let head = worktree::git(&wt, &["rev-parse", "HEAD"])?.trim().to_owned();
         let guard = crate::guard::WriteGuard::new(*role, Some(idea));
@@ -152,7 +152,7 @@ pub(crate) fn run_reviewed_queue(
     for (role, _, head) in audited {
         let branch = worktree::role_branch(idea, role);
         anyhow::ensure!(worktree::git(&integ.path, &["rev-parse", &branch])?.trim() == head, "Audited branch changed");
-        match worktree::merge_branch(&integ.path, &branch, &format!("Merge {role} work for {idea}"))? {
+        match worktree::merge_branch(&integ.path, &head, &format!("Merge {role} work for {idea}"))? {
             MergeOutcome::Merged | MergeOutcome::UpToDate => report.merged.push(branch),
             MergeOutcome::Conflict(files) => report.conflicts.push((branch, files)),
         }
@@ -163,7 +163,7 @@ pub(crate) fn run_reviewed_queue(
         integrate_project(mgr.repo_root(), &integ.path, &mut report)?;
     }
     // shipped save formats need a migration + fixture when the save type changes
-    if let Ok(changed) = worktree::changed_files(&integ.path, base) {
+    { let changed=worktree::changed_files(&integ.path,base)?;
         report.gate_violations.extend(crate::save_schema::merge_gate_check(&integ.path, &changed));
     }
     Ok(report)
@@ -216,11 +216,14 @@ fn integrate_project(root: &Path, checkout: &Path, report: &mut MergeReport) -> 
     Ok(())
 }
 
-/// Files changed by the branch's own (first-parent, non-merge) commits since
+/// Files changed by the branch's own first-parent commits and merge resolutions since
 /// `base` — files merged in from dependency branches are audited on their own branch.
 pub fn own_changes(wt: &Path, base: &str) -> Result<Vec<String>> {
-    let out = worktree::git(wt, &["log", "--first-parent", "--no-merges", "--no-renames", "--name-only", "--format=", &format!("{base}..HEAD")])?;
-    let mut v: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    // Combined diffs expose merge-created edits. Besides these, audit the
+    // non-merge origins of any side history not attributable to a pinned input.
+    let out = worktree::git(wt, &["log", "--first-parent", "--diff-merges=combined","--no-renames", "--name-only", "-z","--format=", &format!("{base}..HEAD")])?;
+    anyhow::ensure!(!out.contains('\u{fffd}'), "Cannot verify non-UTF-8 path");
+    let mut v: Vec<String> = out.split('\0').filter(|l| !l.is_empty()).map(str::to_owned).collect();
     v.sort();
     v.dedup();
     Ok(v)
@@ -327,8 +330,11 @@ pub struct PrRequest {
 
 /// Push the integration branch and open a PR/MR. Outward-facing: only called
 /// on an explicit user action (or `auto_open_pr = true`).
-pub fn open_pr(repo: &Path, forge: Forge, pr: &PrRequest) -> Result<String> {
-    worktree::git(repo, &["push", "-u", "origin", &pr.head])?;
+pub(crate) fn open_pr(repo: &Path, forge: Forge, pr: &PrRequest, commit:&str, base:&str) -> Result<String> {
+    let remote=|name:&str|->Result<String>{Ok(worktree::git(repo,&["ls-remote","--refs","origin",&format!("refs/heads/{name}")])?.split_whitespace().next().context("Missing remote branch")?.to_owned())};
+    anyhow::ensure!(remote(&pr.base)?==base,"Remote destination changed. Revalidate before opening a verified PR.");
+    worktree::git(repo,&["push","origin",&format!("{commit}:refs/heads/{}",pr.head)])?;
+    anyhow::ensure!(remote(&pr.head)?==commit && remote(&pr.base)?==base,"Remote candidate changed. Recheck the PR.");
     let body_file = repo.join(".gamedev-studio").join("pr-body.md");
     std::fs::create_dir_all(body_file.parent().unwrap())?;
     std::fs::write(&body_file, &pr.body)?;

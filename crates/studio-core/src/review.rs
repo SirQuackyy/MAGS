@@ -17,8 +17,15 @@ pub enum ReviewDecision {
 }
 
 pub fn sha256_file(p: &Path) -> Result<String> {
-    let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
-    Ok(sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+    let mut file=std::fs::File::open(p).with_context(||format!("reading {}",p.display()))?;
+    let mut hasher=sha2::Sha256::new();
+    let mut buf=[0u8;64*1024];
+    loop {
+        let n=std::io::Read::read(&mut file,&mut buf)?;
+        if n==0{break;}
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b|format!("{b:02x}")).collect())
 }
 
 /// Destination under `Assets/_Project/<kind>/<idea>/…` for a staged path.

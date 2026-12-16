@@ -134,8 +134,8 @@ impl Dag {
             self.nodes.values().map(|n| (n.id.as_str(), n.deps.len())).collect();
         let mut q: VecDeque<&str> =
             self.order.iter().map(String::as_str).filter(|id| indeg[id] == 0).collect();
-        let mut out = vec![];
-        while let Some(id) = q.pop_front() {
+        let mut out=Vec::with_capacity(self.order.len());
+        while let Some(id)=q.pop_front(){
             out.push(id.to_owned());
             for other in self.dependents(id) {
                 let e = indeg.get_mut(other.as_str()).unwrap();

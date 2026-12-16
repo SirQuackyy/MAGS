@@ -50,6 +50,8 @@ impl Studio {
                 format!("Waiting for {}", deps.join(", "))
             } else if !missing.is_empty() {
                 format!("Waiting for asset review · {}", missing.join(", "))
+            } else if !matches!(self.gate.status(),crate::resilience::GateStatus::Open) {
+                "Waiting for agent access".into()
             } else if self.capacity_waiting() {
                 "Agent capacity recovering · automatic retry".into()
             } else if !ready.contains(&n.id) {

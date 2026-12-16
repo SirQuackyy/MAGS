@@ -226,7 +226,6 @@ mod tests {
         t.id = "island-kit".into();
         t.produces_assets = vec!["island".into()];
         b.tasks.push(t);
-        b.tasks[2].consumes_assets.pop();
         b.tasks[2].deps.clear();
         b
     }
