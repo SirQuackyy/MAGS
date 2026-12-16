@@ -52,13 +52,38 @@ pub enum DagError {
     Cycle(Vec<String>),
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Dag {
     nodes: BTreeMap<String, TaskNode>,
     order: Vec<String>,
+    #[serde(skip)]
     children: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    indices: BTreeMap<String, usize>,
+    #[serde(skip)]
+    remaining: Vec<usize>,
+    #[serde(skip)]
+    frontier: BTreeSet<usize>,
 }
 
+// Older stored DAGs do not have derived indexes. Rebuild these from
+// canonical task data, even if an input supplies inconsistent child lists.
+impl<'de> Deserialize<'de> for Dag {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error>{
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        struct Snapshot{nodes:BTreeMap<String,TaskNode>,order:Vec<String>}
+        let Snapshot{mut nodes,order}=Snapshot::deserialize(d)?;
+        let mut ordered=Vec::with_capacity(nodes.len());
+        for id in order{
+            let n=nodes.remove(&id).ok_or_else(||D::Error::custom("unknown or duplicate node in task order"))?;
+            if n.id!=id{return Err(D::Error::custom("task identity mismatch"))}
+            ordered.push(n);
+        }
+        if !nodes.is_empty(){return Err(D::Error::custom("missing task in task order"))}
+        Self::from_nodes(ordered).map_err(D::Error::custom)
+    }
+}
 impl Dag {
     pub fn from_nodes(nodes: Vec<TaskNode>) -> Result<Self, DagError> {
         let mut dag = Dag::default();
@@ -71,10 +96,19 @@ impl Dag {
             if dag.nodes.contains_key(&n.id) {
                 return Err(DagError::Duplicate(n.id));
             }
+            dag.indices.insert(n.id.clone(), dag.order.len());
             dag.order.push(n.id.clone());
             dag.nodes.insert(n.id.clone(), n);
         }
         dag.validate()?;
+        for (index,id) in dag.order.iter().enumerate() {
+            let node = &dag.nodes[id];
+            let pending = node.deps.iter().filter(|d| dag.nodes[*d].status != TaskStatus::Done).count();
+            dag.remaining.push(pending);
+            if pending == 0 && matches!(node.status, TaskStatus::Pending | TaskStatus::Ready) {
+                dag.frontier.insert(index);
+            }
+        }
         Ok(dag)
     }
 
@@ -145,25 +179,41 @@ impl Dag {
         self.nodes.get(id)
     }
 
-    pub fn get_mut(&mut self, id: &str) -> Option<&mut TaskNode> {
-        self.nodes.get_mut(id)
-    }
-
     pub fn nodes(&self) -> impl Iterator<Item = &TaskNode> {
         self.order.iter().map(|id| &self.nodes[id])
     }
 
     pub fn set_status(&mut self, id: &str, s: TaskStatus) {
-        if let Some(n) = self.nodes.get_mut(id) {
-            n.status = s;
+        let Some(n) = self.nodes.get_mut(id) else { return };
+        let old = std::mem::replace(&mut n.status, s);
+        if old == s { return; }
+        let i = self.indices[id];
+        if self.remaining[i] == 0 && matches!(s, TaskStatus::Pending | TaskStatus::Ready) {
+            self.frontier.insert(i);
+        } else {
+            self.frontier.remove(&i);
+        }
+        // A reopened task must immediately retract any newly blocked children.
+        if (old == TaskStatus::Done) != (s == TaskStatus::Done) {
+            for child in self.children.get(id).into_iter().flatten() {
+                let j = self.indices[child];
+                if s == TaskStatus::Done {
+                    self.remaining[j] -= 1;
+                    if self.remaining[j] == 0 && matches!(self.nodes[child].status, TaskStatus::Pending | TaskStatus::Ready) {
+                        self.frontier.insert(j);
+                    }
+                } else {
+                    self.remaining[j] += 1;
+                    self.frontier.remove(&j);
+                }
+            }
         }
     }
 
     /// Tasks whose deps are all done and whose consumed assets are all accepted.
     pub fn ready(&self, accepted_assets: &BTreeSet<String>) -> Vec<String> {
-        self.nodes()
-            .filter(|n| matches!(n.status, TaskStatus::Pending | TaskStatus::Ready))
-            .filter(|n| n.deps.iter().all(|d| self.nodes[d].status == TaskStatus::Done))
+        self.frontier.iter()
+            .map(|&i| &self.nodes[&self.order[i]])
             .filter(|n| n.consumes_assets.iter().all(|a| accepted_assets.contains(a)))
             .map(|n| n.id.clone())
             .collect()
@@ -250,7 +300,7 @@ mod tests {
             n("qa", Role::QaTelemetry, &["wire", "model"]),
         ])
         .unwrap();
-        dag.get_mut("wire").unwrap().consumes_assets = vec!["hook-model".into()];
+        dag.nodes.get_mut("wire").unwrap().consumes_assets = vec!["hook-model".into()];
         let none = BTreeSet::new();
         assert_eq!(dag.ready(&none), vec!["sys", "model"]);
         dag.set_status("sys", TaskStatus::Done);

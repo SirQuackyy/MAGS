@@ -43,6 +43,19 @@ impl RateLimitGate {
         self.tx.borrow().clone()
     }
 
+    // A UI or scheduler with no pending turn must still see an expired gate
+    // reopen. Compare under the watch lock so a later manual pause always wins.
+    pub(crate) fn expire(&self, now_ms: i64) -> bool {
+        self.tx.send_if_modified(|status| {
+            if matches!(status, GateStatus::Paused { until_ms, .. } if *until_ms != i64::MAX && *until_ms <= now_ms) {
+                *status = GateStatus::Open;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
     pub fn on_snapshot(&self, snap: RateLimitSnapshot) {
         *self.latest.lock() = Some(snap);
     }
@@ -55,33 +68,58 @@ impl RateLimitGate {
     /// latest `account/rateLimits/updated` snapshot, else exponential backoff
     /// (1, 2, 4 … capped at 15 min).
     pub fn resume_at(&self, now_ms: i64) -> i64 {
+        if let Some(reset) = self.exhausted_until(now_ms) {
+            return reset;
+        }
+        let n = *self.trips.lock();
+        let backoff = Duration::from_secs(60 * (1u64 << n.min(4))).min(Duration::from_secs(900));
+        now_ms.saturating_add(backoff.as_millis() as i64)
+    }
+
+    fn exhausted_until(&self, now_ms: i64) -> Option<i64> {
         let snap = self.latest.lock().clone();
         let mut best: Option<i64> = None;
         if let Some(s) = snap {
             for w in [s.primary, s.secondary].into_iter().flatten() {
                 if w.used_percent >= 100 {
                     if let Some(r) = w.resets_at {
-                        let ms = r * 1000;
-                        if ms > now_ms {
+                        let ms = r.saturating_mul(1000);
+                        if ms > now_ms && ms < i64::MAX - 2_000 {
                             best = Some(best.map_or(ms, |b: i64| b.max(ms)));
                         }
                     }
                 }
             }
         }
-        if let Some(b) = best {
-            return b + 2_000; // small grace after the window resets
-        }
-        let n = *self.trips.lock();
-        let backoff = Duration::from_secs(60 * (1u64 << n.min(4))).min(Duration::from_secs(900));
-        now_ms + backoff.as_millis() as i64
+        best.map(|b| b + 2_000)
     }
 
     /// Pause all loops after a rate-limit error. Returns the resume time.
     pub fn trip(&self, err: &TurnError, now_ms: i64) -> i64 {
-        let until = self.resume_at(now_ms);
-        *self.trips.lock() += 1;
-        self.tx.send_replace(GateStatus::Paused { until_ms: until, reason: err.message.clone() });
+        let mut until = self.resume_at(now_ms);
+        // Parallel workers can each report the same exhausted window. Count
+        // one trip per pause. Never shorten a pause or overwrite a user hold.
+        self.tx.send_if_modified(|status| {
+            if let GateStatus::Paused { until_ms, .. } = status {
+                if *until_ms >= until {
+                    until = *until_ms;
+                    return false;
+                }
+                if *until_ms > now_ms {
+                    // An unknown reset should not extend the first worker's backoff.
+                    if self.exhausted_until(now_ms).is_none() {
+                        until = *until_ms;
+                        return false;
+                    }
+                    *until_ms = until;
+                    return true;
+                }
+            }
+            let mut trips = self.trips.lock();
+            *trips = trips.saturating_add(1);
+            *status = GateStatus::Paused { until_ms: until, reason: err.message.clone() };
+            true
+        });
         until
     }
 
@@ -104,14 +142,7 @@ impl RateLimitGate {
                 GateStatus::Paused { until_ms, .. } => {
                     let now = crate::db::now_ms();
                     if until_ms != i64::MAX && now >= until_ms {
-                        let _ = self.tx.send_if_modified(|s| {
-                            if matches!(s, GateStatus::Paused { until_ms: u, .. } if *u == until_ms) {
-                                *s = GateStatus::Open;
-                                true
-                            } else {
-                                false
-                            }
-                        });
+                        self.expire(now);
                         continue;
                     }
                     let wait = if until_ms == i64::MAX { Duration::from_secs(3600) } else { Duration::from_millis((until_ms - now) as u64) };
@@ -216,6 +247,27 @@ mod tests {
         assert_eq!(g.resume_at(now), now + 120_000 + 2_000);
         let g2 = RateLimitGate::new();
         assert_eq!(g2.resume_at(now), now + 60_000);
+    }
+
+    #[test]
+    fn parallel_limits_do_not_erase_a_manual_pause_or_inflate_backoff() {
+        let g = RateLimitGate::new();
+        let err = TurnError { message: "usage limit".into(), codex_error_info: None, additional_details: None };
+        assert_eq!(g.trip(&err, 1_000), 61_000);
+        for n in 1..12 { assert_eq!(g.trip(&err, 1_000+n), 61_000); }
+        assert!(!g.expire(60_999));
+        assert!(g.expire(61_000));
+        assert_eq!(g.status(), GateStatus::Open);
+        assert_eq!(g.trip(&err, 62_000), 182_000);
+        g.on_snapshot(RateLimitSnapshot {
+            primary: Some(RateLimitWindow { used_percent: 100, window_duration_mins: Some(300), resets_at: Some(700) }),
+            ..Default::default()
+        });
+        assert_eq!(g.trip(&err, 62_001), 702_000);
+        g.pause_manual("Owner hold");
+        assert_eq!(g.trip(&err, 62_002), i64::MAX);
+        assert!(!g.expire(i64::MAX));
+        assert!(matches!(g.status(), GateStatus::Paused {reason, ..} if reason == "Owner hold"));
     }
 
     #[tokio::test]

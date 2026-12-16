@@ -16,7 +16,13 @@ impl Studio {
         assets: &BTreeSet<String>,
         budget: bool,
     ) -> Vec<String> {
-        let max = self.cfg.read().harness.max_parallel_agents.max(1);
+        let (max, limits) = {
+            let cfg = self.cfg.read();
+            (
+                cfg.harness.max_parallel_agents.max(1),
+                cfg.harness.worker_pool_limits.clone(),
+            )
+        };
         let now = crate::db::now_ms();
         let mut eligible = Vec::new();
         let mut reasons = BTreeMap::new();
@@ -79,6 +85,7 @@ impl Studio {
         }
         let (winners, waits) = {
             let mut queue = self.admission.lock();
+            queue.set_pool_limits(&limits);
             queue.offer(idea, dag, &eligible, &stats, priority, now);
             queue.order(now, max)
         };

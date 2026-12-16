@@ -43,7 +43,10 @@ impl StudioApp {
                 .when(self.model.build_output.is_some(), |d| d.child(command("run-game", "Run", Cmd::RunGame, cx))))
             .when_some(self.model.paused_until_ms.filter(|_| open && wide), |d, until| {
                 let remaining = ((until - studio_core::db::now_ms()) / 1000).max(0);
-                let reason = if until == i64::MAX { "Paused".to_owned() } else { format!("Resumes in {}m {:02}s", remaining / 60, remaining % 60) };
+                let reason = if until == i64::MAX { "Paused".to_owned() }
+                    else if remaining == 0 { "Checking capacity…".to_owned() }
+                    else if remaining >= 3600 { format!("Retry in {}h {:02}m", remaining / 3600, remaining / 60 % 60) }
+                    else { format!("Retry in {}m {:02}s", remaining / 60, remaining % 60) };
                 d.child(chip(reason, WARN))
             })
             .when_some(self.backend.studio().filter(|s| s.auto_accept_tools()), |d, studio| {

@@ -184,6 +184,7 @@ pub(crate) fn batch_available() -> Result<bool> {
 }
 
 mod verification;
+mod workers;
 
 struct PendingRequest(PathBuf);
 impl Drop for PendingRequest {
@@ -297,6 +298,7 @@ impl UnityBridge {
     }
 
     pub async fn call_live(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        let lease=workers::WarmLease::reserve(self,command,opts.timeout).await?;
         let mb = self.mailbox();
         let inbox = mb.join("inbox");
         let outbox = mb.join("outbox");
@@ -316,6 +318,7 @@ impl UnityBridge {
                 if response.id != id || response.protocol != PROTOCOL {
                     bail!("Unity live response does not match this request or bridge protocol");
                 }
+                if let Some(lease)=&lease{lease.validate_reply(self)?;}
                 return Ok(response);
             }
             if start.elapsed() > opts.timeout {
@@ -406,7 +409,7 @@ impl UnityBridge {
             // The Editor may have started while waiting. Only redirect safe
             // checks, and only to this exact worktree's own live mailbox.
             if read_check && (self.is_online() || self.is_busy()) {
-                if self.is_online() { return self.call_live(command, args, opts).await; }
+                if self.is_online() { drop(_slot);return self.call_live(command, args, opts).await; }
                 bail!("Unity became busy while waiting for a batch slot. Wait for this worktree's Editor to finish importing.");
             }
             let id = uuid::Uuid::now_v7().to_string();

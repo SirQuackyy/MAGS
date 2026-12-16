@@ -401,6 +401,44 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        // Publish the same gate to the UI and Companion. A wall-clock check
+        // survives suspend and also runs when the last waiting agent exited.
+        let owner = Arc::downgrade(self);
+        let mut changes = self.gate.subscribe();
+        bg.push(tokio::spawn(async move {
+            let mut previous = None;
+            let mut persisted = None;
+            loop {
+                {
+                    let Some(studio) = owner.upgrade() else { break };
+                    studio.gate.expire(crate::db::now_ms());
+                    let state = changes.borrow_and_update().clone();
+                    let (until, reason) = match &state {
+                        crate::resilience::GateStatus::Open => (Some(0), "Resumed".to_owned()),
+                        crate::resilience::GateStatus::Paused { until_ms, reason } =>
+                            ((*until_ms != i64::MAX).then_some(*until_ms), reason.clone()),
+                    };
+                    // Only a deadline crosses the device boundary, never raw errors.
+                    let deadline = until.unwrap_or(0);
+                    if persisted != Some(deadline) {
+                        let saved = if deadline == 0 { studio.db.meta_delete("mags-agent-retry-at") }
+                            else { studio.db.meta_set("mags-agent-retry-at", &deadline.to_string()) };
+                        if saved.is_ok() { persisted = Some(deadline); }
+                    }
+                    if previous.as_ref() != Some(&state) {
+                        if previous.is_some() && until == Some(0) { studio.wake.notify_waiters(); }
+                        if previous.is_some() || until != Some(0) {
+                            let event = StudioEvent::RateLimit { paused_until_ms: until, reason };
+                            if studio.events.try_send(event).is_ok() { previous = Some(state); }
+                        } else { previous = Some(state); }
+                    }
+                }
+                tokio::select! {
+                    update = changes.changed() => if update.is_err() { break },
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+        }));
         bg.push(tokio::spawn(self.clone().budget_enforcer()));
         bg.push(tokio::spawn(self.clone().editor_chat_poller()));
         bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
@@ -722,12 +760,11 @@ impl Studio {
                     role.dir(),
                     message,
                 )),
-                AgentEvent::RateLimited { until_ms, message } => {
-                    if toast_on {
+                AgentEvent::RateLimited { until_ms, .. } => {
+                    if toast_on && until_ms != i64::MAX {
                         crate::notify::toast("Codex usage limit reached", "Agents paused; they will resume automatically.");
                     }
-                    let _ = tx.try_send(lane(LaneState::Paused, "rate limited".into(), None, None));
-                    Some(StudioEvent::RateLimit { paused_until_ms: Some(until_ms), reason: message })
+                    Some(lane(LaneState::Paused, "rate limited".into(), None, None))
                 }
                 AgentEvent::Compacted => Some(StudioEvent::log(Level::Info, role.dir(), "context compacted")),
                 AgentEvent::Handoff { new_thread_id } => {

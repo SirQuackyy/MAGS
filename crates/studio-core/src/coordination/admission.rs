@@ -13,6 +13,7 @@ pub struct Queue {
     last: HashMap<String, u64>,
     serial: u64,
     ceiling: usize,
+    limits: BTreeMap<&'static str, usize>,
     recover_at: i64,
 }
 #[derive(Clone)]
@@ -115,6 +116,21 @@ impl Queue {
         }
         self.ceiling.min(max).max(1)
     }
+    pub fn set_pool_limits(&mut self, limits: &BTreeMap<String, usize>) {
+        self.limits.clear();
+        for (id, label) in [
+            ("3d", "3D"),
+            ("art", "Art and UI"),
+            ("audio", "Audio"),
+            ("implementation", "Implementation"),
+            ("verification", "Verification"),
+            ("planning", "Planning"),
+        ] {
+            if let Some(limit) = limits.get(id).copied().filter(|v| *v > 0) {
+                self.limits.insert(label, limit);
+            }
+        }
+    }
     pub fn withdraw(&mut self, idea: &str) {
         self.waiting.retain(|(i, _), _| i != idea);
     }
@@ -148,6 +164,8 @@ impl Queue {
             });
             bid.seen = now;
             bid.score = score;
+            bid.files = claims(n);
+            bid.pool = pool(n);
         }
     }
     /// Greedy independent set over declared paths. Aging eventually outranks fresh work.
@@ -198,6 +216,18 @@ impl Queue {
                 );
                 continue;
             }
+            if let Some(&limit) = self.limits.get(bid.pool) {
+                if pools.get(bid.pool).copied().unwrap_or_default() as usize >= limit {
+                    waits.insert(
+                        key,
+                        format!(
+                            "Ready · waiting for {} capacity · limit {}",
+                            bid.pool, limit
+                        ),
+                    );
+                    continue;
+                }
+            }
             if winners.len() + self.active.len() >= cap {
                 waits.insert(
                     key,
@@ -216,6 +246,7 @@ impl Queue {
             for f in &bid.files {
                 busy.insert(f.clone(), key.clone());
             }
+            *pools.entry(bid.pool).or_insert(0) += 1;
             winners.push(key);
         }
         (winners, waits)
