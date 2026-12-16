@@ -1834,7 +1834,12 @@ struct RepairDetail:Decodable {
         if agent=="patch" {return "Accept edits and recheck"}
         return agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"
     }
+    var integrationConflict:Bool {reason=="conflict" && role=="integration"}
+    var missingConflictDetails:Bool {reason=="conflict" && stage=="inspected" && files.isEmpty}
     var approvalDetail:String {
+        if agent=="patch" && integrationConflict {
+            return "Only the integration branch will change. MAGS keeps the original role commits and runs the merge checks again. Applying to your project is a separate step."
+        }
         if agent=="patch" {
             return (reason=="edits" ? "All local edits will be backed up. Only the reviewed versions will go into the role branch.":"Only the reviewed versions will go into the role branch. Both parents will be kept.")+" This runs checks without approving the final merge."
         }
@@ -1874,6 +1879,7 @@ struct RepairDetail:Decodable {
         if stage=="review" {return "review"}
         if agent=="question" {return "answer"}
         if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
+        if missingConflictDetails {return "repair-inspect"}
         if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
         if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
         return "repair-plan"
@@ -1881,6 +1887,7 @@ struct RepairDetail:Decodable {
     var explanation:String{
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
+        case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."
         case "conflict":return "Task branches changed the same files. Review the differences before continuing."
         case "plugins":return "A project plugin failed. Check its output on the owning desktop."
         case "rules":return "Project rules stopped integration. Review the desktop log for the affected files."

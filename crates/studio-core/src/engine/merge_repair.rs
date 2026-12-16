@@ -1,6 +1,7 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
 mod automatic;
+mod integration;
 mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
@@ -59,6 +60,7 @@ impl RepairView {
     pub fn explanation(&self) -> &'static str {
         match self.reason.as_str(){
             "edits"=>"The role checkout has unsaved edits. Review them before setting them aside.",
+            "conflict" if self.role == "integration" => "The completed roles have overlapping changes. Review the combined result on the integration branch.",
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
             "rules"=>"A project rule blocked integration. Review the required fixes on the owning desktop.",
@@ -94,7 +96,9 @@ fn safe(p: &str, role: &str) -> bool {
     let low = p.to_ascii_lowercase();
     (p.starts_with("Assets/")
         || p.starts_with("Docs/")
-        || p == format!(".gamedev-agent/{role}/MEMORY.md"))
+        || p == format!(".gamedev-agent/{role}/MEMORY.md")
+        || (role == "integration" && crate::roles::ALL_ROLES.iter()
+            .any(|r| p == format!(".gamedev-agent/{}/MEMORY.md", r.dir()))))
         && p.len() <= 300
         && !p.contains(['\\', ':', '"'])
         && !p.chars().any(char::is_control)
@@ -465,6 +469,10 @@ impl Studio {
                 );
                 v.task = task.into();
                 v.files = conflicted(&root, head, &v.role, None)?;
+            } else if msg.contains("; conflicts:") {
+                self.inspect_integration(&mut v)?;
+            } else {
+                bail!("Unknown conflict source. Inspect the merge log.");
             }
         } else if !v.role.is_empty() {
             let branch = format!("studio/{id}/{}", v.role);
@@ -681,7 +689,7 @@ impl Studio {
             let key = id.clone();
             let mut scan = tokio::task::spawn_blocking(move || s.scan_repair(&key)).await??;
             scan.backup = v.backup.clone();
-            if op == "repair-inspect" {
+            if op == "repair-inspect" || scan.stage == "manual" && op == "repair-plan" {
                 return self.save_repair(&scan);
             }
             if matches!(op, "repair-prepare" | "repair-apply") {
@@ -825,7 +833,11 @@ impl Studio {
             let mut blocked = self.repair_seed(id)?;
             blocked.backup = v.backup;
             blocked.mark("remaining");
-            v = blocked;
+            // A later queue stage can expose another role after task collection.
+            // Publish its files in this same round trip, even for an old phone.
+            v = if !automatic && blocked.reason == "conflict" {
+                self.with_inspection(blocked)
+            } else { blocked };
         }
         self.save_repair(&v)
     }

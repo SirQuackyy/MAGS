@@ -1756,7 +1756,9 @@ private struct MergeRecovery:View {
             }else if v.stage=="manual" {
                 Label("Agent review complete",systemImage:"checkmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
             }
-            if v.stage=="inspected" {
+            if v.missingConflictDetails {
+                Label("Conflict details unavailable",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            } else if v.stage=="inspected" {
                 Label(unchanged ? "Inspection complete · No changes since last scan":"Inspection complete",systemImage:"checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
             } else if ["failed","interrupted","remaining"].contains(v.stage) {
@@ -1764,10 +1766,10 @@ private struct MergeRecovery:View {
             }
             if v.draft==nil {Text(v.explanation).font(.subheadline)}
             if let batch=v.batch {
-                Label("Combined review · \(batch.tasks.count) tasks",systemImage:"arrow.triangle.merge").font(.subheadline.bold())
+                Label("Combined review · \(batch.tasks.count) "+(v.integrationConflict ? "roles":"tasks"),systemImage:"arrow.triangle.merge").font(.subheadline.bold())
                 Text(batch.tasks.compactMap{$0.first}.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)
             } else if !v.task.isEmpty {
-                Text("Task · "+v.task).font(.caption).foregroundStyle(Color.quiet)
+                Text((v.integrationConflict ? "Incoming role · ":"Task · ")+v.task).font(.caption).foregroundStyle(Color.quiet)
             }
             ForEach(v.validation ?? [], id:\.self) { line in
                 Label(line, systemImage:line.contains("passed") ? "checkmark.circle" : "exclamationmark.triangle")
@@ -1776,7 +1778,11 @@ private struct MergeRecovery:View {
             if v.qa {Label("QA failed · See completed tasks for details",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)}
             if !v.recommendation.isEmpty {Text(v.recommendation).font(.subheadline)}
             if !v.findings.isEmpty {Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)}
-            if v.stage=="inspected" && v.files.isEmpty {Text("No affected files found. Recheck the merge or inspect the desktop log.").font(.footnote)}
+            if v.missingConflictDetails {
+                Text("Git reported a conflict but the desktop didn’t send the file list. Update the owning desktop to build 55 or later, then inspect again.").font(.footnote)
+            } else if v.stage=="inspected" && v.files.isEmpty {
+                Text("No file edits need review. Open Merge checks for the blocked check.").font(.footnote)
+            }
         }.padding(.vertical,3)
     }
     @ViewBuilder private func askAgent(_ v:RepairDetail)->some View {
@@ -1831,7 +1837,7 @@ private struct MergeRecovery:View {
                     .font(.caption).foregroundStyle(Color.quiet)
             }.padding(.vertical,3)
         }
-        if reviewing && v.agent=="patch" && v.batch==nil && !open {
+        if reviewing && v.agent=="patch" && !v.integrationConflict && v.batch==nil && !open {
             Button { send("repair-plan",feedback:"Combine all remaining completed task branches for this role. Keep compatible fixes from the previous review and show the full conflict resolution together.") }
             label:{ Label("Rebuild with remaining tasks",systemImage:"arrow.triangle.merge") }
                 .buttonStyle(.borderless).disabled(!canSend)
@@ -1872,7 +1878,7 @@ private struct MergeRecovery:View {
                 if v.primaryAction != "repair-recheck" && !(manual && open) {
                     Button("Recheck merge"){send("repair-recheck")}.disabled(!canSend)
                 }
-                if v.primaryAction != "repair-plan" {
+                if v.primaryAction != "repair-plan" && !v.missingConflictDetails {
                     Button(manual ? "Ask the agent again":"Fix with agent"){send("repair-plan")}.disabled(!canSend)
                 }
                 if !v.files.isEmpty && v.reason=="edits" {

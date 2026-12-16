@@ -223,6 +223,8 @@ impl Studio {
             budget: Default::default(),
             runners: Default::default(),
         });
+        // Upgrade incomplete inspections before publishing the first phone snapshot.
+        studio.recover_empty_inspections();
         studio.start_pollers();
         Ok(studio)
     }
@@ -2391,7 +2393,8 @@ impl Studio {
                 return;
             }
         }
-        match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
+        match forge::run_reviewed_queue(&self.worktrees, idea, &order, &base, &accepted_dirs,
+            |audited| self.integrate_patch(idea, audited, true)) {
             Ok(mut r) => {
                 let before_checks = self.phone_pin(idea).ok();
                 let conflicts = r.conflicts.iter().map(|(_, files)| files.len().max(1)).sum();

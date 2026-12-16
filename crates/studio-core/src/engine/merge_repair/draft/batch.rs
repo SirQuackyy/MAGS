@@ -27,25 +27,34 @@ impl Studio {
         let parent = repo.find_commit(pair.parent.parse()?)?;
         let mut tasks = vec![];
         let mut seen = BTreeSet::new();
-        for id in dag.topo_order() {
-            let node = dag.get(&id).context("Unknown task")?;
-            if node.role != pair.role {
-                continue;
+        if plan.role == "integration" {
+            let (_, _, _, pending) = self.integration_inputs(&plan.id)?;
+            tasks.extend(
+                pending
+                    .into_iter()
+                    .map(|(r, oid)| (r.dir().to_owned(), oid)),
+            );
+        } else {
+            for id in dag.topo_order() {
+                let node = dag.get(&id).context("Unknown task")?;
+                if node.role != pair.role {
+                    continue;
+                }
+                ensure!(node.status == TaskStatus::Done, "Unfinished task");
+                let (_, branch) = self.task_checkout(&plan.id, node)?;
+                let head = repo
+                    .find_branch(&branch, git2::BranchType::Local)?
+                    .get()
+                    .peel_to_commit()?
+                    .id();
+                if head == parent.id()
+                    || repo.graph_descendant_of(parent.id(), head)?
+                    || !seen.insert(head)
+                {
+                    continue;
+                }
+                tasks.push((id, head.to_string()));
             }
-            ensure!(node.status == TaskStatus::Done, "Unfinished task");
-            let (_, branch) = self.task_checkout(&plan.id, node)?;
-            let head = repo
-                .find_branch(&branch, git2::BranchType::Local)?
-                .get()
-                .peel_to_commit()?
-                .id();
-            if head == parent.id()
-                || repo.graph_descendant_of(parent.id(), head)?
-                || !seen.insert(head)
-            {
-                continue;
-            }
-            tasks.push((id, head.to_string()));
         }
         ensure!(
             tasks.first() == Some(&(pair.task.clone(), pair.incoming.clone())),
@@ -77,7 +86,7 @@ impl Studio {
                         && ours.mode == 0o100644
                         && theirs.mode == ours.mode
                         && c.ancestor.as_ref().is_none_or(|e| e.path == ours.path)
-                        && eligible(&path, pair.role, &plan.id),
+                        && pair.allows(&path, &plan.id),
                     "Unsupported conflict at {path}"
                 );
                 let ids = variants.entry(path.clone()).or_default();

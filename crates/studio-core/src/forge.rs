@@ -110,7 +110,21 @@ pub fn run_merge_queue(
     base: &str,
     accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
 ) -> Result<MergeReport> {
+    run_reviewed_queue(mgr, idea, roles_in_order, base, accepted_dirs, |_| Ok(()))
+}
+
+/// A reviewed role patch must wait until the task, plugin and role audits have
+/// all run. The callback receives the exact heads that passed the role audit.
+pub(crate) fn run_reviewed_queue(
+    mgr: &WorktreeManager,
+    idea: &str,
+    roles_in_order: &[Role],
+    base: &str,
+    accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
+    apply: impl FnOnce(&[(Role, String, String)]) -> Result<()>,
+) -> Result<MergeReport> {
     let integ = mgr.ensure_integration(idea)?;
+    let mut audited = vec![];
     let mut report = MergeReport { integration_branch: integ.branch.clone(), merged: vec![], conflicts: vec![], gate_violations: vec![] };
     for role in roles_in_order {
         let branch = worktree::role_branch(idea, *role);
@@ -118,6 +132,8 @@ pub fn run_merge_queue(
         if !wt.exists() {
             continue;
         }
+        anyhow::ensure!(worktree::git(&wt, &["symbolic-ref", "--short", "HEAD"])?.trim() == branch, "Role checkout changed");
+        let head = worktree::git(&wt, &["rev-parse", "HEAD"])?.trim().to_owned();
         let guard = crate::guard::WriteGuard::new(*role, Some(idea));
         let dirs = accepted_dirs.get(role).cloned().unwrap_or_default();
         let bad: Vec<String> = own_changes(&wt, base)?
@@ -129,6 +145,13 @@ pub fn run_merge_queue(
             report.gate_violations.extend(bad.iter().map(|f| format!("{role}: {f}")));
             continue;
         }
+        anyhow::ensure!(worktree::git(&wt, &["rev-parse", "HEAD"])?.trim() == head, "Role changed during audit");
+        audited.push((*role, role.dir().to_owned(), head));
+    }
+    if report.gate_violations.is_empty() { apply(&audited)?; }
+    for (role, _, head) in audited {
+        let branch = worktree::role_branch(idea, role);
+        anyhow::ensure!(worktree::git(&integ.path, &["rev-parse", &branch])?.trim() == head, "Audited branch changed");
         match worktree::merge_branch(&integ.path, &branch, &format!("Merge {role} work for {idea}"))? {
             MergeOutcome::Merged | MergeOutcome::UpToDate => report.merged.push(branch),
             MergeOutcome::Conflict(files) => report.conflicts.push((branch, files)),
