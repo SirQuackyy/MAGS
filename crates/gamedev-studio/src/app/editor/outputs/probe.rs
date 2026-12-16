@@ -48,8 +48,32 @@ impl Browser {
         }
     }
 
+    // 1:1 uses decoded pixels on the visible side. In a wipe it follows
+    // the proposed image. Different resolutions must not share a percentage.
+    pub(super) fn image_scale(&self, p: &Photo, (w, h): (f32, f32)) -> (f32, String) {
+        let ratio = |photo: &Photo| {
+            let size = photo.image.size(0);
+            let scale = (w / photo.width as f32).min(h / photo.height as f32);
+            (scale * photo.width as f32 / size.width.0 as f32)
+                .min(scale * photo.height as f32 / size.height.0 as f32)
+        };
+        let mut shown = ratio(p);
+        let percent = |r: f32| (r * self.zoom * 100.).round() as u32;
+        if let Some(r) = self.reference_photo(p).filter(|_| self.split > 0.) {
+            let other = ratio(r);
+            if self.split >= 1. {
+                shown = other;
+            } else if percent(other) != percent(shown) {
+                return (shown, format!("{}% / {}%", percent(other), percent(shown)));
+            }
+        }
+        (shown, format!("{}%", percent(shown)))
+    }
+
     pub(super) fn pixel(&self, area: (f32, f32)) -> Option<Sample> {
-        let cursor = self.probe?;
+        let (u, v) = self.probe?;
+        let (left, top) = self.origin.get();
+        let cursor = (u - left, v - top);
         let loaded = self.loaded.as_ref()?;
         let photo = loaded.photo.as_ref()?;
         let reference = self.reference_photo(photo);
@@ -180,5 +204,27 @@ mod tests {
             p.source = PixelSource::MovieSample;
             assert!(read(&p).is_none());
         }
+    }
+
+    #[test]
+    fn one_to_one_follows_the_visible_buffer_and_wipe_reports_both_scales() {
+        let current = image();
+        let mut proposed = image();
+        proposed.image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(4, 2),
+        )]));
+        proposed.width = 4;
+        proposed.height = 2;
+        let mut b = Browser::default();
+        b.reset();
+        b.reference = Some(current);
+        assert_eq!(
+            b.image_scale(&proposed, (8., 8.)),
+            (2., "400% / 200%".into())
+        );
+        b.split = 1.;
+        assert_eq!(b.image_scale(&proposed, (8., 8.)), (4., "400%".into()));
+        b.split = 0.;
+        assert_eq!(b.image_scale(&proposed, (8., 8.)), (2., "200%".into()));
     }
 }

@@ -1055,6 +1055,32 @@ fn display(p: &Photo, area: (f32, f32), zoom: f32, offset: (f32, f32)) -> Div {
                 .object_fit(ObjectFit::Contain),
         )
 }
+// Each side of a wipe owns its backdrop, including the clipped left side.
+fn checkerboard() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let mut y = 0;
+            while (y as f32) * 18. < f32::from(bounds.size.height) {
+                let mut x = y % 2;
+                while (x as f32) * 18. < f32::from(bounds.size.width) {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            bounds.origin + point(px(x as f32 * 18.), px(y as f32 * 18.)),
+                            gpui::size(px(18.), px(18.)),
+                        ),
+                        rgb(0x878b95),
+                    ));
+                    x += 2;
+                }
+                y += 1;
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioApp>) -> Div {
     let submission = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
     let compare = b.reference_photo(p);
@@ -1072,6 +1098,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
             .child(s)
     };
     let origin = b.origin.clone();
+    let probing = b.probe.is_some();
     let mut stage = div()
         .id("output-canvas")
         .relative()
@@ -1084,38 +1111,18 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds: Bounds<Pixels>, _, _, _| {
-                    origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)))
-                },
-            )
-            .absolute()
-            .size_full(),
-        );
-    if b.background == 2 {
-        stage = stage.child(
-            canvas(
-                |_, _, _| {},
                 move |bounds: Bounds<Pixels>, _, window, _| {
-                    let mut y = 0;
-                    while (y as f32) * 18. < h {
-                        let mut x = y % 2;
-                        while (x as f32) * 18. < w {
-                            window.paint_quad(gpui::fill(
-                                Bounds::new(
-                                    bounds.origin + point(px(x as f32 * 18.), px(y as f32 * 18.)),
-                                    gpui::size(px(18.), px(18.)),
-                                ),
-                                rgb(0x878b95),
-                            ));
-                            x += 2;
-                        }
-                        y += 1;
+                    let point = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    if origin.replace(point) != point && probing {
+                        window.refresh();
                     }
                 },
             )
             .absolute()
             .size_full(),
         );
+    if b.background == 2 {
+        stage = stage.child(checkerboard());
     }
     stage = stage.child(display(p, (w, h), b.zoom, b.offset));
     if let Some(r) = compare.filter(|_| b.split > 0. && b.split < 1.) {
@@ -1129,6 +1136,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                     .w(px(split))
                     .overflow_hidden()
                     .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
+                    .when(b.background == 2, |layer| layer.child(checkerboard()))
                     .child(display(r, (w, h), b.zoom, b.offset)),
             )
             .child(
@@ -1180,6 +1188,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                 .top_0()
                 .size_full()
                 .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
+                .when(b.background == 2, |layer| layer.child(checkerboard()))
                 .child(display(r, (w, h), b.zoom, b.offset)),
         );
     }
@@ -1212,9 +1221,8 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                 let b = &mut s.editor.outputs;
                 if ev.pressed_button != Some(MouseButton::Left) {
                     b.drag = None;
-                    let (x, y) = b.origin.get();
                     let before = b.pixel((w, h));
-                    b.probe = Some((f32::from(ev.position.x) - x, f32::from(ev.position.y) - y));
+                    b.probe = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     let after = b.pixel((w, h));
                     if before != after {
                         #[cfg(debug_assertions)]
@@ -1893,7 +1901,7 @@ impl StudioApp {
             && self.editor.state["assetThumbnails"] == true
             && entry.is_some_and(Item::unity_thumbnail);
         let body = if let Some(p) = photo {
-            let ratio = (w / p.width as f32).min(h / p.height as f32);
+            let (ratio, zoom_label) = b.image_scale(p, (w, h));
             controls = controls
                 .child(
                     tool("fit-output", "Fit", false).on_click(cx.listener(|s, _, _, cx| {
@@ -1909,7 +1917,7 @@ impl StudioApp {
                         cx.notify()
                     },
                 )))
-                .child(label(format!("{:.0}%", ratio * b.zoom * 100.)))
+                .child(label(zoom_label))
                 .child(div().flex_1())
                 .child(
                     tool("backdrop", ["Dark", "Light", "Grid"][b.background], false).on_click(
