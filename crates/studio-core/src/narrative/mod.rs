@@ -227,7 +227,7 @@ pub fn writer_blueprint(brief: &str, chars: &[characters::Character], files: &[S
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: crate::Role::UiDesign2d, title: format!("Write dialogue: {first}"), detail, deps: vec![], consumes_assets: vec![], persona: None }],
+        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: crate::Role::UiDesign2d, title: format!("Write dialogue: {first}"), detail, deps: vec![], produces_assets: vec![], consumes_assets: vec![], persona: None }],
         risks: vec![],
         scope: ScopeEstimate { scripts: 0, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
         critique: vec![],

@@ -104,7 +104,7 @@ const LEXICONS: &[Lexicon] = &[
         role: Some(Role::UiDesign2d),
         words: &[
             " ui", "ui ", "hud", "menu", "button", "screen", "sprite", "icon", "uxml", "uss", "ui toolkit",
-            "health bar", "tooltip", "inventory screen", "2d art", "atlas", "font", "localiz",
+            "vfx", "effekseer", "visual effects", "concept sheet", "key art", "wireframe", "health bar", "tooltip", "inventory screen", "2d art", "atlas", "font", "localiz",
         ],
     },
     Lexicon {
@@ -224,6 +224,10 @@ fn classify_full(prompt: &str, labels: &[String]) -> Classification {
     }
 
     let label_kind = labels.iter().find_map(|l| match l.to_lowercase().as_str() {
+        "code-only" => Some(TaskKind::CodeOnly),
+        "bug" | "type:bug" | "kind/bug" if !asset_roles.is_empty() && [
+            "produce ", "create ", "draw ", "model a ", "animate ", "compose ", "author ", "generate ", "design a ",
+        ].iter().any(|w| text.contains(w)) => Some(TaskKind::FullFeature),
         "bug" | "type:bug" | "kind/bug" => Some(TaskKind::CodeOnly),
         "idea" | "design" | "brainstorm" => Some(TaskKind::Ideation),
         "art" | "audio" | "asset" => Some(TaskKind::AssetOnly),

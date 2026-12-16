@@ -652,13 +652,28 @@ impl StudioApp {
         };
         let Some(v) = self.model.ideas.get(id) else { return self.workflows(false, cx) };
         let mut out = div().flex().flex_col().gap_2().child(self.run_row(id, v, workflow::status(v), cx));
-        if v.nodes.iter().any(|n| n.status == TaskStatus::Failed) {
+        if v.nodes.iter().any(|n| matches!(n.status,TaskStatus::Failed | TaskStatus::Pending | TaskStatus::Running)) {
             if let Some(tasks) = self.backend.studio().and_then(|s| s.db.tasks(id).ok()) {
-                for (task, _, summary) in tasks.into_iter().filter(|(n, _, _)| n.status == TaskStatus::Failed) {
+                for (task, _, summary) in tasks.iter().filter(|(n, _, text)| n.status == TaskStatus::Failed ||
+                    (n.status==TaskStatus::Pending && text.as_deref().is_some_and(|s|s.contains("Automatic retry"))) ||
+                    (n.status==TaskStatus::Running && text.as_deref().is_some_and(|s|s.starts_with("Diagnosing failure")))) {
                     let reason = summary.as_deref().map(str::trim).filter(|s| !s.is_empty())
                         .unwrap_or("Open Activity for the last agent or setup error.");
-                    out = out.child(card().child(title(format!("{} · {}", task.id, task.title)))
-                        .child(div().text_xs().text_color(rgb(WARN)).child(reason.to_owned())));
+                    let mut affected=std::collections::BTreeSet::from([task.id.clone()]);
+                    loop {
+                        let old=affected.len();
+                        for (n,_,_) in &tasks {
+                            if n.status!=TaskStatus::Done && n.deps.iter().any(|d|affected.contains(d)){affected.insert(n.id.clone());}
+                        }
+                        if old==affected.len(){break}
+                    }
+                    affected.remove(&task.id);
+                    let label=match task.status {TaskStatus::Pending=>"Waiting to retry", TaskStatus::Running=>"Diagnosing", _=>"Why this stopped"};
+                    let mut report=card().child(title(format!("{label} · {}", task.title)))
+                        .child(hint(format!("{} · {} · {} recorded failures",task.id,task.role.display_name(),task.attempts)))
+                        .child(div().text_sm().text_color(rgb(TEXT)).child(reason.to_owned()));
+                    if !affected.is_empty(){report=report.child(hint(format!("Affected tasks · {}",affected.into_iter().collect::<Vec<_>>().join(", "))));}
+                    out=out.child(report);
                 }
             }
         }
@@ -697,7 +712,7 @@ impl StudioApp {
                             TaskStatus::Cancelled=>"Cancelled before completion.",TaskStatus::Paused=>"Paused. No result recorded yet.",
                             TaskStatus::Done|TaskStatus::Failed=>"No summary was saved for this task.",_=>"No result recorded yet."
                         }.into());
-                        block=block.child(hint(format!("{} · {} · Attempts {} · Depends on {}",n.id,n.role.display_name(),n.attempts,if n.deps.is_empty(){"none".into()}else{n.deps.join(", ")})))
+                        block=block.child(hint(format!("{} · {} · Recorded failures {} · Depends on {}",n.id,n.role.display_name(),n.attempts,if n.deps.is_empty(){"none".into()}else{n.deps.join(", ")})))
                             .child(n.detail).child(title(match n.status {TaskStatus::Done=>"Completion summary",TaskStatus::Failed=>"Failure details",_=>"Latest result"})).child(result);
                         for cp in self.checkpoints.iter().filter(|c|c.idea_id==*id && c.task_id==n.id).take(8) {
                             block=block.child(hint(format!("{} · {}",cp.label,cp.commit_oid.chars().take(10).collect::<String>())));

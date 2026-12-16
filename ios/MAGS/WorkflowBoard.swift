@@ -270,6 +270,7 @@ struct WorkflowBoard: View {
                     Label("Open this plan on the desktop. A complete review copy isn’t available here.",systemImage:"macbook")
                 }
             }
+            FailureReport(nodes:run.tasks.map { LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }, retryable:run.canRetry)
             if run.plan==nil && run.tasks.contains(where: { $0.deps != nil }) {
                 let nodes=run.tasks.map { task in
                     LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
@@ -280,10 +281,10 @@ struct WorkflowBoard: View {
                 }else{StoredTaskGraph(nodes:nodes)}
             }
             if run.canRetry {
-                Button("Retry failed tasks on this desktop") { desktopRetry=key }
+                Button("Review and retry on desktop") { desktopRetry=key }
                     .disabled(working || !current)
                     .confirmationDialog("Queue this retry for the paired desktop?",isPresented:showRetry,titleVisibility:.visible) {
-                        Button("Queue retry") { Task { await retryDesktop(run,feed:feed.id) } }
+                        Button("Approve retry of unfinished tasks") { Task { await retryDesktop(run,feed:feed.id) } }
                     }
             }
             if let message { Text(message).font(.callout) }
@@ -521,7 +522,7 @@ struct WorkflowDetail: View {
     private var taskNodes:[LiveNode] {
         data.blueprint.tasks.map { task in
             let state=data.execution?.tasks.first { $0.id==task.id }
-            return LiveNode(id:task.id,title:task.title,role:task.role,status:state?.state ?? "planned",deps:task.deps,summary:state?.summary ?? task.detail)
+            return LiveNode(id:task.id,title:task.title,role:task.role,status:state?.state ?? "planned",deps:task.deps,summary:state?.summary ?? (state?.state=="failed" ? nil:task.detail))
         }
     }
     private var data: WorkflowRecord { flow.value }
@@ -579,6 +580,7 @@ struct WorkflowDetail: View {
                 CloudWorkflowFilm(idea:flow.id)
             }.listRowBackground(Color.panel)
             if !data.blueprint.tasks.isEmpty {
+                FailureReport(nodes:taskNodes,retryable:data.canRetry)
                 Section {
                     HStack {
                         Text("Blueprint").font(.headline)
@@ -3050,7 +3052,7 @@ private struct DesktopTaskSummary:View {
                 Text(task.id).font(.caption.monospaced())
                 if let brief=task.brief,!brief.isEmpty {Text(brief)}
                 if let deps=task.deps,!deps.isEmpty { Text("Depends on "+deps.joined(separator:", ")).font(.caption) }
-                Text("Attempts \(task.attempts) · Retries \(task.retries)").font(.caption)
+                Text("Recorded failures \(task.attempts) · Current retry count \(task.retries)").font(.caption)
                 Text(task.status=="done" ? "Completion summary" : task.status=="failed" ? "Failure details" : "Latest result").font(.headline)
                 if let text=task.summary,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                     Text(text)
@@ -3350,5 +3352,59 @@ private struct WorkflowFilm:View {
             try? AVAudioSession.sharedInstance().setCategory(.playback)
             player?.play()
         }catch{message="Couldn’t verify the movie. Refresh and try again."}
+    }
+}
+
+
+/// Works with both older paired snapshots and structured incident reports.
+private struct FailureReport: View {
+    let nodes:[LiveNode]
+    let retryable:Bool
+    private func affected(_ id:String)->[LiveNode] {
+        var seen:Set<String>=[id]
+        var changed=true
+        while changed {
+            changed=false
+            for n in nodes where !seen.contains(n.id) && !seen.isDisjoint(with:n.deps) {
+                seen.insert(n.id)
+                changed=true
+            }
+        }
+        return nodes.filter { seen.contains($0.id) && $0.id != id && $0.status != "done" }
+    }
+    var body: some View {
+        ForEach(nodes.filter { $0.status=="failed" || $0.status=="blocked" || ($0.status=="pending" && ($0.summary ?? "").contains("Automatic retry")) }) { node in
+            let waiting=node.status=="pending"
+            let report=(node.summary ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+            let downstream=affected(node.id)
+            Section {
+                Label(node.title,systemImage:waiting ? "clock.arrow.circlepath":"exclamationmark.triangle")
+                    .font(.headline).foregroundStyle(waiting ? Color.secondary:Color.orange)
+                Text(node.role+" · "+node.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                if !report.isEmpty {
+                    Text(report).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                } else {
+                    Text("No failure reason was recorded. Check the last activity and the task’s saved checkpoints before retrying.")
+                }
+                if !report.contains("Proposed fix") && !waiting {
+                    if report.localizedCaseInsensitiveContains("MEMORY.md") && report.localizedCaseInsensitiveContains("conflict") {
+                        Text("Check both sets of role notes against their common version. Keep independent additions and review any changed or removed lines before merging.")
+                    } else if report.localizedCaseInsensitiveContains("Unity") && report.localizedCaseInsensitiveContains("queue") {
+                        Text("Wait for the active Unity check to release its slot, then verify the saved changes in this task’s checkout.")
+                    } else if retryable {
+                        Text("Review the saved result, correct the reported cause and retry the unfinished steps.")
+                    }
+                }
+                Text("\(nodes.filter{$0.status=="done"}.count) of \(nodes.count) complete · \(downstream.count) dependent tasks unfinished")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if !downstream.isEmpty {
+                    DisclosureGroup("Affected tasks") {
+                        ForEach(downstream) { child in
+                            Text(child.title+" · "+child.status).font(.callout)
+                        }
+                    }
+                }
+            } header:{Text(waiting ? "Waiting to retry":"Why this stopped")}
+        }
     }
 }

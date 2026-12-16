@@ -630,6 +630,7 @@ pub fn upgrade_blueprint(from: &str, to: &str, log: &EditorLogSummary, changes: 
             title: format!("Finish the Unity {to} upgrade"),
             detail,
             deps: vec![],
+            produces_assets: vec![],
             consumes_assets: vec![],
             persona: None,
         }],

@@ -99,7 +99,7 @@ Engine action rows total 292, including 37 added, 93 covered, 108 human-only and
 | voice library | `voice_library_build` (dubbing.rs) | `voice_dub` | covered |  |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `autopilot_clear_stop` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | autopilot state | `autopilot_state` (engine.rs) | `studio_status` | covered | queue counts |
-| Accept a set of proposed backlog items with dependencies | `enqueue_proposals` (engine/planning.rs) | — | human-only | A person selects proposals before they enter the queue. |
+| Accept a set of proposed backlog items with dependencies | `enqueue_proposals` (engine/planning.rs) | — | human-only | A person selects proposals and their required dependencies before they enter the queue. |
 | Backlog tab list | `backlog` (engine.rs) | `backlog` | added | action list |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_move` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_remove` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |

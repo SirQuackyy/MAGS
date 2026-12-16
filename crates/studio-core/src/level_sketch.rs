@@ -977,6 +977,7 @@ pub fn decorate_blueprint(name: &str, layout_rel: &str, summary: &str, role: cra
             title: format!("Decorate level {stem}"),
             detail,
             deps: vec![],
+            produces_assets: vec![],
             consumes_assets: vec![],
             persona: None,
         }],

@@ -183,6 +183,19 @@ async fn batch_slot(path: &Path, wait: Duration) -> Result<BatchSlot> {
     }
 }
 
+pub(crate) fn batch_available() -> Result<bool> {
+    let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&dir)?;
+    let file=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("unity-batch.lock"))?;
+    match file.try_lock() {
+        Ok(())=>Ok(true),
+        Err(std::fs::TryLockError::WouldBlock)=>Ok(false),
+        Err(std::fs::TryLockError::Error(e))=>Err(e.into()),
+    }
+}
+
+mod verification;
+
 struct PendingRequest(PathBuf);
 impl Drop for PendingRequest {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
@@ -399,6 +412,7 @@ impl UnityBridge {
         let read_check = matches!(command, "compile" | "console") && nographics && env.is_empty() && extra_args.is_empty();
         let budget = opts.timeout + Duration::from_secs(600);
         let mut first_kill = None;
+        let mut recovered_reload = false;
         loop {
             // The Editor may have started while waiting. Only redirect safe
             // checks, and only to this exact worktree's own live mailbox.
@@ -416,7 +430,7 @@ impl UnityBridge {
             cmd.arg("-batchmode");
             if nographics { cmd.arg("-nographics"); }
             if read_check || command == "run_tests" {
-                let count = if first_kill.is_some() { "1" } else { "2" };
+                let count = if first_kill.is_some() || recovered_reload { "1" } else { "2" };
                 cmd.args(["-job-worker-count", count, "-desiredWorkerCount", "1"]);
             }
             cmd.arg("-projectPath").arg(&self.project).args(extra_args)
@@ -428,11 +442,25 @@ impl UnityBridge {
             let started = Instant::now();
             let mut child = cmd.spawn().with_context(|| format!("cannot start Unity at {}", exe.display()))?;
             let pid = child.id().unwrap_or(0);
-            let status = match tokio::time::timeout(budget, child.wait()).await {
-                Ok(r) => r?,
-                Err(_) => {
-                    let _ = child.kill().await;
-                    bail!("MAGS stopped Unity {command} (pid {pid}) after its {budget:?} timeout. See {}", log_path.display());
+            let verification = (read_check || command == "run_tests") && env.is_empty() && extra_args.is_empty();
+            let status = if verification {
+                match verification::wait(&mut child,&log_path,&resp_path).await? {
+                    Some(status) => status,
+                    None if !recovered_reload && !resp_path.exists() => {
+                        recovered_reload=true;
+                        tracing::warn!(pid,%command,"MAGS stalled Unity reload, restarting isolated verification with one worker");
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    }
+                    None => bail!("MAGS stalled Unity reload. Verification incomplete. See {}",log_path.display()),
+                }
+            } else {
+                match tokio::time::timeout(budget, child.wait()).await {
+                    Ok(r)=>r?,
+                    Err(_)=>{
+                        let _=child.kill().await;
+                        bail!("MAGS stopped Unity {command} (pid {pid}) after its {budget:?} timeout. See {}", log_path.display());
+                    }
                 }
             };
             let elapsed = started.elapsed().as_secs();

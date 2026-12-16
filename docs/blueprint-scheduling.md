@@ -6,7 +6,7 @@ Open **Backlog → Automation rules**. Enable **Autopilot** to work through queu
 
 ## How work is scheduled
 
-The queue explains which input a card is waiting for, whether it is under revision, and whether it is ready for an execution slot. A waiting plan takes no execution slot. MAGS can prepare up to four plans at a time within the configured agent limit. Drafting and both reviewers use the same worker pool as implementation. **Workflows executing at once** applies to automatic execution. Set it above one to allow independent workflows to execute together. **Concurrent agents** bounds agents across workflows.
+The queue explains which input a card is waiting for, whether it is under revision, and whether it is ready for an execution slot. A waiting plan takes no execution slot. MAGS can prepare up to four plans at a time within the configured agent limit. Drafting and all assigned reviewers use the same worker pool as implementation. **Workflows executing at once** applies to automatic execution. Set it above one to allow independent workflows to execute together. **Concurrent agents** bounds agents across workflows.
 
 A completed task, review, project merge or settings change can unblock another card. The runner also checks every three seconds. If a prerequisite is still missing, independent work can proceed. Missing, ambiguous or circular references hold only the affected workflows. Pauses, budget holds, rate limits, stop-on-failure and project ownership remain in effect.
 
@@ -23,10 +23,22 @@ When generating a backlog from the GDD, the planner supplies keys and direct pre
 
 ## How review works
 
-Unity Systems and QA independently review each candidate. A major finding can be advisory when implementation can safely address it. A blocker, an unsafe start, an unresolved dependency, a required outside decision or an incomplete review prevents automatic approval. The script and asset limits apply separately.
+Unity Systems, QA and specialists responsible for the proposed work independently review each candidate. A major finding can be advisory when implementation can safely address it. A blocker, an unsafe start, an unresolved dependency, a required outside decision or an incomplete review prevents automatic approval. The script and asset limits apply separately.
 
-With automatic approval enabled, the planner revises actionable findings and both reviewers check the result again. Review stops when there is nothing left to fix here, a draft repeats, two passes make no improvement, or six passes have run. MAGS retains the best reviewed candidate. A request for a declared prerequisite is routed to that workflow's planning context and future task turns. It cannot change the other workflow's approved scope or permissions.
+With automatic approval enabled, the planner revises actionable findings and all assigned reviewers check the result again. Review stops when there is nothing left to fix here, a draft repeats, two passes make no improvement, or six passes have run. MAGS retains the best reviewed candidate. A request for a declared prerequisite is routed to that workflow's planning context and future task turns. It cannot change the other workflow's approved scope or permissions.
 
 The approval is bound to the reviewed plan and its available inputs. New prerequisite commits or messages trigger a fresh review. Persisted reviews from earlier builds get reassessed once when ready. Only a successful approval writes the task graph and consumes the review. Existing tasks, completed work and checkpoints are preserved.
 
 When a plan needs your input, open the card to inspect **Before start** and **Advisory** findings. Edit the constraints to request another revision, or make an explicit manual decision. A blocked or missing provider response never counts as a successful review.
+
+## Specialist handoffs
+
+Each new production asset has one task owner. Model, rigging, animation, audio and visual tasks can work independently on separate files. Use `producesAssets` for the manifest IDs a task owns and `consumesAssets` for the inputs it needs. MAGS checks the role, adds the producer dependency and waits for the review decision. An advisory task such as an audio cue map can finish without producing media. The final QA task depends on all implementation tasks.
+
+## When a task stops
+
+Select the task in the workflow to see the reported error, a proposed fix, verification steps and the next action. When available, the read-only diagnosis agent checks the evidence. A local explanation is available when the service cannot run. The normal task worker carries out an authorized fix in its existing checkout.
+
+With Autopilot off or stop-on-failure enabled, inspect the proposal and choose **Retry failed tasks** after addressing any required decisions. Turning off automation also cancels automatic retries that are waiting for a resource. Pauses, permissions, review decisions and budget holds remain in force.
+
+With Autopilot enabled, a new fixable error can retry within the configured task limit. A repeated error or exhausted limit requests review. A busy Unity verification slot or known connection interruption uses a saved wait with increasing delays. MAGS checks availability again without spending an implementation retry. A real test or compiler error still needs a fix and a successful check.

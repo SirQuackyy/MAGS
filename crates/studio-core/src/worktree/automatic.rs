@@ -101,6 +101,56 @@ pub(super) fn only_test_renames(root: &Path, branch: &str) -> Result<bool> {
     Ok(found)
 }
 
+// memory_append can add a bullet at the end of any section, including
+// several sections in one branch. Require every original line, in order,
+// and accept only new, complete bullet lines. Never union edited prose.
+fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    fn additions<'a>(base: &str, side: &'a str) -> Option<Vec<Vec<&'a str>>> {
+        let mut lines = side.split_inclusive('\n').peekable();
+        let mut groups = Vec::new();
+        let mut fresh = std::collections::HashSet::new();
+        for expected in base.split_inclusive('\n').map(Some).chain([None]) {
+            let mut extra = Vec::new();
+            while lines.peek().copied() != expected {
+                let line = lines.next()?;
+                if !line.starts_with("- ")
+                    || line.trim().len() < 3
+                    || !line.ends_with('\n')
+                    || line.contains('\0')
+                    || !fresh.insert(line)
+                {
+                    return None;
+                }
+                extra.push(line);
+            }
+            if !extra.is_empty() && expected.is_some_and(|e| !e.starts_with("## ")) {
+                return None;
+            }
+            groups.push(extra);
+            lines.next();
+        }
+        Some(groups)
+    }
+    if base.is_empty() || !base.ends_with('\n') {
+        return None;
+    }
+    let left = additions(base, ours)?;
+    let right = additions(base, theirs)?;
+    let mut out = String::new();
+    for (i, original) in base.split_inclusive('\n').chain([""]).enumerate() {
+        for line in &left[i] {
+            out.push_str(line)
+        }
+        for line in &right[i] {
+            if !left[i].contains(line) {
+                out.push_str(line)
+            }
+        }
+        out.push_str(original);
+    }
+    Some(out)
+}
+
 fn append_both(base: &str, ours: &str, theirs: &str) -> Option<String> {
     if !base.ends_with('\n') || !ours.ends_with('\n') || !theirs.ends_with('\n') {
         return None;
@@ -147,7 +197,10 @@ pub(super) fn join_notes(root: &Path, conflicts: &[String], message: &str) -> Re
         if file.is_symlink() || !file.is_file() {
             return Ok(false);
         }
-        let Some(body) = append_both(&load(1)?, &load(2)?, &load(3)?) else {
+        let (base, ours, theirs) = (load(1)?, load(2)?, load(3)?);
+        let Some(body) =
+            append_both(&base, &ours, &theirs).or_else(|| join_sections(&base, &ours, &theirs))
+        else {
             return Ok(false);
         };
         plans.push((path, file, body));
@@ -208,6 +261,20 @@ mod tests {
             metadata('d')
         );
     }
+    #[test]
+    fn parallel_bullets_under_multiple_headings_preserve_every_entry() {
+        let base = "## Gameplay\n- rule\n## QA\n- test\n";
+        let a = "## Gameplay\n- rule\n- claim\n## QA\n- test\n- sight\n";
+        let b = "## Gameplay\n- rule\n- pickup\n## QA\n- test\n- nav\n";
+        assert_eq!(
+            join_sections(base, a, b).unwrap(),
+            "## Gameplay\n- rule\n- claim\n- pickup\n## QA\n- test\n- sight\n- nav\n"
+        );
+        assert!(join_sections(base, &a.replace("- rule", "- changed"), b).is_none());
+        assert!(join_sections(base, &a.replace("- claim", "## new"), b).is_none());
+        assert!(join_sections(base, &a.replace("- test\n", ""), b).is_none());
+    }
+
     #[test]
     fn legacy_test_renames_and_parallel_notes_merge_without_a_gui() {
         let repo = super::super::tests::init_repo();

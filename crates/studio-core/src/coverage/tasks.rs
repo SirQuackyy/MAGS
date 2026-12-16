@@ -138,7 +138,7 @@ pub fn tests_blueprint(report: &CoverageReport, types: &[String], note: &str) ->
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: [(any_edit, "edit-mode"), (any_play, "play-mode")].into_iter().filter(|(on, _)| *on).map(|(_, k)| TestSpec { name: format!("new {k} tests"), kind: k.into(), asserts: "all pass".into() }).collect(),
-        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: Role::QaTelemetry, title, detail, deps: vec![], consumes_assets: vec![], persona: None }],
+        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: Role::QaTelemetry, title, detail, deps: vec![], produces_assets: vec![], consumes_assets: vec![], persona: None }],
         risks: vec![],
         scope: ScopeEstimate { scripts: types.len() as u32, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
         critique: vec![],

@@ -17,7 +17,7 @@ pub(super) fn digest(v: &impl serde::Serialize) -> Result<String> {
         .collect())
 }
 fn stamp(bp: &FeatureBlueprint, d: &Dependencies) -> Result<String> {
-    digest(&(bp, &d.inputs, &d.messages))
+    digest(&("specialist-review-v1", bp, &d.inputs, &d.messages))
 }
 impl Studio {
     pub fn enqueue_proposals(&self, picked: &[BacklogProposal]) -> Result<Vec<i64>> {
@@ -26,7 +26,7 @@ impl Studio {
         self.wake.notify_waiters();
         Ok(ids)
     }
-    fn ensure_open_workflow(&self, id: &str) -> Result<()> {
+    pub(super) fn ensure_open_workflow(&self, id: &str) -> Result<()> {
         for k in [
             "mags-pause",
             "mags-deleted",
@@ -217,10 +217,14 @@ impl Studio {
             if row.gate == GateState::AwaitingApproval {
                 cards.push((row, Some(it.id)));
             } else if row.gate == GateState::Approved {
+                let waiting=self.db.with(|c|c.query_row("SELECT group_concat(w.task_id||' · '||w.resource, ', ') FROM resource_wait w JOIN tasks t USING(idea_id,task_id) WHERE w.idea_id=? AND t.status='pending'",[id],|r|r.get::<_,Option<String>>(0)))?;
                 let note = if self.db.manually_paused(id, None)? {
                     "Paused"
                 } else if self.db.meta_get(&format!("merge-blocked:{id}"))?.is_some() {
                     "Waiting for merge review"
+                } else if let Some(why)=waiting {
+                    self.note(Some(it.id),&format!("Waiting to retry automatically · {why}"))?;
+                    continue;
                 } else {
                     "Running tasks"
                 };

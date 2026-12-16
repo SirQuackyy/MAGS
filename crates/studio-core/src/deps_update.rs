@@ -687,7 +687,7 @@ pub fn update_blueprint(updates: &[DependencyUpdate]) -> FeatureBlueprint {
             TestSpec { name: "EditMode tests".into(), kind: "edit-mode".into(), asserts: "all pass".into() },
             TestSpec { name: "PlayMode tests".into(), kind: "play-mode".into(), asserts: "all pass".into() },
         ],
-        tasks: vec![BlueprintTask { id: UPDATE_TASK.into(), role: Role::UnitySystems, title, detail, deps: vec![], consumes_assets: vec![], persona: None }],
+        tasks: vec![BlueprintTask { id: UPDATE_TASK.into(), role: Role::UnitySystems, title, detail, deps: vec![], produces_assets: vec![], consumes_assets: vec![], persona: None }],
         risks: updates.iter().filter(|u| u.bump == BumpKind::Major).map(|u| format!("{} is a major update", u.name)).collect(),
         scope: ScopeEstimate { scripts: 0, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
         critique: vec![],

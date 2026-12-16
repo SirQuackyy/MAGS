@@ -123,6 +123,9 @@ pub struct BlueprintTask {
     pub detail: String,
     pub deps: Vec<String>,
     pub consumes_assets: Vec<String>,
+    /// Stable manifest IDs authored in this checkout. Old cards omit this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub produces_assets: Vec<String>,
     /// Plugin role (`<plugin>/<role>`) that runs this task on top of `role` — see `plugins`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<String>,
@@ -197,6 +200,7 @@ pub enum GateDecision {
     Reject { reason: String },
 }
 
+mod assignments;
 impl FeatureBlueprint {
     /// Validate and convert the task list into a schedulable DAG.
     /// Also enforces that the QA role runs last and that asset ids exist.
@@ -221,21 +225,9 @@ impl FeatureBlueprint {
                 attempts: 0,
             })
             .collect();
-        // Accepted assets reach a consumer only through git merges of its deps, so every
-        // consumer must depend on the tasks of the role that produces each asset kind.
-        let owner_of: std::collections::BTreeMap<&str, Role> = self.assets.iter().map(|a| (a.id.as_str(), a.kind.owner())).collect();
-        let mut with_implicit = nodes.clone();
-        for n in with_implicit.iter_mut() {
-            for a in n.consumes_assets.clone() {
-                let Some(owner) = owner_of.get(a.as_str()) else { continue };
-                for p in nodes.iter().filter(|p| p.role == *owner && p.id != n.id) {
-                    if !n.deps.contains(&p.id) {
-                        n.deps.push(p.id.clone());
-                    }
-                }
-            }
-        }
-        Dag::from_nodes(with_implicit).or_else(|_| Dag::from_nodes(nodes))
+        let mut nodes = nodes;
+        self.attach_producers(&mut nodes)?;
+        Dag::from_nodes(nodes)
     }
 
     pub fn has_blockers(&self) -> bool {
@@ -321,6 +313,7 @@ pub fn quick_edit_blueprint(prompt: &str) -> FeatureBlueprint {
             title: if title.is_empty() { "Quick edit".into() } else { title },
             detail,
             deps: vec![],
+            produces_assets: vec![],
             consumes_assets: vec![],
             persona: None,
         }],
@@ -377,7 +370,7 @@ pub fn blueprint_schema() -> Value {
     }));
     let task = strict_object(json!({
         "id": {"type":"string"}, "role": role_enum(), "title": {"type":"string"}, "detail": {"type":"string"},
-        "deps": str_array(), "consumesAssets": str_array()
+        "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array()
     }));
     let scope = strict_object(json!({
         "scripts": {"type":"integer"}, "models": {"type":"integer"}, "animations": {"type":"integer"},
@@ -472,8 +465,16 @@ pub fn extract_json(text: &str) -> Option<Value> {
 pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constraints: &[String], previous: Option<&FeatureBlueprint>) -> String {
     let mut p = format!(
         "Draft a Feature Blueprint Card for this request (classified as {}).\n\nREQUEST:\n{request}\n\n\
-         Suggested agents from the router (you may add or remove, but keep the set minimal): {}.\n\
+         Router suggestions (audit each discipline against the deliverables, including specialists missed by routing): {}.\n\
          Call game_context_snapshot first, and gdd_and_symbol_indexer to reuse existing C# systems.\n\
+         Plan by deliverable. Assign authored geometry to 3d-modeling, rigs and clips to animation-rigging, \
+         concepts, sprites, icons, UI layouts, localization and Effekseer to 2d-ui-design, music and SFX to audio-sound. \
+         Give unity-systems the gameplay code, editor blockout and accepted runtime wiring. Use the orchestrator for design decisions. \
+         Separate reusable contracts, early specialist preproduction, production, integration and final independent QA. \
+         Do not invent deliverables for code-only, reuse-only or greybox work. Explicitly honor exclusions. \
+         Assign each manifest id to exactly one owner task via producesAssets and list only required ids in consumesAssets. \
+         Non-producing tasks use []. Split work by character, screen, cue family or independent file set. \
+         Give each task distinct paths, input revisions and handoff evidence. Keep unrelated siblings independent. \
          Schedule shared contracts and foundations early. Use only true producer-consumer edges. \
          Independent tasks run concurrently, so name ownership boundaries and shared interfaces. Respect all \
          external prerequisites, locks, budgets, acceptance criteria and previous decisions. \
@@ -505,6 +506,10 @@ pub fn critique_prompt(role: Role, bp: &FeatureBlueprint) -> String {
             MonoBehaviour coupling, missing event channels, asmdef cycles, serialization pitfalls, scope bloat",
         Role::QaTelemetry => "untestable acceptance criteria, missing Play Mode / input-replay coverage, \
             frame-time / draw-call / GC risks, flaky timing, missing localization keys, scope bloat",
+        Role::Modeling3d => "geometry and reference readiness, scale, LOD, sockets, collision budgets, reuse and license provenance",
+        Role::AnimationRigging => "rig and socket versions, root motion, timing and per-character clip ownership",
+        Role::UiDesign2d => "visual references, screen and effect ownership, accessibility, localization, readability and asset budgets",
+        Role::AudioSound => "cue ownership, loop boundaries, mixing headroom, reuse rights and confirmed playback events",
         _ => "edge cases and scope bloat",
     };
     format!(
