@@ -525,7 +525,12 @@ impl StudioApp {
             return Some(panel);
         };
         let selected = &set.takes[v.selected];
-        let height = if v.enlarged && selected.channels.is_some() {
+        // Show the complete image and keep both decisions in reach on a laptop.
+        // Cancel returns to the same channel, crop and variant.
+        let deciding_image = v.confirm.is_some() && set.kind == AssetKind::Sprite;
+        let height = if deciding_image {
+            (self.nav.window_height - 530.).clamp(110., 250.)
+        } else if v.enlarged && selected.channels.is_some() {
             (self.nav.window_height - 540.).clamp(166., 304.)
         } else if v.enlarged {
             // Keep the variant rail and staging action in the window on a laptop.
@@ -548,20 +553,26 @@ impl StudioApp {
             picture = picture.child(viewer.clone());
         } else {
             picture = picture.child(
-                img(selected.channels.as_ref().and_then(|views| views.image(v.plane)).unwrap_or_else(|| selected.image.clone()))
+                img(if deciding_image {
+                    selected.image.clone()
+                } else {
+                    selected.channels.as_ref()
+                        .and_then(|views| views.image(v.plane))
+                        .unwrap_or_else(|| selected.image.clone())
+                })
                     .absolute()
                     .top_0()
                     .left_0()
                     .w_full()
                     .h(px(height))
-                    .object_fit(if v.fill {
+                    .object_fit(if v.fill && !deciding_image {
                         gpui::ObjectFit::Cover
                     } else {
                         gpui::ObjectFit::Contain
                     }),
             );
         }
-        if selected.channels.is_some() {
+        if selected.channels.is_some() && !deciding_image {
             panel = panel.child(self.channel_controls(cx));
         }
         let mut caption = row().child(
@@ -574,7 +585,7 @@ impl StudioApp {
                 .truncate(),
         );
         let ab = if v.selected == 0 { v.compare } else { 0 };
-        if ab < set.takes.len() && ab != v.selected {
+        if !deciding_image && ab < set.takes.len() && ab != v.selected {
             caption = caption.child(
                 measure(
                     self,
@@ -598,7 +609,7 @@ impl StudioApp {
             .current
             .as_ref()
             .and_then(|sha| set.takes.iter().position(|t| &t.sha == sha));
-        if let Some(current) = imported.filter(|_| !set.detached) {
+        if let Some(current) = imported.filter(|_| !set.detached && !deciding_image) {
             let back = v.return_to.or_else(|| {
                 v.history
                     .pending
@@ -631,7 +642,9 @@ impl StudioApp {
                 );
             }
         }
-        if set.kind == AssetKind::Sprite {
+        if deciding_image {
+            caption = caption.child(chip(selected.title, ACCENT));
+        } else if set.kind == AssetKind::Sprite {
             if !v.archived() && !set.detached && v.history.pending.is_none() && v.busy.is_none() {
                 if set.tile_ready {
                     let shown = Arc::downgrade(set);
@@ -847,7 +860,7 @@ impl StudioApp {
                 ),
             );
         }
-        if !v.archive_only {
+        if !v.archive_only && !deciding_image {
             panel = panel.child(choices);
         }
         if let Some(a) = &v.audit {

@@ -535,6 +535,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             trace["caption"] = json!(t.map(|t|&t.info));
             trace["window_height"] = json!(app.nav.window_height);
             trace["stage_bottom"] = json!(targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)));
+            trace["approve_bottom"] = json!(targets.get("variant-approve").map(|b|f32::from(b.origin.y + b.size.height)));
+            trace["confirm_bottom"] = json!(targets.get("variant-confirm").map(|b|f32::from(b.origin.y + b.size.height)));
             println!("MAGS_FORGE {trace}");
             targets.clear();
             if catalog {

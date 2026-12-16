@@ -259,6 +259,12 @@ def run(args):
         need(decision[2]["take"] == "Mirror" and decision[2]["tile"]
              and decision[2]["sha"] == stage[-1]["sha"] and decision[3]["take"] == "Original"
              and decision[4]["take"] == "Mirror", "Staged repeat lost on restart")
+        for step, action in ((4, "approve"), (5, "confirm")):
+            at = decision[step]
+            bottom = at[action + "_bottom"]
+            need(bottom is not None and 0 < bottom <= at["window_height"],
+                 f"Tile {action} falls outside window ({bottom} / {at['window_height']})")
+        need(decision[5]["confirm"] and not decision[6]["confirm"], "Tile confirmation did not close")
         applied = verify_commit(decision, base, ".png")
         need(struct.unpack(">II", applied.read_bytes()[16:24]) == (192, 128),
              "A tiled contact sheet leaked into the game")
