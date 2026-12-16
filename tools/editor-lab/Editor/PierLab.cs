@@ -42,12 +42,14 @@ public static class PierLab
         QualitySettings.renderPipeline = rp;
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var camera = new GameObject("Main Camera", typeof(Camera), typeof(AudioListener)).GetComponent<Camera>();
+        camera.gameObject.AddComponent<UniversalAdditionalCameraData>();
         camera.tag = "MainCamera";
         camera.transform.position = new Vector3(4,3,-7);
         camera.transform.LookAt(new Vector3(0,1,1));
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color(.42f,.64f,.84f);
         var sun = new GameObject("Evening sun").AddComponent<Light>();
+        sun.gameObject.AddComponent<UniversalAdditionalLightData>();
         sun.type = LightType.Directional;
         sun.transform.rotation = Quaternion.Euler(36,-45,0);
         sun.intensity = 1.7f;
@@ -65,6 +67,7 @@ public static class PierLab
                 Block("Frame",lantern.transform,new Vector3(x*.47f,0,sign*.47f),new Vector3(.09f,1,.09f),metal);
         }
         var light = lantern.AddComponent<Light>();
+        light.gameObject.AddComponent<UniversalAdditionalLightData>();
         light.color = new Color(1,.6f,.2f);
         light.intensity = 3;
         var prefab = PrefabUtility.SaveAsPrefabAsset(lantern, "Assets/Lantern.prefab");

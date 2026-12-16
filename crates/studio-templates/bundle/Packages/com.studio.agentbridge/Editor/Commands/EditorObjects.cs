@@ -81,6 +81,24 @@ namespace Studio.AgentBridge
 
         static JArray Vector(Vector3 v) => new JArray(v.x,v.y,v.z);
 
+        // The URP Inspector calls Undo.AddComponent when a selected light or
+        // camera has no additional data. Even a read-only click would then
+        // change a scene or prefab override and consume an Undo entry.
+        static GameObject Inspectable(GameObject go)
+        {
+#if STUDIO_HAS_URP
+            if (!EditorApplication.isPlaying && go &&
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset)
+            {
+                if (go.TryGetComponent<Light>(out _) && !go.TryGetComponent<UnityEngine.Rendering.Universal.UniversalAdditionalLightData>(out _))
+                    throw new CliException("Open this Light in Unity first. Its Inspector needs to add URP Light data.");
+                if (go.TryGetComponent<Camera>(out _) && !go.TryGetComponent<UnityEngine.Rendering.Universal.UniversalAdditionalCameraData>(out _))
+                    throw new CliException("Open this Camera in Unity first. Its Inspector needs to add URP Camera data.");
+            }
+#endif
+            return go;
+        }
+
         static JObject SelectionState(GameObject go)
         {
             if (!go || !go.scene.isLoaded) return null;
@@ -250,7 +268,7 @@ namespace Studio.AgentBridge
             if (op=="pick" && !EditorApplication.isPlaying && PrefabStageUtility.GetCurrentPrefabStage()==null)
             {
                 if ((long?)args["treeRevision"]!=treeRevision) throw new CliException("Refresh hierarchy before picking");
-                Selection.activeGameObject=ViewportCommand.Pick(args,objects.Values);
+                Selection.activeGameObject=Inspectable(ViewportCommand.Pick(args,objects.Values));
                 return State();
             }
 #endif
@@ -259,7 +277,7 @@ namespace Studio.AgentBridge
                 var id=CliArgs.RequireStr(args,"id");
                 if (!objects.TryGetValue(id,out var go) || !go || !go.scene.isLoaded || Id(go)!=id)
                     throw new CliException("Object changed. Refresh hierarchy.");
-                Selection.activeGameObject=go;
+                Selection.activeGameObject=Inspectable(go);
                 return State();
             }
             if (EditorApplication.isPlaying || PrefabStageUtility.GetCurrentPrefabStage()!=null)
