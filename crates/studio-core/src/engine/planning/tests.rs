@@ -54,11 +54,14 @@ fn finding(flag: &str) -> CritiqueFinding {
 #[tokio::test]
 async fn four_waiting_cards_consume_no_slots_only_eligible_one_starts() {
     let (_dir, s) = fixture().await;
-    let mut heavy = sample();
-    heavy.scope.scripts = 100;
-    let (_, hold) = card(&s, "CODE-1 — scope", heavy);
+    let mut blocked = sample();
+    blocked.critique.push(finding("external"));
+    let (_, hold) = card(&s, "CODE-1 — external prerequisite", blocked);
     let (_, dependent) = card(&s, "CODE-2 — locked\nDepends on CODE-1", sample());
     let mut clean = sample();
+    // Former count limits must not cost an eligible workflow its slot.
+    clean.scope.scripts = 100;
+    clean.scope.models = 600;
     clean.critique.push(finding("advisory"));
     let (_, go) = card(&s, "CODE-3 — independent", clean);
     let (_, wait) = card(&s, "CODE-4 — next", sample());
