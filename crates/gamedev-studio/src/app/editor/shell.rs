@@ -168,6 +168,58 @@ fn divider(cx: &mut Context<StudioApp>, index: usize) -> impl IntoElement {
             cx.listener(move |s, _, _, _| s.editor.resizing = Some(index)),
         )
 }
+// Keep the section controls reachable even if a tall custom component
+// extends beyond the visible Inspector or the pointer is over a text field.
+fn inspector_step(current: f32, height: f32, maximum: f32, down: bool) -> f32 {
+    let page = (height - 36.).max(1.);
+    (current + if down { -page } else { page }).clamp(-maximum.max(0.), 0.)
+}
+
+#[test]
+fn inspector_pages_keep_context_and_stop_at_the_last_field() {
+    assert_eq!(inspector_step(0., 240., 310., true), -204.);
+    assert_eq!(inspector_step(-204., 240., 310., true), -310.);
+    assert_eq!(inspector_step(-310., 240., 310., false), -106.);
+    assert_eq!(inspector_step(-106., 240., 310., false), 0.);
+    assert_eq!(inspector_step(-310., 240., 0., false), 0.);
+}
+
+fn inspector_page(
+    scroll: &gpui::ScrollHandle,
+    down: bool,
+    cx: &mut Context<StudioApp>,
+) -> impl IntoElement {
+    let scroll = scroll.clone();
+    let (id, title, help) = if down {
+        ("inspector-down", "⌄", "Scroll down one page in Inspector")
+    } else {
+        ("inspector-up", "⌃", "Scroll up one page in Inspector")
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(23.))
+        .flex_none()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(0x404858)))
+        .tooltip(crate::app::perf::tip(help))
+        .child(title)
+        .on_click(cx.listener(move |_, _, _, cx| {
+            let mut offset = scroll.offset();
+            offset.y = px(inspector_step(
+                offset.y.into(),
+                scroll.bounds().size.height.into(),
+                scroll.max_offset().y.into(),
+                down,
+            ));
+            scroll.set_offset(offset);
+            cx.notify();
+        }))
+}
+
 fn pane(title: &'static str) -> Div {
     strip().child(div().px_2().font_weight(FontWeight::SEMIBOLD).child(title))
 }
@@ -710,6 +762,11 @@ impl StudioApp {
                 pane("Inspector")
                     .when(playing, |d| d.child(label("Read only")))
                     .child(div().flex_1())
+                    .when(e.components.scroll.max_offset().y > px(0.), |header| {
+                        header
+                            .child(inspector_page(&e.components.scroll, false, cx))
+                            .child(inspector_page(&e.components.scroll, true, cx))
+                    })
                     .child(control(
                         cx,
                         "float-inspector",
