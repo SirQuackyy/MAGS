@@ -299,6 +299,11 @@ impl StudioApp {
     pub(super) fn ship_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.ship_load(cx);
+        if self.build_picker_open() {
+            // The preview target can differ from the saved player target.
+            // Keep every build, install and publish action outside the picker.
+            return self.build_profile_card(self.ship.target.unwrap_or_else(BuildTarget::host), cx);
+        }
         if self.backend.studio().is_none() {
             if self.editor_visible() {
                 return self.build_profile_card(BuildTarget::host(), cx);

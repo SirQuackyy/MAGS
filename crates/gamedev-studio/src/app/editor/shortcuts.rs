@@ -7,6 +7,8 @@ pub enum Command {
     OpenUnity,
     RunBuild,
     BuildPreview,
+    BuildProfiles,
+    UseBuildTarget,
     Undo,
     Redo,
     Save,
@@ -105,7 +107,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::FetchLfs, "Download reviewed object", ""),
     (Command::CompareConflict, "Compare Git versions", "ctrl-alt-i"),
     (Command::Console, "Unity Console", "ctrl-shift-c"),
-    (Page(Tab::Ship), "Build Profiles", "ctrl-shift-b"),
+    (Command::BuildProfiles, "Build Profiles", "ctrl-shift-b"),
+    (Command::UseBuildTarget, "Use previewed build target", ""),
     (Tool(0), "View", "q"),
     (Tool(1), "Move", "w"),
     (Tool(2), "Rotate", "e"),
@@ -214,6 +217,8 @@ pub fn install(cx: &mut gpui::App) {
             | Command::FocusGame
             | Command::Tests
             | Command::RunBuild
+            | Command::BuildProfiles
+            | Command::UseBuildTarget
             | Command::BuildPreview => 2,
             Command::Panel(_)
             | Page(_)
@@ -378,6 +383,12 @@ impl StudioApp {
         {
             return;
         }
+        if self.build_picker_command(action.0) {
+            if self.editor.windows.main == Some(w.window_handle()) && self.focus.is_focused(w) {
+                self.navigate_build_picker(action.0, cx);
+            }
+            return;
+        }
         if action.0 == Command::Cancel && self.tab == Tab::Home
             && self.editor.project_focused() && self.editor.drag.is_none()
         {
@@ -398,14 +409,17 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(action.0,Command::Keyboard | Command::Rename) {
+        if matches!(action.0,Command::Keyboard | Command::Rename | Command::BuildProfiles | Command::BuildPreview) {
             if let Some(main) = self.editor.windows.main.filter(|h| *h != w.window_handle()) {
                 let command = action.0;
                 let owner = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = main.update(cx, |_, w, cx| {
-                        w.activate_window();
                         let _ = owner.update(cx, |s, cx| {
+                            if !s.editor_unobstructed() || s.editor.windows.main != Some(main) {
+                                return;
+                            }
+                            w.activate_window();
                             w.focus(&s.focus, cx);
                             s.editor_command(command, cx);
                         });
@@ -550,6 +564,13 @@ impl StudioApp {
         {
             return;
         }
+        if self.build_picker_command(cmd) {
+            cx.stop_propagation();
+            if !ev.is_held {
+                self.editor_action(&EditorAction(cmd), w, cx);
+            }
+            return;
+        }
         let music =
             self.tab == Tab::Music && self.editor_visible() && self.music_ui.focus.is_focused(w);
         if matches!(cmd, Command::MusicMute | Command::MusicSolo) && !music {
@@ -625,6 +646,10 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        if self.build_picker_command(cmd) {
+            self.navigate_build_picker(cmd, cx);
+            return;
+        }
         let e = &mut self.editor;
         if !e.enabled || e.keyboard.is_some() || e.library.open() || e.rename.is_some() {
             return;
@@ -710,7 +735,14 @@ impl StudioApp {
             Command::ManageLayouts => self.open_layouts(cx),
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
-            Command::BuildPreview => self.editor_command(Page(Tab::Ship), cx),
+            Command::BuildPreview | Command::BuildProfiles => {
+                if self.editor_visible() {
+                    self.open_build_picker(cmd == Command::BuildPreview, cx)
+                } else {
+                    self.editor_command(Page(Tab::Ship), cx);
+                    return;
+                }
+            }
             Command::Locate(t, id) => {
                 if routes::route(t)
                     .is_some_and(|r| r.tools.split_ascii_whitespace().any(|name| name == id))
@@ -722,6 +754,7 @@ impl StudioApp {
                 }
             }
             Page(t) => {
+                e.leave_build_picker();
                 e.dock.scene_focus = false;
                 e.dock.tree = false;
                 e.dock.context = tool_dock::ContextTab::Inputs;
@@ -1050,10 +1083,10 @@ impl StudioApp {
         }
         if matches!(
             cmd,
-            Command::Panel(_) | Command::Console | Command::Playtests | Page(_)
+            Command::Panel(_) | Command::Console | Command::Playtests | Page(_) | Command::BuildProfiles | Command::BuildPreview
         ) {
             let e = &self.editor;
-            let destination = if matches!(cmd, Page(_)) {
+            let destination = if matches!(cmd, Page(_) | Command::BuildProfiles | Command::BuildPreview) {
                 None
             } else {
                 Group::of(e.panel)

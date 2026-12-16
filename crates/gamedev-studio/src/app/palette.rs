@@ -225,7 +225,7 @@ impl StudioApp {
             .collect();
         if super::editor::enabled() {
             items.retain(|item| !matches!(item.cmd,Cmd::OpenUnity | Cmd::RunGame));
-            if self.editor_visible() { items.retain(|item| !matches!(item.cmd,Cmd::AcceptAllPassing)); }
+            if self.editor_visible() { items.retain(|item| !matches!(item.cmd,Cmd::AcceptAllPassing | Cmd::Build)); }
             for item in &mut items {
                 if self.editor_visible() && matches!(item.cmd, Cmd::SavePoint) {
                     item.label = "Save point — review a local Git commit".into();
@@ -326,6 +326,9 @@ impl StudioApp {
                 }
             }
             Cmd::RunGame => self.run_game(),
+            Cmd::Build if self.editor_visible() => {
+                self.editor_command(super::editor::shortcuts::Command::BuildPreview, cx);
+            }
             Cmd::Build => self.build_dev(),
             Cmd::OpenUnity => {
                 if let Some(s) = studio {

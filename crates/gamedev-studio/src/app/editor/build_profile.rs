@@ -1,5 +1,6 @@
 //! Preview a player destination using the same target rules as the build.
 //! A camera attached to a disposable lab does not grant a build workspace.
+mod chooser;
 mod preflight;
 use super::*;
 use gpui::{Div, FontWeight};
@@ -150,6 +151,7 @@ fn select_detail(
             move |s, _, _, cx| {
                 s.editor.profile_check.detail = detail;
                 s.editor.profile_check.page = page;
+                s.editor.profile_check.follow_issue = false;
                 cx.notify();
             },
         )),
@@ -165,7 +167,10 @@ impl StudioApp {
         let studio = self.backend.studio();
         let lab = studio.is_none();
         let e = &self.editor;
-        let selected = if lab {
+        let picker = self.build_picker_open();
+        let selected = if picker {
+            e.profile_check.chooser.as_ref().map_or(selected, |c| c.target)
+        } else if lab {
             e.lab_target.unwrap_or_else(BuildTarget::host)
         } else {
             selected
@@ -219,7 +224,9 @@ impl StudioApp {
                         selected.unity_build_target()
                     )))
                     .child(div().flex_1())
-                    .child(label(if lab {
+                    .child(label(if picker && remote {
+                        "Target preview · Runner"
+                    } else if picker || lab {
                         "Preview only"
                     } else if remote {
                         "Configured runner"
@@ -227,6 +234,9 @@ impl StudioApp {
                         "Local Unity"
                     })),
             );
+        if picker {
+            card = card.child(self.picker_controls(selected, cx));
+        }
         let mut targets = row().flex_wrap();
         for target in BuildTarget::ALL {
             targets = targets.child(measured(
@@ -234,6 +244,15 @@ impl StudioApp {
                 target.id(),
                 choice(target.id(), target.label(), target == selected).on_click(cx.listener(
                     move |s, _, w, cx| {
+                        if picker {
+                            if !s.build_picker_open() || !s.editor_unobstructed()
+                                || s.editor.windows.main != Some(w.window_handle()) { return; }
+                            s.editor.profile_check.preview(target);
+                            w.focus(&s.pane_focus(w), cx);
+                            cx.notify();
+                            return;
+                        }
+                        if s.build_picker_open() { return; }
                         if let Some(studio) = s.backend.studio() {
                             if s.editor.lab.is_some() || lab {
                                 return;
@@ -305,7 +324,7 @@ impl StudioApp {
                     },
                     true,
                 )
-                .on_click(cx.listener(move |s, _, _, cx| s.inspect_profile(&expected, cx))),
+                .on_click(cx.listener(move |s, _, _, cx| s.inspect_profile(&expected, false, cx))),
             ));
         }
         if let Some(Blocker(detail, page, why)) = first {
@@ -328,6 +347,7 @@ impl StudioApp {
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.editor.profile_check.detail = detail;
                         s.editor.profile_check.page = page;
+                        s.editor.profile_check.follow_issue = false;
                         cx.notify();
                     })),
             ));
@@ -583,7 +603,7 @@ impl Editor {
     }
     pub(super) fn trace_profile(&self, step: &str, tab: Tab) {
         let profile = &self.profile_check;
-        let selected = self.lab_target.unwrap_or_else(BuildTarget::host);
+        let selected = self.previewed_build_target().unwrap_or_else(BuildTarget::host);
         let expected = self
             .lab
             .as_ref()
@@ -594,6 +614,7 @@ impl Editor {
             "MAGS_BUILD_PROFILE {}",
             json!({
                 "step":step,"tab":format!("{tab:?}"),"target":selected.id(),
+                "chooser":profile.chooser.is_some(),"saved":self.lab_target.map(|t|t.id()),
                 "detail":format!("{:?}",profile.detail),"page":profile.page,
                 "pending":self.profile_pending(),"checked":report.is_some(),
                 "issue":profile.issue.map(|problem|format!("{problem:?}")),

@@ -127,6 +127,8 @@ async fn check(scope: Scope) -> std::result::Result<Report, Issue> {
 
 #[derive(Default)]
 pub(in crate::app::editor) struct Profile {
+    pub(super) chooser: Option<super::chooser::Chooser>,
+    pub(super) follow_issue: bool,
     pub(super) scope: Option<Scope>,
     pub(super) detail: Detail,
     pub(super) request: Option<Arc<()>>,
@@ -174,7 +176,7 @@ impl Editor {
 }
 
 impl StudioApp {
-    fn current_profile_scope(&self) -> Option<Scope> {
+    pub(super) fn current_profile_scope(&self) -> Option<Scope> {
         let root = self.output_root()?;
         let target = if let Some(studio) = self.backend.studio() {
             if studio.build_runner().is_some() || self.editor.lab.is_some() {
@@ -184,10 +186,15 @@ impl StudioApp {
         } else {
             self.editor.lab_target.unwrap_or_else(BuildTarget::host)
         };
+        let target = if self.build_picker_open() {
+            self.editor.profile_check.chooser.as_ref()?.target
+        } else {
+            target
+        };
         self.editor.profile_scope(&root, target)
     }
 
-    pub(super) fn inspect_profile(&mut self, expected: &Scope, cx: &mut Context<Self>) {
+    pub(super) fn inspect_profile(&mut self, expected: &Scope, follow_issue: bool, cx: &mut Context<Self>) {
         if self.tab != Tab::Ship
             || self.editor.busy
             || self.editor.drag.is_some()
@@ -201,6 +208,8 @@ impl StudioApp {
         }
         let token = Arc::new(());
         *p = Profile {
+            chooser: p.chooser.take(),
+            follow_issue,
             scope: Some(expected.clone()),
             request: Some(token.clone()),
             ..Default::default()
@@ -223,6 +232,9 @@ impl StudioApp {
                 match if accept { result } else { Err(Issue::Changed) } {
                     Ok(report) => profile.report = Some(report),
                     Err(issue) => profile.issue = Some(issue),
+                }
+                if std::mem::take(&mut profile.follow_issue) && accept && s.build_picker_open() {
+                    s.reveal_build_issue(cx);
                 }
                 cx.notify();
             });

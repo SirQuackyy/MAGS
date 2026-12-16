@@ -33,6 +33,10 @@ impl StudioApp {
                 }
             }));
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-picker") {
+            self.check_build_picker(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-rename") {
             self.check_object_rename(cx);
             return;
@@ -511,7 +515,7 @@ impl StudioApp {
                         }).unwrap();
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                     }
-                    let actual=this.update(cx,|app,_|app.editor.lab_target.map(|t|t.id())).ok().flatten();
+                    let actual=this.update(cx,|app,_|app.editor.previewed_build_target().map(|t|t.id())).ok().flatten();
                     println!("MAGS_PROFILE {step} {}",actual.unwrap_or("none"));
                 }
                 if play && step=="event-row" {

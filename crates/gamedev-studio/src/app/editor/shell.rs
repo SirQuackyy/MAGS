@@ -152,6 +152,9 @@ impl StudioApp {
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         self.editor.windows.main = Some(w.window_handle());
+        if !self.build_picker_open() {
+            self.editor.leave_build_picker();
+        }
         let body = self.editor_content(w, cx, None);
         body.relative().when_some(self.layout_overlay(w, cx), |d, overlay| d.child(overlay))
             .when_some(self.rename_overlay(w, cx), |d, overlay| d.child(overlay))

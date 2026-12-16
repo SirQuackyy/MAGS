@@ -43,7 +43,7 @@ fn group(cmd: Command) -> usize {
         Tool(_) | Frame => 0,
         Undo | Redo | Save | SaveAs | Copy | Paste | Duplicate | CreateChild | Rename => 1,
         Panel(_) | Page(_) | Console | Maximize | ToggleWindow => 2,
-        OpenUnity | RunBuild | BuildPreview | Play | Pause | Step | PreviewPlayback | MusicMute
+        OpenUnity | RunBuild | BuildPreview | BuildProfiles | Play | Pause | Step | PreviewPlayback | MusicMute
         | MusicSolo | VerifyLocalLfs | ReviewLfs | CompareConflict => 3,
         _ => 4,
     }
