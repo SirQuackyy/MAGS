@@ -46,6 +46,11 @@ fn name(before: &str) -> Option<&'static str> {
 }
 
 fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
+    // Older profiles could assign Ctrl+A to another action. Keep those
+    // assignments intact and leave the new action unbound until released.
+    if before == "ctrl-a" && !map.contains_key(before) && map.values().any(|key| key == before) {
+        return "";
+    }
     map.get(before).map_or(before, String::as_str)
 }
 

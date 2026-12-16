@@ -41,7 +41,8 @@ fn group(cmd: Command) -> usize {
     use Command::*;
     match cmd {
         Tool(_) | Frame => 0,
-        Undo | Redo | Save | SaveAs | Copy | Paste | Duplicate | CreateChild | Rename => 1,
+        Undo | Redo | Save | SaveAs | Copy | Paste | Duplicate | CreateChild | Rename
+        | SelectAllAssets => 1,
         Panel(_) | Page(_) | Console | Maximize | ToggleWindow => 2,
         OpenUnity | RunBuild | BuildPreview | BuildProfiles | Play | Pause | Step | PreviewPlayback | MusicMute
         | MusicSolo | VerifyLocalLfs | ReviewLfs | CompareConflict => 3,
@@ -118,6 +119,11 @@ impl Panel {
         if let Some(other) = owner(&self.draft, to).filter(|k| *k != from) {
             if fixed(other) {
                 self.note = "That key is reserved.".into();
+            } else if binding(&self.draft, from).is_empty() {
+                self.note = format!(
+                    "Already used by {}. Choose a free key or reassign that command first.",
+                    name(other).unwrap_or(other)
+                );
             } else {
                 self.stage = Stage::Swap(other);
                 self.note.clear();
@@ -606,6 +612,8 @@ impl Panel {
                                     .child(div().w(px(144.)).text_color(rgb(color)).child(
                                         if recording {
                                             "Press keys…".into()
+                                        } else if after.is_empty() {
+                                            "Unassigned".into()
                                         } else {
                                             format_key(cmd, after)
                                         },
@@ -810,6 +818,21 @@ mod tests {
         assert_eq!(p.stage, Stage::Swap("e"));
         p.confirm("");
         assert_eq!(p.changed(), 0);
+    }
+    #[test]
+    fn inherited_ctrl_a_owner_is_not_displaced_by_an_unassigned_swap() {
+        let mut p = edit("ctrl-a");
+        p.initial.effective = Remaps::from([("w".into(), "ctrl-a".into())]);
+        p.draft = p.initial.effective.clone();
+        p.change("ctrl-a", "");
+        assert_eq!(p.stage, Stage::Browse);
+        assert_eq!(p.changed(), 0);
+        assert!(p.note.contains("Move"));
+        p.change("i", "");
+        assert_eq!(p.changed(), 1);
+        assert_eq!(owner(&p.draft, "ctrl-a"), Some("w"));
+        assert_eq!(owner(&p.draft, "i"), Some("ctrl-a"));
+        assert!(valid(&p.draft));
     }
     #[test]
     fn protected_aliases_cannot_start_capture_or_become_swap_targets() {

@@ -15,6 +15,20 @@ fn reject_ambiguous_or_unsafe_profile() {
     }
 }
 
+#[test]
+fn select_all_respects_previous_chord_owners_and_explicit_remaps() {
+    let mut map = parse(br#"{"w":"ctrl-a","e":"i"}"#).unwrap();
+    assert_eq!(owner(&map, "ctrl-a"), Some("w"));
+    assert_eq!(binding(&map, "ctrl-a"), "");
+    assert_eq!(binding(&map, "e"), "i");
+    map.remove("w");
+    assert_eq!(owner(&map, "ctrl-a"), Some("ctrl-a"));
+    let remapped = parse(br#"{"w":"ctrl-a","ctrl-a":"w"}"#).unwrap();
+    assert_eq!(owner(&remapped, "w"), Some("ctrl-a"));
+    assert!(parse(br#"{"w":"ctrl-a","e":"ctrl-a"}"#).is_none());
+    assert!(parse(br#"{"w":"ctrl-a","ctrl-a":"ctrl-a"}"#).is_none());
+}
+
 use serde_json::{json, Value};
 fn entry(path: &str, code: u32, modifiers: u32) -> Value {
     json!({"identifier":{"path":path},"combinations":[{"m_KeyCode":code,"m_Modifiers":modifiers}]})

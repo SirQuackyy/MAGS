@@ -81,7 +81,10 @@ impl Editor {
     #[cfg(debug_assertions)]
     pub(super) fn asset_replay_point(&self, path: &str) -> Option<gpui::Point<gpui::Pixels>> {
         let row = self.lower_matches().iter().position(|&index| self.files[index] == std::path::Path::new(path))?;
-        self.search.scroll.bounds_for_item(row).map(|bounds| bounds.center())
+        if row / PROJECT_PAGE != self.search.cursor / PROJECT_PAGE {
+            return None;
+        }
+        self.search.scroll.bounds_for_item(row % PROJECT_PAGE).map(|bounds| bounds.center())
     }
 
     pub(super) fn lower_matches(&self) -> Vec<usize> {
@@ -103,6 +106,9 @@ impl Editor {
         }
     }
     pub(super) fn navigate_asset(&mut self, cmd: Command, cx: &mut Context<StudioApp>) {
+        if self.link.is_none() || !self.project.can_change_selection() {
+            return;
+        }
         let visible = self.lower_matches();
         if visible.is_empty() {
             return;
@@ -111,6 +117,17 @@ impl Editor {
             .project
             .selected()
             .and_then(|p| visible.iter().position(|&i| p == self.files[i]));
+        if cmd == Command::SelectAllAssets {
+            // Retain an existing preview even when a page button has moved
+            // the browser away from it. Never load a preview for every match.
+            if current.is_none() {
+                let pos = self.search.cursor.min(visible.len() - 1);
+                self.search.select_asset(pos);
+                self.inspect_asset(self.files[visible[pos]].clone(), cx);
+            }
+            self.project.select_all(&self.files, &visible);
+            return;
+        }
         let columns = self.search.scroll.bounds_for_item(0).map_or(1, |first| {
             (1..PROJECT_PAGE)
                 .take_while(|&index| {

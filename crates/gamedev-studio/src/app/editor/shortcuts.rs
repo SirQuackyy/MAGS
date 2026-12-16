@@ -17,6 +17,7 @@ pub enum Command {
     Pause,
     PreviewPlayback,
     OpenAsset,
+    SelectAllAssets,
     MusicMute,
     MusicSolo,
     Step,
@@ -122,6 +123,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
     (Command::Rename, "Rename selected object or asset", "f2"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
+    (Command::SelectAllAssets, "Select all filtered Project assets", "ctrl-a"),
     (Command::Find, "Find in focused panel", "ctrl-f"),
     (Command::FindBelow, "Find in Project or Console", ""),
     (
@@ -207,6 +209,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::Paste
             | Command::CreateChild
             | Command::Rename
+            | Command::SelectAllAssets
             | Command::Duplicate => 1,
             Command::Play
             | Command::Pause
@@ -387,6 +390,9 @@ impl StudioApp {
             if self.editor.windows.main == Some(w.window_handle()) && self.focus.is_focused(w) {
                 self.navigate_build_picker(action.0, cx);
             }
+            return;
+        }
+        if action.0 == Command::SelectAllAssets && !self.project_owns_window(w) {
             return;
         }
         if action.0 == Command::Cancel && self.tab == Tab::Home
@@ -588,7 +594,8 @@ impl StudioApp {
                 Command::Rename
             } else { cmd };
         if cmd==Command::Rename && !hierarchy && !project {return;}
-        if (cmd==Command::OpenAsset || (self.editor.panel==Panel::Project && self.tab==Tab::Home
+        if (matches!(cmd, Command::OpenAsset | Command::SelectAllAssets)
+            || (self.editor.panel==Panel::Project && self.tab==Tab::Home
             && matches!(cmd,Command::Row(_)|Command::Branch(_)))) && !project{return;}
         if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
             return;
@@ -648,6 +655,17 @@ impl StudioApp {
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         if self.build_picker_command(cmd) {
             self.navigate_build_picker(cmd, cx);
+            return;
+        }
+        // The palette also dispatches here. Never release captured Game input
+        // or cancel a camera/transform gesture for a Project-only selection.
+        if cmd == Command::SelectAllAssets {
+            if self.tab == Tab::Home && self.editor_unobstructed() && self.editor.project_focused()
+                && self.editor.drag.is_none() && self.editor.camera_drag.is_none()
+            {
+                self.editor.navigate_asset(cmd, cx);
+                cx.notify();
+            }
             return;
         }
         let e = &mut self.editor;

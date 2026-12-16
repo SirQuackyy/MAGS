@@ -71,7 +71,28 @@ fn choose(
     (Some(next), (group.paths.len() > 1).then_some(group))
 }
 
+fn all_matches(files: &[PathBuf], visible: &[usize], primary: &Path) -> Option<Group> {
+    if visible.len() < 2 {
+        return None;
+    }
+    let paths: HashSet<_> = visible.iter().map(|&i| files[i].clone()).collect();
+    (paths.len() > 1 && paths.contains(primary)).then(|| Group {
+        anchor: primary.to_owned(),
+        paths,
+    })
+}
+
 impl Browser {
+    pub(in crate::app::editor) fn can_change_selection(&self) -> bool {
+        self.form.is_none() && self.moving.is_none() && self.refreshing.is_none()
+    }
+
+    pub(in crate::app::editor) fn select_all(&mut self, files: &[PathBuf], visible: &[usize]) {
+        self.group = self
+            .selected()
+            .and_then(|path| all_matches(files, visible, path));
+    }
+
     pub(in crate::app::editor) fn multiple(&self) -> bool {
         self.group.is_some()
     }
@@ -181,6 +202,44 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_selection_waits_for_moves_and_refreshes() {
+        let mut browser = Browser::default();
+        assert!(browser.can_change_selection());
+        browser.moving = Some(Arc::new(()));
+        assert!(!browser.can_change_selection());
+        browser.moving = None;
+        browser.refreshing = Some(Arc::new(()));
+        assert!(!browser.can_change_selection());
+    }
+
+    #[test]
+    fn select_all_uses_every_filtered_page_and_keeps_the_preview_as_range_anchor() {
+        let files: Vec<_> = (0..180)
+            .map(|i| PathBuf::from(format!("Assets/{i}")))
+            .collect();
+        let visible: Vec<_> = (0..180).step_by(2).collect();
+        let group = all_matches(&files, &visible, &files[164]).unwrap();
+        assert_eq!(group.paths.len(), 90);
+        assert_eq!(group.anchor, files[164]);
+        assert!(group.contains(&files[0]));
+        assert!(group.contains(&files[178]));
+        assert!(!group.contains(&files[163]));
+        let (_, group) = choose(
+            &files,
+            &visible,
+            Some(&files[164]),
+            Some(group),
+            79,
+            true,
+            false,
+        );
+        assert_eq!(group.unwrap().paths.len(), 4);
+        assert!(all_matches(&files, &visible, &files[163]).is_none());
+        assert!(all_matches(&files, &[0], &files[0]).is_none());
+        assert!(all_matches(&files, &[], &files[0]).is_none());
+    }
 
     #[test]
     fn ranges_follow_filtered_order_across_pages_and_shrink_around_anchor() {

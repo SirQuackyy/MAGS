@@ -540,6 +540,7 @@ impl Browser {
             .p_1()
             .gap(px(5.));
         let (width, height) = self.settings.scale.size();
+        let select_all = shortcuts::label(Command::SelectAllAssets);
         for (j, &i) in shown.iter().enumerate() {
             let path = files[i].clone();
             let name = path
@@ -558,7 +559,7 @@ impl Browser {
             let active = selected || (self.peek.is_none() && cursor == Some(first + j));
             let category = outputs::category(&path);
             let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
-            let tip = format!("{}   ·   Shift-click for range   ·   {modifier}-click to toggle", path.display());
+            let tip = format!("{}   ·   Shift-click for range   ·   {modifier}-click to toggle   ·   {select_all}", path.display());
             grid = grid.child(
                 col()
                     .id(("open-output", i))
