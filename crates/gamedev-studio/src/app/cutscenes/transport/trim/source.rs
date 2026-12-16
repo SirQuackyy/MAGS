@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context as _, Result};
 use serde::Deserialize;
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     ops::Range,
 };
 use toml::Spanned;
@@ -28,7 +28,7 @@ fn path(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-pub(super) fn read(root: &Path, rel: &str) -> Result<Arc<str>> {
+pub(in crate::app::cutscenes) fn read(root: &Path, rel: &str) -> Result<Arc<str>> {
     let mut text = String::new();
     fs::File::open(path(root, rel)?)?
         .take(LIMIT + 1)
@@ -40,30 +40,80 @@ pub(super) fn read(root: &Path, rel: &str) -> Result<Arc<str>> {
     Ok(text.into())
 }
 
-pub(super) fn save(root: &Path, rel: &str, base: &str, text: &str) -> Result<()> {
+// Windows mandatory locks also block a second handle in the same process.
+// Read through the owning handle and check that the path still denotes that file.
+struct ScriptLock(fs::File);
+
+impl Drop for ScriptLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl ScriptLock {
+    fn check(&mut self, root: &Path, rel: &str, base: &str, original: &fs::Metadata) -> Result<()> {
+        let current = path(root, rel)?.metadata()?;
+        ensure!(
+            current.len() == base.len() as u64 && current.permissions() == original.permissions(),
+            STALE
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                current.dev() == original.dev()
+                    && current.ino() == original.ino()
+                    && current.nlink() == 1,
+                STALE
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(
+                current.creation_time() == original.creation_time()
+                    && current.last_write_time() == original.last_write_time(),
+                STALE
+            );
+        }
+        self.0.rewind()?;
+        let mut bytes = String::new();
+        (&mut self.0).take(LIMIT + 1).read_to_string(&mut bytes)?;
+        ensure!(bytes == base, STALE);
+        Ok(())
+    }
+}
+
+pub(in crate::app::cutscenes) fn save(
+    root: &Path,
+    rel: &str,
+    base: &str,
+    text: &str,
+) -> Result<()> {
     ensure!(
-        text.len() as u64 <= LIMIT && !base.is_empty(),
+        text.len() as u64 <= LIMIT,
         "Script exceeds the editing limit."
     );
     let dest = path(root, rel)?;
     let lock = fs::File::open(&dest)?;
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("Script busy. Retry after the other save."))?;
-    let metadata = lock.metadata()?;
+    let mut lock = ScriptLock(lock);
+    let metadata = lock.0.metadata()?;
     ensure!(!metadata.permissions().readonly(), "Read-only script.");
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         ensure!(metadata.nlink() == 1, "Linked scripts are read-only.");
     }
-    ensure!(read(root, rel)?.as_ref() == base, STALE);
+    lock.check(root, rel, base, &metadata)?;
     let mut staged = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
     staged.write_all(text.as_bytes())?;
     staged.as_file().set_permissions(metadata.permissions())?;
     staged.as_file().sync_all()?;
     // Readers see one complete version. Check bytes again just before rename
     // to catch a writer that didn't participate in the advisory lock.
-    ensure!(read(root, rel)?.as_ref() == base, STALE);
+    lock.check(root, rel, base, &metadata)?;
     staged.persist(&dest)?;
     Ok(())
 }

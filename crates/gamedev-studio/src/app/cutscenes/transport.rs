@@ -1,7 +1,7 @@
 //! Saved storyboard transport. Silent by default, with opt-in local voice playback.
 mod mix;
 mod tracks;
-mod trim;
+pub(super) mod trim;
 mod waves;
 use super::*;
 use crate::app::editor::shortcuts::{key, Command};
@@ -43,6 +43,16 @@ fn local_board(root: &Path, p: PathBuf) -> Option<PathBuf> {
 }
 
 impl Transport {
+    pub(super) fn park_trim(&mut self) -> Option<Self> {
+        self.draft.as_ref()?;
+        self.mix = mix::Monitor::default();
+        self.waves = waves::Waves::default();
+        self.activation = None;
+        self.dragging = false;
+        self.started = None;
+        Some(std::mem::take(self))
+    }
+
     pub(super) fn trim_active(&self) -> bool {
         self.draft.is_some()
     }
@@ -428,7 +438,8 @@ impl StudioApp {
         self.cutscene_ui.transport.drive(command, Instant::now());
     }
     pub(in crate::app) fn tick_storyboard(&mut self, active: bool, cx: &mut Context<Self>) {
-        let same_project = self.cutscene_ui.loaded_root == self.output_root();
+        let same_project = self.cutscene_ui.loaded_root == self.output_root()
+            && self.cutscene_ui.same_engine(self.backend.studio().as_ref());
         let active = active && same_project;
         let state = &mut self.cutscene_ui.transport;
         if state.retain_voice_owner(same_project) {

@@ -2,7 +2,7 @@
 //! cutscene planner. Saving changes only the local script, never Unity.
 #[cfg(debug_assertions)]
 mod check;
-mod source;
+pub(in crate::app::cutscenes) mod source;
 pub(super) fn script_bytes(root: &Path, rel: &str) -> Option<Arc<str>> {
     source::read(root, rel).ok()
 }
@@ -308,12 +308,15 @@ impl StudioApp {
             return;
         }
         let root = self.output_root();
+        if !self.cutscene_ui.same_engine(self.backend.studio().as_ref()) {
+            return;
+        }
         let ui = &mut self.cutscene_ui;
         if ui.loaded_root != root || ui.busy.is_some() {
             return;
         }
         let t = &mut ui.transport;
-        let editor = ui.editor.as_ref().map(|e| e.read(cx).text.as_str());
+        let editor = ui.editor.as_ref().map(|e| e.field.read(cx).text.as_str());
         let mut reload = false;
         let result = match action {
             Act::Edit => t.arm(editor),
@@ -368,8 +371,12 @@ impl StudioApp {
             t.notice = Some(e.to_string());
         }
         if reload {
-            ui.editor_for = None;
-            self.refresh_cutscenes(true);
+            // If the field received a late edit while trimming, let the
+            // revision transition retain it instead of discarding it.
+            if ui.editor.as_ref().is_some_and(|ed| !ed.dirty(cx)) {
+                ui.editor = None;
+            }
+            self.refresh_cutscenes(true, cx);
         }
         cx.notify();
     }

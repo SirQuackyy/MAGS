@@ -173,3 +173,21 @@ fn replacement_link_cannot_redirect_a_save() {
     assert!(t.commit(dir.path(), None).is_err());
     assert_eq!(fs::read_to_string(target).unwrap(), BODY);
 }
+
+#[test]
+fn parked_timing_draft_keeps_history_and_rechecks_external_edits_on_return() {
+    let (dir, path, mut transport) = timeline(BODY, Lane::Dialogue);
+    transport.arm(None).unwrap();
+    transport.adjust(Command::Branch(true)).unwrap();
+    let mut paused = transport.park_trim().unwrap();
+    assert!(!transport.trim_active());
+    assert_eq!(paused.position(), 0.150);
+    assert_eq!(paused.draft.as_ref().unwrap().undo.len(), 1);
+    let changed = BODY.replace("retained", "external");
+    fs::write(&path, &changed).unwrap();
+    let entry = cutscene::list(dir.path()).remove(0);
+    paused.load(dir.path(), Some(&entry));
+    assert!(paused.draft.as_ref().unwrap().stale);
+    assert!(paused.commit(dir.path(), None).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+}
