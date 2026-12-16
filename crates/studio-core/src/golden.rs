@@ -839,31 +839,31 @@ impl Studio {
     }
 
     /// Merge gate (called from the merge queue after the role branches are merged).
-    pub(crate) async fn golden_gate(&self, idea: &str, base: &str, report: &mut MergeReport) {
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return };
+    pub(crate) async fn golden_gate(&self, idea: &str, base: &str, report: &mut MergeReport) -> Option<usize> {
+        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return None };
         let cfg = match GoldenConfig::load(&integ.path) {
             Ok(Some(c)) => c,
-            Ok(None) => return,
+            Ok(None) => return None,
             Err(e) => {
                 self.log(Level::Warn, "golden", format!("{idea}: {e:#}"));
                 report.gate_violations.push(format!("golden: {CONFIG_PATH} is invalid: {e:#}"));
-                return;
+                return None;
             }
         };
         if cfg.gate.mode == GateMode::Off {
-            return;
+            return None;
         }
         let changed: Vec<String> = crate::worktree::git(&integ.path, &["diff", "--name-only", &format!("{base}...HEAD")])
             .map(|s| s.lines().map(str::to_owned).collect())
             .unwrap_or_default();
         if !affects_visuals(&changed, &cfg.gate.extra_paths) {
-            return;
+            return None;
         }
         let plan = match cfg.plan() {
             Ok(p) => p,
             Err(e) => {
                 report.gate_violations.push(format!("golden: {e:#}"));
-                return;
+                return None;
             }
         };
         self.log(Level::Info, "golden", format!("{idea}: visual files changed — capturing {} golden view(s) in the feature worktree", plan.len()));
@@ -890,8 +890,9 @@ impl Studio {
         }
         if lines.is_empty() {
             self.log(Level::Info, "golden", format!("{idea}: {}", run.summary()));
-            return;
+            return err.is_none().then_some(0);
         }
+        let findings = lines.len();
         match cfg.gate.mode {
             GateMode::Block => {
                 self.log(Level::Warn, "golden", format!("{idea}: {} — review on the Golden tests tab (Accept new baseline / Reject)", run.summary()));
@@ -900,6 +901,7 @@ impl Studio {
             }
             _ => self.log(Level::Warn, "golden", format!("{idea}: {} (warn-only)", run.summary())),
         }
+        Some(findings)
     }
 
     /// Accept captures of a run as the new baselines. Feature runs: committed on the feature's

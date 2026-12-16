@@ -35,6 +35,8 @@ struct Offer {
     checked: i64,
     tasks: usize,
     qa: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<Vec<super::merge_checks::Check>>,
     files: Vec<FileChange>,
 }
 
@@ -211,6 +213,10 @@ impl Studio {
             .db
             .meta_get(&format!("merge-done:{idea}"))?
             .context("Checks still running")?;
+        ensure!(self.db.meta_get(&format!("merge-blocked:{idea}"))?.is_none()
+                && !self.db.manually_paused(idea,None)?
+                && self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_none()
+                && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(), "Workflow blocked or paused");
         let pin = self.phone_pin(idea)?;
         ensure!(
             self.db.meta_get(&format!("phone-merge-pin:{idea}"))?
@@ -280,6 +286,7 @@ impl Studio {
             base,
             head,
             source: integration_branch(idea),
+            checks: self.checks_for_offer(idea,&checked,&pin),
             checked: checked.parse()?,
             tasks: tasks.len(),
             qa,
@@ -628,5 +635,104 @@ mod tests {
         commit_all(other.path(), "local save").unwrap();
         assert!(s.merge_offer(&id).is_err());
         assert!(!dir.path().join(EXTRA).exists());
+    }
+
+    #[tokio::test]
+    async fn phone_checks_are_safe_for_reports_and_cannot_be_reused_as_approval() {
+        use crate::engine::merge_checks::{Check, Gate};
+        let (_dir, s, id) = fixture().await;
+        let pin = s.phone_pin(&id).unwrap();
+        let old = s.merge_offer(&id).unwrap();
+        assert!(old.checks.is_none());
+        let original = encode(&old).unwrap();
+        s.blocked_checks(
+            &id,
+            "plugin gate(s) failed at /Users/hidden/project with private-token".into(),
+            vec![Check::passed(Gate::Tasks), Check::blocked(Gate::Plugins)],
+            None,
+        );
+        let report = s.companion_reports();
+        let blocked = &report["project"]["mergeChecks"][0];
+        assert_eq!(blocked["id"], id);
+        assert_eq!(blocked["state"], "blocked");
+        assert_eq!(blocked["rows"][1]["gate"], "plugins");
+        assert!(blocked.get("head").is_none());
+        assert!(!report.to_string().contains("private-token"));
+        assert!(!report.to_string().contains("/Users/hidden"));
+        assert!(s.merge_offer(&id).is_err());
+        s.approve_phone_merge(&id, &crate::phone_assets::digest(&original), "no-override")
+            .unwrap();
+        assert_eq!(
+            s.db.meta_get("no-override").unwrap().as_deref(),
+            Some("stale")
+        );
+        s.db.meta_set(&format!("merge-blocked:{id}"), "old failure /private/log")
+            .unwrap();
+        let previous = &s.companion_merge_checks()[0];
+        assert_eq!(previous["rows"][0]["gate"], "queue");
+        assert!(previous["checked"].is_null());
+        s.db.meta_delete(&format!("merge-blocked:{id}")).unwrap();
+        s.remember_checks(
+            &id,
+            old.checked,
+            Some(pin),
+            None,
+            vec![
+                Check::passed(Gate::Tasks),
+                Check::measured(Gate::Licenses, Some(2), 0),
+                Check::measured(Gate::Visuals, None, 0),
+                Check::passed(Gate::Revisions),
+            ],
+        );
+        let body = encode(&s.merge_offer(&id).unwrap()).unwrap();
+        assert_ne!(body, original);
+        let ready = &s.companion_merge_checks()[0];
+        assert_eq!(ready["base"], old.base);
+        assert_eq!(ready["head"], old.head);
+        assert_eq!(ready["state"], "ready");
+        assert_eq!(ready["rows"][1]["state"], "warning");
+        assert_eq!(ready["rows"][2]["state"], "unavailable");
+        assert_eq!(
+            ready["rows"],
+            serde_json::from_str::<Value>(&body).unwrap()["checks"]
+        );
+        // A workflow cannot be newly paused once complete. Simulate a hold
+        // already in place when the final review finished.
+        s.db.meta_set(&format!("mags-pause:{id}"), "1").unwrap();
+        assert!(s.merge_offer(&id).is_err());
+        s.db.meta_delete(&format!("mags-pause:{id}")).unwrap();
+        assert!(s.merge_offer(&id).is_ok());
+        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        fs::write(wt.path.join(EXTRA), "class PearsChanged {}").unwrap();
+        commit_all(&wt.path, "after checks").unwrap();
+        assert_eq!(s.companion_merge_checks()[0]["state"], "stale");
+        assert!(s.merge_offer(&id).is_err());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn finished_queue_delivers_current_checks_with_the_verified_diff() {
+        let (_dir, s, id) = fixture().await;
+        s.clone().check_finished_merge(&id).await.unwrap();
+        let plan = s.merge_offer(&id).unwrap();
+        let value = serde_json::to_value(&plan).unwrap();
+        let report = &s.companion_reports()["project"]["mergeChecks"][0];
+        assert_eq!(report["head"], plan.head);
+        assert_eq!(report["base"], plan.base);
+        assert_eq!(report["checked"], plan.checked);
+        assert!(value["checks"].as_array().unwrap().len() >= 8);
+        assert_eq!(value["checks"], report["rows"]);
+        assert!(!value["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["state"] == "blocked"));
+        let hash = crate::phone_assets::digest(&encode(&plan).unwrap());
+        s.approve_phone_merge(&id, &hash, "merged-once").unwrap();
+        let merged = s.main_merge_commit(&id).unwrap();
+        s.approve_phone_merge(&id, &hash, "merged-once").unwrap();
+        assert_eq!(s.main_merge_commit(&id), Some(merged));
+        assert!(s.companion_merge_checks().is_empty());
+        s.shutdown().await;
     }
 }

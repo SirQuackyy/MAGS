@@ -760,6 +760,10 @@ impl Db {
         let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
         if exists(ticket)?.is_some(){return Ok(None)}
         let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
+            exists(&format!("merge-blocked:{idea}"))?.is_none() &&
+            exists(&format!("mags-pause:{idea}"))?.is_none() &&
+            exists(&format!("mags-cancelled:{idea}"))?.is_none() &&
+            exists(&format!("mags-deleted:{idea}"))?.is_none() &&
             exists(&format!("main-merge:{idea}"))?.is_none() &&
             exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
             exists(&format!("discarded:{idea}"))?.is_none() &&

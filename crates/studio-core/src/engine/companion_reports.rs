@@ -123,7 +123,7 @@ impl Studio {
             "usage":summary(usage_rows(db),560000),"performance":summary(performance(db),320000),
             "crashes":summary(crash_reports(db),250000),"jam":summary(jam_report(db),12000),
             "sessions":summary(sessions(root),64000),"release":bounded(checklist(root,db),48000),
-            "project":{"bundleCommitted":crate::bootstrap::bundle_committed(root),"bridgeOnline":editor.is_online(),
+            "project":{"mergeChecks":bounded(json!(self.companion_merge_checks()),64000),"bundleCommitted":crate::bootstrap::bundle_committed(root),"bridgeOnline":editor.is_online(),
                        "initialized":root.join(".gamedev-studio/studio.db").is_file()}
         })
     }

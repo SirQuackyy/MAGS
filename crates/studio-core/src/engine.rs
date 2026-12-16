@@ -69,6 +69,7 @@ pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
 mod phone_merge;
+mod merge_checks;
 mod checked_merge;
 pub use checked_merge::CheckedMerge;
 mod companion_reports;
@@ -2372,31 +2373,50 @@ impl Studio {
                 accepted_dirs.entry(r).or_default().extend(extra);
             }
         }
+        use merge_checks::{Check, Gate};
         if let Err(err)=self.collect_task_branches(idea,&base,&accepted_dirs) {
             let message=format!("Task integration paused. {err:#}");
             self.log(Level::Warn,"merge",message.clone());
-            self.emit(StudioEvent::MergeQueue{idea:idea.into(),message,ok:false});
+            self.blocked_checks(idea, message, vec![Check::blocked(Gate::Tasks)], None);
             return;
         }
-        // plugin gates (commands that must pass in each role worktree) run before anything merges
-        if let Err(msg) = self.run_plugin_gates(idea, &order).await {
-            self.log(Level::Warn, "plugins", format!("{idea}: {msg}"));
-            self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok: false });
-            self.toast("Merge queue needs attention", &msg);
-            return;
+        let mut checks = vec![Check::passed(Gate::Tasks)];
+        match self.run_plugin_gates(idea, &order).await {
+            Ok(results) if results.is_empty() => checks.push(Check::skipped(Gate::Plugins)),
+            Ok(_) => checks.push(Check::passed(Gate::Plugins)),
+            Err(msg) => {
+                self.log(Level::Warn, "plugins", format!("{idea}: {msg}"));
+                checks.push(Check::blocked(Gate::Plugins));
+                self.blocked_checks(idea, msg.clone(), checks, None);
+                self.toast("Merge queue needs attention", &msg);
+                return;
+            }
         }
         match forge::run_merge_queue(&self.worktrees, idea, &order, &base, &accepted_dirs) {
             Ok(mut r) => {
-                let before_checks=self.phone_pin(idea).ok();
-                self.code_health_gate(idea, &base, &mut r);
-                self.license_gate(idea, &base);
-                self.golden_gate(idea, &base, &mut r).await;
-                self.guardrail_gates(idea, &base, &mut r);
+                let before_checks = self.phone_pin(idea).ok();
+                let conflicts = r.conflicts.iter().map(|(_, files)| files.len().max(1)).sum();
+                checks.push(Check::measured(Gate::Conflicts, Some(0), conflicts));
+                checks.push(Check::measured(Gate::Rules, Some(0), r.gate_violations.len()));
+                let start = r.gate_violations.len();
+                let health = self.code_health_gate(idea, &base, &mut r);
+                checks.push(Check::measured(Gate::CodeHealth, health, r.gate_violations.len() - start));
+                checks.push(Check::measured(Gate::Licenses, self.license_gate(idea, &base), 0));
+                let start = r.gate_violations.len();
+                let visuals = self.golden_gate(idea, &base, &mut r).await;
+                checks.push(Check::measured(Gate::Visuals, visuals, r.gate_violations.len() - start));
+                let start = r.gate_violations.len();
+                let (architecture, coverage) = self.guardrail_gates(idea, &base, &mut r);
+                let findings = &r.gate_violations[start..];
+                let missing = findings.iter().filter(|v| v.starts_with("coverage:")).count();
+                checks.push(Check::measured(Gate::Architecture, architecture, findings.len() - missing));
+                checks.push(Check::measured(Gate::Coverage, coverage, missing));
                 self.agent_review_record_merge(idea, &order, &r);
                 let pin = before_checks.filter(|pin| self.phone_pin(idea).as_ref().ok() == Some(pin));
                 if pin.is_none() {
                     r.gate_violations.push("The target or integration revision changed during checks. Run the queue again.".into());
                 }
+                checks.push(if pin.is_some() { Check::passed(Gate::Revisions) } else { Check::blocked(Gate::Revisions) });
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",
@@ -2407,18 +2427,18 @@ impl Studio {
                 );
                 if ok {
                     let Some(pin) = pin else { return };
-                    let checked = crate::db::now_ms().to_string();
-                    if let Err(err) = self.db.record_merge_checks(idea, &checked, &pin) {
+                    let checked = crate::db::now_ms();
+                    if let Err(err) = self.db.record_merge_checks(idea, &checked.to_string(), &pin) {
                         self.log(Level::Error, "git", format!("Could not save merge checks: {err}"));
-                        self.emit(StudioEvent::MergeQueue {
-                            idea: idea.into(),
-                            message: "Could not record the checked revisions. Merge unavailable.".into(),
-                            ok: false,
-                        });
+                        checks.push(Check::blocked(Gate::Recording));
+                        self.blocked_checks(idea, "Could not record the checked revisions. Merge unavailable.".into(), checks, Some(pin));
                         return;
                     }
+                    self.remember_checks(idea, checked, Some(pin), None, checks);
+                    self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok: true });
+                } else {
+                    self.blocked_checks(idea, msg.clone(), checks, pin);
                 }
-                self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok });
                 if ok {
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
@@ -2450,7 +2470,10 @@ impl Studio {
                     self.toast("Merge queue needs attention", &msg);
                 }
             }
-            Err(e) => self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: format!("{e:#}"), ok: false }),
+            Err(e) => {
+                checks.push(Check::blocked(Gate::Integration));
+                self.blocked_checks(idea, format!("{e:#}"), checks, None);
+            }
         }
     }
 

@@ -33,16 +33,20 @@ impl Studio {
         self.db.meta_get(&format!("license-gate:{idea}")).ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
     }
 
-    pub(super) fn license_gate(&self, idea: &str, base: &str) {
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return };
+    pub(super) fn license_gate(&self, idea: &str, base: &str) -> Option<usize> {
+        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return None };
         match licenses::gate_check(&integ.path, base) {
             Ok(g) => {
                 let _ = self.db.meta_set(&format!("license-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
                 if !g.problems.is_empty() {
                     self.log(Level::Warn, "licenses", format!("{idea}: {} — review them in the Licenses tab before shipping", g.summary()));
                 }
+                Some(g.problems.len())
             }
-            Err(e) => self.log(Level::Warn, "licenses", format!("{idea}: license check skipped: {e:#}")),
+            Err(e) => {
+                self.log(Level::Warn, "licenses", format!("{idea}: license check skipped: {e:#}"));
+                None
+            }
         }
     }
 }
