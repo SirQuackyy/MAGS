@@ -3,6 +3,7 @@
 //! Tier-2 review items, pitches and telemetry.
 
 mod pause;
+mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
 use crate::dag::{TaskNode, TaskStatus};
 use crate::roles::Role;
@@ -333,6 +334,11 @@ impl Db {
     // must never launch a second orchestrator, including after an app restart.
     pub(crate) fn create_idea_once(&self, title: &str, prompt: &str, kind: &str,
                                   source: Option<&str>, ticket: Option<&str>) -> Result<Option<String>> {
+        self.create_linked_idea(title, prompt, kind, source, ticket, None)
+    }
+
+    pub(crate) fn create_linked_idea(&self, title: &str, prompt: &str, kind: &str,
+            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>) -> Result<Option<String>> {
         let slug = slugify(title, 32);
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -348,6 +354,9 @@ impl Db {
             "INSERT INTO ideas(id,seq,title,prompt,kind,gate,source,created_ms,updated_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
             params![id, seq, title, prompt, kind, enum_str(&GateState::Drafting), source, now],
         )?;
+        if let Some(n) = backlog {
+            anyhow::ensure!(tx.execute("UPDATE backlog SET idea_id=?2,note='Preparing blueprint' WHERE id=?1 AND status='running' AND idea_id IS NULL",params![n,id])?==1,"Planning request changed");
+        }
         tx.commit()?;
         Ok(Some(id))
     }
@@ -437,7 +446,9 @@ impl Db {
                                          [idea], |r| r.get(0))?;
             anyhow::ensure!(Sha256::digest(raw.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>() == expected, "The reviewed plan changed");
             tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')", [ticket])?;
-            tx.execute("UPDATE ideas SET gate='approved',updated_ms=?2 WHERE id=?1", params![idea, now_ms()])?;
+            anyhow::ensure!(tx.execute("UPDATE ideas SET gate='approved',updated_ms=?2 WHERE id=?1 AND gate='awaiting-approval'
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1))", params![idea, now_ms()])?==1,"Workflow changed or is held");
         }
         for n in nodes {
             tx.execute(
@@ -1007,7 +1018,7 @@ impl Db {
         self.with(|c| {
             c.execute(
                 "UPDATE backlog SET status=?2, idea_id=COALESCE(?3,idea_id), note=COALESCE(?4,note),
-                   started_ms=CASE WHEN ?2='running' THEN ?5 ELSE started_ms END,
+                   started_ms=CASE WHEN ?2='running' THEN COALESCE(started_ms,?5) ELSE started_ms END,
                    finished_ms=CASE WHEN ?2 IN ('done','failed','skipped') THEN ?5 WHEN ?2='queued' THEN NULL ELSE finished_ms END
                  WHERE id=?1",
                 params![id, enum_str(&status), idea, note, now],

@@ -1205,6 +1205,7 @@ impl StudioApp {
             })
                 .when(awaiting, |d| {
                 d.child(section("PLAN APPROVAL"))
+                    .when_some(self.backlog.iter().find(|i|i.idea_id.as_deref()==Some(idea.as_str())).and_then(|i|i.note.clone()),|d,n| d.child(div().text_sm().text_color(rgb(ACCENT)).child(n)))
                     .children(estimate)
                     .child(
                         div()
@@ -1297,7 +1298,7 @@ impl StudioApp {
                         .rounded_sm()
                         .border_l_4()
                         .border_color(rgb(sev(&c.severity)))
-                        .child(div().text_xs().text_color(rgb(sev(&c.severity))).child(format!("{} · {} · {}", c.severity, c.role.badge(), c.title)))
+                        .child(div().text_xs().text_color(rgb(sev(&c.severity))).child(format!("{} · {} · {} · {}", if studio_core::autopilot::blocks_start(c) {"Before start"}else{"Advisory"}, c.severity, c.role.badge(), c.title)))
                         .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} → {}", c.detail, c.suggestion)))
                 }))
             })

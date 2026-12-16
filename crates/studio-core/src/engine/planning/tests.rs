@@ -1,0 +1,348 @@
+use super::*;
+use crate::blueprint::tests::sample;
+use crate::worktree::tests::init_repo;
+
+async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
+    let dir = init_repo();
+    for (p, v) in [
+        (".gitignore", "/worktrees/\n/.gamedev-studio/\n/Library/\n"),
+        (".gamedev-agent/GLOBAL_RULES.md", "rules"),
+        ("Packages/com.studio.agentbridge/package.json", "{}"),
+    ] {
+        let path = dir.path().join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, v).unwrap();
+    }
+    worktree::commit_all(dir.path(), "bundle").unwrap();
+    let (tx, _) = crate::events::channel();
+    let mut cfg = StudioConfig::default();
+    cfg.harness.notifications = false;
+    let s = Studio::open(dir.path(), cfg, tx).await.unwrap();
+    for job in s.background.lock().drain(..) {
+        job.abort();
+    }
+    s.cfg.write().autopilot.enabled = true;
+    s.cfg.write().autopilot.auto_approve_blueprints = true;
+    (dir, s)
+}
+fn card(s: &Studio, prompt: &str, mut bp: FeatureBlueprint) -> (i64, String) {
+    let id = s.db.backlog_add(prompt, &[], &[], 1).unwrap();
+    assert!(s.db.claim_backlog(id).unwrap());
+    assert!(!s.db.claim_backlog(id).unwrap());
+    let i =
+        s.db.create_linked_idea(prompt, prompt, "Full-Feature", None, None, Some(id))
+            .unwrap()
+            .unwrap();
+    bp.title = prompt.lines().next().unwrap().into();
+    let g = Graph::load(s, &s.db.backlog_items().unwrap()).unwrap();
+    let d = g.inspect(s, &g.key(&i)).unwrap();
+    s.db.publish_blueprint(&i, &bp, &stamp(&bp, &d).unwrap())
+        .unwrap();
+    (id, i)
+}
+fn finding(flag: &str) -> CritiqueFinding {
+    CritiqueFinding {
+        role: Role::QaTelemetry,
+        severity: "major".into(),
+        title: "Review test".into(),
+        detail: String::new(),
+        suggestion: "Ensure coverage".into(),
+        owner: "self".into(),
+        start_gate: flag.into(),
+    }
+}
+#[tokio::test]
+async fn four_waiting_cards_consume_no_slots_only_eligible_one_starts() {
+    let (_dir, s) = fixture().await;
+    let mut heavy = sample();
+    heavy.scope.scripts = 100;
+    let (_, hold) = card(&s, "CODE-1 — scope", heavy);
+    let (_, dependent) = card(&s, "CODE-2 — locked\nDepends on CODE-1", sample());
+    let mut clean = sample();
+    clean.critique.push(finding("advisory"));
+    let (_, go) = card(&s, "CODE-3 — independent", clean);
+    let (_, wait) = card(&s, "CODE-4 — next", sample());
+    assert_eq!(s.active_features().unwrap(), 0);
+    // Prevent actual paid agent turns while testing the complete approval transaction.
+    s.executing.lock().insert(go.clone());
+    s.clone().autopilot_tick().await.unwrap();
+    assert_eq!(s.db.idea(&go).unwrap().unwrap().gate, GateState::Approved);
+    assert_eq!(s.db.tasks(&go).unwrap().len(), 4);
+    for id in [&hold, &dependent, &wait] {
+        assert_eq!(
+            s.db.idea(id).unwrap().unwrap().gate,
+            GateState::AwaitingApproval
+        );
+    }
+    assert_eq!(s.active_features().unwrap(), 1);
+    let old = s.db.tasks(&go).unwrap().len();
+    assert!(s
+        .clone()
+        .decide_gate(go.clone(), GateDecision::Approve)
+        .await
+        .is_err());
+    assert_eq!(old, s.db.tasks(&go).unwrap().len());
+    s.clone().autopilot_tick().await.unwrap();
+    assert_eq!(
+        s.db.idea(&wait).unwrap().unwrap().gate,
+        GateState::AwaitingApproval
+    );
+}
+#[tokio::test]
+async fn missing_or_undone_merge_never_unlocks_and_approval_rechecks_actual_head() {
+    let (_dir, s) = fixture().await;
+    let (_, producer) = card(&s, "APP-1 — contracts", sample());
+    let (_, child) = card(&s, "APP-2 — UI\nDepends on APP-1.", sample());
+    s.db.meta_set(&format!("merge-done:{producer}"), "100")
+        .unwrap();
+    let inspect = || {
+        let g = Graph::load(&s, &s.db.backlog_items().unwrap()).unwrap();
+        g.inspect(&s, &g.key(&child)).unwrap()
+    };
+    assert!(inspect().require_ready().is_err());
+    assert!(s
+        .clone()
+        .decide_gate(child.clone(), GateDecision::Approve)
+        .await
+        .is_err());
+    let head = worktree::git(&s.paths.root, &["rev-parse", "HEAD"]).unwrap();
+    s.db.meta_set(
+        &main_merge_key(&producer),
+        &json!({"commit":head.trim()}).to_string(),
+    )
+    .unwrap();
+    assert!(inspect().require_ready().is_ok());
+    let bp = s.db.idea(&child).unwrap().unwrap().blueprint.unwrap();
+    assert!(
+        s.checked_inputs(&child, true, &bp).is_err(),
+        "approval from before merge must be re-reviewed"
+    );
+    s.db.meta_set(&format!("main-merge-undone:{producer}"), "yes")
+        .unwrap();
+    assert!(inspect().require_ready().is_err());
+}
+#[tokio::test]
+async fn completed_task_input_uses_checkpoint_and_never_exports_unapproved_parent() {
+    let (dir, s) = fixture().await;
+    let (_, i) = card(&s, "API-01 — runtime", sample());
+    s.db.set_gate(&i, GateState::Approved).unwrap();
+    let mut dag = sample().to_dag().unwrap();
+    dag.set_status("core", TaskStatus::Done);
+    s.db.upsert_tasks(&i, &dag.nodes().cloned().collect::<Vec<_>>())
+        .unwrap();
+    s.worktrees.ensure_integration_branch(&i).unwrap();
+    let wt = s.worktrees.ensure(Role::UnitySystems, &i).unwrap().path;
+    let path = "Assets/_Project/Scripts/Shared/Contract.cs";
+    std::fs::create_dir_all(wt.join(path).parent().unwrap()).unwrap();
+    std::fs::write(wt.join(path), "class Contract {}").unwrap();
+    let pin = worktree::commit_all(&wt, "contract").unwrap().unwrap();
+    assert!(s.task_input(&i, "core").is_err());
+    checkpoint::create(
+        &s.db,
+        &wt,
+        &i,
+        "core",
+        "after Solver",
+        None,
+        &json!({"status":"Completed"}),
+    )
+    .unwrap();
+    std::fs::write(wt.join(path), "class Later {}").unwrap();
+    worktree::commit_all(&wt, "unrelated later task").unwrap();
+    assert_eq!(s.task_input(&i, "core").unwrap(), pin);
+    let (_, consumer) = card(&s, "UX-1 — editor\nDepends on API-01/core", sample());
+    let g = Graph::load(&s, &s.db.backlog_items().unwrap()).unwrap();
+    let d = g.inspect(&s, &g.key(&consumer)).unwrap();
+    d.require_ready().unwrap();
+    s.seed_inputs(&consumer, &d).unwrap();
+    let branch = worktree::integration_branch(&consumer);
+    assert_eq!(
+        worktree::git(dir.path(), &["show", &format!("{branch}:{path}")])
+            .unwrap()
+            .trim(),
+        "class Contract {}"
+    );
+    assert!(!dir.path().join(path).exists());
+    assert!(s.require_upstream_merges(&consumer).is_err());
+    s.db.set_task_status(&i, "core", TaskStatus::Paused)
+        .unwrap();
+    assert!(s.task_input(&i, "core").is_err());
+}
+#[tokio::test]
+async fn settings_hold_and_auto_approval_receipt_are_checked_at_commit() {
+    let (_dir, s) = fixture().await;
+    let (_, id) = card(&s, "Run this", sample());
+    let bp = s.db.idea(&id).unwrap().unwrap().blueprint.unwrap();
+    s.autopilot.lock().stopped = Some("failed".into());
+    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    s.autopilot_clear_stop();
+    s.cfg.write().autopilot.auto_approve_blueprints = false;
+    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    s.cfg.write().autopilot.auto_approve_blueprints = true;
+    s.db.meta_set(&format!("mags-pause:{id}"), "yes").unwrap();
+    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    s.db.meta_delete(&format!("mags-pause:{id}")).unwrap();
+    assert!(s.checked_inputs(&id, true, &bp).is_ok());
+    let revision = digest(&bp).unwrap();
+    let mut changed = bp.clone();
+    changed.title = "other".into();
+    s.db.set_blueprint(&id, &changed).unwrap();
+    assert!(s
+        .db
+        .save_tasks(&id, &[], Some(("attempt", &revision)))
+        .is_err());
+    assert!(s.db.meta_get("attempt").unwrap().is_none());
+    assert!(s.db.tasks(&id).unwrap().is_empty());
+}
+#[tokio::test]
+async fn group_creation_is_atomic_even_when_selection_omits_a_parent() {
+    let (_dir, s) = fixture().await;
+    let plan = |key: &str, edges: &[&str]| BacklogProposal {
+        key: key.into(),
+        depends_on: edges.iter().map(|x| x.to_string()).collect(),
+        title: key.into(),
+        prompt: "Implement feature".into(),
+        priority: 1,
+        kind: "full-feature".into(),
+        scope_estimate: Value::Null,
+    };
+    assert!(s.enqueue_proposals(&[plan("a", &["b"])]).is_err());
+    assert!(s
+        .enqueue_proposals(&[plan("a", &["b"]), plan("b", &["a"])])
+        .is_err());
+    assert!(s.db.backlog_items().unwrap().is_empty());
+    let ids = s
+        .enqueue_proposals(&[plan("a", &["b/api"]), plan("b", &[])])
+        .unwrap();
+    let first = s.db.backlog_item(ids[0]).unwrap().unwrap();
+    assert!(first
+        .prompt
+        .contains(&format!("Depends on: #{}/api", ids[1])));
+}
+#[test]
+fn substantive_and_advisory_are_independent_from_severity() {
+    for flag in ["", "fix-before-start", "dependency", "external"] {
+        assert!(autopilot::blocks_start(&finding(flag)));
+    }
+    assert!(!autopilot::blocks_start(&finding("advisory")));
+    let mut hard = finding("advisory");
+    hard.severity = "blocker".into();
+    assert!(autopilot::blocks_start(&hard));
+}
+
+#[tokio::test]
+async fn independent_reviews_revise_a_major_then_approve_and_release_on_completion() {
+    let (_dir, s) = fixture().await;
+    let (client, mut peer) = crate::codex::client::fake::pair();
+    s.inject_server(client).await;
+    let id =
+        s.db.create_idea(
+            "Test",
+            "Build an independent grapple feature",
+            "Full-Feature",
+            None,
+        )
+        .unwrap();
+    s.enroll_direct(&id).unwrap();
+    let producer = s.clone();
+    let idea = id.clone();
+    let task = tokio::spawn(async move {
+        let classification = router::classify("Implement the grapple feature", &["feature".into()]);
+        producer.plan(&idea, &classification).await
+    });
+    let mut drafts = 0;
+    let mut reviews = 0;
+    let mut counter = 0;
+    while drafts < 2 || reviews < 4 {
+        let req = tokio::time::timeout(Duration::from_secs(10), peer.recv())
+            .await
+            .expect("missing plan or critique turn");
+        counter += 1;
+        match req["method"].as_str().unwrap() {
+            "thread/start" => {
+                peer.reply(
+                    &req,
+                    json!({"thread":{"id":format!("t{counter}")},"model":"test"}),
+                )
+                .await
+            }
+            "turn/start" => {
+                let prompt = req["params"]["input"][0]["text"].as_str().unwrap();
+                let text = if prompt.contains("ADVERSARIAL CRITIQUE PASS") {
+                    reviews += 1;
+                    if reviews == 1 {
+                        json!({"findings":[{"owner":"self","startGate":"fix-before-start","severity":"major","title":"Missing isolation","detail":"Save data","suggestion":"Add test isolation"}]}).to_string()
+                    } else {
+                        json!({"findings":[]}).to_string()
+                    }
+                } else {
+                    drafts += 1;
+                    let mut bp = sample();
+                    if drafts == 2 {
+                        assert!(prompt.contains("Missing isolation"));
+                        bp.summary.push_str(" Use isolated save data.");
+                    }
+                    serde_json::to_string(&bp).unwrap()
+                };
+                let turn = format!("u{counter}");
+                let thread = &req["params"]["threadId"];
+                peer.reply(
+                    &req,
+                    json!({"turn":{"id":turn,"items":[],"status":"inProgress"}}),
+                )
+                .await;
+                peer.send(json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,"itemId":"m","delta":text}})).await;
+                peer.send(json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"items":[],"status":"completed"}}})).await;
+            }
+            what => panic!("Unexpected {what}"),
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let plan = s.db.idea(&id).unwrap().unwrap().blueprint.unwrap();
+    assert!(plan.summary.contains("isolated save data") && plan.critique.is_empty());
+    assert_eq!(
+        s.db.meta_prefixed(&format!("blueprint-history:{id}:"))
+            .unwrap()
+            .len(),
+        2
+    );
+    s.executing.lock().insert(id.clone());
+    s.clone().autopilot_tick().await.unwrap();
+    assert_eq!(s.db.idea(&id).unwrap().unwrap().gate, GateState::Approved);
+    let (_, second) = card(&s, "Another feature", sample());
+    s.executing.lock().insert(second.clone());
+    s.clone().autopilot_tick().await.unwrap();
+    assert_eq!(
+        s.db.idea(&second).unwrap().unwrap().gate,
+        GateState::AwaitingApproval
+    );
+    for (n, _, _) in s.db.tasks(&id).unwrap() {
+        s.db.set_task_status(&id, &n.id, TaskStatus::Done).unwrap();
+    }
+    s.db.meta_set(&format!("merge-done:{id}"), "100").unwrap();
+    s.clone().autopilot_tick().await.unwrap();
+    assert_eq!(
+        s.db.idea(&second).unwrap().unwrap().gate,
+        GateState::Approved
+    );
+}
+#[tokio::test]
+async fn interrupted_review_cannot_reuse_an_unverified_approval() {
+    let (_d, s) = fixture().await;
+    let (_, id) = card(&s, "A new feature", sample());
+    let bp = s.db.idea(&id).unwrap().unwrap().blueprint.unwrap();
+    let key = format!("blueprint-attempt:{id}");
+    s.db.meta_delete(&key).unwrap();
+    assert!(s.db.claim_revision(&id, &bp, "in flight").unwrap());
+    s.recover_planning().unwrap();
+    assert_eq!(
+        s.db.idea(&id).unwrap().unwrap().gate,
+        GateState::AwaitingApproval
+    );
+    assert!(s.db.meta_get(&key).unwrap().is_none());
+    assert!(s.checked_inputs(&id, true, &bp).is_err());
+}

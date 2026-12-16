@@ -1,0 +1,182 @@
+//! A task dependency supplies a verified commit, never the producer's live
+//! checkout. The project merge is held until the producer itself passes review.
+use super::*;
+use anyhow::ensure;
+use git2::{Oid, Repository};
+
+impl Studio {
+    pub(super) fn task_input(&self, idea: &str, task: &str) -> Result<String> {
+        ensure!(
+            self.db
+                .idea(idea)?
+                .is_some_and(|i| i.gate == GateState::Approved),
+            "producer not approved"
+        );
+        self.ensure_open_workflow(idea)?;
+        let dag = self.load_dag(idea)?;
+        let cp = self.db.checkpoints(idea)?;
+        let repo = Repository::open(&self.paths.root)?;
+        let mut stack = vec![task.to_string()];
+        let mut closure = HashSet::new();
+        let mut anchors = vec![];
+        let mut guards = vec![];
+        while let Some(k) = stack.pop() {
+            if !closure.insert(k.clone()) {
+                continue;
+            }
+            let n = dag.get(&k).with_context(|| format!("missing task {k}"))?;
+            ensure!(
+                n.status == TaskStatus::Done && !self.db.manually_paused(idea, Some(&k))?,
+                "task {k} incomplete"
+            );
+            ensure!(n.role.needs_worktree(), "no committed output for {k}");
+            let last = cp
+                .iter()
+                .filter(|c| c.task_id == k)
+                .max_by_key(|c| c.step)
+                .context("missing completion checkpoint")?;
+            ensure!(
+                last.label.starts_with("after ") && last.state["status"] == "Completed",
+                "incomplete checkpoint"
+            );
+            let snapshot = repo.find_commit(Oid::from_str(&last.commit_oid)?)?;
+            let parent = snapshot.parent(0)?;
+            ensure!(
+                repo.refname_to_id(&last.ref_name)? == snapshot.id()
+                    && snapshot.tree_id() == parent.tree_id(),
+                "unverified checkpoint"
+            );
+            let branch = self.task_checkout(idea, n)?.1;
+            let tip = repo.refname_to_id(&format!("refs/heads/{branch}"))?;
+            ensure!(
+                tip == parent.id() || repo.graph_descendant_of(tip, parent.id())?,
+                "producer branch changed"
+            );
+            anchors.push(parent.id());
+            guards.push(crate::guard::WriteGuard::new(n.role, Some(idea)));
+            stack.extend(n.deps.iter().cloned());
+        }
+        let pin = anchors[0];
+        for &p in &anchors {
+            ensure!(
+                p == pin || repo.graph_descendant_of(pin, p)?,
+                "upstream output absent from checkpoint"
+            );
+        }
+        let head = repo.head()?.peel_to_commit()?.id();
+        let base = repo.merge_base(head, pin)?;
+        let diff = repo.diff_tree_to_tree(
+            Some(&repo.find_commit(base)?.tree()?),
+            Some(&repo.find_commit(pin)?.tree()?),
+            None,
+        )?;
+        for delta in diff.deltas() {
+            for file in [delta.old_file(), delta.new_file()] {
+                let path = file
+                    .path()
+                    .and_then(Path::to_str)
+                    .context("invalid input path")?;
+                ensure!(
+                    matches!(
+                        file.mode(),
+                        git2::FileMode::Unreadable
+                            | git2::FileMode::Blob
+                            | git2::FileMode::BlobExecutable
+                    ) && guards
+                        .iter()
+                        .any(|g| forge::gate_allows(g, idea, &[], path)),
+                    "protected input needs final merge"
+                );
+            }
+        }
+        ensure!(
+            !self.db.review_items(None)?.iter().any(|r| r.idea_id == idea
+                && matches!(r.status, ReviewStatus::Pending | ReviewStatus::SentBack)),
+            "pending producer review"
+        );
+        Ok(pin.to_string())
+    }
+
+    pub(super) fn seed_inputs(&self, idea: &str, d: &Dependencies) -> Result<()> {
+        let repo = Repository::open(&self.paths.root)?;
+        let head = repo.head()?.peel_to_commit()?;
+        let branch = worktree::integration_branch(idea);
+        let target = format!("refs/heads/{branch}");
+        let mut next = head.clone();
+        for (producer, task, stamp) in &d.partial {
+            ensure!(
+                self.task_input(producer, task)? == *stamp,
+                "Prerequisite changed"
+            );
+            let incoming = repo.find_commit(Oid::from_str(stamp)?)?;
+            if next.id() == incoming.id() || repo.graph_descendant_of(next.id(), incoming.id())? {
+                continue;
+            }
+            let mut idx = repo.merge_commits(&next, &incoming, None)?;
+            ensure!(
+                !idx.has_conflicts(),
+                "Input conflicts with current project. Waiting for the producer merge."
+            );
+            let tree = repo.find_tree(idx.write_tree_to(&repo)?)?;
+            let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+            let object = repo.commit(
+                None,
+                &sig,
+                &sig,
+                &format!("Use completed input {producer}/{task}"),
+                &tree,
+                &[&next, &incoming],
+            )?;
+            next = repo.find_commit(object)?;
+        }
+        ensure!(
+            repo.head()?.peel_to_commit()?.id() == head.id(),
+            "Project advanced during approval"
+        );
+        if let Ok(existing) = repo.refname_to_id(&target) {
+            ensure!(
+                existing == next.id()
+                    || (repo.graph_descendant_of(existing, head.id())?
+                        && d.partial.iter().all(|(_, _, sha)| Oid::from_str(sha)
+                            .is_ok_and(|oid| oid == existing
+                                || repo.graph_descendant_of(existing, oid).unwrap_or(false)))),
+                "Existing workflow branch has a different base"
+            );
+        } else {
+            repo.branch(&branch, &next, false)?;
+        }
+        if !d.partial.is_empty() {
+            self.db.meta_set(
+                &format!("blueprint-inputs:{idea}"),
+                &serde_json::to_string(&d.partial)?,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::engine) fn require_upstream_merges(&self, idea: &str) -> Result<()> {
+        let Some(raw) = self.db.meta_get(&format!("blueprint-inputs:{idea}"))? else {
+            return Ok(());
+        };
+        let pins: Vec<(String, String, String)> = serde_json::from_str(&raw)?;
+        let repo = Repository::open(&self.paths.root)?;
+        let head = repo.head()?.peel_to_commit()?.id();
+        for (producer, task, sha) in pins {
+            let merge = self
+                .main_merge_commit(&producer)
+                .with_context(|| format!("Waiting for project merge of {producer}/{task}"))?;
+            let merged = Oid::from_str(&merge)?;
+            let input = Oid::from_str(&sha)?;
+            ensure!(
+                (head == merged || repo.graph_descendant_of(head, merged)?)
+                    && (input == merged || repo.graph_descendant_of(merged, input)?)
+                    && self
+                        .db
+                        .meta_get(&format!("main-merge-undone:{producer}"))?
+                        .is_none(),
+                "Changed upstream task {producer}/{task}. Verify before merging."
+            );
+        }
+        Ok(())
+    }
+}

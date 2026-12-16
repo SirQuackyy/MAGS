@@ -13,6 +13,7 @@ pub struct CheckedMerge {
 
 impl Studio {
     pub fn checked_merge_target(&self, idea: &str) -> Result<CheckedMerge> {
+        self.require_upstream_merges(idea)?;
         let checked = self
             .db
             .meta_get(&format!("merge-done:{idea}"))?

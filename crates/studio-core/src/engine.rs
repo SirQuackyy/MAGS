@@ -41,6 +41,7 @@ pub mod ship;
 mod budget_enforce;
 mod recovery;
 mod parallel_tasks;
+mod planning;
 mod pause;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
 pub mod chat;
@@ -144,6 +145,8 @@ pub struct AutopilotState {
     paused_since: Option<i64>,
     /// Backlog ids whose submit() is in flight.
     submitting: HashSet<i64>,
+    immediate: HashSet<i64>,
+    revising: HashSet<String>,
     last_detail: String,
 }
 
@@ -228,6 +231,7 @@ impl Studio {
         });
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
+        studio.recover_planning()?;
         studio.refresh_integrations().await;
         studio.start_pollers();
         Ok(studio)
@@ -807,6 +811,9 @@ impl Studio {
 
     /// Route a prompt (or issue) to the minimal set of agents.
     pub async fn submit(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>) -> Result<Option<String>> {
+        self.submit_origin(prompt, labels, source, None).await
+    }
+    async fn submit_origin(self: Arc<Self>, prompt: String, labels: Vec<String>, source: Option<String>, queued:Option<i64>) -> Result<Option<String>> {
         if let Some(r) = self.docs_remember_prefix(&prompt) {
             return r.map(|_| None); // `remember: …` → decision log, no agents
         }
@@ -838,7 +845,8 @@ impl Studio {
             self.ideate(&prompt).await?;
             return Ok(None);
         }
-        let idea = self.db.create_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref())?;
+        let idea = self.db.create_linked_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref(),None,queued)?.context("Workflow creation failed")?;
+        if queued.is_none() && source.is_none() {self.enroll_direct(&idea)?;}
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&prompt) });
         self.clone().plan(&idea, &c).await?;
         Ok(Some(idea))
@@ -1004,6 +1012,7 @@ impl Studio {
 
     /// Save point, then approve the blueprint.
     pub async fn save_point_and_approve(self: Arc<Self>, idea: String) -> Result<()> {
+        self.check_declared_dependencies(&idea)?;
         self.save_point(None)?;
         self.decide_gate(idea, GateDecision::Approve).await
     }
@@ -1106,11 +1115,10 @@ impl Studio {
     /// Put a failed/skipped item back at the end of the queue.
     pub fn backlog_retry(&self, id: i64) -> Result<()> {
         let it = self.db.backlog_item(id)?.context("backlog item not found")?;
-        if !it.status.is_terminal() {
+        if !matches!(it.status,BacklogStatus::Failed|BacklogStatus::Skipped) {
             bail!("item #{id} is not finished");
         }
-        self.db.backlog_remove(id)?;
-        self.db.backlog_add(&it.prompt, &it.labels, &it.refs, it.priority)?;
+        anyhow::ensure!(self.db.with(|c| c.execute("UPDATE backlog SET status='queued',idea_id=NULL,note=NULL,started_ms=NULL,finished_ms=NULL WHERE id=? AND status IN ('failed','skipped') AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=backlog.idea_id)",[id]))?==1,"Retry the existing workflow to preserve its completed tasks");
         self.emit(StudioEvent::BacklogChanged);
         Ok(())
     }
@@ -1303,27 +1311,7 @@ impl Studio {
             match autopilot::idea_outcome(row.gate, &tasks, merge_done, executing) {
                 Outcome::InProgress => {}
                 Outcome::NeedsHuman(why) => {
-                    if row.gate == GateState::AwaitingApproval {
-                        if let Some(bp) = row.blueprint.as_ref() {
-                            let blockers = autopilot::auto_approve_blockers(bp, &p);
-                            let key = format!("autopilot-approved:{idea}");
-                            if blockers.is_empty() && self.db.meta_get(&key)?.is_none() {
-                                self.db.meta_set(&key, &now.to_string())?;
-                                self.log(Level::Info, "autopilot", format!("auto-approving {idea} (no blocker/major findings, scope within limits)"));
-                                if let Err(e) = self.clone().decide_gate(idea.clone(), GateDecision::Approve).await {
-                                    self.db.backlog_set_status(it.id, BacklogStatus::Failed, None, Some(&format!("auto-approve failed: {e:#}")))?;
-                                    self.emit(StudioEvent::BacklogChanged);
-                                    self.autopilot_failed(&p, &format!("{e:#}"));
-                                }
-                                continue;
-                            }
-                            if !blockers.is_empty() {
-                                needs_human.push(format!("{idea}: {}", blockers.join("; ")));
-                                continue;
-                            }
-                        }
-                    }
-                    needs_human.push(format!("{idea}: {why}"));
+                    if row.gate!=GateState::AwaitingApproval {needs_human.push(format!("{idea}: {why}"));}
                 }
                 Outcome::Done(note) => {
                     let note = if self.is_quick_edit(&idea) && self.main_merge_commit(&idea).is_none() { "quick edit ready — Apply to my project".to_owned() } else { note };
@@ -1338,7 +1326,7 @@ impl Studio {
             }
         }
         // Tier-2: accept items whose automated gate passed with zero warnings.
-        if p.auto_accept_passing_assets {
+        if p.auto_accept_passing_assets && self.can_automate().is_ok() {
             let ideas: HashSet<String> = running.iter().filter_map(|i| i.idea_id.clone()).collect();
             for item in self.db.review_items(Some(ReviewStatus::Pending))? {
                 if ideas.contains(&item.idea_id) && autopilot::should_auto_accept(&item, &p) {
@@ -1349,7 +1337,11 @@ impl Studio {
                 }
             }
         }
-        // Launch.
+        // Settle failures first, then evaluate all cards against current inputs.
+        let items = self.db.backlog_items()?;
+        if self.can_automate().is_ok(){
+            needs_human.extend(self.advance_plans(&p,&items).await?);
+        }
         let items = self.db.backlog_items()?;
         let active = items.iter().filter(|i| i.status == BacklogStatus::Running).count();
         let queued = items.iter().filter(|i| i.status == BacklogStatus::Queued).count();
@@ -1361,15 +1353,13 @@ impl Studio {
             self.autopilot_detail(true, &format!("paused — {why}"));
         } else if paused {
             self.autopilot_detail(true, "waiting for the rate limit to reset");
-        } else if active < p.max_parallel_features.max(1) {
-            if let Some(next) = self.db.backlog_next()? {
-                self.launch_backlog_item(next);
-                return Ok(());
-            }
         }
         if stopped.is_none() && !paused && budget_block.is_none() {
-            if active > 0 {
-                let detail = if needs_human.is_empty() { format!("{active} running · {queued} queued") } else { format!("{active} running · {queued} queued · waiting on you: {}", needs_human.join(" | ")) };
+            if active > 0 || queued>0 || !needs_human.is_empty() {
+                let executing=self.active_features()?;
+                let planning={let st=self.autopilot.lock();st.submitting.len()+st.revising.len()};
+                let mut detail=format!("{executing} executing · {planning} preparing · {queued} queued");
+                if let Some(why)=needs_human.first(){detail.push_str(&format!(" · {why}"))}
                 self.autopilot_detail(true, &detail);
             } else if queued == 0 {
                 let session = self.autopilot.lock().session_started_ms;
@@ -1389,19 +1379,25 @@ impl Studio {
         Ok(())
     }
 
-    fn launch_backlog_item(self: &Arc<Self>, item: BacklogItem) {
+    fn launch_backlog_item(self: &Arc<Self>, item: BacklogItem, planning:bool) ->Result<()> {
+        if !self.db.claim_backlog(item.id)? {return Ok(())}
         {
             let mut st = self.autopilot.lock();
             st.session_started_ms.get_or_insert(crate::db::now_ms());
             st.submitting.insert(item.id);
+            if !planning{ st.immediate.insert(item.id); }
         }
-        let _ = self.db.backlog_set_status(item.id, BacklogStatus::Running, None, Some("starting"));
+
         self.emit(StudioEvent::BacklogChanged);
         self.log(Level::Info, "autopilot", format!("starting backlog #{}: {}", item.id, item.prompt.lines().next().unwrap_or_default()));
         self.autopilot_detail(true, &format!("starting #{}", item.id));
         let this = self.clone();
         tokio::spawn(async move {
-            let r = this.clone().submit_with_refs(item.prompt.clone(), item.labels.clone(), item.refs.clone()).await;
+            let r = async{
+                this.can_automate()?;
+                let prompt=this.reference_prompt(item.prompt.clone(),item.refs.clone())?;
+                this.clone().submit_origin(prompt,item.labels.clone(),None,Some(item.id)).await
+            }.await;
             match r {
                 Ok(Some(idea)) => {
                     let _ = this.db.backlog_set_status(item.id, BacklogStatus::Running, Some(&idea), Some("in progress"));
@@ -1417,10 +1413,11 @@ impl Studio {
                 }
             }
             // only after the row reflects the result, so a tick never sees "running, no idea, not submitting"
-            this.autopilot.lock().submitting.remove(&item.id);
+            {let mut st=this.autopilot.lock();st.submitting.remove(&item.id);st.immediate.remove(&item.id);}
             this.emit(StudioEvent::BacklogChanged);
             this.wake.notify_waiters();
         });
+        Ok(())
     }
 
     fn autopilot_failed(&self, p: &crate::config::AutopilotConfig, why: &str) {
@@ -1444,70 +1441,7 @@ impl Studio {
     // --------------------------------------------------------------- Tier 1
 
     async fn plan(self: Arc<Self>, idea: &str, c: &Classification) -> Result<()> {
-        let row = self.db.idea(idea)?.context("idea vanished")?;
-        self.set_gate(idea, GateState::Drafting)?;
-        let spec = self.spec(Role::Orchestrator, Some(idea), None, &self.paths.root, SandboxMode::ReadOnly, None);
-        let mut orch = self.new_session(spec).await?;
-        let ctl = self.ctl(self.sink(Role::Orchestrator, Some(idea.into()), None));
-        let suggested: Vec<Role> = c.roles.iter().copied().collect();
-        let prompt = blueprint::drafting_prompt(&row.prompt, c.kind, &suggested, &row.constraints, row.blueprint.as_ref());
-        let mut bp = self.draft(&mut orch, &prompt, &ctl).await?;
-
-        self.set_gate(idea, GateState::Critiquing)?;
-        let mut findings = vec![];
-        let critics = [Role::UnitySystems, Role::QaTelemetry];
-        let futs = critics.iter().map(|&role| {
-            let bp = bp.clone();
-            let this = self.clone();
-            let idea = idea.to_owned();
-            async move {
-                let spec = this.spec(role, Some(&idea), None, &this.paths.root, SandboxMode::ReadOnly, None);
-                let mut s = this.new_session(spec).await?;
-                let ctl = this.ctl(this.sink(role, Some(idea.clone()), Some("critique".into())));
-                let out = s.drive(&blueprint::critique_prompt(role, &bp), Some(blueprint::critique_schema()), &ctl).await?;
-                let parsed: CritiqueOutput = blueprint::extract_json(&out.final_message)
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or(CritiqueOutput { findings: vec![] });
-                anyhow::Ok(parsed.findings.into_iter().map(move |f| CritiqueFinding {
-                    role,
-                    severity: f.severity,
-                    title: f.title,
-                    detail: f.detail,
-                    suggestion: f.suggestion,
-                }).collect::<Vec<_>>())
-            }
-        });
-        for r in futures::future::join_all(futs).await {
-            match r {
-                Ok(f) => findings.extend(f),
-                Err(e) => self.log(Level::Warn, "critique", format!("critique pass failed: {e:#}")),
-            }
-        }
-        bp.critique = findings.clone();
-        if bp.has_blockers() {
-            self.set_gate(idea, GateState::Revising)?;
-            let revise = blueprint::drafting_prompt(&row.prompt, c.kind, &suggested, &row.constraints, Some(&bp));
-            match self.draft(&mut orch, &revise, &ctl).await {
-                Ok(mut revised) => {
-                    revised.critique = findings;
-                    bp = revised;
-                }
-                Err(e) => self.log(Level::Warn, "orchestrator", format!("revision failed, keeping first draft: {e:#}")),
-            }
-        }
-        let warnings = crate::module_path::review(&row.prompt, bp.tasks.iter().map(|t|
-            (t.id.as_str(), t.title.as_str(), t.detail.as_str(), t.deps.as_slice())));
-        for warning in warnings {
-            if !bp.risks.contains(&warning) { bp.risks.push(warning); }
-        }
-        bp.constraints = row.constraints.clone();
-        self.db.set_blueprint(idea, &bp)?;
-        self.set_gate(idea, GateState::AwaitingApproval)?;
-        self.emit(StudioEvent::BlueprintReady { idea: idea.into(), blueprint: Box::new(bp.clone()) });
-        self.team_blueprint_ready(idea, &bp);
-        self.docs_blueprint_ready(idea, &bp);
-        self.toast("Feature Blueprint ready", &format!("{} — approve, edit constraints, or reject", bp.title));
-        Ok(())
+        self.plan_checked(idea,c,false).await
     }
 
     async fn draft(&self, orch: &mut AgentSession, prompt: &str, ctl: &TurnControl) -> Result<FeatureBlueprint> {
@@ -1594,6 +1528,7 @@ impl Studio {
                 anyhow::ensure!(c.kind == TaskKind::FullFeature, "Expected a feature plan");
                 let title = title_from(&prompt);
                 let Some(created) = self.db.create_idea_once(&title, &prompt, c.kind.label(), None, Some(&ticket))? else { return Ok(()); };
+                self.enroll_direct(&created)?;
                 self.emit(StudioEvent::IdeaCreated { idea: created.clone(), title });
                 self.emit(StudioEvent::Classified { idea: Some(created.clone()), prompt, classification: c.clone() });
                 if let Err(e) = self.clone().plan(&created, &c).await {
@@ -1645,13 +1580,16 @@ impl Studio {
                     anyhow::ensure!(row.gate == GateState::AwaitingApproval &&
                         Sha256::digest(serde_json::to_vec(&bp)?).iter().map(|b|format!("{b:02x}")).collect::<String>() == expected, "Refresh the changed blueprint");
                 }
-                self.worktrees.ensure_integration_branch(&idea)?;
-                self.db.save_tasks(&idea, &nodes, approval)?;
-                if approval.is_some() {
-                    self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });
-                } else {
-                    self.set_gate(&idea, GateState::Approved)?;
+                anyhow::ensure!(row.gate==GateState::AwaitingApproval,"Blueprint is not waiting for approval");
+                let auto=approval.is_some_and(|(key,_)|key.starts_with("autopilot-approved:"));
+                let local_revision=planning::digest(&bp)?;
+                let local_ticket=format!("desktop-approved:{idea}:{local_revision}");
+                {
+                    let _lock=self.checkout_lock.lock();
+                    self.checked_inputs(&idea,auto,&bp)?;
+                    self.db.save_tasks(&idea,&nodes,approval.or(Some((&local_ticket,&local_revision))))?;
                 }
+                self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });
                 self.github_progress(&idea, crate::github_sync::Stage::Approved { title: bp.title.clone() });
                 self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
                 tokio::spawn(self.clone().execute(idea.clone()));
@@ -1663,8 +1601,8 @@ impl Studio {
                 } else {
                     let mut all = row.constraints.clone();
                     all.extend(constraints.into_iter().filter(|c| !c.trim().is_empty()));
-                    self.db.set_constraints(&idea, &all)?;
-                    self.set_gate(&idea, GateState::Revising)?;
+                    self.db.claim_local_review(&idea,row.blueprint.as_ref().context("No draft")?,Some(&all))?;
+                    self.emit(StudioEvent::Gate{idea:idea.clone(),state:GateState::Revising});
                 }
                 let c = router::classify(&row.prompt, &[]);
                 if let Err(e) = self.clone().plan(&idea, &c).await {
@@ -1680,7 +1618,8 @@ impl Studio {
                     self.db.review_from_phone(&idea, ticket, expected, None)?;
                     self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Rejected });
                 } else {
-                    self.set_gate(&idea, GateState::Rejected)?;
+                    self.db.claim_local_review(&idea,row.blueprint.as_ref().context("No draft")?,None)?;
+                    self.emit(StudioEvent::Gate{idea:idea.clone(),state:GateState::Rejected});
                 }
                 self.log(Level::Info, "gate", format!("{idea} rejected: {reason}"));
             }
@@ -2060,6 +1999,7 @@ impl Studio {
         if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
             upstream.push(self.team_instructions(idea,task_id,&wt)?);
         }
+        if let Ok(notes)=self.workflow_notes(idea){if !notes.is_empty(){upstream.push(notes);}}
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
@@ -2531,6 +2471,7 @@ impl Studio {
 
     /// Push the integration branch and open a PR/MR (explicit user action).
     pub async fn open_pr(self: Arc<Self>, idea: String) -> Result<String> {
+        self.require_upstream_merges(&idea)?;
         let row = self.db.idea(&idea)?.context("idea not found")?;
         let bp = row.blueprint.context("no blueprint")?;
         let integ = self.worktrees.ensure_integration(&idea)?;
@@ -2640,10 +2581,14 @@ impl Studio {
 
     /// Like [`Self::submit`], with reference images (concept art, screenshots) the agents can open.
     pub async fn submit_with_refs(self: Arc<Self>, prompt: String, labels: Vec<String>, refs: Vec<PathBuf>) -> Result<Option<String>> {
+        let prompt=self.reference_prompt(prompt,refs)?;
+        self.submit(prompt,labels,None).await
+    }
+    fn reference_prompt(&self,prompt:String,refs:Vec<PathBuf>)->Result<String>{
         if refs.is_empty() {
-            return self.submit(prompt, labels, None).await;
+            return Ok(prompt);
         }
-        let dir = self.paths.studio_dir().join("refs").join(crate::db::now_ms().to_string());
+        let dir = self.paths.studio_dir().join("refs").join(format!("{}-{}",crate::db::now_ms(),uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir)?;
         let mut lines = vec![];
         for r in refs {
@@ -2656,7 +2601,7 @@ impl Studio {
             "{prompt}\n\nREFERENCE IMAGES (open them with your image viewing tool before planning; match their style, proportions and palette):\n{}",
             lines.join("\n")
         );
-        self.submit(prompt, labels, None).await
+        Ok(prompt)
     }
 
     pub async fn list_issues(&self) -> Result<Vec<forge::Issue>> {

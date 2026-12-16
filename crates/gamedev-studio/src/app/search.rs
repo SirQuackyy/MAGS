@@ -169,6 +169,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("SHIPPING.md", "Shipping: builds, WebGL preview, publishing, GitHub sync"),
     ("RELEASING.md", "Releasing MAGS"),
     ("plugins.md", "Plugins"),
+    ("blueprint-scheduling.md", "Blueprint planning and approval"),
     ("budgets.md", "Token budgets"),
     ("local-models.md", "Local models"),
     ("runners.md", "Remote runners"),

@@ -244,6 +244,8 @@ pub struct AutopilotConfig {
     pub enabled: bool,
     /// Features the backlog runner keeps in flight at once.
     pub max_parallel_features: usize,
+    /// Prepare read-only plans while other workflows execute or await approval.
+    pub plan_ahead: bool,
     /// Approve Tier-1 blueprints with no blocker/major critique findings and a scope within the limits below.
     pub auto_approve_blueprints: bool,
     pub max_scripts: u32,
@@ -267,6 +269,7 @@ impl Default for AutopilotConfig {
         Self {
             enabled: false,
             max_parallel_features: 1,
+            plan_ahead: true,
             auto_approve_blueprints: false,
             max_scripts: 6,
             max_assets: 6,

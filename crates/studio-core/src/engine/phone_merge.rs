@@ -324,6 +324,7 @@ impl Studio {
     }
 
     fn merge_offer(&self, idea: &str) -> Result<Offer> {
+        self.require_upstream_merges(idea)?;
         ensure!(
             !idea.is_empty()
                 && idea.len() <= 128
@@ -655,6 +656,27 @@ mod tests {
             .meta_set(&format!("merge-done:{id}"), &at.to_string())
             .unwrap();
         (dir, studio, id)
+    }
+
+    #[tokio::test]
+    async fn reviewed_desktop_and_phone_require_the_same_live_upstream_merge() {
+        let (_dir, s, idea) = fixture().await;
+        let producer = s.db.create_idea("Harvest", "Dependency", "Full-Feature", None).unwrap();
+        let target = s.checked_merge_target(&idea).unwrap();
+        let inputs = json!([[producer, "orchard", target.base]]);
+        s.db.meta_set(&format!("blueprint-inputs:{idea}"), &inputs.to_string()).unwrap();
+        assert!(s.checked_merge_target(&idea).is_err());
+        assert!(s.merge_offer(&idea).is_err());
+        assert!(s.merge_reviewed_target(&idea, &target).is_err());
+        s.db.meta_set(&main_merge_key(&producer), &json!({"commit": target.base}).to_string()).unwrap();
+        assert_eq!(s.checked_merge_target(&idea).unwrap(), target);
+        assert!(s.merge_offer(&idea).is_ok());
+        s.db.meta_set(&format!("main-merge-undone:{producer}"), "yes").unwrap();
+        assert!(s.merge_offer(&idea).is_err());
+        assert!(s.merge_reviewed_target(&idea, &target).is_err());
+        assert!(s.main_merge_commit(&idea).is_none());
+        assert_eq!(git(&s.paths.root, &["rev-parse", "HEAD"]).unwrap().trim(), target.base);
+        s.shutdown().await;
     }
 
     #[tokio::test]

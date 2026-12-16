@@ -189,7 +189,7 @@ impl SettingsForm {
             retries: input(cx, "Retries per task", cfg.harness.max_task_retries.to_string()),
             seed_gb: input(cx, "Seed worktree Library up to N GB (0 = off)", cfg.harness.seed_library_max_gb.to_string()),
             auto_approve: input(cx, "Auto-approve sandbox escalations (regexes, comma separated)", cfg.harness.auto_approve_commands.join(", ")),
-            ap_parallel: input(cx, "Autopilot: features at once", cfg.autopilot.max_parallel_features.to_string()),
+            ap_parallel: input(cx, "Workflows executing at once", cfg.autopilot.max_parallel_features.to_string()),
             ap_scripts: input(cx, "Auto-approve: max scripts", cfg.autopilot.max_scripts.to_string()),
             ap_assets: input(cx, "Auto-approve: max assets", cfg.autopilot.max_assets.to_string()),
             lib_folders: input(
@@ -812,7 +812,8 @@ impl StudioApp {
         ];
         let ap_toggles = vec![
             toggle("s-ap-on", "Autopilot enabled (works through the Backlog)", d.autopilot.enabled, |c| c.autopilot.enabled = !c.autopilot.enabled),
-            toggle("s-ap-approve", "Auto-approve blueprints with no blocker/major findings within the limits", d.autopilot.auto_approve_blueprints, |c| c.autopilot.auto_approve_blueprints = !c.autopilot.auto_approve_blueprints),
+            toggle("s-ap-ahead", "Prepare blueprints while other workflows run", d.autopilot.plan_ahead, |c| c.autopilot.plan_ahead = !c.autopilot.plan_ahead),
+            toggle("s-ap-approve", "Auto-approve ready blueprints after dependency, review and scope checks", d.autopilot.auto_approve_blueprints, |c| c.autopilot.auto_approve_blueprints = !c.autopilot.auto_approve_blueprints),
             toggle("s-ap-accept", "Auto-accept assets that passed with zero warnings", d.autopilot.auto_accept_passing_assets, |c| c.autopilot.auto_accept_passing_assets = !c.autopilot.auto_accept_passing_assets),
             toggle("s-ap-resolve", "Auto-resolve new merge conflicts · back up local work, test Unity drafts and accept verified repairs", d.autopilot.auto_resolve_conflicts, |c| c.autopilot.auto_resolve_conflicts = !c.autopilot.auto_resolve_conflicts),
             toggle("s-ap-draft-qa", "Also run Unity compilation and tests on manual drafts before review", d.autopilot.validate_unity_drafts, |c| c.autopilot.validate_unity_drafts = !c.autopilot.validate_unity_drafts),
