@@ -50,6 +50,14 @@ fn section(detail: Detail, page: usize, count: usize, previous: bool) -> (Detail
 }
 
 impl Profile {
+    // An explicit navigation choice always wins over the automatic jump
+    // requested by an earlier Enter. Its read-only check may still finish.
+    pub(super) fn show_detail(&mut self, detail: Detail, page: usize) {
+        self.detail = detail;
+        self.page = page;
+        self.follow_issue = false;
+    }
+
     pub(super) fn preview(&mut self, target: BuildTarget) {
         if let Some(mut chooser) = self.chooser.take() {
             if chooser.target == target {
@@ -93,6 +101,21 @@ impl StudioApp {
                 .chooser
                 .as_ref()
                 .is_some_and(|c| self.output_root().as_ref() == Some(&c.root))
+    }
+
+    pub(super) fn owns_build_card(
+        &self,
+        root: Option<&std::path::Path>,
+        picker: bool,
+        window: &Window,
+    ) -> bool {
+        self.tab == Tab::Ship
+            && self.editor_visible()
+            && self.editor_unobstructed()
+            && self.editor.windows.main == Some(window.window_handle())
+            && root.is_some()
+            && self.output_root().as_deref() == root
+            && self.build_picker_open() == picker
     }
 
     pub(in crate::app::editor) fn build_picker_command(&self, cmd: Command) -> bool {
@@ -153,8 +176,7 @@ impl StudioApp {
         if prerequisites {
             self.reveal_build_issue(cx);
         } else {
-            self.editor.profile_check.detail = Detail::Summary;
-            self.editor.profile_check.page = 0;
+            self.editor.profile_check.show_detail(Detail::Summary, 0);
         }
         cx.notify();
     }
@@ -207,8 +229,8 @@ impl StudioApp {
             Command::Row(previous) => {
                 let count = self.checked_profile().map_or(0, |r| r.scenes.len());
                 let p = &mut self.editor.profile_check;
-                (p.detail, p.page) = section(p.detail, p.page, count, previous);
-                p.follow_issue = false;
+                let (detail, page) = section(p.detail, p.page, count, previous);
+                p.show_detail(detail, page);
             }
             Command::OpenAsset => {
                 if self.checked_profile().is_some() {
@@ -257,7 +279,7 @@ impl StudioApp {
             .gap_1()
             .child(
                 label(format!(
-                    "{} {}  Target     {} {}  Details     Enter  Check",
+                    "{} {}  Target     {} {}  Details     Enter  Inspect",
                     shortcuts::key(Command::Branch(false)),
                     shortcuts::key(Command::Branch(true)),
                     shortcuts::key(Command::Row(true)),
@@ -274,6 +296,7 @@ impl StudioApp {
                 Command::UseBuildTarget,
             ),
         ] {
+            let owner = e.profile_check.chooser.as_ref().map(|p| p.root.clone());
             let disabled = action == Command::UseBuildTarget && e.profile_check.request.is_some();
             controls = controls.child(measured(
                 e,
@@ -282,7 +305,7 @@ impl StudioApp {
                     .when(disabled, |d| d.opacity(0.45).cursor_default())
                     .when(!disabled, |d| {
                         d.on_click(cx.listener(move |s, _, w, cx| {
-                            if s.editor.windows.main == Some(w.window_handle())
+                            if s.owns_build_card(owner.as_deref(), true, w)
                                 && s.editor
                                     .profile_check
                                     .chooser
@@ -332,6 +355,22 @@ mod tests {
         }
         assert_eq!(section(Detail::Scenes, 0, 0, false), (Detail::Support, 0));
         assert_eq!(section(Detail::Support, 0, 4, true), (Detail::Scenes, 0));
+    }
+
+    #[test]
+    fn returning_to_summary_stops_auto_navigation_without_starting_another_check() {
+        let token = Arc::new(());
+        let mut p = Profile {
+            request: Some(token.clone()),
+            follow_issue: true,
+            detail: Detail::Scenes,
+            page: 1,
+            ..Default::default()
+        };
+        p.show_detail(Detail::Summary, 0);
+        assert!(!p.follow_issue);
+        assert_eq!((p.detail, p.page), (Detail::Summary, 0));
+        assert!(Arc::ptr_eq(p.request.as_ref().unwrap(), &token));
     }
 
     #[test]

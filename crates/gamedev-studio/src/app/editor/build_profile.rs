@@ -9,6 +9,16 @@ use preflight::{Detail, Report};
 use shell::{label, row};
 use studio_core::build_targets::BuildTarget;
 
+fn target_title(target: BuildTarget) -> String {
+    let label = target.label();
+    let unity = target.unity_build_target();
+    if label.eq_ignore_ascii_case(unity) {
+        label.to_owned()
+    } else {
+        format!("{label} ({unity})")
+    }
+}
+
 fn destination(target: BuildTarget, folder: &std::path::Path, name: &str, bundle: bool) -> String {
     use std::path::Component;
     // The dock can be screen-shared. Avoid exposing a configured external path.
@@ -149,9 +159,7 @@ fn select_detail(
         id,
         choice(id, name, e.profile_check.detail == detail && page == 0).on_click(cx.listener(
             move |s, _, _, cx| {
-                s.editor.profile_check.detail = detail;
-                s.editor.profile_check.page = page;
-                s.editor.profile_check.follow_issue = false;
+                s.editor.profile_check.show_detail(detail, page);
                 cx.notify();
             },
         )),
@@ -169,7 +177,10 @@ impl StudioApp {
         let e = &self.editor;
         let picker = self.build_picker_open();
         let selected = if picker {
-            e.profile_check.chooser.as_ref().map_or(selected, |c| c.target)
+            e.profile_check
+                .chooser
+                .as_ref()
+                .map_or(selected, |c| c.target)
         } else if lab {
             e.lab_target.unwrap_or_else(BuildTarget::host)
         } else {
@@ -218,11 +229,11 @@ impl StudioApp {
             .border_color(rgb(0x343a44))
             .child(
                 row()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                        "{}  ·  {}",
-                        selected.label(),
-                        selected.unity_build_target()
-                    )))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(target_title(selected)),
+                    )
                     .child(div().flex_1())
                     .child(label(if picker && remote {
                         "Target preview · Runner"
@@ -239,22 +250,28 @@ impl StudioApp {
         }
         let mut targets = row().flex_wrap();
         for target in BuildTarget::ALL {
+            let owner = root.map(std::path::Path::to_owned);
             targets = targets.child(measured(
                 e,
                 target.id(),
                 choice(target.id(), target.label(), target == selected).on_click(cx.listener(
                     move |s, _, w, cx| {
+                        // A press can outlive the rendered project or switch
+                        // from a temporary preview to the saved target card.
+                        if !s.owns_build_card(owner.as_deref(), picker, w) {
+                            return;
+                        }
                         if picker {
-                            if !s.build_picker_open() || !s.editor_unobstructed()
-                                || s.editor.windows.main != Some(w.window_handle()) { return; }
                             s.editor.profile_check.preview(target);
                             w.focus(&s.pane_focus(w), cx);
                             cx.notify();
                             return;
                         }
-                        if s.build_picker_open() { return; }
                         if let Some(studio) = s.backend.studio() {
-                            if s.editor.lab.is_some() || lab {
+                            if s.editor.lab.is_some()
+                                || lab
+                                || s.ship.loaded_for.as_ref() != Some(&studio.paths.root)
+                            {
                                 return;
                             }
                             s.ship.target = Some(target);
@@ -324,7 +341,11 @@ impl StudioApp {
                     },
                     true,
                 )
-                .on_click(cx.listener(move |s, _, _, cx| s.inspect_profile(&expected, false, cx))),
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.owns_build_card(Some(&expected.root), picker, w) {
+                        s.inspect_profile(&expected, false, cx);
+                    }
+                })),
             ));
         }
         if let Some(Blocker(detail, page, why)) = first {
@@ -345,9 +366,7 @@ impl StudioApp {
                     .child(div().min_w_0().flex_1().truncate().child(why))
                     .child("›")
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.editor.profile_check.detail = detail;
-                        s.editor.profile_check.page = page;
-                        s.editor.profile_check.follow_issue = false;
+                        s.editor.profile_check.show_detail(detail, page);
                         cx.notify();
                     })),
             ));
@@ -603,7 +622,9 @@ impl Editor {
     }
     pub(super) fn trace_profile(&self, step: &str, tab: Tab) {
         let profile = &self.profile_check;
-        let selected = self.previewed_build_target().unwrap_or_else(BuildTarget::host);
+        let selected = self
+            .previewed_build_target()
+            .unwrap_or_else(BuildTarget::host);
         let expected = self
             .lab
             .as_ref()
@@ -631,6 +652,21 @@ impl Editor {
 mod tests {
     use super::*;
     use std::path::Path;
+    #[test]
+    fn headings_keep_only_distinct_unity_identifiers() {
+        assert_eq!(
+            BuildTarget::ALL.map(target_title),
+            [
+                "Windows (Win64)",
+                "macOS (OSXUniversal)",
+                "Linux (Linux64)",
+                "Android",
+                "iOS",
+                "WebGL"
+            ]
+        );
+    }
+
     #[test]
     fn destinations_use_the_builders_layout_and_hide_external_roots() {
         for t in BuildTarget::ALL {
