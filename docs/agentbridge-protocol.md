@@ -763,6 +763,20 @@ Protocol 1 remains the control and recovery path. The opt-in interactive desktop
 
 The editor_objects command returns a bounded hierarchy snapshot, active scene, dirty state and authoritative selection. Use the supplied object ID, revision and epoch. GlobalObjectId identifies a saved object. A temporary handle expires with its Editor session. Select by ID. Pick additionally requires the snapshot tree revision, owner and a recent preview sequence. Begin, commit and cancel identify a single gesture. The Editor applies and records a committed change on the main thread. A timeout leaves the outcome unknown. Reconcile against a fresh snapshot and Unity Undo before further writes.
 
+### Project asset organization
+
+The desktop enables move and rename only in a connected, idle Edit Mode session advertising `assetMoves` and `assetReceipt=2` in `editor_objects` status. An updated `assetRevision` triggers a fresh Project index. The following desktop operations use role `studio`, the current `editorEpoch` and the existing main-thread dispatcher. They are unavailable to role tools and batch mode.
+
+| Action | Request and result |
+| --- | --- |
+| `assetLocate` | Resolve up to 512 known Unity GUIDs into current paths under Assets. Missing assets have no entry. The desktop verifies each result against the index and the metadata identity before assigning a favorite. |
+| `assetPlan` | Supply source, destination, GUID and SHA-256 of the selected file. Unity checks the imported asset and destination and returns a token and a plan that also binds the importer, dependencies, destination folder and session. A successful plan makes no file changes. |
+| `assetMove` | After the person reviews the destination, return the unchanged plan and token. The token expires after 90 seconds or when displaced or used. Unity revalidates the plan, calls AssetDatabase.MoveAsset once, and checks the main asset GUID and local file ID. The desktop verifies the resulting path, GUID and destination SHA-256. |
+
+The move is limited to supported files no larger than 16 MiB, an unchanged type and an existing, unoccupied destination under Assets. Linked paths, editing a prefab in isolation, unsaved source edits and active transform gestures prevent a move. Unity can change the serialized name of its native assets on rename. If the resulting hash differs, the bridge compares the imported properties excluding only the main object's expected name. A timeout or unverified result triggers a refresh. Check Unity before issuing any new action. The desktop never retries the move or rewrites the file directly. Use a new reviewed move to return the asset. Transform Undo, Git and merge approval remain independent.
+
+### Viewport transport
+
 On a supported local Unix host, viewport_open negotiates a separate private Unix domain socket. The one-time name comes from the random owner ID. The desktop binds inside a mode 0700 directory, accepts one peer, verifies its 32 ASCII owner bytes and removes the endpoint. Never log that owner. viewport_close is scoped to the session. The Editor holds at most two readbacks and three reusable byte buffers. Unity objects, render requests, capture and device updates run on the main thread. The writer only exchanges packets and bytes.
 
 Wire 2 frames have seven little-endian 64-bit fields followed by a BGRA8 payload. The fields are sequence, UTC capture milliseconds, cumulative producer drops, width, height, payload length and source (0 camera, 1 Game). Sequence numbers increase across both sources. Reject unknown dimensions, sources and out-of-order frames before display. A final Game frame may include screen-space UI. A camera preview does not imply a complete Game view. Use Still, Retry or Open in Unity if the stream is unavailable.

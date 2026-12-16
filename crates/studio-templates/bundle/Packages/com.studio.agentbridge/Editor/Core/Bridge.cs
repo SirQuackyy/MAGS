@@ -509,6 +509,9 @@ namespace Studio.AgentBridge
             {
                 if (req.Args["editorEpoch"] != null && (string)req.Args["editorEpoch"] != Epoch)
                     throw new CliException("Editor session changed. Refresh before continuing.");
+                if (req.Command=="editor_objects" && req.Role!="studio" &&
+                    ((string)req.Args["action"]=="assetMove" || (string)req.Args["action"]=="assetPlan" || (string)req.Args["action"]=="assetLocate"))
+                    throw new CliException("Project asset organization requires the desktop.");
                 ret = entry.Invoke(req.Args);
             }
             catch (Exception e)

@@ -1,0 +1,170 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace Studio.AgentBridge
+{
+    // Invoked by EditorObjects on the Editor thread. A plan conveys no authority
+    // outside its epoch, exact source bytes, importer state and destination.
+    internal static class EditorAssets
+    {
+        static long revision = 1;
+        static JObject pending;
+        static double expires;
+
+        static EditorAssets() { EditorApplication.projectChanged += () => revision++; }
+        internal static long Revision => revision;
+
+        static string GuidAt(string path)
+        {
+            var guid = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets);
+            if (string.IsNullOrEmpty(guid) || AssetDatabase.GUIDToAssetPath(guid) != path)
+                throw new CliException("Asset moved or still importing. Refresh Project.");
+            return guid;
+        }
+
+        static void CheckParts(string path)
+        {
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal) || path.Length > 768 ||
+                path.Any(c => char.IsControl(c) || "\\:*?\"<>|".Contains(c)) ||
+                path.Split('/').Any(p => p.Length == 0 || p.Length > 240 || p.StartsWith(".") ||
+                    p.EndsWith(".") || p.Trim() != p))
+                throw new CliException("Use a relative path inside Assets with an existing folder.");
+        }
+
+        static void CheckLocal(string path)
+        {
+            string current = ProjectPaths.RootForward;
+            foreach (var part in path.Split('/'))
+            {
+                current = Path.Combine(current, part);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new CliException("Linked paths cannot be moved from MAGS.");
+            }
+        }
+
+        static string Hash(string path)
+        {
+            using (var file = File.OpenRead(ProjectPaths.Full(path)))
+            using (var sha = SHA256.Create())
+            {
+                if (file.Length > 16*1024*1024) throw new CliException("Move large assets in Unity.");
+                return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        static JObject Plan(string source, string dest)
+        {
+            CheckParts(source);
+            CheckParts(dest);
+            var ext = Path.GetExtension(source).ToLowerInvariant();
+            if (ext != Path.GetExtension(dest).ToLowerInvariant() ||
+                !new[]{".prefab",".mat",".anim",".controller",".png",".jpg",".jpeg",".tga",".wav",".ogg",".mp3",".fbx",".glb"}.Contains(ext))
+                throw new CliException("Keep the file type. Move unsupported files in Unity.");
+            if (string.Equals(source, dest, StringComparison.OrdinalIgnoreCase))
+                throw new CliException("Choose a different name or folder.");
+            string folder = dest.Substring(0,dest.LastIndexOf('/'));
+            CheckLocal(source);
+            CheckLocal(source+".meta");
+            CheckLocal(folder);
+            if (!AssetDatabase.IsValidFolder(folder)) throw new CliException("Choose an existing Unity folder.");
+            if (folder != "Assets") CheckLocal(folder+".meta");
+            string guid = GuidAt(source);
+            var asset = AssetDatabase.LoadMainAssetAtPath(source);
+            if (!asset || EditorUtility.IsDirty(asset))
+                throw new CliException("Save the source asset in Unity before moving it.");
+            if (!AssetDatabase.IsOpenForEdit(source) || !AssetDatabase.IsOpenForEdit(source+".meta"))
+                throw new CliException("Check out the source and its metadata in Unity first.");
+            var full = ProjectPaths.Full(dest);
+            if (File.Exists(full) || Directory.Exists(full) || File.Exists(full+".meta") ||
+                Directory.Exists(full+".meta") || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(dest, AssetPathToGUIDOptions.OnlyExistingAssets)))
+                throw new CliException("That destination is occupied. Choose a different name.");
+            if (!string.IsNullOrEmpty(AssetDatabase.ValidateMoveAsset(source, dest)))
+                throw new CliException("Unity cannot move the asset to that location.");
+            return new JObject {
+                ["source"]=source, ["destination"]=dest, ["guid"]=guid,
+                ["sha256"]=Hash(source), ["importer"]=Hash(source+".meta"),
+                ["dependencies"]=AssetDatabase.GetAssetDependencyHash(source).ToString(),
+                ["folder"]=folder=="Assets" ? "Assets" : GuidAt(folder), ["epoch"]=Bridge.Epoch
+            };
+        }
+
+        internal static JObject Run(string op, JObject args)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
+                throw new CliException("Finish the current Unity operation and return to Edit Mode.");
+            if (op=="assetLocate")
+            {
+                var ids=args["guids"] as JArray;
+                if (ids==null || ids.Count>512) throw new CliException("Invalid bookmark list.");
+                var found = new JObject();
+                foreach (var candidate in ids)
+                {
+                    string guid=(string)candidate;
+                    if (guid==null || guid.Length!=32 || !guid.All(Uri.IsHexDigit))
+                        throw new CliException("Invalid asset identity.");
+                    var path=AssetDatabase.GUIDToAssetPath(guid);
+                    if (!string.IsNullOrEmpty(path) && path.StartsWith("Assets/", StringComparison.Ordinal)
+                        && !AssetDatabase.IsValidFolder(path) && AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets)==guid)
+                        found[guid]=path;
+                }
+                return new JObject {["paths"]=found,["epoch"]=Bridge.Epoch};
+            }
+            if (op=="assetPlan")
+            {
+                pending=null;
+                var plan=Plan(CliArgs.RequireStr(args,"source"),CliArgs.RequireStr(args,"destination"));
+                if ((string)plan["guid"]!=(string)args["guid"] || (string)plan["sha256"]!=(string)args["sha256"])
+                    throw new CliException("Asset changed. Refresh Project before moving.");
+                pending=new JObject {["token"]=Guid.NewGuid().ToString("N"),["plan"]=plan};
+                expires=EditorApplication.timeSinceStartup+90;
+                return pending;
+            }
+            if (op!="assetMove" || pending==null || (string)args["token"]!=(string)pending["token"])
+                throw new CliException("Review the move again.");
+            var approved=(JObject)pending["plan"];
+            pending=null; // Consume before validation or mutation. Never repeat a lost response.
+            string from=(string)approved["source"], to=(string)approved["destination"];
+            if (EditorApplication.timeSinceStartup>expires || !JToken.DeepEquals(approved,args["plan"]) ||
+                !JToken.DeepEquals(approved,Plan(from,to)))
+                throw new CliException("Move details changed. Review the move again.");
+            var source=AssetDatabase.LoadMainAssetAtPath(from);
+            if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source,out string id,out long fileId) ||
+                id!=(string)approved["guid"])
+                throw new CliException("Review the imported asset again.");
+            // Unity may rewrite the main object's serialized name during a rename.
+            // Compare the imported object, never edit or normalize the project file.
+            var nativeRename=Path.GetFileNameWithoutExtension(from)!=Path.GetFileNameWithoutExtension(to)
+                && new[]{".mat",".anim",".controller",".prefab"}.Contains(Path.GetExtension(from).ToLowerInvariant());
+            var before=nativeRename ? Properties(source) : null;
+            if (Hash(from)!=(string)approved["sha256"]) throw new CliException("Source changed.");
+            var error=AssetDatabase.MoveAsset(from,to);
+            if (!string.IsNullOrEmpty(error)) throw new CliException("Move rejected. Refresh Project and inspect Unity.");
+            revision++;
+            var moved=AssetDatabase.LoadMainAssetAtPath(to);
+            var digest=Hash(to);
+            if (!moved || GuidAt(to)!=id || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(moved,out string current,out long after) ||
+                current!=id || after!=fileId || File.Exists(ProjectPaths.Full(from)) ||
+                (digest!=(string)approved["sha256"] && (!nativeRename ||
+                    moved.name!=Path.GetFileNameWithoutExtension(to) || !JToken.DeepEquals(before,Properties(moved)))))
+                throw new CliException("Move needs verification. Refresh Project and inspect Unity.");
+            return new JObject {["guid"]=id, ["path"]=to, ["sha256"]=digest, ["epoch"]=Bridge.Epoch};
+        }
+
+        static JObject Properties(UnityEngine.Object asset)
+        {
+            var properties=JObject.Parse(EditorJsonUtility.ToJson(asset));
+            // EditorJsonUtility may wrap the fields in the Unity class name.
+            // Ignore only the main object's name. Keep nested names intact.
+            var body=properties[asset.GetType().Name] as JObject ?? properties;
+            if ((string)body["m_Name"]==asset.name) body.Remove("m_Name");
+            return properties;
+        }
+    }
+}
