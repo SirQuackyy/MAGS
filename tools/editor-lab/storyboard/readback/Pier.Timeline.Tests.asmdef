@@ -1,0 +1,6 @@
+{
+  "name": "Pier.Timeline.Tests",
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "references": ["Unity.Timeline"]
+}
