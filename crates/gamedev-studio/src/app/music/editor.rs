@@ -71,9 +71,9 @@ impl StudioApp {
         } else {"Space play · ↑↓ intensity · M/S mute/solo".to_owned()};
         let playing = self.music_ui.playing.as_deref() == Some(c.id.as_str());
         let params = mix::param_values(&p, self.music_ui.intensity, &self.music_ui.params);
-        let root_path=self.music_root();
+        let loading = self.music_ui.preview_request.active();
         let mix=super::preview_mix::describe(&c, &params, &self.music_ui.lanes, |file| {
-            self.music_ui.peaks.contains_key(file) && root_path.as_ref().is_some_and(|r|r.join(file).is_file())
+            self.music_ui.waves.peaks(file).is_some()
         });
         let focus = self.music_ui.focus.clone();
 
@@ -103,7 +103,7 @@ impl StudioApp {
                 .items_center()
                 .gap_3()
                 .child(
-                    primary("mu-play", if playing { "■  Stop" } else { "▶  Play" }, if playing { WARN } else { OK })
+                    primary("mu-play", if loading { "Cancel loading" } else if playing { "■  Stop" } else { "▶  Play" }, if playing || loading { WARN } else { OK })
                         .tooltip(tip(if cfg!(any(windows, target_os = "macos")) { format!("Play this cue’s stems together ({play_key}). Adjust intensity during playback.") } else { "Preview needs the Windows or macOS build".to_owned() }))
                         .on_click(on(cx, |a, _, cx| a.music_toggle_play(cx))),
                 )
@@ -234,9 +234,9 @@ impl StudioApp {
                 .child(button(sid(&["mu-gen", &l.id]), "Generate with AI", ACCENT).tooltip(tip("ElevenLabs, fitted to this cue's exact length (uses credits)")).on_click(on(cx, move |a, _, _| a.music_ui.confirm = Some(Confirm::GenerateLayer(g_c.clone(), g_l.clone())))))
                 .child(button(sid(&["mu-imp", &l.id]), "Import…", MUTED).on_click(on(cx, |a, _, cx| a.music_pick_files(cx))))
         } else {
-            match self.music_ui.peaks.get(&l.file) {
+            match self.music_ui.waves.peaks(&l.file) {
                 Some(peaks) => waveform(peaks, c.bars as usize, cols, head, color, gain > 0.0),
-                None => div().flex_1().h(px(WAVE_H)).flex().items_center().pl_2().rounded_sm().bg(rgb(BG)).text_xs().text_color(rgb(MUTED)).child(if self.music_root().is_some_and(|r| r.join(&l.file).is_file()) { "reading waveform…".to_owned() } else { format!("missing: {}", l.file) }),
+                None => div().flex_1().h(px(WAVE_H)).flex().items_center().pl_2().rounded_sm().bg(rgb(BG)).text_xs().text_color(rgb(MUTED)).child(self.music_ui.waves.status(&l.file)),
             }
         };
 
