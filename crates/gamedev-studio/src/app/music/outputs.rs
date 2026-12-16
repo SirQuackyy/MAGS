@@ -118,6 +118,36 @@ impl super::MusicUi {
     }
 }
 
+impl super::StudioApp {
+    // Re-check the current document, layer and project just before crossing panels.
+    pub(in crate::app) fn inspect_music_source(
+        &mut self,
+        expected: &Sources,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.tab != crate::app::Tab::Music
+            || !self.editor_visible()
+            || self.music_ui.confirm.is_some()
+            || self.music_ui.editing.is_some()
+            || self.music_ui.busy.is_some()
+            || (self.backend.studio().is_some() && self.music_session().is_none())
+        {
+            return;
+        }
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        let Some(current) = self.music_ui.review_sources(&root) else {
+            return;
+        };
+        if current != *expected || current.focus.is_none() {
+            return;
+        }
+        self.music_stop();
+        self.inspect_tool_files_at(current.files, current.focus, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

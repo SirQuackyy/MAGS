@@ -166,7 +166,7 @@ fn tool_matches(tools: &tool_list::Tools, query: &str) -> Vec<search::Item> {
     found
 }
 
-pub(super) fn measure_tool(
+pub(in crate::app) fn measure_tool(
     _name: &'static str,
     _first: bool,
     row: gpui::Stateful<gpui::Div>,

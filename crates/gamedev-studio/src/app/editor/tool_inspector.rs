@@ -303,11 +303,11 @@ impl StudioApp {
                         {
                             return;
                         }
-                        app.music_stop();
                         if let Some(sources) = current.filter(|s| s.focus.is_some()) {
-                            app.inspect_tool_files_at(sources.files, sources.focus, cx);
+                            app.inspect_music_source(&sources, cx);
                             return;
                         }
+                        app.music_stop();
                     }
                     if files.is_empty() {
                         app.show_outputs(None, cx)

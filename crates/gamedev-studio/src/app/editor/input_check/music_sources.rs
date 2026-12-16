@@ -47,13 +47,17 @@ impl StudioApp {
                     cx.notify();
                 }
             });
+            if std::env::var("MAGS_MUSIC_MANUAL").as_deref()==Ok("1") {
+                return;
+            }
+            let direct = std::env::var("MAGS_MUSIC_ACTION").as_deref() == Ok("direct");
             for step in ["open","return","finish"] {
                 cx.background_executor().timer(Duration::from_millis(1950)).await;
                 let Ok(Some((window, hit)))=this.update(cx,|app,cx|{
                     if app.backend.studio().is_some() || app.editor.connected || app.output_root().as_ref()!=Some(&root) {
                         return None;
                     }
-                    let target=app.editor.lab_targets.borrow_mut().remove("inspect-output");
+                    let target=app.editor.lab_targets.borrow_mut().remove(if direct {"inspect-stem"} else {"inspect-output"});
                     let (name,kind,duration,state,count)=app.editor.outputs.lab_audio_source(cx);
                     let active=app.music_ui.review_sources(&root)?.focus;
                     println!("MAGS_STEMS {}",serde_json::json!({

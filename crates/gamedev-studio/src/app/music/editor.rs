@@ -66,7 +66,10 @@ impl StudioApp {
         let Some(c) = self.music_ui.cue.as_ref().and_then(|id| p.cue(id)).cloned() else {
             return div().flex().flex_col().gap_2().p_3().child(div().text_sm().text_color(rgb(MUTED)).child("This project has no cues yet.")).child(button("mu-firstcue", "+ Add your first cue", ACCENT).on_click(on(cx, |a, w, cx| a.music_begin_text(TextTarget::AddCue, "", w, cx))));
         };
-        let hint = if self.editor_visible() {
+        let standalone = self.backend.studio().is_none();
+        let hint = if standalone {
+            "Click a lane · M/S mute/solo".to_owned()
+        } else if self.editor_visible() {
             format!("{} play · {}{} intensity · {}/{} mute/solo",key(Command::PreviewPlayback),key(Command::Row(true)),key(Command::Row(false)),key(Command::MusicMute),key(Command::MusicSolo))
         } else {"Space play · ↑↓ intensity · M/S mute/solo".to_owned()};
         let playing = self.music_ui.playing.as_deref() == Some(c.id.as_str());
@@ -102,11 +105,11 @@ impl StudioApp {
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(
+                .when(!standalone, |row| row.child(
                     primary("mu-play", if loading { "Cancel loading" } else if playing { "■  Stop" } else { "▶  Play" }, if playing || loading { WARN } else { OK })
                         .tooltip(tip(if cfg!(any(windows, target_os = "macos")) { format!("Play this cue’s stems together ({play_key}). Adjust intensity during playback.") } else { "Preview needs the Windows or macOS build".to_owned() }))
                         .on_click(on(cx, |a, _, cx| a.music_toggle_play(cx))),
-                )
+                ))
                 .child(
                     div()
                         .id("mu-cuehead")
@@ -160,15 +163,27 @@ impl StudioApp {
         for (i, l) in c.layers.iter().enumerate() {
             root = root.child(self.music_lane(&c, l, mix.levels[i], &params, cols, head, cx));
         }
+        if self.editor_visible() {
+            let review = self.output_root().and_then(|root| self.music_ui.review_sources(&root));
+            if let Some(sources) = review.filter(|s| s.focus.is_some()) {
+                let file = sources.files[sources.focus.unwrap()].file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let inspect = crate::app::editor::routes::measure_tool("inspect-stem", true,
+                    button("mu-source", "Inspect audio", ACCENT)
+                        .tooltip(tip("Open the source file in Review. Escape returns to this cue."))
+                        .on_click(on(cx, move |app, _, cx| app.inspect_music_source(&sources, cx))), cx);
+                root = root.child(div().flex().items_center().gap_2().child(inspect)
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(rgb(MUTED)).child(file)));
+            }
+        }
         let cid2 = c.id.clone();
-        root = root.child(
+        root = root.when(!standalone, |d| d.child(
             div()
                 .flex()
                 .gap_2()
                 .pl(px(CONTROL_W + 8.0))
                 .child(button("mu-addlayer", "+ Add layer", MUTED).tooltip(tip("A new stem lane (drums, bass, pads, melody…)")).on_click(on(cx, move |a, w, cx| a.music_begin_text(TextTarget::AddLayer(cid2.clone()), "", w, cx))))
                 .child(button("mu-import", "Import files…", MUTED).tooltip(tip("Add stems you already have (WAV/OGG/MP3/FLAC) — or drop files on this tab")).on_click(on(cx, |a, _, cx| a.music_pick_files(cx)))),
-        );
+        ));
 
         if let Some(a) = self.music_ui.analysis.as_ref().filter(|a| a.cue == c.id) {
             let (stems, notes, unreadable) = (a.stems.iter().map(|(l, s)| (l.clone(), s.clone())).collect(), a.notes.clone(), a.unreadable.clone());

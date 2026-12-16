@@ -113,7 +113,7 @@ impl StudioApp {
         if self.backend.studio().is_none() {
             #[cfg(debug_assertions)]
             if self.editor_visible() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(),Ok("music" | "music-sources")) && self.music_ui.project.is_some() {
-                return div().flex().flex_col().gap_2().child("Music preview · local fixture").child(self.music_editor(cx)).into_any_element();
+                return div().flex().flex_col().gap_2().child("Local preview · Inspect a layer to listen to its original audio.").child(self.music_editor(cx)).into_any_element();
             }
             return div().p_4().text_sm().text_color(rgb(MUTED)).child("Open a game project to compose its adaptive music.").into_any_element();
         }

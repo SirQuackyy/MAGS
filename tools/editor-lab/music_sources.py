@@ -51,6 +51,8 @@ def run(args):
                APPDATA=str(out / "preferences"), LANG="en_US.UTF-8", MAGS_EDITOR="1",
                MAGS_EDITOR_LAB=str(lab), MAGS_DISABLE_STREAM="1", MAGS_CHECK_INPUT="music-sources",
                MAGS_CHECK_DRAW="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if args.direct:
+        env["MAGS_MUSIC_ACTION"] = "direct"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
@@ -65,4 +67,5 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--still", type=Path, required=True)
+    parser.add_argument("--direct", action="store_true", help="Use the cue panel action instead of the Inspector")
     run(parser.parse_args())
