@@ -152,3 +152,5 @@ pub mod yaml_merge;
 pub mod devlog;
 
 pub use roles::Role;
+
+pub mod coordination;

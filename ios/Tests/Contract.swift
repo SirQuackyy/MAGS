@@ -8,9 +8,16 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        var waitingRun=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":1,"usageRetryAt":1797455478427,"tasks":[]}"#.utf8))
+        check(waitingRun.stateLabel=="Waiting for Codex" && waitingRun.queueExplanation?.contains("automatically")==true)
+        waitingRun.manualPause=true
+        check(waitingRun.stateLabel=="Paused" && waitingRun.queueExplanation==nil)
         let savedRun=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"cancelled","updated":1,"unconfirmedRequests":1,"tasks":[{"id":"build","role":"unity-systems","title":"Build","status":"done","attempts":1,"retries":0,"execution":{"base":"aaaaaaaaaa","output":"bbbbbbbbbb","inputs":["cccccccccc"],"paths":2,"assets":1,"runs":["Compile","EditMode"]}}]}"#.utf8))
         check(savedRun.stateLabel=="Cancelled" && savedRun.unconfirmedRequests==1)
         check(savedRun.tasks.first?.execution?.runs==["Compile","EditMode"] && savedRun.tasks.first?.execution?.inputs==["cccccccccc"])
+        let projection=try JSONDecoder().decode(DesktopActivity.self,from:Data(#"{"v":1,"feed":"desk","cursor":922,"items":[{"id":"a","title":"Demo","gate":"approved","updated":1234,"tasks":[{"id":"preview","title":"Preview","role":"animation-rigging","status":"pending","attempts":0,"retries":0,"waitReason":"Ready · waiting for an agent"}],"transitions":[{"seq":922,"kind":"task","state":"pending","at":1234,"task":"preview"}]}]}"#.utf8))
+        check(projection.cursor==922 && projection.items.first?.transitions?.first?.task=="preview")
+        check(projection.items.first?.stateLabel=="Waiting for an agent" && projection.items.first?.queueExplanation=="Ready · waiting for an agent")
         let planning=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"planning-failed","updated":1,"tasks":[],"planningFailure":"File limit reached"}"#.utf8))
         check(planning.failed && !planning.canRetry && planning.stateLabel=="Planning failed" && planning.planningFailure=="File limit reached")
         let retry=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":2,"tasks":[],"retryingPlan":true}"#.utf8))

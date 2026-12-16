@@ -26,6 +26,7 @@ impl FeatureBlueprint {
                 "include one independent final QA task".into(),
             ));
         }
+        self.resolve_staged_reviews()?;
         let mut owners = BTreeSet::new();
         let mut outputs = BTreeSet::new();
         for t in &self.tasks {
@@ -64,6 +65,89 @@ impl FeatureBlueprint {
         }
         self.activated_agents = owners.into_iter().collect();
         self.to_dag().map(|_| ())
+    }
+
+    // Newly drafted cards only, before critique and approval. Never mutate a
+    // persisted card or infer approval from the existence of a staged file.
+    fn resolve_staged_reviews(&mut self) -> Result<(), DagError> {
+        let by_id: BTreeMap<_, _> = self
+            .tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id.clone(), i))
+            .collect();
+        for a in &self.assets {
+            let owners: Vec<_> = self
+                .tasks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.produces_assets.contains(&a.id))
+                .map(|(i, _)| i)
+                .collect();
+            let [owner] = owners.as_slice() else { continue };
+            let submitters: Vec<_> = self
+                .tasks
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| {
+                    *i != *owner
+                        && t.role == a.kind.owner()
+                        && t.consumes_assets.contains(&a.id)
+                        && t.detail.contains("submit_for_review")
+                        && t.title.to_ascii_lowercase().contains("submit")
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if submitters.is_empty() {
+                continue;
+            }
+            let invalid = || {
+                DagError::Asset(format!("Unclear staged review for {}. Use a single specialist submit task as producesAssets owner. Draft and specialist reviewers must depend on task IDs and the pinned candidate hash, never on approval of their own input.",a.id))
+            };
+            let [submit] = submitters.as_slice() else {
+                return Err(invalid());
+            };
+            if self.tasks[*owner].role != a.kind.owner()
+                || self.tasks[*owner].detail.contains("submit_for_review")
+            {
+                return Err(invalid());
+            }
+            let mut staging = BTreeSet::new();
+            let mut stack = vec![*submit];
+            while let Some(i) = stack.pop() {
+                if !staging.insert(i) {
+                    continue;
+                }
+                for dep in &self.tasks[i].deps {
+                    stack.push(*by_id.get(dep).ok_or_else(invalid)?);
+                }
+            }
+            if !staging.contains(owner) {
+                return Err(invalid());
+            }
+            let self_owner_id = self.tasks[*owner].id.clone();
+            for i in staging {
+                let t = &mut self.tasks[i];
+                if !t.consumes_assets.contains(&a.id) {
+                    continue;
+                }
+                let detail = t.detail.to_ascii_lowercase();
+                let review = t.title.to_ascii_lowercase().contains("review")
+                    || detail.contains("review only");
+                if i == *owner
+                    || t.role == Role::QaTelemetry
+                    || (i != *submit && !review)
+                    || !t.deps.contains(&self_owner_id)
+                {
+                    return Err(invalid());
+                }
+                t.consumes_assets.retain(|v| v != &a.id);
+                t.detail.push_str(&format!(" Inspect the existing staged {} by path and SHA-256. Reject stale or missing evidence. Repeat affected reviews if bytes change. Do not regenerate paid output.",a.id));
+            }
+            self.tasks[*owner].produces_assets.retain(|v| v != &a.id);
+            self.tasks[*submit].produces_assets.push(a.id.clone());
+        }
+        Ok(())
     }
 
     pub(super) fn attach_producers(&self, nodes: &mut [TaskNode]) -> Result<(), DagError> {
@@ -168,6 +252,63 @@ mod tests {
             }
             assert!(b.prepare_assignments().is_err());
         }
+    }
+    #[test]
+    fn draft_review_and_submission_do_not_wait_on_their_own_approval() {
+        let mut b = two_artists();
+        let mut reviewer = b.tasks[2].clone();
+        reviewer.title = "Review staged candidate".into();
+        reviewer.deps = vec!["hook".into()];
+        reviewer.id = "review".into();
+        reviewer.consumes_assets = vec!["hook-model".into()];
+        let mut submit = b.tasks[1].clone();
+        submit.id = "submit".into();
+        submit.title = "Reconcile and submit".into();
+        submit.detail = "Use submit_for_review for hook-model".into();
+        submit.deps = vec!["hook".into(), "review".into()];
+        submit.produces_assets.clear();
+        submit.consumes_assets = reviewer.consumes_assets.clone();
+        b.tasks[2].consumes_assets = reviewer.consumes_assets.clone();
+        b.tasks.extend([reviewer, submit]);
+        b.prepare_assignments().unwrap();
+        assert!(b.tasks[1].produces_assets.is_empty());
+        assert!(b.tasks[5].consumes_assets.is_empty() && b.tasks[6].consumes_assets.is_empty());
+        assert_eq!(b.tasks[6].produces_assets, ["hook-model"]);
+        assert!(b.tasks[2].deps.contains(&"submit".into()));
+        assert_eq!(b.tasks[2].consumes_assets, ["hook-model"]);
+    }
+    #[test]
+    fn replay_staged_handoff_from_a_private_card() {
+        let Ok(file) = std::env::var("MAGS_TEST_STAGED_CARD") else {
+            return;
+        };
+        let mut b: FeatureBlueprint =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let original = b.clone();
+        b.prepare_assignments().unwrap();
+        let task = |id: &str| b.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(task("submit-sheet").produces_assets, ["CS01"]);
+        for name in ["check-form", "check-poses", "submit-sheet"] {
+            assert!(task(name).consumes_assets.is_empty());
+        }
+        assert!(task("draw-crew").produces_assets.is_empty());
+        assert_eq!(task("verify-sheet").consumes_assets, ["CS01"]);
+        assert_eq!(b.assets, original.assets);
+        let mut dag = b.to_dag().unwrap();
+        for id in ["pin-scale", "check-reuse", "draw-crew"] {
+            dag.set_status(id, TaskStatus::Done);
+        }
+        assert_eq!(dag.ready(&BTreeSet::new()), ["check-form", "check-poses"]);
+        for id in ["check-form", "check-poses"] {
+            dag.set_status(id, TaskStatus::Done);
+        }
+        assert_eq!(dag.ready(&BTreeSet::new()), ["submit-sheet"]);
+        dag.set_status("submit-sheet", TaskStatus::Done);
+        assert!(dag.ready(&BTreeSet::new()).is_empty());
+        assert_eq!(
+            dag.ready(&BTreeSet::from(["CS01".into()])),
+            ["verify-sheet"]
+        );
     }
     #[test]
     fn specialist_review_includes_preproduction_and_vfx() {

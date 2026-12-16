@@ -33,7 +33,7 @@ impl Studio {
                 n.status == TaskStatus::Done && !self.db.manually_paused(idea, Some(&k))?,
                 "task {k} incomplete"
             );
-            ensure!(n.role.needs_worktree(), "no committed output for {k}");
+            ensure!(n.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(n), "no committed output for {k}");
             let last = cp
                 .iter()
                 .filter(|c| c.task_id == k)

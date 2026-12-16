@@ -1,0 +1,126 @@
+//! Project-local durable log and projection. State and outbox rows commit together.
+//! No prompts, paths, stdout or tool inputs are put in the public event stream.
+use super::*;
+use crate::db::{now_ms, Db};
+use anyhow::Result;
+use rusqlite::{params, Connection};
+
+pub(crate) fn migrate(c: &Connection) -> Result<()> {
+    let current: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='orchestration-v1' AND value='1')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !current {
+        c.execute_batch(include_str!("store.sql"))?;
+    }
+    Ok(())
+}
+impl Db {
+    pub fn record_memory(
+        &self,
+        role: crate::roles::Role,
+        bullet: &str,
+        heading: Option<&str>,
+    ) -> Result<()> {
+        let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = crate::doctor::Redactor::from_env(Vec::new())
+            .redact(&clean(bullet.trim().trim_start_matches("- ")));
+        let section = clean(heading.unwrap_or("Notes"));
+        anyhow::ensure!(
+            !text.is_empty() && text.len() <= 400 && section.len() <= 100,
+            "Memory entry is empty or too long"
+        );
+        self.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO role_notes(role,section,body,at_ms) VALUES(?,?,?,?)",
+                params![role.dir(), section, text, now_ms()],
+            )
+        })?;
+        Ok(())
+    }
+    pub fn role_notes(&self, role: crate::roles::Role) -> Result<String> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT section,body FROM role_notes WHERE role=? ORDER BY id DESC LIMIT 32",
+            )?;
+            let rows = stmt
+                .query_map([role.dir()], |r| {
+                    Ok(format!(
+                        "- [{}] {}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows.join("\n").chars().take(6000).collect())
+        })
+    }
+    pub fn timing_history(&self) -> Result<BTreeMap<String, Vec<u64>>> {
+        self.with(|c|{
+            let mut history:BTreeMap<String,Vec<u64>>=BTreeMap::new();
+            let mut stmt=c.prepare("SELECT role,elapsed FROM worker_samples WHERE elapsed BETWEEN 1000 AND 86400000 ORDER BY seq DESC LIMIT 1024")?;
+            for row in stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u64)))?{
+                let (role,ms)=row?;history.entry(role).or_default().push(ms);
+            }
+            Ok(history)
+        })
+    }
+    pub fn decisions(&self, idea: &str) -> Result<BTreeMap<String, String>> {
+        self.with(|c|{
+            let mut stmt=c.prepare("SELECT d.task,d.reason FROM dispatch_status d JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms AND d.at_ms>?")?;
+            let values=stmt.query_map(params![idea,now_ms()-30_000],|r|Ok((r.get(0)?,r.get(1)?)))?.collect();
+            values
+        })
+    }
+    pub fn explain_dispatch(&self, idea: &str, reasons: &BTreeMap<String, String>) -> Result<bool> {
+        self.with(|c|{
+            let tx=c.unchecked_transaction()?;
+            let mut changed=false;
+            for (id,reason) in reasons{
+                let at=now_ms();
+                changed |= tx.execute("INSERT INTO dispatch_status(idea,task,reason,at_ms) SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND status IN ('ready','pending'))
+                   ON CONFLICT(idea,task) DO UPDATE SET reason=excluded.reason,at_ms=excluded.at_ms WHERE dispatch_status.reason!=excluded.reason OR dispatch_status.at_ms<?4-15000",
+                   params![idea,id,reason,at])?>0;
+            }
+            tx.commit()?;Ok(changed)
+        })
+    }
+    pub fn publish_note(&self, idea: &str, task: &str, note: &str) -> Result<()> {
+        let scrubbed = crate::doctor::Redactor::from_env(Vec::new()).redact(note);
+        let text = scrubbed.trim();
+        if text.is_empty() || text.len() > 4096 {
+            return Ok(());
+        }
+        let (kind, target) = if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+            let kind = match v["kind"].as_str() {
+                Some(
+                    x @ ("request" | "contract" | "artifact" | "blocker" | "review" | "handoff"
+                    | "ack"),
+                ) => x.to_string(),
+                _ => "note".into(),
+            };
+            let target = v["target"]
+                .as_str()
+                .filter(|s| s.len() <= 160)
+                .unwrap_or(idea)
+                .to_string();
+            (kind, target)
+        } else {
+            ("note".to_string(), idea.to_string())
+        };
+        // Only a known task can send, routing is local to this project.
+        self.with(|c|c.execute("INSERT OR IGNORE INTO team_messages(sender,task,kind,target,body,at_ms)
+            SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND status='running')
+            AND EXISTS(SELECT 1 FROM ideas WHERE id=?4) AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||?4,'mags-cancelled:'||?4))",
+            params![idea,task,kind,target,text,now_ms()]))?;
+        Ok(())
+    }
+    pub fn inbox(&self, idea: &str, task: &str) -> Result<Vec<serde_json::Value>> {
+        self.with(|c|{
+            let mut stmt=c.prepare("SELECT id,sender,task,kind,body FROM team_messages WHERE target=?1 AND NOT(sender=?1 AND task=?2) AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||sender,'mags-cancelled:'||sender)) ORDER BY id DESC LIMIT 12")?;
+            let rows=stmt.query_map(params![idea,task],|r|Ok(serde_json::json!({"id":r.get::<_,i64>(0)?,"workflow":r.get::<_,String>(1)?,"task":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"message":r.get::<_,String>(4)?})))?.collect();
+            rows
+        })
+    }
+}

@@ -1,0 +1,239 @@
+//! Fair admission across workflow loops. No worker holds a permit while waiting for a second resource.
+use super::*;
+use crate::roles::Role;
+use parking_lot::Mutex;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::sync::{Arc, LazyLock};
+type Key = (String, String);
+#[derive(Default)]
+pub struct Queue {
+    waiting: BTreeMap<Key, Bid>,
+    active: BTreeMap<Key, Bid>,
+    last: HashMap<String, u64>,
+    serial: u64,
+    ceiling: usize,
+    recover_at: i64,
+}
+#[derive(Clone)]
+struct Bid {
+    first: i64,
+    seen: i64,
+    score: i64,
+    files: BTreeSet<String>,
+    pool: &'static str,
+}
+pub fn claims(n: &TaskNode) -> BTreeSet<String> {
+    static PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:assets|docs|packages|projectsettings|design|tests)/[a-z0-9_./-]+\.[a-z0-9_]+").unwrap()
+    });
+    let text = format!("{} {}", n.title, n.detail);
+    let mut set = BTreeSet::new();
+    for m in PATH.find_iter(&text).take(64) {
+        let before = text[..m.start()]
+            .split(['.', '\n', ';'])
+            .next_back()
+            .unwrap_or("")
+            .to_lowercase();
+        if [
+            "read-only",
+            "do not modify",
+            "do not change",
+            "inspect only",
+            "frozen",
+            "read only",
+        ]
+        .iter()
+        .any(|s| before.contains(s))
+        {
+            continue;
+        }
+        let path = m.as_str().to_ascii_lowercase();
+        set.insert(path.trim_end_matches(".meta").to_owned());
+    }
+    set
+}
+pub fn needs_doc_checkout(n: &TaskNode) -> bool {
+    n.role == Role::Orchestrator
+        && claims(n).iter().any(|v| v.starts_with("docs/"))
+        && [
+            "write ",
+            "create ",
+            "save ",
+            "update ",
+            "publish ",
+            "author ",
+            "document ",
+            "edit ",
+            "revise ",
+            "record ",
+        ]
+        .iter()
+        .any(|v| {
+            format!("{} {}", n.title, n.detail)
+                .to_lowercase()
+                .contains(v)
+        })
+}
+pub fn pool(n: &TaskNode) -> &'static str {
+    match n.role {
+        Role::QaTelemetry => "Verification",
+        Role::Modeling3d | Role::AnimationRigging => "3D",
+        Role::AudioSound => "Audio",
+        Role::UiDesign2d => "Art and UI",
+        Role::UnitySystems => "Implementation",
+        _ => "Planning",
+    }
+}
+pub fn age_ms() -> i64 {
+    crate::db::now_ms()
+}
+pub struct Lease {
+    key: Key,
+    queue: Arc<Mutex<Queue>>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.queue.lock().active.remove(&self.key);
+    }
+}
+impl Queue {
+    // AIMD only limits future claims, never interrupts existing workers.
+    pub fn pressure(&mut self, now: i64, max: usize) {
+        if now >= self.recover_at {
+            self.ceiling = (if self.ceiling == 0 { max } else { self.ceiling } / 2).max(1);
+        }
+        self.recover_at = now + 30_000;
+    }
+    pub fn ceiling(&mut self, now: i64, max: usize) -> usize {
+        if self.ceiling == 0 {
+            self.ceiling = max;
+        }
+        if self.ceiling < max && now >= self.recover_at {
+            self.ceiling += 1;
+            self.recover_at = now + 30_000;
+        }
+        self.ceiling.min(max).max(1)
+    }
+    pub fn withdraw(&mut self, idea: &str) {
+        self.waiting.retain(|(i, _), _| i != idea);
+    }
+    pub fn offer(
+        &mut self,
+        idea: &str,
+        dag: &Dag,
+        eligible: &[String],
+        estimate: &Estimate,
+        priority: i64,
+        now: i64,
+    ) {
+        self.waiting
+            .retain(|(i, t), b| now - b.seen < 10_000 && (i != idea || eligible.contains(t)));
+        for id in eligible {
+            let Some(n) = dag.get(id) else { continue };
+            let key = (idea.to_owned(), id.clone());
+            if self.active.contains_key(&key) {
+                continue;
+            }
+            let score = (5 - priority.clamp(1, 5)) * 25
+                + (estimate.remaining.get(id).copied().unwrap_or(0) / 60_000).min(60) as i64
+                + estimate.impacted.get(id).copied().unwrap_or(0).min(30) as i64
+                + if n.attempts > 0 { 10 } else { 0 };
+            let bid = self.waiting.entry(key).or_insert_with(|| Bid {
+                first: now,
+                seen: now,
+                score,
+                files: claims(n),
+                pool: pool(n),
+            });
+            bid.seen = now;
+            bid.score = score;
+        }
+    }
+    /// Greedy independent set over declared paths. Aging eventually outranks fresh work.
+    pub fn order(&mut self, now: i64, max: usize) -> (Vec<Key>, BTreeMap<Key, String>) {
+        let cap = self.ceiling(now, max);
+        let mut heap = BinaryHeap::new();
+        let mut waits = BTreeMap::new();
+        let mut busy = BTreeMap::new();
+        let mut count = BTreeMap::new();
+        let mut pools = BTreeMap::new();
+        for (key, b) in &self.active {
+            for path in &b.files {
+                busy.insert(path.clone(), key.clone());
+            }
+            *count.entry(key.0.clone()).or_insert(0i64) += 1;
+            *pools.entry(b.pool).or_insert(0i64) += 1;
+        }
+        for (key, b) in &self.waiting {
+            if now.saturating_sub(b.seen) > 7500 {
+                continue;
+            }
+            let score = b.score + now.saturating_sub(b.first).max(0) / 2000
+                - count.get(&key.0).copied().unwrap_or_default() * 80
+                - pools.get(b.pool).copied().unwrap_or_default() * 12;
+            heap.push((
+                score,
+                Reverse(*self.last.get(&key.0).unwrap_or(&0)),
+                Reverse(key.clone()),
+            ));
+        }
+        let mut picked = Vec::new();
+        let mut deferred = Vec::new();
+        let mut round = HashSet::new();
+        while let Some((_, _, Reverse(k))) = heap.pop() {
+            if !round.insert(k.0.clone()) {
+                deferred.push(k);
+            } else {
+                picked.push(k);
+            }
+        }
+        let mut winners = vec![];
+        for key in picked.into_iter().chain(deferred) {
+            let bid = &self.waiting[&key];
+            if let Some(owner) = bid.files.iter().find_map(|f| busy.get(f)) {
+                waits.insert(
+                    key,
+                    format!("Waiting for shared file access held by {}", owner.1),
+                );
+                continue;
+            }
+            if winners.len() + self.active.len() >= cap {
+                waits.insert(
+                    key,
+                    format!(
+                        "Ready · waiting for an agent · {} slots{}",
+                        cap,
+                        if cap < max {
+                            " under reduced capacity"
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+                continue;
+            }
+            for f in &bid.files {
+                busy.insert(f.clone(), key.clone());
+            }
+            winners.push(key);
+        }
+        (winners, waits)
+    }
+    pub fn reserve(queue: &Arc<Mutex<Self>>, idea: &str, id: &str, max: usize) -> Option<Lease> {
+        let key = (idea.to_owned(), id.to_owned());
+        let mut q = queue.lock();
+        if !q.order(age_ms(), max).0.contains(&key) {
+            return None;
+        }
+        let bid = q.waiting.remove(&key)?;
+        q.serial += 1;
+        let clock = q.serial;
+        q.last.insert(idea.to_string(), clock);
+        q.active.insert(key.clone(), bid);
+        Some(Lease {
+            key,
+            queue: queue.clone(),
+        })
+    }
+}

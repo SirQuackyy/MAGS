@@ -17,7 +17,7 @@ pub(super) struct Worker {
     idea: String,
     task: String,
     complete: bool,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 impl Worker {
     pub(super) fn new(
@@ -31,8 +31,13 @@ impl Worker {
             idea,
             task,
             complete: false,
-            _permit: permit,
+            permit: Some(permit),
         }
+    }
+    pub(super) fn take_permit(&mut self) -> tokio::sync::OwnedSemaphorePermit {
+        self.permit
+            .take()
+            .expect("Worker permit was already transferred")
     }
     pub(super) fn finish(mut self, result: Result<()>) {
         self.owner
@@ -103,6 +108,7 @@ impl Studio {
             if self
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire)
+                || !matches!(self.gate.status(), crate::resilience::GateStatus::Open)
                 || self.db.manually_paused(id, None)?
                 || self.db.manually_paused(id, Some(task))?
                 || self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_some()
@@ -153,6 +159,7 @@ impl Studio {
         let id = id.to_owned();
         on_exit(move || {
             s.executing.lock().remove(&id);
+            s.admission.lock().withdraw(&id);
             s.sweep_sessions();
             s.wake.notify_waiters();
         })

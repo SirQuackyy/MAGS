@@ -42,6 +42,7 @@ mod budget_enforce;
 mod recovery;
 mod resource_wait;
 mod diagnosis;
+mod dispatch;
 mod parallel_tasks;
 mod evidence;
 mod slots;
@@ -108,6 +109,7 @@ pub struct Studio {
     ideation: tokio::sync::Mutex<Option<AgentSession>>,
     cancel_tx: watch::Sender<bool>,
     parallel: Arc<Semaphore>,
+    admission: Arc<Mutex<crate::coordination::admission::Queue>>,
     checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
@@ -210,14 +212,15 @@ impl Studio {
             worktrees: WorktreeManager::new(&paths.root),
             paths,
             cfg: RwLock::new(cfg),
+            gate: RateLimitGate::for_project(&db)?,
             db,
             events,
-            gate: RateLimitGate::new(),
             server: Default::default(),
             sessions: Default::default(),
             ideation: Default::default(),
             cancel_tx,
             parallel: Arc::new(Semaphore::new(parallel)),
+            admission: Default::default(),
             checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
@@ -530,6 +533,44 @@ impl Studio {
                 }
             }
         }));
+        // An account read costs no model turn. Observe early resets even
+        // while all workers are parked, including after sleep or restart.
+        let s=self.clone();
+        bg.push(tokio::spawn(async move{
+            use crate::resilience::GateStatus;
+            let mut gate=s.gate.subscribe();
+            let mut waiting=false;
+            loop {
+                let state=gate.borrow_and_update().clone();
+                match state{
+                    GateStatus::Paused{until_ms,..} if until_ms!=i64::MAX=>{
+                        waiting=true;
+                        if let GateStatus::Open=s.gate.status(){continue;}
+                        let poll=async{
+                            let client=s.server().await?;
+                            client.rate_limits().await
+                        };
+                        if let Ok(Ok(body))=tokio::time::timeout(Duration::from_secs(10),poll).await{
+                            s.gate.account_read(until_ms,&body);
+                        }
+                        let remaining=(until_ms-crate::db::now_ms()).clamp(1,60_000);
+                        tokio::select!{
+                            _=tokio::time::sleep(Duration::from_millis(remaining as u64))=>{},
+                            _=gate.changed()=>{}
+                        }
+                    }
+                    _=>{
+                        if waiting && matches!(state,GateStatus::Open) {
+                            waiting=false;
+                            s.emit(StudioEvent::RateLimit{paused_until_ms:Some(0),reason:"Codex available again".into()});
+                            s.log(Level::Info,"scheduler","Codex usage wait ended. Resuming eligible work.");
+                            s.wake.notify_waiters();
+                        }
+                        if gate.changed().await.is_err(){break;}
+                    }
+                }
+            }
+        }));
         // Autopilot backlog runner (3 s ticks; idle unless [autopilot].enabled)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -726,6 +767,9 @@ impl Studio {
                     message,
                 )),
                 AgentEvent::RateLimited { until_ms, message } => {
+                    if let (Some(id),Some(task))=(&idea,&task) {
+                        let _=db.meta_set(&format!("codex-task-wait-v1:{id}:{task}"),&until_ms.to_string());
+                    }
                     if toast_on {
                         crate::notify::toast("Codex usage limit reached", "Agents paused; they will resume automatically.");
                     }
@@ -906,7 +950,7 @@ impl Studio {
     pub fn reject_pitch(&self, pitch_id: i64, reason: &str) -> Result<()> {
         let p = self.db.pitches()?.into_iter().find(|p| p.id == pitch_id).context("pitch not found")?;
         self.db.set_pitch_status(pitch_id, "rejected", Some(reason), None)?;
-        crate::context::memory_append(&self.paths.root, Role::IdeationGeneralist, &format!("{} — rejected: {reason}", p.title), Some("Rejected ideas"))?;
+        self.db.record_memory(Role::IdeationGeneralist, &format!("{} — rejected: {reason}", p.title), Some("Rejected ideas"))?;
         Ok(())
     }
 
@@ -1724,6 +1768,7 @@ impl Studio {
             }
             // A workflow hold also fences a last-second automatic merge.
             if self.db.manually_paused(&idea,None).unwrap_or(true) {
+                self.admission.lock().withdraw(&idea);
                 tokio::select! {
                     _ = self.wake.notified() => {}
                     _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -1755,6 +1800,7 @@ impl Studio {
                     Err(_) => {}
                 }
             }
+            let ready=self.dispatch_order(&idea,&dag,ready,&satisfied,budget_blocked);
             for t in ready {
                 match self.resource_ready(&idea,&t) {
                     Ok(true) => {}
@@ -1772,6 +1818,8 @@ impl Studio {
                     Ok(Some(permit))=>permit,Ok(None)=>continue,
                     Err(e)=>{self.log(Level::Warn,"scheduler",format!("Rechecking {idea}/{t} before dispatch: {e:#}"));break;}
                 };
+                let max = self.cfg.read().harness.max_parallel_agents.max(1);
+                let Some(admission)=crate::coordination::admission::Queue::reserve(&self.admission,&idea,&t,max) else {continue};
                 if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
                 let claimed = {
                     let mut signals = self.pause_signals.lock();
@@ -1789,16 +1837,19 @@ impl Studio {
                 self.emit(StudioEvent::Task { idea: idea.clone(), task: t.clone(), status: TaskStatus::Running });
                 let worker=self.clone();
                 let current=idea.clone();
-                let lease=slots::Worker::new(worker.clone(),current.clone(),t.clone(),permit);
+                let mut lease=slots::Worker::new(worker.clone(),current.clone(),t.clone(),permit);
                 tokio::spawn(async move {
                     use futures::FutureExt;
+                    crate::codex::agent::with_capacity(lease.take_permit(),async move {
                     let joined=std::panic::AssertUnwindSafe(worker.clone().run_task_inner(&current,&t)).catch_unwind().await;
                     let result=match joined {
                         Ok(Ok(()))=>Ok(()),
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                         Err(_)=>return, // the lease parks only unfinished work
                     };
+                    drop(admission);
                     lease.finish(result);
+                    }).await;
                 });
             }
             tokio::select! {
@@ -1806,6 +1857,7 @@ impl Studio {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
             }
         }
+        self.admission.lock().withdraw(&idea);
         // Stay in `executing` until the merge queue is through, so observers (the
         // autopilot) never see "all done, not merged, not executing" mid-merge.
         if let Ok(dag) = self.load_dag(&idea) {
@@ -1897,12 +1949,15 @@ impl Studio {
         let (node, previous_thread, _) = tasks.iter().find(|(n, _, _)| n.id == task_id).cloned().context("task not found")?;
         let role = node.role;
 
+        // Planning sessions remain read-only. An approved Docs deliverable has
+        // a scoped checkout, and goes through the same role audit as any code.
+        let checked_out=role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(&node);
         // Lazy worktree only for the activated role.
         let bound=self.execution_plan(idea)?;
         let wt: PathBuf = if let Some(plan)=bound.clone(){
             let _guard=self.checkout_lock.lock();
             self.snapshot(idea,&node,&bp,plan)?
-        }else if role.needs_worktree() {
+        }else if checked_out {
             // A pre-upgrade interrupted worker may still have uncommitted
             // files in its original role checkout. Only new siblings fork.
             let legacy = previous_thread.is_some() &&
@@ -1945,14 +2000,15 @@ impl Studio {
                 }else if let Some(s) = summary {
                     upstream.push(format!("{} ({}): {}", dn.title, dn.role, tail(s, 600)));
                 }
-                if bound.is_none() && dn.role.needs_worktree() && role.needs_worktree() {
+                if bound.is_none() && (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
                     let (source,_)=self.task_checkout(idea,dn)?;
                     let branch=self.task_input(idea,dep).context("Legacy workflow requires a verified predecessor checkpoint")?;
                     if source==wt {
                         anyhow::ensure!(worktree::git(&wt,&["rev-parse","HEAD"])?.trim()==branch,
                             "Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.");
                     }else{
-                        if let MergeOutcome::Conflict(files) = worktree::merge_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"))? {
+                        let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
+                        if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
                             bail!("merge conflict pulling {dep} into {task_id}: {}. Both branches preserved.",files.join(", "))
                         }
                     }
@@ -1969,6 +2025,7 @@ impl Studio {
                 .filter_map(|i| {
                     let dest = i.destination.clone()?;
                     let preset = crate::unity_meta::import_preset(i.kind, &dest, &i.auto_report).map(|(p, _)| p).unwrap_or_else(|| "none".into());
+                    if bound.is_some(){return Some(format!("{dest} (verified bytes and importer settings must be preserved)"))}
                     Some(format!("{dest} (import preset `{preset}` — apply with unity_import_settings if the Editor was offline at accept time)"))
                 })
                 .collect();
@@ -2012,7 +2069,7 @@ impl Studio {
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
         // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
-        let cp = if role.needs_worktree() {
+        let cp = if checked_out {
             let cp = checkpoint::create(&self.db, &wt, idea, task_id, &format!("before {}", node.title), Some(&s.thread_id), &json!({"turns": s.turns.len()}))?;
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp.step, id: cp.id, label: cp.label.clone() });
             Some(cp)
@@ -2025,7 +2082,7 @@ impl Studio {
         let db = self.db.clone();
         let cp_id = cp.as_ref().map(|c| c.id);
         let first_turn = Arc::new(Mutex::new(true));
-        let snap_wt = role.needs_worktree().then(|| wt.clone());
+        let snap_wt = checked_out.then(|| wt.clone());
         let snap_thread = s.thread_id.clone();
         let sink: Sink = Arc::new(move |e: AgentEvent| {
             if let (AgentEvent::TurnStarted { turn_id }, Some(id)) = (&e, cp_id) {
@@ -2055,6 +2112,7 @@ impl Studio {
         if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
             upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));
         }
+        self.append_context(idea,&node,&mut upstream);
         if let Some(raw)=self.db.meta_get(&format!("inputs-v1:{idea}:{task_id}"))?{
             upstream.push(format!("Approved input snapshot, output and effect constraints. Do not widen scope or import other branches: {raw}"));
         }
@@ -2086,7 +2144,7 @@ impl Studio {
             self.remote_sync_down(r, idea, role, &wt, &node.title).await?;
         }
 
-        if role.needs_worktree() {
+        if checked_out {
             // Shell writes never produce fileChange items: sweep the whole worktree too.
             let reverted = self.guard_sweep(&wt, role, idea)?;
             for r in &reverted {
@@ -2095,6 +2153,11 @@ impl Studio {
             crate::unity_meta::ensure_meta_files(&wt)?;
             worktree::commit_all(&wt, &format!("{role}: {} ({idea})", node.title))?;
             let cp2 = checkpoint::create(&self.db, &wt, idea, task_id, &format!("after {}", node.title), None, &json!({"status": format!("{:?}", outcome.status)}))?;
+            if let Some(start)=cp.as_ref() {
+                if let Err(e)=crate::coordination::artifacts::index(&self.db,&wt,&start.commit_oid,&cp2.commit_oid){
+                    self.log(Level::Warn,"checkpoint",format!("Could not index changed paths for {task_id}. Keep all validation enabled. {e}"));
+                }
+            }
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp2.step, id: cp2.id, label: cp2.label.clone() });
         }
         let final_summary = if outcome.final_message.chars().count() > 3800 {
@@ -2399,7 +2462,7 @@ impl Studio {
                 let mut seen = vec![];
                 for id in d.topo_order() {
                     let r = d.get(&id).unwrap().role;
-                    if r.needs_worktree() && !seen.contains(&r) {
+                    if (r.needs_worktree() || crate::coordination::admission::needs_doc_checkout(d.get(&id).unwrap())) && !seen.contains(&r) {
                         seen.push(r);
                     }
                 }

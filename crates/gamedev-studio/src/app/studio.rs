@@ -667,9 +667,34 @@ impl StudioApp {
                     Err(_)=>out=out.child(hint("Provider receipts unavailable. Verify previous requests before retrying.")),
                 }
                 let rows=studio.db.tasks(id).unwrap_or_default();
+                let decisions=studio.db.decisions(id).unwrap_or_default();
+                let schedule=studio_core::dag::Dag::from_nodes(rows.iter().map(|(n,_,_)|n.clone()).collect()).ok().map(|g|studio.simulate_workflow(&g));
+                if let Some(s)=&schedule {
+                    if !s.path.is_empty() {
+                        out=out.child(hint(format!("Longest remaining path · {}",s.path.join(" → "))));
+                    }
+                    if let Some([p10,p50,p90])=s.forecast_minutes {
+                        out=out.child(hint(format!("Estimated work · {p50} min ({p10}–{p90} min) · excludes queues and approvals")));
+                    }
+                    if self.nav.show_graph{
+                        if let Ok(effect)=studio.db.project_impact(id){
+                            if !effect.workflows.is_empty(){
+                                out=out.child(hint(format!("{} other workflows depend on this work",effect.workflows.len())));
+                            }
+                            if !effect.cycle.is_empty(){
+                                out=out.child(hint(format!("Dependency cycle · {}",effect.cycle.join(" · "))));
+                            }
+                        }
+                        out=out.child(hint(format!("{} stages · up to {} parallel tasks · {} of {} links shown · {} possible file conflicts",s.longest,s.peak,s.visible,s.edges,s.conflicts.len())));
+                    }
+                }
                 let flags=studio.db.meta_prefixed(&format!("mags-pause:{id}/")).unwrap_or_default();
                 let draining=studio.db.meta_prefixed(&format!("mags-drain:{id}/")).unwrap_or_default();
                 let finished=rows.iter().filter(|(n,_,_)|n.status==TaskStatus::Done).map(|(n,_,_)|n.id.clone()).collect::<std::collections::HashSet<_>>();
+                let quota=match studio.gate.status(){
+                    studio_core::resilience::GateStatus::Paused{until_ms,..} if until_ms!=i64::MAX=>Some(until_ms.to_string()),
+                    _=>None
+                };
                 let mut rows=rows;
                 rows.sort_by_key(|(n,_,_)|match n.status{TaskStatus::AwaitingReview|TaskStatus::Failed=>0,TaskStatus::Running=>1,TaskStatus::Done|TaskStatus::Cancelled=>3,_=>2});
                 for (n,_,summary) in rows {
@@ -680,6 +705,7 @@ impl StudioApp {
                     let receipt=if n.status==TaskStatus::Done{studio.task_evidence(id,&n.id).ok().flatten()}else{None};
                     let unmet=n.deps.iter().filter(|k|!finished.contains(*k)).cloned().collect::<Vec<_>>();
                     let label=if stopping {"Pausing".to_owned()}else if paused{"Paused".into()}else{match n.status{
+                        TaskStatus::Running if quota.is_some() && studio.db.meta_get(&format!("codex-task-wait-v1:{id}:{}",n.id)).ok().flatten()==quota=>"Waiting for Codex · resumes automatically".into(),
                         TaskStatus::Running=>"Working".into(),TaskStatus::Done if receipt.is_some()=>"Output verified".into(),
                         TaskStatus::AwaitingReview=>"Needs you · review".into(),TaskStatus::Failed=>"Needs you · failed".into(),
                         TaskStatus::Pending|TaskStatus::Ready if !unmet.is_empty()=>format!("Waiting for {}",unmet.join(", ")),
@@ -699,10 +725,16 @@ impl StudioApp {
                             })));
                     }
                     let mut block=card().child(row);
+                    if !paused && !stopping {
+                        if let Some(reason)=decisions.get(&n.id){block=block.child(hint(reason.clone()));}
+                    }
                     if expanded {
                         if let Some(lines)=receipt{
                             block=block.child(title("Recorded evidence"));
                             for line in lines {block=block.child(hint(line));}
+                        }
+                        if let Some(stats)=&schedule{
+                            block=block.child(hint(format!("{} · {} downstream tasks",studio_core::coordination::admission::pool(&n),stats.impacted.get(&n.id).copied().unwrap_or_default())));
                         }
                         let result=summary.filter(|v|!v.trim().is_empty()).unwrap_or_else(||match n.status {
                             TaskStatus::Cancelled=>"Cancelled before completion.",TaskStatus::Paused=>"Paused. No result recorded yet.",

@@ -56,12 +56,18 @@ pub enum DagError {
 pub struct Dag {
     nodes: BTreeMap<String, TaskNode>,
     order: Vec<String>,
+    children: BTreeMap<String, Vec<String>>,
 }
 
 impl Dag {
     pub fn from_nodes(nodes: Vec<TaskNode>) -> Result<Self, DagError> {
         let mut dag = Dag::default();
-        for n in nodes {
+        for mut n in nodes {
+            let mut seen = BTreeSet::new();
+            n.deps.retain(|id| seen.insert(id.clone()));
+            for parent in &n.deps {
+                dag.children.entry(parent.clone()).or_default().push(n.id.clone());
+            }
             if dag.nodes.contains_key(&n.id) {
                 return Err(DagError::Duplicate(n.id));
             }
@@ -82,8 +88,7 @@ impl Dag {
         }
         let topo = self.topo_order();
         if topo.len() != self.nodes.len() {
-            let done: BTreeSet<_> = topo.into_iter().collect();
-            let cyc = self.order.iter().filter(|id| !done.contains(*id)).cloned().collect();
+            let cyc = crate::coordination::cycles(&self.nodes.iter().map(|(k,n)|(k.clone(),n.deps.clone())).collect()).into_iter().flatten().collect();
             return Err(DagError::Cycle(cyc));
         }
         Ok(())
@@ -95,19 +100,13 @@ impl Dag {
             self.nodes.values().map(|n| (n.id.as_str(), n.deps.len())).collect();
         let mut q: VecDeque<&str> =
             self.order.iter().map(String::as_str).filter(|id| indeg[id] == 0).collect();
-        let mut consumers:BTreeMap<&str,Vec<&str>>=BTreeMap::new();
-        for id in &self.order{
-            for dependency in &self.nodes[id].deps{
-                consumers.entry(dependency).or_default().push(id);
-            }
-        }
         let mut out=Vec::with_capacity(self.order.len());
         while let Some(id)=q.pop_front(){
             out.push(id.to_owned());
-            for child in consumers.get(id).into_iter().flatten(){
-                let count=indeg.get_mut(child).unwrap();
-                *count-=1;
-                if *count==0{q.push_back(child);}
+            for other in self.dependents(id) {
+                let e = indeg.get_mut(other.as_str()).unwrap();
+                *e -= 1;
+                if *e == 0 { q.push_back(other); }
             }
         }
         out
@@ -122,6 +121,24 @@ impl Dag {
             layer.insert(id, l);
         }
         layer
+    }
+
+    pub fn dependents(&self, id: &str) -> &[String] {
+        self.children.get(id).map(Vec::as_slice).unwrap_or_default()
+    }
+    /// Only for drawing. Never use reduced edges for merge, input validation or QA.
+    pub fn display_edges(&self) -> BTreeMap<String,Vec<String>> {
+        let mut all: BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
+        let mut display=BTreeMap::new();
+        for id in self.topo_order(){
+            let parents=&self.nodes[&id].deps;
+            let mut indirect=BTreeSet::new();
+            for p in parents {indirect.extend(all[p].iter().cloned());}
+            display.insert(id.clone(),parents.iter().filter(|d|!indirect.contains(*d)).cloned().collect());
+            indirect.extend(parents.iter().cloned());
+            all.insert(id,indirect);
+        }
+        display
     }
 
     pub fn get(&self, id: &str) -> Option<&TaskNode> {
@@ -181,14 +198,11 @@ impl Dag {
     /// Mark every transitive dependent of a failed task as cancelled.
     pub fn cancel_dependents(&mut self, failed: &str) -> Vec<String> {
         let mut cancelled = vec![];
-        let mut consumers:BTreeMap<String,Vec<String>>=BTreeMap::new();
-        for n in self.nodes.values(){
-            for dep in &n.deps{consumers.entry(dep.clone()).or_default().push(n.id.clone());}
-        }
         let mut frontier = vec![failed.to_owned()];
         while let Some(f) = frontier.pop() {
-            for d in consumers.remove(&f).unwrap_or_default(){
-                if self.nodes[&d].status.is_terminal(){continue;}
+            let deps: Vec<_> = self.dependents(&f).iter()
+                .filter(|d| !self.nodes[*d].status.is_terminal()).cloned().collect();
+            for d in deps {
                 self.set_status(&d, TaskStatus::Cancelled);
                 cancelled.push(d.clone());
                 frontier.push(d);

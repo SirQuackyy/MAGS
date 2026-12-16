@@ -131,7 +131,8 @@ impl Studio {
     ) -> Result<Vec<CritiqueFinding>> {
         let critics = bp.review_roles();
         let results = futures::future::join_all(critics.into_iter().map(|role| async move {
-            let _permit = self.parallel.acquire().await?;
+            self.gate.wait_open().await;
+            let permit = self.parallel.clone().acquire_owned().await?;
             self.ensure_open_workflow(id)?;
             let spec = self.spec(
                 role,
@@ -147,9 +148,8 @@ impl Studio {
                 id,
             );
             let prompt = format!("{}\n{context}", blueprint::critique_prompt(role, bp));
-            let out = s
-                .drive(&prompt, Some(blueprint::critique_schema()), &ctl)
-                .await?;
+            let out = crate::codex::agent::with_capacity(permit,
+                s.drive(&prompt, Some(blueprint::critique_schema()), &ctl)).await?;
             ensure!(
                 out.status == TurnStatus::Completed,
                 "{role} review did not finish"
@@ -243,7 +243,8 @@ impl Studio {
                         round + 1
                     ),
                 )?;
-                let _permit = self.parallel.acquire().await?;
+                self.gate.wait_open().await;
+                let permit = self.parallel.clone().acquire_owned().await?;
                 if session.is_none() {
                     let spec = self.spec(
                         Role::Orchestrator,
@@ -256,7 +257,7 @@ impl Studio {
                     session = Some(self.new_session(spec).await?);
                 }
                 let prompt=format!("{}\n{context}\nPreserve the requested scope, prerequisite IDs, verification obligations and constraints. Resolve actionable feedback in the plan. Do not relabel, remove tests or move requirements to bypass a gate.",blueprint::drafting_prompt(&row.prompt,c.kind,&suggested,&row.constraints,previous.as_ref()));
-                match self.draft(session.as_mut().unwrap(), &prompt, &ctl).await {
+                match crate::codex::agent::with_capacity(permit,self.draft(session.as_mut().unwrap(), &prompt, &ctl)).await {
                     Ok(bp) => bp,
                     Err(e) if best.is_some() => {
                         self.log(Level::Warn, "blueprint", format!("Revision stopped: {e:#}"));

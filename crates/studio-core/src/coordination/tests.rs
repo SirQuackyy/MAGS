@@ -1,0 +1,119 @@
+use super::*;
+use crate::{db::Db, roles::Role};
+use std::sync::Arc;
+fn task(id: &str, deps: &[&str]) -> TaskNode {
+    TaskNode {
+        id: id.into(),
+        role: Role::UnitySystems,
+        title: id.into(),
+        detail: String::new(),
+        deps: deps.iter().map(|s| s.to_string()).collect(),
+        consumes_assets: vec![],
+        attempts: 0,
+        status: TaskStatus::Pending,
+    }
+}
+#[test]
+fn reduction_preserves_all_inputs_and_cycles_only_name_participants() {
+    let dag = Dag::from_nodes(vec![
+        task("a", &[]),
+        task("b", &["a"]),
+        task("qa", &["a", "b", "b"]),
+    ])
+    .unwrap();
+    assert_eq!(dag.display_edges()["qa"], ["b"]);
+    assert_eq!(dag.get("qa").unwrap().deps, ["a", "b"]);
+    let stats = estimate(
+        &dag,
+        &BTreeMap::from([("unity-systems".into(), vec![60000; 10])]),
+    );
+    assert_eq!(stats.forecast_minutes, Some([3; 3]));
+    assert_eq!(stats.impacted["a"], 2);
+    assert_eq!(stats.path, ["a", "b", "qa"]);
+    let bad = Dag::from_nodes(vec![
+        task("a", &["b"]),
+        task("b", &["a"]),
+        task("c", &["b"]),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        bad,
+        crate::dag::DagError::Cycle(vec!["a".into(), "b".into()])
+    );
+}
+#[test]
+fn dispatch_ages_shares_and_releases_files_on_drop() {
+    let q = Arc::new(parking_lot::Mutex::new(admission::Queue::default()));
+    let mut n = task("edit", &[]);
+    n.detail = "Write Assets/Player.cs".into();
+    let dg = Dag::from_nodes(vec![n]).unwrap();
+    let e = estimate(&dg, &Default::default());
+    let now = admission::age_ms();
+    for (idea, priority) in [("a", 1), ("b", 5)] {
+        q.lock()
+            .offer(idea, &dg, &["edit".into()], &e, priority, now);
+    }
+    let permit = admission::Queue::reserve(&q, "a", "edit", 8).unwrap();
+    assert!(admission::Queue::reserve(&q, "b", "edit", 8).is_none());
+    drop(permit);
+    assert!(admission::Queue::reserve(&q, "b", "edit", 8).is_some());
+    q.lock().pressure(now, 8);
+    assert_eq!(q.lock().ceiling(now, 8), 4);
+    assert_eq!(q.lock().ceiling(now + 30001, 8), 5);
+}
+#[test]
+fn atomic_transitions_recheck_ready_and_route_messages() {
+    let d = Db::open_in_memory().unwrap();
+    let a = d.create_idea("a", "a", "Full-Feature", None).unwrap();
+    let b = d.create_idea("b", "b", "Full-Feature", None).unwrap();
+    d.upsert_tasks(&a, &[task("first", &[]), task("second", &["first"])])
+        .unwrap();
+    assert!(!d.reserve_task(&a, "second").unwrap());
+    assert!(d.reserve_task(&a, "first").unwrap());
+    let body = serde_json::json!({"kind":"request","target":b,"message":"check API"}).to_string();
+    for _ in 0..2 {
+        d.publish_note(&a, "first", &body).unwrap();
+    }
+    assert_eq!(d.inbox(&b, "answer").unwrap().len(), 1);
+    d.set_task_status(&a, "first", TaskStatus::Done).unwrap();
+    assert!(d.reserve_task(&a, "second").unwrap());
+    assert_eq!(
+        d.with(|c| c.query_row(
+            "SELECT count(*) FROM workflow_events WHERE state='running'",
+            [],
+            |r| r.get::<_, i64>(0)
+        ))
+        .unwrap(),
+        2
+    );
+    d.with(|c| c.execute_batch("BEGIN;UPDATE tasks SET status='done';ROLLBACK;"))
+        .unwrap();
+    assert_eq!(
+        d.with(|c| c.query_row(
+            "SELECT count(*) FROM workflow_events WHERE state='done'",
+            [],
+            |r| r.get::<_, i64>(0)
+        ))
+        .unwrap(),
+        1
+    );
+    for _ in 0..2 {
+        d.record_memory(Role::UnitySystems, "Entry", None).unwrap();
+    }
+    assert_eq!(
+        d.role_notes(Role::UnitySystems)
+            .unwrap()
+            .matches("Entry")
+            .count(),
+        1
+    );
+}
+#[test]
+fn docs_ownership_is_scoped_to_written_deliverables() {
+    let mut n = task("freeze", &[]);
+    n.role = Role::Orchestrator;
+    n.detail = "Write Docs/Design/HJB-28/Interactions.md, revision C1.".into();
+    assert!(admission::needs_doc_checkout(&n));
+    n.detail = "Inspect only Docs/Design/HJB-28/Interactions.md".into();
+    assert!(!admission::needs_doc_checkout(&n));
+}

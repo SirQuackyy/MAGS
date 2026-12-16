@@ -831,7 +831,7 @@ struct DesktopProgress: Identifiable {
             let source="mac-"+device.feed
             for run in device.items {
                 let id=source+"/"+run.id
-                let status=run.failed ? "failed" : run.manualPause != true && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
+                let status=run.failed ? "failed" : run.manualPause != true && run.usageRetryAt == nil && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
                 let nodes=run.tasks.map{ LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }
                 let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:nodes)
                 byID[id]=DesktopProgress(feed:device.feed,row:row)
@@ -862,6 +862,12 @@ struct DesktopActivity: Decodable, Identifiable {
     let feed: String
     let items: [Run]
     var removed:[String]? = nil
+    var cursor:Int64? = nil
+    struct Transition:Decodable {
+        let seq,at:Int64
+        let kind,state:String
+        let task:String?
+    }
     var id: String { feed }
 
     struct Run: Decodable, Identifiable {
@@ -875,7 +881,19 @@ struct DesktopActivity: Decodable, Identifiable {
         var originalTitle: String? = nil
         var planningFailure: String? = nil
         var unconfirmedRequests: Int? = nil
+        var usageRetryAt: Int64? = nil
         var retryingPlan: Bool? = nil
+        var transitions:[Transition]? = nil
+        var capacityWait: Bool { tasks.contains { $0.waitReason?.hasPrefix("Ready ·") == true } }
+        var queueExplanation: String? {
+            if let at=usageRetryAt, manualPause != true, !failed, gate != "cancelled" {
+                let next=Date(timeIntervalSince1970:Double(at)/1000).formatted(date:.abbreviated,time:.shortened)
+                return "MAGS will resume automatically when Codex usage resets. Retry scheduled for " + next + "."
+            }
+            guard gate=="approved",manualPause != true,!failed,!allDone,!tasks.contains(where:{$0.status=="running"}) else {return nil}
+            let rows=tasks.filter { ["ready","pending"].contains($0.status) && $0.manualPause != true }
+            return rows.first(where:{$0.waitReason?.hasPrefix("Ready ·")==true})?.waitReason ?? rows.compactMap(\.waitReason).first
+        }
         var manualPause:Bool? = nil
         var controlRevision:String? = nil
         var unfinished:Bool { tasks.contains { !["done","failed","cancelled"].contains($0.status) } }
@@ -897,6 +915,7 @@ struct DesktopActivity: Decodable, Identifiable {
             if manualPause==true { return tasks.contains(where:{$0.pausing==true}) ? "Pausing" : "Paused" }
             if gate=="planning-failed" { return "Planning failed" }
             if failed { return "Failed" }
+            if usageRetryAt != nil && !allDone {return "Waiting for Codex"}
             if retryingPlan == true && ["drafting","critiquing","revising"].contains(gate) { return "Retrying plan" }
             if allDone {
                 switch mergeState {
@@ -910,6 +929,8 @@ struct DesktopActivity: Decodable, Identifiable {
             }
             if tasks.contains(where: { $0.status == "running" }) { return "Running" }
             if tasks.contains(where: { $0.status == "paused" }) { return "Paused" }
+            if tasks.contains(where:{$0.status=="awaiting-review"}) {return "Review assets"}
+            if gate=="approved" && tasks.contains(where:{["pending","ready"].contains($0.status)}) {return capacityWait ? "Waiting for an agent" : "Queued"}
             return gate.replacingOccurrences(of:"-",with:" ").capitalized
         }
     }
@@ -930,6 +951,7 @@ struct DesktopActivity: Decodable, Identifiable {
             let paths, assets: Int
         }
         var execution: Execution? = nil
+        var waitReason:String? = nil
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)

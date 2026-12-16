@@ -186,7 +186,9 @@ impl Studio {
                 let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep|msg==format!("harness error: merge conflict pulling {dep} into {}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",t.id,t.role.dir()));
                 let capacity =
                     msg.starts_with("harness error: thread/start failed") && file_pressure(msg);
-                if !(capacity || notes || (queue && crate::unity::batch_available()?)) {
+                let metadata=policy.auto_resolve_conflicts && t.deps.iter().any(|d|msg.strip_prefix(&format!("harness error: merge conflict pulling {d} into {}: ",t.id))
+                    .and_then(|v|v.strip_suffix(". Both branches preserved.")).is_some_and(|v|v.split(", ").all(|p|p.starts_with("Assets/")&&p.ends_with(".cs.meta"))));
+                if !(capacity || notes || metadata || (queue && crate::unity::batch_available()?)) {
                     safe = false;
                     break;
                 }
@@ -195,7 +197,7 @@ impl Studio {
                     t.id.clone(),
                     if capacity {
                         "capacity"
-                    } else if notes {
+                    } else if metadata { "script-import" } else if notes {
                         "notes"
                     } else {
                         "unity"
@@ -240,6 +242,8 @@ impl Studio {
     }
     pub(super) fn note_capacity(&self, why: &str) {
         if file_pressure(why) {
+            let max=self.cfg.read().harness.max_parallel_agents.max(1);
+            self.admission.lock().pressure(crate::db::now_ms(),max);
             self.autopilot.lock().capacity_until = crate::db::now_ms() + 30_000;
             self.log(
                 Level::Warn,

@@ -263,6 +263,7 @@ impl Studio {
         let full=format!("{source} · {} · {} recorded failure(s)\n{}\n\nReported error\n{}\n\nProposed fix\n{}\n\nVerification\n{}\n\nNext step\n{}\n{} completed tasks preserved{}\n{}",
             n.role.display_name(),n.attempts+1,clip(&advice.cause,320),clip(&reason,580),clip(&advice.repair,560),clip(&advice.verify,350),next,done,cp,tail(&details,850));
         self.db.set_task_summary(idea, task, &full)?;
+        let _=self.db.with(|c| c.execute("INSERT OR IGNORE INTO failure_history(idea,task,attempt,fingerprint,report,at_ms) VALUES(?,?,?,?,?,?)",rusqlite::params![idea,task,n.attempts+1,fingerprint,full,crate::db::now_ms()]));
         if auto {
             self.fail_or_retry(idea, task, &reason)
         } else {

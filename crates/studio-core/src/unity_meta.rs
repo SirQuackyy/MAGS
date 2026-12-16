@@ -126,12 +126,40 @@ fn dir_size(p: &Path) -> u64 {
     walkdir::WalkDir::new(p).into_iter().flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
 }
 
+/// Materialize each artifact into a private staging directory. Never hardlink
+/// Unity's mutable files. APFS can clone files and Linux can use FICLONE.
+fn seed_file(src:&Path,dst:&Path)->std::io::Result<()>{
+    #[cfg(target_os="macos")]
+    {
+        use std::{ffi::CString,os::unix::ffi::OsStrExt};
+        let a=CString::new(src.as_os_str().as_bytes())?;
+        let b=CString::new(dst.as_os_str().as_bytes())?;
+        const CLONE_NOFOLLOW:u32=1; // Darwin sys/clonefile.h
+        // SAFETY: both nul-terminated paths live through this synchronous call.
+        if unsafe{libc::clonefile(a.as_ptr(),b.as_ptr(),CLONE_NOFOLLOW)}==0{return Ok(())}
+    }
+    #[cfg(target_os="linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let input=std::fs::File::open(src)?;
+        let mut output=std::fs::File::create_new(dst)?;
+        // SAFETY: both descriptors stay open, FICLONE takes an integer source fd.
+        if unsafe{libc::ioctl(output.as_raw_fd(),libc::FICLONE as _,input.as_raw_fd())}!=0{
+            std::io::copy(&mut &input,&mut output)?;
+        }
+        output.set_permissions(input.metadata()?.permissions())?;
+    }
+    #[cfg(not(target_os="linux"))]
+    std::fs::copy(src,dst)?;
+    Ok(())
+}
+
 /// Copy `<main>/Library` into `<worktree>/Library` (skipping caches that are
 /// shared or rebuilt) when the worktree has none and it is under `max_gb`.
 pub fn seed_library(main_root: &Path, worktree: &Path, max_gb: f64) -> Result<Option<u64>> {
     let src = main_root.join("Library");
     let dst = worktree.join("Library");
-    if max_gb <= 0.0 || !src.is_dir() || dst.join("ArtifactDB").exists() || dst.join("SourceAssetDB").exists() {
+    if !max_gb.is_finite() || max_gb <= 0.0 || !src.is_dir() || src.is_symlink() || dst.exists() || dst.is_symlink() {
         return Ok(None);
     }
     let size: u64 = std::fs::read_dir(&src)?
@@ -142,21 +170,26 @@ pub fn seed_library(main_root: &Path, worktree: &Path, max_gb: f64) -> Result<Op
     if size as f64 > max_gb * 1024.0 * 1024.0 * 1024.0 {
         return Ok(None);
     }
+    // Publish only a complete warm seed. A failed copy never leaves a seemingly
+    // usable ArtifactDB, and an existing Library is always owned by its Editor.
+    let stage=tempfile::Builder::new().prefix(".mags-seed-").tempdir_in(worktree)?;
     for e in walkdir::WalkDir::new(&src).min_depth(1).into_iter().filter_entry(|e| {
         e.depth() != 1 || !LIBRARY_SKIP.iter().any(|s| e.file_name() == *s)
     }) {
         let e = e?;
         let rel = e.path().strip_prefix(&src).unwrap();
-        let target = dst.join(rel);
+        let target = stage.path().join(rel);
         if e.file_type().is_dir() {
             std::fs::create_dir_all(&target)?;
         } else if e.file_type().is_file() {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::copy(e.path(), &target).with_context(|| format!("copy {}", e.path().display()))?;
+            seed_file(e.path(), &target).with_context(|| format!("copy {}", e.path().display()))?;
         }
     }
+    if dst.exists() || dst.is_symlink() {return Ok(None)}
+    std::fs::rename(stage.path(),&dst)?;
     Ok(Some(size))
 }
 
@@ -277,6 +310,8 @@ mod tests {
         std::fs::create_dir_all(main.path().join("Library/Bee/x")).unwrap();
         assert!(seed_library(main.path(), wt.path(), 1.0).unwrap().is_some());
         assert!(wt.path().join("Library/Artifacts/aa/x").exists());
+        std::fs::write(wt.path().join("Library/Artifacts/aa/x"),b"new").unwrap();
+        assert_eq!(std::fs::read(main.path().join("Library/Artifacts/aa/x")).unwrap(),b"123");
         assert!(!wt.path().join("Library/PackageCache").exists());
         assert!(!wt.path().join("Library/Bee").exists());
         assert!(seed_library(main.path(), wt.path(), 1.0).unwrap().is_none(), "already seeded");

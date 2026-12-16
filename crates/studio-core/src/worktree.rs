@@ -8,6 +8,7 @@
 //! flow downstream. MAGS handles Unity conflicts without launching a GUI.
 
 mod automatic;
+mod sidecars;
 
 use crate::roles::Role;
 use anyhow::{bail, Context, Result};
@@ -347,6 +348,9 @@ pub(crate) fn carry_mac_packages(root: &Path, wt: &Path) -> Result<bool> {
 /// Merge `branch` into the branch checked out in `worktree` (`--no-ff`). On
 /// conflict the merge is aborted and conflicted paths are returned.
 pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<MergeOutcome> {
+    merge_task_branch(worktree,branch,message,false)
+}
+pub(crate) fn merge_task_branch(worktree:&Path,branch:&str,message:&str,allow_generated:bool)->Result<MergeOutcome>{
     let before = git(worktree, &["rev-parse", "HEAD"])?;
     let mut command = studio_proc::std_command(studio_proc::Tool::Git.default_program());
     command.args(["-c", "user.name=MAGS", "-c", "user.email=studio@localhost",
@@ -366,6 +370,12 @@ pub fn merge_branch(worktree: &Path, branch: &str, message: &str) -> Result<Merg
         .lines()
         .map(str::to_owned)
         .collect();
+    if allow_generated && conflicts.iter().all(|p|p.ends_with(".cs.meta")) && !conflicts.is_empty() {
+        match sidecars::adopt(worktree,&conflicts,message){
+            Ok(true)=>return Ok(MergeOutcome::Merged),
+            _=>{git(worktree,&["merge","--abort"])?;return Ok(MergeOutcome::Conflict(conflicts))}
+        }
+    }
     if automatic::join_notes(worktree, &conflicts, message).unwrap_or(false) {
         return Ok(MergeOutcome::Merged);
     }

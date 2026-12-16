@@ -280,7 +280,9 @@ impl Studio {
                     node.id
                 );
             }
-            if node.role.needs_worktree() {
+            if node.role.needs_worktree()
+                || crate::coordination::admission::needs_doc_checkout(&node)
+            {
                 declared
                     .entry(node.role)
                     .or_default()
@@ -318,7 +320,9 @@ impl Studio {
             let d = self
                 .delivery(id, &node.id)?
                 .context("Missing verified delivery")?;
-            if node.role.needs_worktree() {
+            if node.role.needs_worktree()
+                || crate::coordination::admission::needs_doc_checkout(&node)
+            {
                 ensure!(
                     d.commit == head || repo.graph_descendant_of(rev, d.commit.parse()?)?,
                     "Candidate omitted task {}",
@@ -645,7 +649,7 @@ impl Studio {
                 .and_then(Path::to_str)
                 .context("Unverifiable task path")?;
             ensure!(
-                n.role.needs_worktree()
+                (n.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(n))
                     && forge::gate_allows(&guard, id, &paths, path)
                     && (input.scope.allows(path)
                         || (delta.old_file().id().is_zero() && folder_meta(path))
@@ -671,7 +675,8 @@ impl Studio {
             == Some(&input.plan.base);
         if input.scope.checks.iter().any(|c| c == "changed-files")
             || !prepared
-                && n.role.needs_worktree()
+                && (n.role.needs_worktree()
+                    || crate::coordination::admission::needs_doc_checkout(n))
                 && n.role != Role::QaTelemetry
                 && assets.is_empty()
                 && runs.is_empty()
