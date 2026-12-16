@@ -7,6 +7,8 @@ use crate::widgets::{
     theme::{ACCENT, MUTED, WARN},
     InputEvent, TextInput,
 };
+#[cfg(debug_assertions)]
+mod check;
 mod field;
 mod ui;
 
