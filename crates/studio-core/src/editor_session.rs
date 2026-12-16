@@ -128,6 +128,23 @@ impl EditorSession {
         let start = Instant::now();
         let reply = self.bridge.call_live(name, args, &opts).await?;
         tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
+        if save_as {
+            // The modal panel blocks EditorApplication.update. The mailbox can
+            // contain the answer before Unity refreshes its five-second lease.
+            // Wait for identity and readiness on disk only. Never resend Save.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                if self.validate().is_ok() {
+                    break;
+                }
+                if self.bridge.heartbeat().is_some_and(|h| {
+                    h.pid != self.pid || h.unity_version != self.version || h.protocol != PROTOCOL
+                }) || Instant::now() >= deadline {
+                    bail!("Save As unconfirmed. Check the scene in Unity before saving again.");
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        }
         let value = reply.into_result()?;
         if let Some(before) = original_revision {
             ensure!(

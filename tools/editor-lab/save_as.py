@@ -129,16 +129,21 @@ def run(args):
     with log.open("x") as output, subprocess.Popen([binary], env=env, cwd=out, stdout=output,
                                                      stderr=subprocess.STDOUT) as proc:
         delayed = None
+        resume_at = 0.
         try:
             start = last = time.monotonic()
             while proc.poll() is None:
                 now = time.monotonic()
                 need(now - start < 55, "Desktop replay timed out")
-                if now - last > .25:
+                # The interactive Editor cannot tick while its native
+                # save panel owns the main thread. The reply can arrive
+                # before the next heartbeat, even for a successful save.
+                if not delayed and now >= resume_at and now - last > .25:
                     heartbeat()
                     last = now
                 if delayed and now >= delayed[0]:
                     publish(*delayed[1:])
+                    resume_at = now + .5
                     delayed = None
                 for path in (bridge / "inbox").glob("*.json"):
                     request = json.loads(path.read_text())
