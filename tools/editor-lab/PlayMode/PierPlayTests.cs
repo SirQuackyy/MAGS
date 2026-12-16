@@ -19,6 +19,8 @@ public class PierPlayTests
     bool background;
     Gamepad pad;
     Keyboard keyboard;
+    InputSettings originalSettings;
+    InputSettings batchSettings;
     GameObject player;
 
     [UnitySetUp]
@@ -37,6 +39,18 @@ public class PierPlayTests
     [UnityTest]
     public IEnumerator VirtualKeyboardReleases()
     {
+        // A batch Editor has no focused Game view. Give only this virtual
+        // keyboard test an in-memory routing policy and restore it in teardown.
+        // Interactive runs must continue to exercise the actual focus policy.
+        if (Application.isBatchMode)
+        {
+            originalSettings = InputSystem.settings;
+            batchSettings = Object.Instantiate(originalSettings);
+            batchSettings.hideFlags = HideFlags.HideAndDontSave;
+            batchSettings.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+            batchSettings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+            InputSystem.settings = batchSettings;
+        }
         keyboard=InputSystem.AddDevice<Keyboard>("PierLab keyboard");
         float origin=player.transform.position.z;
         InputSystem.QueueStateEvent(keyboard,new KeyboardState(Key.W));
@@ -68,7 +82,20 @@ public class PierPlayTests
     [UnityTearDown]
     public IEnumerator Cleanup()
     {
-        if (keyboard!=null && keyboard.added) InputSystem.RemoveDevice(keyboard);
+        try
+        {
+            if (keyboard!=null && keyboard.added) InputSystem.RemoveDevice(keyboard);
+        }
+        finally
+        {
+            if (originalSettings != null)
+            {
+                InputSystem.settings = originalSettings;
+                Object.Destroy(batchSettings);
+                originalSettings = null;
+                batchSettings = null;
+            }
+        }
         if (pad!=null && pad.added) InputSystem.RemoveDevice(pad);
         if (scene.IsValid() && scene.isLoaded) yield return SceneManager.UnloadSceneAsync(scene);
         Application.runInBackground=background;
