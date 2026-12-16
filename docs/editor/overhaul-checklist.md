@@ -88,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 60 have some Mac input evidence and 14 remain untested. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 60 have partial Mac input evidence. The other 14 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -497,7 +497,7 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-60 Mac rows have partial input evidence and 14 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+60 Mac rows have partial input evidence. The other 14 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
@@ -887,81 +887,80 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 
 | ID | Context and action | Windows / Linux | macOS | Expected behavior | Mac evidence |
 |---|---|---|---|---|---|
-| K01 | Edit · Undo | Ctrl+Z | Cmd+Z | Use the focused document history or the attached Unity Undo stack exactly once. Never revert Git. | partial input-c.log, text1.log, picking-final.log, clip1.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled |
-| K02 | Edit · Redo | Ctrl+Shift+Z | Cmd+Shift+Z | Required on all desktop platforms. A new edit invalidates the prior redo branch. | partial input-c.log and text1.log |
-| K03 | Edit · Redo alias | Ctrl+Y | — | Additional Windows and Linux alias. Respect an existing local override. | untested  |
-| K04 | Edit · Cut | Ctrl+X | Cmd+X | Only for supported text, object or asset targets. Asset cut is pending until paste succeeds. | partial combined64/keyboard/acceptance/input.log · Selection cut using a private clipboard |
-| K05 | Edit · Copy | Ctrl+C | Cmd+C | Copy selected text, references or objects according to focus. | partial clip1.log · Ctrl and Cmd session reference |
-| K06 | Edit · Paste | Ctrl+V | Cmd+V | Prefer the focused field. Validate type, parent, overwrite, project and destination. | partial clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch |
-| K07 | Edit · Duplicate | Ctrl+D | Cmd+D | Duplicate the active selection through Unity. Preserve references and Undo where supported. | partial panels-final.log and duplicate3.log |
-| K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial text1.log field selection |
-| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack. |
-| K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial panels-final.log · scene Save only |
-| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser |
-| K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | untested  |
-| K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | untested  |
-| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | untested  |
-| K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | untested  |
-| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
-| K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | untested  |
-| K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | untested  |
-| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. Multi-page navigation needs input evidence. Right moved from the model to audio in project49/integrated/first.log. |
-| K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | partial hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open. |
-| K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial input-c.log tool state |
-| K22 | Scene · Move tool | W | W | Show translation handles. Suspend while flying. | partial input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
-| K23 | Scene · Rotate tool | E | E | Show rotation handles. Suspend while flying. | partial input-c.log tool state and Inspector drag · scene30/handles2/input.log · projected Unity handle and changed pixels |
-| K24 | Scene · Scale tool | R | R | Enable independent and uniform scale. | partial input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
-| K25 | Scene · Rect tool | T | T | Operate on supported RectTransforms or supported 2D bounds. Show precise capability. | partial input-c.log Unity fallback only |
-| K26 | Scene · Combined transform tool | Y | Y | Expose move, rotate and scale in one gizmo. | partial input-c.log tool state |
-| K27 | Scene · Frame selection | F | F | Frame selected bounds, including a nested prefab. | partial panels-final.log and panels1-small.png |
-| K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | untested  |
-| K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | untested  |
-| K30 | Scene · Global / local | X | X | Toggle handle orientation. Never consume cut. | untested  |
-| K31 | Scene · Align selected to view | Ctrl+Shift+F | Cmd+Shift+F | Move the selected object to the editor camera pose. Undoable. Never modify a locked object. | untested  |
-| K32 | Scene · Pan | MMB drag | MMB drag | Support trackpad or one-button alternative. Remappable for accessibility. | partial scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
-| K33 | Scene · Pan alternate | Alt+Ctrl+LMB drag | Option+Cmd+LMB drag | Use Option+Cmd on macOS. | partial scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
-| K34 | Scene · Orbit | Alt+LMB drag | Option+LMB drag | Orbit around pivot. Respect 2D mode. | partial scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
-| K35 | Scene · Zoom / dolly | Wheel | Wheel | Two-finger zoom on trackpad. In fly mode change fly speed. | partial scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
-| K36 | Scene · Dolly alternate | Alt+RMB drag | Option+RMB drag | Hold modifier before starting drag. Do not enter fly. | partial scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
-| K37 | Scene · Look / fly | RMB drag | RMB drag | In perspective capture relative mouse. Orthographic orbits and 2D pans. | partial scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
-| K38 | Scene fly · Move forward / left / back / right | RMB+W/A/S/D | RMB+W/A/S/D | Track individual key states. Do not switch tools until release. | partial scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
-| K39 | Scene fly · Descend / ascend | RMB+Q/E | RMB+Q/E | Clear movement on blur, capture loss and focus switch. | partial scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
-| K40 | Scene fly · Boost movement | RMB+Shift | RMB+Shift | Return to prior speed on release. | partial scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
-| K41 | Scene drag · Increment snap | Hold Ctrl | Hold Cmd | Use the current position, rotation or scale increment. Show increment in toolbar. | partial panels-final.log · Ctrl 15 degree increments on Inspector |
-| K42 | Scene drag · Vertex snap | Hold V | Hold V | Use pointer-proximate source and destination vertices. End on key release. | untested  |
-| K43 | Scene drag · Toggle vertex snap | Shift+V | Shift+V | Show state. Clear transient state on tool switch. | untested  |
-| K44 | Scene drag · Surface snap | Ctrl+Shift+drag | Cmd+Shift+drag | Snap to a valid surface using supported hits. Never commit an invalid target. | untested  |
-| K45 | Context · Cancel / release | Escape | Escape | Topmost modal, gesture, text edit or Game capture only. No cascading cancellation. | partial input-c.log, split-final.log and panels-final.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled. Escape returned model and clip inspection to Project in project49/integrated/first.log. |
-| K46 | Editor · Enter / stop Play Mode | Ctrl+P | Cmd+P | Use play_mode. Suppress repeats. Disable during transitions. | partial final9-split.log and overnight/final9-hud.result · Single Enter Play and Stop receipts. |
-| K47 | Editor · Pause / resume | Ctrl+Shift+P | Cmd+Shift+P | Replace the old secondary command palette binding. Never toggle outside Play Mode. | partial final9-split.log and panels-final.log · Pause, resume and disabled in Edit. |
-| K48 | Editor · Step one frame | Ctrl+Alt+P | Cmd+Option+P | Only while paused. Await acknowledgement. Ignore repeat. | partial final9-split.log · One Step receipt while paused. |
-| K49 | Panel · Toggle maximize | Shift+Space | Shift+Space | Toggle only the focused dock and restore prior ratios. Respect Game and text focus. | partial panels-final.log maximize and restore |
-| K50 | Panel · Focus Scene | Ctrl+1 | Cmd+1 | Activate existing panel or reopen the tab. | partial picking-final.log and dock2.log |
-| K51 | Panel · Focus Game | Ctrl+2 | Cmd+2 | Focus the tab without implicitly entering Play Mode. | partial split-final.log |
-| K52 | Panel · Focus Inspector | Ctrl+3 | Cmd+3 | Respect a pinned Inspector. | partial dock2.log and panels-final.log |
-| K53 | Panel · Focus Hierarchy | Ctrl+4 | Cmd+4 | Reveal active selection. | partial dock2.log and panels-final.log |
-| K54 | Panel · Focus Project | Ctrl+5 | Cmd+5 | Preserve filter, size and scroll. | partial dock2.log and panels-final.log |
-| K55 | Panel · Focus Animation / Timeline | Ctrl+6 | Cmd+6 | Open the relevant animation tool. | partial panels-final.log · Cutscenes |
-| K56 | Panel · Focus Performance | Ctrl+7 | Cmd+7 | Open existing performance and profiler tools. | partial panels-final.log · Performance |
-| K57 | Panel · Focus Workspace | Ctrl+0 | Cmd+0 | Open the combined Workspace. Do not sync implicitly. | partial panels-final.log · Workspace |
-| K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial input-c.log and legacy1.log |
-| K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial panels-final.log |
-| K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | partial combined64/keyboard/acceptance/input.log · Window-local Tab and Shift+Tab traversal |
-| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. Project playback and the Scene focus guard ran in project49/integrated/first.log. |
-| K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | partial final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples. |
-| K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | partial final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture. |
-| K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | partial final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture. |
-| K65 | Build · Build Profiles | Ctrl+Shift+B | Cmd+Shift+B | Open the build profile chooser. | partial panels-final.log · Ship destination only |
-| K66 | Build · Build and Run | Ctrl+B | Cmd+B | Preview target and prerequisites. Require valid build destination. Legacy profile uses BuildDev. | untested  |
-| K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial panels-final.log · Ctrl and Cmd palette |
-| K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | untested  |
-| K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | untested  |
-| K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | partial combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft |
-| K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial text1.log |
-| K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | partial combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each |
-| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | partial · [Explicit local save review](shortcut-evidence.csv) |
-| K74 | MAGS · Toggle autopilot | Unbound | Unbound | Explicit settings or palette action. Preserve old choice only in an opt-in legacy profile. | partial combined64/keyboard/acceptance/input.log · Verified an unbound palette route and unchanged policy |
-
+| K01 | Edit · Undo | Ctrl+Z | Cmd+Z | Use the focused document history or the attached Unity Undo stack exactly once. Never revert Git. | partial · input-c.log, text1.log, picking-final.log, clip1.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled · combined64/keyboard/acceptance/input.log |
+| K02 | Edit · Redo | Ctrl+Shift+Z | Cmd+Shift+Z | Required on all desktop platforms. A new edit invalidates the prior redo branch. | partial · input-c.log and text1.log · combined64/keyboard/acceptance/input.log |
+| K03 | Edit · Redo alias | Ctrl+Y | — | Additional Windows and Linux alias. Respect an existing local override. | guard only · combined64/studio67/keyboard_guards/input.log · Ctrl+Y does not dispatch global Redo on Mac. Windows and Linux alias still need a run. |
+| K04 | Edit · Cut | Ctrl+X | Cmd+X | Only for supported text, object or asset targets. Asset cut is pending until paste succeeds. | partial · combined64/keyboard/acceptance/input.log · Selection cut using a private clipboard |
+| K05 | Edit · Copy | Ctrl+C | Cmd+C | Copy selected text, references or objects according to focus. | partial · clip1.log · Ctrl and Cmd session reference · combined64/keyboard/acceptance/input.log |
+| K06 | Edit · Paste | Ctrl+V | Cmd+V | Prefer the focused field. Validate type, parent, overwrite, project and destination. | partial · clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch · combined64/keyboard/acceptance/input.log |
+| K07 | Edit · Duplicate | Ctrl+D | Cmd+D | Duplicate the active selection through Unity. Preserve references and Undo where supported. | partial · panels-final.log and duplicate3.log |
+| K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial · text1.log field selection · combined64/keyboard/acceptance/input.log |
+| K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial · hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack. |
+| K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial · panels-final.log · scene Save only |
+| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial · combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser |
+| K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial · final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
+| K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | guard only · combined64/studio67/keyboard_guards/input.log · Shift+click on a non-selectable control does not extend Hierarchy or Project selection. |
+| K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | guard only · combined64/studio67/keyboard_guards/input.log · Ctrl/Cmd+click on a non-selectable control does not toggle item selection. |
+| K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial · hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. Multi-page navigation needs input evidence. Right moved from the model to audio in project49/integrated/first.log. |
+| K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | partial · hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open. |
+| K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial · input-c.log tool state |
+| K22 | Scene · Move tool | W | W | Show translation handles. Suspend while flying. | partial · input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
+| K23 | Scene · Rotate tool | E | E | Show rotation handles. Suspend while flying. | partial · input-c.log tool state and Inspector drag · scene30/handles2/input.log · projected Unity handle and changed pixels |
+| K24 | Scene · Scale tool | R | R | Enable independent and uniform scale. | partial · input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
+| K25 | Scene · Rect tool | T | T | Operate on supported RectTransforms or supported 2D bounds. Show precise capability. | partial · input-c.log Unity fallback only |
+| K26 | Scene · Combined transform tool | Y | Y | Expose move, rotate and scale in one gizmo. | partial · input-c.log tool state |
+| K27 | Scene · Frame selection | F | F | Frame selected bounds, including a nested prefab. | partial · panels-final.log and panels1-small.png |
+| K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K30 | Scene · Global / local | X | X | Toggle handle orientation. Never consume cut. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K31 | Scene · Align selected to view | Ctrl+Shift+F | Cmd+Shift+F | Move the selected object to the editor camera pose. Undoable. Never modify a locked object. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K32 | Scene · Pan | MMB drag | MMB drag | Support trackpad or one-button alternative. Remappable for accessibility. | partial · scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
+| K33 | Scene · Pan alternate | Alt+Ctrl+LMB drag | Option+Cmd+LMB drag | Use Option+Cmd on macOS. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
+| K34 | Scene · Orbit | Alt+LMB drag | Option+LMB drag | Orbit around pivot. Respect 2D mode. | partial · scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
+| K35 | Scene · Zoom / dolly | Wheel | Wheel | Two-finger zoom on trackpad. In fly mode change fly speed. | partial · scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
+| K36 | Scene · Dolly alternate | Alt+RMB drag | Option+RMB drag | Hold modifier before starting drag. Do not enter fly. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
+| K37 | Scene · Look / fly | RMB drag | RMB drag | In perspective capture relative mouse. Orthographic orbits and 2D pans. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
+| K38 | Scene fly · Move forward / left / back / right | RMB+W/A/S/D | RMB+W/A/S/D | Track individual key states. Do not switch tools until release. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
+| K39 | Scene fly · Descend / ascend | RMB+Q/E | RMB+Q/E | Clear movement on blur, capture loss and focus switch. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
+| K40 | Scene fly · Boost movement | RMB+Shift | RMB+Shift | Return to prior speed on release. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
+| K41 | Scene drag · Increment snap | Hold Ctrl | Hold Cmd | Use the current position, rotation or scale increment. Show increment in toolbar. | partial · panels-final.log · Ctrl 15 degree increments on Inspector · combined64/studio67/keyboard_guards/input.log · Positive increment snap control with a simulated grip. |
+| K42 | Scene drag · Vertex snap | Hold V | Hold V | Use pointer-proximate source and destination vertices. End on key release. | guard only · combined64/studio67/keyboard_guards/input.log · Vertex modifier cancelled an unsupported simulated move. No live vertex selection. |
+| K43 | Scene drag · Toggle vertex snap | Shift+V | Shift+V | Show state. Clear transient state on tool switch. | guard only · combined64/studio67/keyboard_guards/input.log · Shift+V cancelled the unsupported simulated move. Live snapping remains open. |
+| K44 | Scene drag · Surface snap | Ctrl+Shift+drag | Cmd+Shift+drag | Snap to a valid surface using supported hits. Never commit an invalid target. | guard only · combined64/studio67/keyboard_guards/input.log · Unsupported surface snap refused a simulated pending move. No live snap tested. |
+| K45 | Context · Cancel / release | Escape | Escape | Topmost modal, gesture, text edit or Game capture only. No cascading cancellation. | partial · input-c.log, split-final.log and panels-final.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled. Escape returned model and clip inspection to Project in project49/integrated/first.log. |
+| K46 | Editor · Enter / stop Play Mode | Ctrl+P | Cmd+P | Use play_mode. Suppress repeats. Disable during transitions. | partial · final9-split.log and overnight/final9-hud.result · Single Enter Play and Stop receipts. · combined64/keyboard/acceptance/input.log |
+| K47 | Editor · Pause / resume | Ctrl+Shift+P | Cmd+Shift+P | Replace the old secondary command palette binding. Never toggle outside Play Mode. | partial · final9-split.log and panels-final.log · Pause, resume and disabled in Edit. |
+| K48 | Editor · Step one frame | Ctrl+Alt+P | Cmd+Option+P | Only while paused. Await acknowledgement. Ignore repeat. | partial · final9-split.log · One Step receipt while paused. |
+| K49 | Panel · Toggle maximize | Shift+Space | Shift+Space | Toggle only the focused dock and restore prior ratios. Respect Game and text focus. | partial · panels-final.log maximize and restore |
+| K50 | Panel · Focus Scene | Ctrl+1 | Cmd+1 | Activate existing panel or reopen the tab. | partial · picking-final.log and dock2.log |
+| K51 | Panel · Focus Game | Ctrl+2 | Cmd+2 | Focus the tab without implicitly entering Play Mode. | partial · split-final.log |
+| K52 | Panel · Focus Inspector | Ctrl+3 | Cmd+3 | Respect a pinned Inspector. | partial · dock2.log and panels-final.log |
+| K53 | Panel · Focus Hierarchy | Ctrl+4 | Cmd+4 | Reveal active selection. | partial · dock2.log and panels-final.log |
+| K54 | Panel · Focus Project | Ctrl+5 | Cmd+5 | Preserve filter, size and scroll. | partial · dock2.log and panels-final.log |
+| K55 | Panel · Focus Animation / Timeline | Ctrl+6 | Cmd+6 | Open the relevant animation tool. | partial · panels-final.log · Cutscenes |
+| K56 | Panel · Focus Performance | Ctrl+7 | Cmd+7 | Open existing performance and profiler tools. | partial · panels-final.log · Performance |
+| K57 | Panel · Focus Workspace | Ctrl+0 | Cmd+0 | Open the combined Workspace. Do not sync implicitly. | partial · panels-final.log · Workspace |
+| K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial · input-c.log and legacy1.log · combined64/keyboard/acceptance/input.log |
+| K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial · panels-final.log |
+| K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | partial · combined64/keyboard/acceptance/input.log · Window-local Tab and Shift+Tab traversal |
+| K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial · final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. Project playback and the Scene focus guard ran in project49/integrated/first.log. |
+| K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | partial · final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples. |
+| K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | partial · final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture. |
+| K64 | Music · Adjust intensity | Arrow keys | Arrow keys | Respect existing panel ownership. Preserve text caret. | partial · final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture. |
+| K65 | Build · Build Profiles | Ctrl+Shift+B | Cmd+Shift+B | Open the build profile chooser. | partial · panels-final.log · Ship destination only |
+| K66 | Build · Build and Run | Ctrl+B | Cmd+B | Preview target and prerequisites. Require valid build destination. Legacy profile uses BuildDev. | partial · scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys. |
+| K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial · panels-final.log · Ctrl and Cmd palette · combined64/keyboard/acceptance/input.log |
+| K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | partial · scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested. |
+| K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | partial · scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested. |
+| K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | partial · combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft |
+| K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial · text1.log · combined64/keyboard/acceptance/input.log |
+| K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | partial · combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each |
+| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | partial · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · Unbound. Native palette and Workspace review, Escape, stale refusal and one explicit local commit. |
+| K74 | MAGS · Toggle autopilot | Unbound | Unbound | Explicit settings or palette action. Preserve old choice only in an opt-in legacy profile. | partial · combined64/keyboard/acceptance/input.log · Verified an unbound palette route and unchanged policy |
 ## Supporting records
 
 [Evidence ledger](ledger.md) · [Dependencies](tickets.csv) · [Shortcut test details](shortcut-evidence.csv) · [Tool and role schema digests](role-inventory.json) · [Fixture runbook](../../tools/editor-lab/README.md)
