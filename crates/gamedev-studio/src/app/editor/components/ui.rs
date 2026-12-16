@@ -25,7 +25,16 @@ fn available(e: &Editor) -> Option<&'static str> {
         Some("Connect Unity to inspect components.")
     } else if !e.modern || e.state["componentInspector"] != 1 {
         Some("Update AgentBridge in Unity to inspect components.")
-    } else if e.state["playing"] != false {
+    } else if e.save_unconfirmed {
+        Some("Save outcome unknown. Check the scene in Unity and reconnect.")
+    } else if e.state["selection"]["id"]
+        .as_str()
+        .is_none_or(str::is_empty)
+    {
+        Some("Select a scene object to inspect its components.")
+    } else if !e.state["playing"].is_boolean() {
+        Some("Waiting for Unity to confirm the Editor mode…")
+    } else if e.state["playing"] == true {
         Some("Components are read only during Play Mode.")
     } else if e.components.pending || e.busy {
         Some("Waiting for Unity…")
@@ -83,7 +92,16 @@ impl StudioApp {
                 json!({"op":"unity"}),
                 cx,
             ));
-        } else if panel.confirm.is_none() && panel.catalog.is_null() {
+        } else if e.save_unconfirmed {
+            title = title.child(cards.control(
+                "component-unity",
+                0,
+                "Open in Unity",
+                "Verify the last save in Unity",
+                json!({"op":"unity"}),
+                cx,
+            ));
+        } else if panel.confirm.is_none() && panel.catalog.is_null() && panel.token.is_some() {
             let page = panel.data["page"].as_u64().unwrap_or_default();
             let mut request = json!({"op":"read","page":page});
             if let Some(key) = panel.data["detail"]["key"]

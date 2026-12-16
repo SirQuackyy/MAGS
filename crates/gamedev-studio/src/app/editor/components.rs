@@ -101,6 +101,14 @@ impl Components {
             *self = Self::default();
             return;
         }
+        if args["op"] == "catalog" && state["inspectorStamp"] != self.stamp {
+            // The catalog snapshot is newer than the card that opened it.
+            // Never relabel old property values with that fresh stamp.
+            self.data = Value::Null;
+            self.catalog = Value::Null;
+            self.notice = "Unity changed this object. Refresh and search again.".into();
+            return;
+        }
         self.stamp = state["inspectorStamp"].clone();
         self.catalog = state["catalog"].clone();
         if args["op"] != "catalog" {
@@ -210,7 +218,7 @@ impl StudioApp {
             return;
         }
         if !matches!(q["op"].as_str(), Some("read" | "catalog" | "search"))
-            && e.state["playing"] == true
+            && e.state["playing"] != false
         {
             c.notice = "Components are read-only in Play Mode.".into();
             return;
@@ -287,5 +295,23 @@ mod tests {
             true,
         );
         assert!(c.confirm.is_none());
+    }
+    #[test]
+    fn catalog_change_does_not_adopt_new_stamp_for_an_old_expanded_card() {
+        let mut state = json!({"componentInspector":1,"epoch":"one","playing":false,
+            "selection":{"id":"go","scene":"A"},"inspectorStamp":"before",
+            "inspector":{"signature":"old","components":[],"detail":{"key":"m"}}});
+        let mut c = Components::default();
+        c.update(&state, true);
+        let old = c.token.clone();
+        state["inspectorStamp"] = json!("after");
+        state["catalog"] = json!({"items":[],"signature":"new"});
+        c.receipt(&json!({"op":"catalog","id":"go"}), &Ok(state.clone()));
+        assert!(!c.accepts(&old));
+        assert!(c.catalog.is_null() && c.data.is_null() && c.confirm.is_none());
+        state["inspector"] = json!({"signature":"updated","components":[]});
+        c.update(&state, true);
+        assert_eq!(c.data["signature"], "updated");
+        assert_eq!(c.stamp, "after");
     }
 }
