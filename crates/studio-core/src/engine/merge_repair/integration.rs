@@ -114,6 +114,72 @@ impl Studio {
         Ok(())
     }
 
+    // A read-only explanation is not a resolution. Derive paths and blob IDs
+    // from Git, never copy command output, hidden paths or raw error text.
+    pub(super) fn read_only_conflicts(&self, id: &str) -> Result<Vec<RepairFile>> {
+        let msg = self
+            .db
+            .meta_get(&format!("merge-blocked:{id}"))?
+            .context("Missing block")?;
+        let (root, head, role) = if let Some((task, _)) = msg
+            .strip_prefix("Task integration paused. Conflict integrating ")
+            .and_then(|v| v.split_once(" into "))
+        {
+            let dag = self.load_dag(id)?;
+            let n = dag.get(task).context("No matching task")?;
+            ensure!(n.status == TaskStatus::Done, "Unfinished task");
+            let (_, branch) = self.task_checkout(id, n)?;
+            let head = self
+                .reviewed_heads(id)?
+                .get(&format!("refs/heads/{branch}"))
+                .context("Missing task")?
+                .clone();
+            (
+                self.worktrees.path_for(&format!("{}-{id}", n.role.dir())),
+                head,
+                n.role.dir(),
+            )
+        } else {
+            let (root, _, _, pending) = self.integration_inputs(id)?;
+            let head = match pending.first() {
+                Some((_, h)) => h.clone(),
+                None => self.project_target(id)?,
+            };
+            (root, head, "integration")
+        };
+        let repo = Repository::open(&root)?;
+        let index = repo.merge_commits(
+            &repo.head()?.peel_to_commit()?,
+            &repo.find_commit(head.parse()?)?,
+            None,
+        )?;
+        let mut paths = std::collections::BTreeMap::new();
+        for entry in index.conflicts()? {
+            let entry = entry?;
+            for (side, local) in [(entry.our, true), (entry.their, false)] {
+                let Some(e) = side else { continue };
+                let Ok(path) = String::from_utf8(e.path) else {
+                    continue;
+                };
+                if !safe(&path, role) || path.split('/').any(|p| p.starts_with('.')) {
+                    continue;
+                }
+                let file = paths.entry(path.clone()).or_insert(RepairFile {
+                    path,
+                    change: "conflict".into(),
+                    local: None,
+                    committed: None,
+                });
+                if local {
+                    file.local = Some(e.id.to_string())
+                } else {
+                    file.committed = Some(e.id.to_string())
+                }
+            }
+        }
+        Ok(paths.into_values().take(256).collect())
+    }
+
     pub(super) fn with_inspection(&self, prior: RepairView) -> RepairView {
         match self.scan_repair(&prior.id) {
             Ok(mut next) if next.binding == prior.binding && !next.files.is_empty() => {

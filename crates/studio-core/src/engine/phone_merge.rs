@@ -225,19 +225,25 @@ fn changes(
 }
 
 impl Studio {
-    // A verified integration can advance while the app is closed. Recheck
-    // a strict fast-forward of both recorded histories under the project lease.
+    // A save point or integration can advance during a review. Refresh only
+    // on the same branch and only when both histories are preserved.
     // Never call the task scheduler, auto-merge or publish a PR from recovery.
     pub(super) async fn refresh_integrations(self: &Arc<Self>) {
         let ids=self.db.with(|c|{
             let mut q=c.prepare("SELECT i.id FROM ideas i WHERE i.gate='approved'
-                AND EXISTS(SELECT 1 FROM meta WHERE key='merge-done:'||i.id)
+                AND EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,'merge-recheck:'||i.id))
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'main-merge-undone:'||i.id,'merge-blocked:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'discarded:'||i.id))
                 ORDER BY i.seq DESC LIMIT 40")?;
             let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(ids)
         }).unwrap_or_default();
         for id in ids {
+            if self
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return;
+            }
             if self.advanced_integration(&id).unwrap_or(false) {
                 if let Err(err) = self.clone().check_finished_merge(&id).await {
                     self.log(
@@ -245,6 +251,18 @@ impl Studio {
                         "merge",
                         format!("Updated integration for {id} requires review: {err}"),
                     );
+                    if self.cfg.read().autopilot.auto_resolve_conflicts
+                        && self
+                            .db
+                            .meta_get(&format!("merge-blocked:{id}"))
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        && self.executing.lock().insert(id.clone())
+                    {
+                        self.clone().resolve_new_block(&id).await;
+                        self.executing.lock().remove(&id);
+                    }
                 }
             }
         }
@@ -253,21 +271,26 @@ impl Studio {
         if self.db.manually_paused(id, None)? {
             return Ok(false);
         }
-        let checked = self
-            .db
-            .meta_get(&format!("merge-done:{id}"))?
-            .context("No checks")?;
-        let old = self
-            .db
-            .meta_get(&format!("phone-merge-pin:{id}"))?
-            .context("No pin")?;
-        let (branch, base, old_head): (String, String, String) = serde_json::from_str(
-            old.strip_prefix(&format!("{checked}:"))
-                .context("No matching pin")?,
-        )?;
+        let checked = self.db.meta_get(&format!("merge-done:{id}"))?;
+        let interrupted = checked.is_none();
+        let old = if let Some(checked) = checked {
+            self.db
+                .meta_get(&format!("phone-merge-pin:{id}"))?
+                .context("No pin")?
+                .strip_prefix(&format!("{checked}:"))
+                .context("No matching pin")?
+                .to_owned()
+        } else {
+            self.db
+                .meta_get(&format!("merge-recheck:{id}"))?
+                .context("No interrupted check")?
+        };
+        let (branch, base, old_head): (String, String, String) = serde_json::from_str(&old)?;
         let (current, target, head): (String, String, String) =
             serde_json::from_str(&self.phone_pin(id)?)?;
-        if current != branch || target != base || head == old_head || branch.starts_with("studio/")
+        if current != branch
+            || (target == base && head == old_head && !interrupted)
+            || branch.starts_with("studio/")
         {
             return Ok(false);
         }
@@ -277,8 +300,10 @@ impl Studio {
         Ok(repo.is_worktree()
             && repo.state() == RepositoryState::Clean
             && repo.head()?.shorthand()? == integration_branch(id)
-            && repo.graph_descendant_of(h, old_head.parse()?)?
-            && repo.graph_descendant_of(h, target.parse()?)?
+            && (head == old_head || repo.graph_descendant_of(h, old_head.parse()?)?)
+            && (target == base || repo.graph_descendant_of(target.parse()?, base.parse()?)?)
+            && head != target
+            && !repo.graph_descendant_of(target.parse()?, h)?
             && git(
                 &root,
                 &["status", "--porcelain=v1", "--untracked-files=all"],
@@ -722,6 +747,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_recheck_resumes_once_without_applying_or_retrieving_tasks() {
+        let (dir, s, id) = fixture().await;
+        let reviewed = s.checked_merge_target(&id).unwrap();
+        let key = format!("merge-recheck:{id}");
+        s.db.meta_set(&key, &s.phone_pin(&id).unwrap()).unwrap();
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_delete(&format!("phone-merge-pin:{id}")).unwrap();
+        assert!(s.merge_reviewed_target(&id, &reviewed).is_err());
+        s.refresh_integrations().await;
+        let fresh = s.checked_merge_target(&id).unwrap();
+        assert_eq!(fresh.head, reviewed.head);
+        assert_eq!(fresh.base, reviewed.base);
+        assert!(s.db.meta_get(&key).unwrap().is_none());
+        s.refresh_integrations().await;
+        assert_eq!(fresh, s.checked_merge_target(&id).unwrap());
+        assert!(s.main_merge_commit(&id).is_none());
+        assert!(!dir.path().join(EXTRA).exists());
+        let tasks = s.db.tasks(&id).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].0.attempts, 1);
+        assert_eq!(tasks[0].0.status, TaskStatus::Done);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn cancelled_recheck_preserves_the_existing_receipt() {
         let (_dir, s, id) = fixture().await;
         let shown = s.checked_merge_target(&id).unwrap();
@@ -838,7 +888,8 @@ mod tests {
         fs::write(root.join("project.txt"), "new project work").unwrap();
         commit_all(root, "advance project").unwrap();
         let base = git(root, &["rev-parse", "HEAD"]).unwrap();
-        s.clone().check_finished_merge(&id).await.unwrap();
+        assert!(s.merge_offer(&id).is_err());
+        s.refresh_integrations().await;
         let fresh = s.merge_offer(&id).unwrap();
         assert_ne!(fresh.head, stale.head);
         assert_eq!(fresh.base, base.trim());

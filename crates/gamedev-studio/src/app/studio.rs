@@ -465,7 +465,9 @@ impl StudioApp {
         else if !plan.advice.is_empty(){panel=panel.child(hint(plan.advice.join(" · ")));}
         let mut buttons=div().flex().gap_2().flex_wrap().items_center();
         let manual = plan.agent=="question";
-        if !reviewing && !manual {
+        if plan.agent=="desktop" {
+            buttons=buttons.child(action("repair-recheck","Recheck after resolving",true,cx));
+        } else if !reviewing && !manual {
             buttons=buttons.child(if matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted") {
                 action("repair-inspect","Inspect conflicts",true,cx)
             } else if plan.agent=="recheck" {
@@ -485,7 +487,7 @@ impl StudioApp {
             buttons=buttons.child(action("repair-plan","Rebuild with remaining tasks",false,cx));
         }
         let editor=self.nav.repair_note.as_ref().filter(|(k,d,_)|k==id && d==&digest);
-        if total>0 && matches!(plan.reason.as_str(),"edits"|"conflict") {
+        if plan.agent!="desktop" && total>0 && matches!(plan.reason.as_str(),"edits"|"conflict") {
             let (idea,revision)=(id.to_string(),digest.clone());
             let tag=SharedString::from(format!("draft-note-{id}"));
             let show=editor.is_none();
@@ -513,7 +515,7 @@ impl StudioApp {
                 } else { extra=extra.child(action("repair-plan","Fix with agent",false,cx)); }
                 if manual {extra=extra.child(action("repair-plan","Ask the agent again",false,cx));}
                 if total>0 && plan.reason=="edits" {extra=extra.child(action("repair-prepare","Prepare backup plan",false,cx));}
-                if plan.agent!="recheck" {extra=extra.child(action("repair-recheck","Recheck merge",false,cx));}
+                if plan.agent!="desktop" && plan.agent!="recheck" {extra=extra.child(action("repair-recheck","Recheck merge",false,cx));}
             }
             panel=panel.child(extra);
         }

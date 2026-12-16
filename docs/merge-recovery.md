@@ -1,4 +1,4 @@
-# Merge recovery in MAGS 55
+# Merge recovery in MAGS 57
 
 Open **Workflows → Merge blocked** on the desktop or **Review → the blocked workflow** in Companion. The desktop that owns the checkout handles repairs. A paused, cancelled, discarded, deleted or merged workflow cannot start recovery.
 
@@ -28,7 +28,7 @@ Build 55 checks for saved empty conflict inspections at startup and restores the
 
 Build 56 checks the selected project branch after integrating the completed roles. If the branches diverged, MAGS brings the current project commit into the managed integration checkout before running the final checks. Your project checkout stays on its existing commit until you approve the merge. A conflict with the project is labelled `project-base`. For supported text files you can use **Fix with agent**, inspect the patch and request revisions. Project approval remains separate.
 
-If the desktop reopens after the integration branch advanced, MAGS rechecks a clean, fast-forwarded integration that contains the previously reviewed work and the same project commit. This recovery leaves task attempts alone and never automatically merges the result or opens a pull request.
+When you save project changes, MAGS invalidates the old approval. On launch and every 12 seconds while idle, it checks for new commits on the same project or integration branch. A clean checkout and preserved history let it update the integration and repeat the checks. A new diff gets a new approval. Changing branches, replacing history or editing the managed checkout requires review. Interrupted checks record their revisions so they can resume after reopening.
 
 In Companion, open **Review** and select your workflow. **View checks and next steps** opens the report for that desktop. If the review is restricted, check the reason there. **Review changes and merge** appears when the owning desktop offers a verified diff. A changed branch, expired session or altered review invalidates approval.
 
@@ -51,6 +51,10 @@ Choose **Show code changes** from a proposed file. The left side is the task ver
 On the desktop that runs your workflows, open **Settings → Automation**, turn on **Auto-resolve new merge conflicts** and save. The setting starts off and applies to new scheduler conflicts across projects on that desktop. It can use provider credits and run project code in Unity. Use it with trusted projects. Existing reviews still require your decision.
 
 For a supported task conflict or local edit, MAGS asks the agent for a draft, checks the exact source revisions and backs up local work before applying a verified repair. It reruns the integration checks and can address a different blocker on the next pass. It stops for questions, stale or repeating conflicts, missing evidence, failed QA, or permission and budget restrictions. Team approval rules still apply. No completed task is sent back to the scheduler.
+
+An automatic review can combine source edits, handle a file modified on one branch and deleted on another, or select a complete existing version of a supported Unity asset. For Unity metadata, MAGS checks the established project GUID and looks for references to a discarded GUID before accepting the choice. It preserves both original commits. The agent cannot write new Unity object bytes through this operation.
+
+When a proposed fix fails compilation or tests, MAGS can ask for one revised patch on the same revisions. It stops if that proposal repeats the same result. Refreshing the same conflict, restarting the app or tapping recheck again does not request another paid decision on unchanged inputs. Use **Add context** or **Fix with agent** to request a new decision. Unsupported paths, special Git entries, renames and changes over the review limit can require desktop resolution. The phone shows a reason and lists the paths it can safely disclose.
 
 When **Autopilot** is enabled, successful integration lets the backlog continue. **Auto-merge into my project** controls the separate final merge. Leave that off to review the final result yourself.
 

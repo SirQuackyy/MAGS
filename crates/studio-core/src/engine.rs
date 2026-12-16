@@ -506,6 +506,18 @@ impl Studio {
                 }
             }
         }));
+        // Keep reviewed work in sync after Save point or an external commit.
+        // A single poller per project runs independently of Autopilot.
+        let s=self.clone();
+        bg.push(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
+                if s.running.lock().is_empty() && s.executing.lock().is_empty() {
+                    s.refresh_integrations().await;
+                }
+            }
+        }));
         // Autopilot backlog runner (3 s ticks; idle unless [autopilot].enabled)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -2362,9 +2374,12 @@ impl Studio {
         self.can_recheck_finished_merge(idea)?;
         if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
         let result = async {
+            let marker=format!("merge-recheck:{idea}");
+            self.db.meta_set(&marker,&self.phone_pin(idea)?)?;
             self.db.meta_delete(&format!("merge-done:{idea}"))?;
             self.db.meta_delete(&format!("phone-merge-pin:{idea}"))?;
             self.clone().merge_queue(idea, false).await;
+            self.db.meta_delete(&marker)?;
             if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
                 bail!("{}", self.db.meta_get(&format!("merge-blocked:{idea}"))?.unwrap_or_else(|| "Merge checks did not complete".into()));
             }

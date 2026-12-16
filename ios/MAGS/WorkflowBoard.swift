@@ -1769,6 +1769,8 @@ private struct MergeRecovery:View {
                 Text(verbatim:proposal.summary).font(.subheadline).textSelection(.enabled)
                 if !proposal.question.isEmpty {Text(verbatim:proposal.question).font(.headline)}
                 if v.advice.contains("revisionFailed") {Label("The agent couldn’t revise this proposal. You’re still viewing the previous version.",systemImage:"exclamationmark.circle").foregroundStyle(.orange)}
+            }else if v.agent=="desktop" {
+                Label("Needs desktop attention",systemImage:"desktopcomputer").foregroundStyle(.orange)
             }else if v.stage=="manual" {
                 Label("Agent review complete",systemImage:"checkmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
             }
@@ -1785,11 +1787,12 @@ private struct MergeRecovery:View {
                 Label("Combined review · \(batch.tasks.count) "+(v.integrationConflict ? "roles":"tasks"),systemImage:"arrow.triangle.merge").font(.subheadline.bold())
                 Text(batch.tasks.compactMap{$0.first}.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)
             } else if !v.task.isEmpty {
-                Text((v.integrationConflict ? "Incoming role · ":"Task · ")+v.task).font(.caption).foregroundStyle(Color.quiet)
+                Text(v.integrationConflict && v.task=="project-base" ? "Current project branch" : (v.integrationConflict ? "Incoming role · ":"Task · ")+v.task).font(.caption).foregroundStyle(Color.quiet)
             }
             ForEach(v.validation ?? [], id:\.self) { line in
-                Label(line, systemImage:line.contains("passed") ? "checkmark.circle" : "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(line.contains("passed") ? Color.green : Color.orange)
+                let passed=line.contains("passed") && !line.contains("failed") && !line.contains("skipped") && !line.contains("inconclusive")
+                Label(line, systemImage:passed ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(passed ? Color.green : Color.orange)
             }
             if v.qa {Label("QA failed · See completed tasks for details",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)}
             if !v.recommendation.isEmpty {Text(v.recommendation).font(.subheadline)}
@@ -1849,7 +1852,7 @@ private struct MergeRecovery:View {
                     default:Label("Fix with agent",systemImage:"wand.and.stars")
                     }
                 }.buttonStyle(EditorButton(primary:true)).disabled(!reviewing && !manual && !canSend)
-                Text(manual ? "Combine unique edits on the desktop, then recheck the merge." : reviewing ? "Check the proposed changes before deciding." : v.primaryAction=="repair-plan" ? "Get a proposal on this desktop. You decide what to apply." : v.primaryAction=="repair-recheck" ? "Runs merge checks only. Completed tasks stay done." : "Compare local files with completed work. No files will change.")
+                Text(v.agent=="desktop" ? "Recheck after fixing the issue on the owning desktop. Completed work stays saved." : manual ? "Combine unique edits on the desktop, then recheck the merge." : reviewing ? "Check the proposed changes before deciding." : v.primaryAction=="repair-plan" ? "Get a proposal on this desktop. You decide what to apply." : v.primaryAction=="repair-recheck" ? "Runs merge checks only. Completed tasks stay done." : "Compare local files with completed work. No files will change.")
                     .font(.caption).foregroundStyle(Color.quiet)
             }.padding(.vertical,3)
         }
@@ -1894,7 +1897,7 @@ private struct MergeRecovery:View {
                 if v.primaryAction != "repair-recheck" && !(manual && open) {
                     Button("Recheck merge"){send("repair-recheck")}.disabled(!canSend)
                 }
-                if v.primaryAction != "repair-plan" && !v.missingConflictDetails {
+                if v.agent != "desktop" && v.primaryAction != "repair-plan" && !v.missingConflictDetails {
                     Button(manual ? "Ask the agent again":"Fix with agent"){send("repair-plan")}.disabled(!canSend)
                 }
                 if !v.files.isEmpty && v.reason=="edits" {

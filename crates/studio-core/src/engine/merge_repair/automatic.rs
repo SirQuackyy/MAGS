@@ -160,15 +160,35 @@ impl Studio {
             let seed = self.repair_view(idea)?;
             ensure!(
                 matches!(seed.stage.as_str(), "blocked" | "remaining")
-                    && (step > 0 || seed.at == 0)
+                    && (step > 0 || seed.at == 0 || seed.stage == "remaining")
                     && matches!(seed.reason.as_str(), "conflict" | "edits"),
                 "A decision or non-code gate needs attention"
             );
-            let before = self.scan_repair(idea)?;
+            let mut before = self.scan_repair(idea)?;
+            if before.agent == "desktop" {
+                before.backup = seed.backup.clone();
+                self.save_repair(&before)?;
+                bail!("Desktop review required");
+            }
+            // Bind attempts to immutable Git inputs. A different queue timestamp,
+            // restart or a repeated phone tap must not pay for the same decision.
+            let key = format!("merge-ai-attempt:{idea}");
+            let fingerprint = digest(&serde_json::to_string(&(
+                self.phone_pin(idea)?,
+                self.reviewed_heads(idea)?,
+                &before.files,
+            ))?);
+            if self.db.meta_get(&key)?.as_deref() == Some(&fingerprint) {
+                before.validation.push("These versions were already checked. Review the files or give the agent new context.".into());
+                before.backup = seed.backup.clone();
+                self.save_repair(&before)?;
+                bail!("Same conflict already attempted");
+            }
             ensure!(
                 !before.files.is_empty() && seen.insert(before.snapshot.clone()),
                 "No new resolvable change"
             );
+            self.db.meta_set(&key, &fingerprint)?;
             self.toast(
                 "Resolving merge conflicts",
                 "Preparing a repair from the completed task branches.",
@@ -176,8 +196,31 @@ impl Studio {
             self.clone()
                 .perform_repair(&seed, "repair-plan", None, "", true)
                 .await?;
-            let plan = self.repair_view(idea)?;
+            let mut plan = self.repair_view(idea)?;
             ensure!(plan.snapshot == before.snapshot, "The conflict changed");
+            // Ask once for a materially different fix when the isolated compile
+            // or tests failed. Never retry a skipped suite or consume a question.
+            if plan.agent == "patch"
+                && plan.stage == "review"
+                && plan.validation.iter().any(|v| {
+                    v.contains("Compilation failed")
+                        || (v.contains(" failed ·") && !v.contains("· 0 failed ·"))
+                })
+            {
+                self.auto_allowed(idea)?;
+                let prior = plan.clone();
+                let feedback=format!("The previous draft failed isolated validation. Review the test and compiler diagnostics, fix the root cause, preserve every original test, and return a different patch. {}",plan.validation.join(" "));
+                self.clone()
+                    .perform_repair(&prior, "repair-plan", None, &feedback, true)
+                    .await?;
+                plan = self.repair_view(idea)?;
+                ensure!(
+                    plan.snapshot == before.snapshot
+                        && plan.draft.as_ref().map(|d| &d.rows)
+                            != prior.draft.as_ref().map(|d| &d.rows),
+                    "No new repair after failed validation"
+                );
+            }
             self.authorize_auto(&plan)?;
             self.check_draft(&plan)?;
             self.log(
@@ -302,6 +345,9 @@ impl Studio {
                         }
                     }
                 }
+            }
+            if stage == "Compile" && !status.success() {
+                v.validation.push("Compilation failed. Check the Unity compiler diagnostics on the owning desktop.".into());
             }
             ensure!(status.success(), "{stage} failed. See {}", logs.display());
             let message = if stage == "Compile" {
