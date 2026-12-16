@@ -2,7 +2,9 @@
 
 This branch opens with cloud pairing. Start with the [desktop and iPhone walkthrough](../docs/cloud-sync.md). The phone submits work through the cloud, plays verified layouts and keeps drafts and saved results on the device. The Rust engine remains available to the simulator checks.
 
-## Companion 45 on engine-redesign
+## Companion 48 on engine-redesign
+
+This development build includes build 47 and its narration correction, along with the shared review and tool changes. It keeps the same application identifier. No signing or distribution is implied.
 
 Open **Review → iPhone → Review merge** for proposals from a paired desktop. Use **Review changed files** for the diff, **Checks and revisions** for the checked commits and **QA summaries** for the review record. Read the changed files and select **Approve and merge…** to confirm the Mac and target. This creates a local merge on the paired Mac. It does not push. **Review → Waiting** lists blocked checks and work waiting for the desktop. Reopen a changed offer and check **Recent requests** after an uncertain response.
 

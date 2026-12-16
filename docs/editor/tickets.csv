@@ -14,16 +14,16 @@ M09,Ship split Game and QA,M08,partial,ledger.md · ruler24.log
 M10,Move Home and Codex into dock,M05 M06,partial,ledger.md
 M11,Bind Blueprint and Workflows,M10,partial,ledger.md · review36/integrated6.log
 M12,Bind asset approvals,M11,partial,ledger.md · scene30/browser35/input.log · review36/integrated6.log · scene30/variants37/input.log · scene30/received37/input.log · scene30/compared37/input.log · review36/all37.log · review36/scoped-green.log · review36/audio38.log · review36/integrated39.log · review36/all38.log
-M13,Integrate review and Quick Edit,M09 M12,partial,ledger.md · review36/integrated6.log
-M14,Unify manual tool discovery,M05 M06,partial,ledger.md · tools30.log
+M13,Integrate review and Quick Edit,M09 M12,partial,ledger.md · review36/integrated6.log · phone48/adapter2.log · phone48/rerun.log
+M14,Unify manual tool discovery,M05 M06,partial,ledger.md · tools30.log · phone48/contracts.log · phone48/parity.log
 M15,Project browser and Asset Forge,M08 M12 M14,partial,ledger.md · scene30/browser35/verify.log
 M16,Lighting and Timeline,M09 M14 M15,partial,ledger.md
 M17,Join Workspace status,M05 M06,partial,ledger.md
 M18,Add coordinated Workspace actions,M07 M17,partial,ledger.md
 M19,Implement conflict resolution,M18,partial,ledger.md
 M20,Surface service routes and receipts,M14 M17,partial,ledger.md
-M21,Validate Companion compatibility,M12 M19 M20,partial,ledger.md · scene30/companion28/contracts.log · review36/companion43/contracts.log · review36/companion43/build.log
-M22,"Complete build, settings and parity",M10 M14 M17,partial,ledger.md · scene30/key-test28/input.log
+M21,Validate Companion compatibility,M12 M19 M20,partial,ledger.md · scene30/companion28/contracts.log · review36/companion43/contracts.log · review36/companion43/build.log · phone-parity.md · phone48/contracts.log · phone48/ios4.log · phone48/device.log · phone48/film-check.log · phone48/devlog.log · phone48/sim2.log · phone48/release-check.log
+M22,"Complete build, settings and parity",M10 M14 M17,partial,ledger.md · scene30/key-test28/input.log · phone48/all.log
 M09K,Verify shortcut coverage across the editor,M08K M09 M16 M22,partial,ledger.md · shortcut-evidence.csv · scene30/audiokeys37/input.log
-M23,Run full acceptance matrix,M13 M16 M21 M22 M09K,partial,ledger.md · components34-workspace.log · review36/integrated6.log · review36/paint37.log · review36/python1.log
+M23,Run full acceptance matrix,M13 M16 M21 M22 M09K,partial,ledger.md · components34-workspace.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · phone48/rerun.log · phone48/replay.log · phone48/report1.log
 M24,Stage reversible rollout,M23,partial,ledger.md

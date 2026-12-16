@@ -1,0 +1,44 @@
+# Companion and desktop parity
+
+**15 December 2026 · engine-redesign · Companion 0.4.0 build 48**
+
+Build 48 includes Companion 47 at `ac275d72372258175db85a6377cf62134e03dd5b` and the narration correction at `25ba850883d82ba9e53f594cd35c8273c6cfe276`. The merge retained the multi-workflow video composer, audio settings, task selection, Unity sources and local or cloud render options. These routes still require their configured capabilities and approvals.
+
+Use the same project, checkpoint, workflow and role across devices. A phone action can run on the phone, on a selected paired Mac or through a supported service. Show the executor before sending anything. A panel entry is a way to find work. It cannot confer permission to execute it.
+
+## Review a workflow on iPhone
+
+1. Open **Review**. **iPhone** holds offered decisions. **Waiting** includes blocked merges and work waiting for a desktop. **Mac** identifies restricted or incomplete reviews. **Recent** shows earlier work. You can also enter the saved review from **Workflows** or a live run with a matching checkpoint.
+2. For a blueprint, inspect dependencies and constraints. Approve the reviewed plan, request a revision with a note or reject it. A plan approval starts work. It does not approve the eventual merge or an asset.
+3. For a blocked merge, read the first failing check, its suggested next step and the checked commits when available. Refresh after corrective work. A skipped check, unavailable result and warning are separate outcomes. Checkpoint reports are read-only even when they show a pass.
+4. For an offered merge, choose **Review merge**. Check the Mac, target branch, integration, QA, checks and revisions. **Review changed files** opens the only file directly or a searchable list for larger changes. Inspect text patches, Git file IDs and available verified binary previews. Filters never narrow the merge.
+5. **Approve and merge…** asks for confirmation. The selected Mac rechecks the exact offer, local state, queue and both Git revisions. The action can create one local merge commit. Publication is separate. Undo merge remains on the Mac.
+6. When delivery is uncertain, inspect **Recent requests** on that Mac. The app records the decision ID before sending. Reopening the same review cannot create a new request after a lost response. A matching stale rejection releases the lock. Expiry, a failed acknowledgement or a different operation does not. A permanently missing receipt may need reconciliation on the Mac.
+
+Project reports carry bounded check categories, outcomes and counts for up to 40 active completed workflows. A blocked report may have no pinned commits when integration was never constructed. A ready proposal is a separate immutable review object. Legacy proposals can have an aggregate check only. Neither a cached report nor a displayed task outcome can authorize a merge.
+
+## Find the right action
+
+**Tools → Studio panels** uses the desktop map. Search by panel, selection, preview, inspector or tool ID. Open related panels without losing the path back. **Preview project files** suggests formats for that discipline. Search all files when needed. Previews use checkpoint bytes. Unity inspection, media output support and editing depend on the file and the workspace.
+
+If the workspace offers a tool, select its role to inspect its inputs and execution route. For an unlisted tool, **Draft a plan** preserves the tool name and preview requirements. Review the goal, select the destination and confirm in the composer. Existing drafts and attachments stay intact. Preparing a plan does not execute the tool, grant rights, or prove the service supports it.
+
+## Coverage and remaining acceptance
+
+| Work | Available in this branch | Remaining acceptance |
+| --- | --- | --- |
+| Home, Agent and plans | Choose a workflow destination, attach a checkpoint file, inspect the graph and request changes | Signed-device workflow from creation through a verified revision and assignment |
+| Workflow and Review | Per-task outcomes, holds, retries, merge checks, exact merge offer and guarded confirmation | Paired-device loss and recovery during real approval, busy or sleeping Mac, two reviewers and competing branch updates |
+| Asset decisions | Existing verified previews, staged imports, feedback and rejection | Compare every output family with desktop, including large or missing sidecars and restricted imports |
+| Studio tools | Shared 66 destinations and 191 tool identifiers, role forms when offered, contextual drafts and related file search | Run each supported role and tool against actual capabilities. Record denial, setup, output and replay separately. No blanket tool availability claim |
+| Files and Workspace | Existing checkpoint browsing, repository editor, history, changes and scoped conflict handling | Independent Git, LFS, archive, service and job status on a real paired device, including offline and recovery cases |
+| Scene, Game and input | Checkpoint previews and supported inspection actions. Local offline level generation and route playtest | Live Unity viewport, hierarchy and inspector, touch manipulation, native Undo, captured Game input, audio, pause, step and measured motion |
+| Specialized authoring | Find related files and tools for lighting, materials, models, audio, animation and cutscenes | Direct manipulations and before/after previews matching each desktop control, including timeline, bake and camera actions |
+| Build, account and team | Available workspace reports, setup, permission and account views | Remote build profiles, toolchain setup, team restrictions, local-only secrets and device-specific controls. Keep administrative access scoped |
+| Desktop shell | Mobile navigation, search and task-focused screens | Mobile interactions for remaining editor actions, hardware keyboard and accessibility passes. Test phone and tablet layouts separately |
+
+## Verification boundary
+
+Local simulator and contract tests are tracked in [the evidence ledger](ledger.md). Neither a development build nor an offline preview establishes signed-device behavior. The prior distribution workflow still references build 6. The local source export includes the shared map and level generator without running that workflow. It does not distribute an app.
+
+**Next live test**  In a disposable paired workspace, start one workflow and approve its blueprint from the phone. Cause a task conflict, read the blocked check, repair the fixture and rerun checks. Change the branch after loading the first offer. Confirm refusal. Review the new diff, interrupt delivery after acceptance and restart Companion. Verify the one receipt, both parents, exact resulting tree, no push and normal desktop revert. Repeat with the desktop offline for a separately supported cloud job.

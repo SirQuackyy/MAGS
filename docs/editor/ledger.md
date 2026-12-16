@@ -569,3 +569,50 @@ Run the local process regression from the MAGS checkout with `cargo test --locke
 The cleanup record in `review36/parallel/cleanup.log` covers the temporary build tree and the superseded local package. Available volume space changed from 837,604 to 3,777,596 KiB over that interval. SHA-256 verification passed after cleanup.
 
 **Next**  Exercise these decisions through the desktop in a disposable attached workflow with a logged worker. Check the transition from queued to running and confirm no second worker after reconnect. Compare the precise integration commit before merging. Test later peer changes in isolation and keep sustained Scene measurements for the completed editor.
+
+## 15 December 2026 · Companion 48 over build 47 · M13, M14, M20–M23
+
+This pass used the isolated MAGS checkout on `engine-redesign`. The starting editor commit was `3321b137659352c1f1994a4fc4418cc1c5b64202`. The local Companion 45 line through `8dbdc6050164aa0bae877823d7b67d7e14ded7fd` was integrated at `fae514d917ee3b92640f2e44b50a179b7a2d4450`. Earlier phone45 logs are historical. The handoff and local artifacts use phone48 unless marked otherwise.
+
+| Change | Revision |
+| --- | --- |
+| Desktop check evidence and guarded phone merge | `0a67ebb9462310d9629abd6379525c3275439253` |
+| Phone decisions, checks and panel navigation | `b8c8bb799985204fcfb8ffed800aea90b987ab46` |
+| Project previews, panel drafts and diff shortcut | `37a4fa20e16834aab08368061489d1496a61db6d` |
+| Portable source exporter | `3a66aab9a44dbbfc37ceacd8e542fc100e99334c` |
+| Local Companion 47 and later narration fix | `ac275d72372258175db85a6377cf62134e03dd5b` and `25ba850883d82ba9e53f594cd35c8273c6cfe276` |
+| Clean integration, verified against the preflight tree | `4c827f39c0fa6e55a1bde8ac739eea3404805645` |
+| Tested code and portable Xcode inputs, version 0.4.0 (48) | `46a5c99116d583edc798c840da3e4ae888c9490a` |
+
+The version increase distinguishes this development build from the existing 47. The bundle ID is unchanged. The separate mobile checkout and its working files were preserved. No hosted service, real project or delivery channel was changed. Use [the mobile coverage matrix](phone-parity.md) for the supported paths, remaining user journeys and limitations.
+
+### Tests and evidence
+
+Paths in the table are relative to the local `phone48` evidence folder. A zero exit status on a fixture only covers that fixture.
+
+| Environment | Observation | Evidence |
+| --- | --- | --- |
+| Mac, locked offline Cargo | The parallel attempt exhausted disk space. A narrower build began using different dependency features and was stopped. Reused byte-identical files with private APFS copies and retried the whole workspace with one build job and one test thread. 1,527 passed, 0 failed, 16 ignored. Includes seven engine phone-merge tests and the additional task-scoped footage test. | `workspace-no-space.log`, `equal.log`, `rerun.log`, `desktop.log` |
+| Disposable Git and SQLite | Report fields exclude raw output. Ready and blocked cases, superseded offers, held tasks, protected local changes, exact branch parents, duplicate tickets and normal revert were exercised. | `rerun.log` under `engine::phone_merge` |
+| Local adapter with in-memory storage | Ready and blocked rows survived filtering. Private data stayed local. A changed digest could not publish a review. Swift decoded the returned objects, sent a five-field request and refused duplicate delivery after a lost response. No network connection. | `adapter2.log` |
+| Swift and browser contracts | 33 Swift contract groups and the separate Agent request suite passed. Three additional artifact groups and six JavaScript tests passed. Includes missing and stale evidence, decision identity and contextual plans for the whole map. | `contracts.log`, `preview-contract.log` |
+| Build 47 behavior | Default Python lacked imageio-ffmpeg. The existing isolated renderer environment passed 22 tests. The Swift fixture verified multi-workflow selection, private media exclusion and distinct desktop and cloud request shapes. No real narration or provider calls. | `devlog-default-python.log`, `devlog.log`, `film-check.log` |
+| Source and packages | Built the exported tree for arm64 iOS Simulator and unsigned arm64 iPhone in Debug. The optimized unsigned iPhone build also passed. Checked version 48, bundle identity, architecture, platform, archive integrity and identical bundled map. Header pragma and unused App Intents metadata warnings remained. | `source-check.log`, `all.log`, `ios4.log`, `device.log`, `release-check.log`, `packages.sha256`, `release.sha256` |
+| iPhone 16 Simulator, iOS 18.3 | The production app in Debug used its offline switches, generated the 14-room seed 42 layout and walked all 73 steps. A separate test host rendered the actual SwiftUI ready, blocked, expired, patch, index and Lighting views using local sample data. No signed device, account or live remote approval. | `sim2.log`, `verified-layout.json`, `verified-route.json`, `phone-*-small.png` |
+| Native offline engine | 18 locked tests including ignored cases passed. Swift interop checked 300 reproducible layouts and a 116-step graybox route. Desktop MCP and iOS saved the same 7,184 bytes with SHA-256 `f65bdde0124f3cc70973853ba04293379b2b488736a990b2ecc44283f1b87126`. The JSON response widens 22 difficulty values. Their original float bits match. | `engine-contract.log`, `layout-check.log` |
+| Native desktop | A fresh packaged desktop and MCP passed file verification. The GPUI lab replayed model orbit, zoom, current and proposed audio, keyboard pause and resume, the import receipt and return to Scene. The eight live local MCP listings matched the 66 destinations, 191 tool IDs and role schema digests. | `install.log`, `replay.log`, `parity.log` |
+| Local checklist | Tested seven phone captures, zoom, 16 reference pages, all 66 destinations, 191 tool references, 74 shortcut entries, 15 output groups, 28 milestones, 12 disciplines and 400-pixel layout. | `report1.log` |
+
+### Reproduction and open items
+
+For this Mac the workspace command used the existing development configuration in the evidence folder. It keeps desktop debug assertions and lowers optimization on large local crates. A standard locked test run can also use the default profile.
+
+```sh
+e=../engine-redesign-evidence
+CARGO_BUILD_JOBS=1 cargo --config "$e/review36/fast.toml" test --release --workspace --locked --offline -- --test-threads=1
+python3 tools/editor-lab/phone_layout.py "$e/bin/gamedev-studio-mcp" "$e/phone48/verified-layout.json" "$e/phone48/verified-route.json"
+```
+
+The updated package was checked before cleaning the isolated Cargo target. Cargo reported 4.4 GiB of logical build output. Free space at that step rose from 16,555 to 17,948 MiB. APFS shared blocks and concurrent disk use make logical size a poor measure of reclaimed storage. No unrelated caches or user projects were selected for deletion.
+
+**Next**  Use an authorized signed test device and disposable project for the exact stale-offer and lost-receipt sequence in the phone matrix. Keep unsupported actions visible and test direct tool runs separately from drafting. Full action parity, live cloud, physical device and broader desktop acceptance remain open. Final integrated motion measurement remains deferred.

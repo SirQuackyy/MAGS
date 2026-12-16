@@ -6,6 +6,10 @@ The approved backlog has **28 milestones**. All 28 have partial evidence. **0 ha
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
+## Phone and desktop
+
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track build 48 over Companion 47. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+
 ## What to do first
 
 Complete the editor components and check each changed workflow. Reserve sustained Scene measurements and the combined end-to-end pass for the integrated build. Keep the legacy shell and all existing review and budget gates available throughout.
@@ -46,6 +50,11 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Verified 28 local Swift contracts, six JavaScript tests and an unsigned arm64 Companion 43 simulator build.
 - [x] Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 - [x] Two independent audio MCP servers submitted the same filename in separate task worktrees. After Send back and a server restart, the old plan failed, the correction imported once and the other file stayed queued. A separate scheduler fixture allowed one reservation. The live worker start remains open.
+
+- [x] Verified 1,527 locked Rust tests passed with 16 ignored on 46a5c99. The iPhone simulator completed the 73-step route, and the saved layout matched desktop byte for byte.
+- [x] Integrated the build 47 line and narration correction without changing the other checkout. Verified unsigned arm64 iPhone and simulator build 48 from the local source archive, including the panel map.
+- [x] Verified blocked and ready review handling, stale decisions and uncertain delivery with a local transport. Both workspace and role requirements still apply.
+- [x] Tested 33 Swift contract groups, the separate Agent request suite, three artifact groups, six JavaScript tests and 22 offline devlog tests on the combined sources.
 
 ## Stop conditions for rollout
 
@@ -267,6 +276,8 @@ Review compares a submission to the exact role checkout. Use the image divider o
 
 **Partial** · Depends on M09 M12 · Reference pages 07,13
 
+Companion exposes blocked checks from the saved report. An offered merge includes the verified changes, QA and revision evidence. A matching live Mac must revalidate approval. A stale or uncertain response cannot be blindly replayed. Real device to Mac confirmation remains open.
+
 Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and queue proof. Disposable Git tests checked stale approvals, both resulting parents and Undo. The redesigned end-to-end review still needs verification.
 
 Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
@@ -277,11 +288,13 @@ Architecture checks use separate Git snapshots, including the named integration 
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log
+**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log
 
 ### M14 · Tool discovery and direct use
 
 **Partial** · Depends on M05 M06 · Reference pages 02,10,16
+
+Tools on iPhone now uses the same 66 destinations and 191 tool IDs. The workspace directory supplies role forms. A panel can suggest files by format, open the checkpoint preview, and prepare a contextual plan. Restricted tools remain restricted.
 
 The palette resolves 191 registered tool IDs and common terms such as graybox, lightmaps and foley. Favorite and recent tools reopen their original panels without dispatch. Only tool IDs persist. Tool-specific controls, manual actions and result handoffs still vary by destination.
 
@@ -376,16 +389,16 @@ A local SQLite record reserves each desktop request before dispatch. Tests cover
 
 ### M21 · Companion compatibility
 
-**Partial** · Depends on M12 M19 M20 · Reference pages 04,05,08,09
+**Partial** · Depends on M12 M19 M20 · Reference pages 04,05,07,08,09
 
-Companion 43 at 861d6b3 adds durable workflow and task holds, cancellation and task outcomes. Local Swift contracts, repository and routing checks and an unsigned arm64 simulator build passed. Live service and signed-device cases remain open.
+Companion 48 integrates the build 47 sources and later narration fix. Local verification covers the merge report, digest-bound approval, lost responses, cloud and desktop devlog request shapes, protected media selection and the 66-panel browser. The cloud transport was injected. Live service and signed-device behavior remain open.
 
-- [ ] Pair a signed device in a disposable workspace. Verify browsing, attachment hashes, approvals, retries, disconnect and matching checkpoint after reconnect.
+- [ ] Pair a signed device in a disposable workspace. Exercise the [phone matrix](phone-parity.md) including a blocked merge, revised diff, approval, lost acknowledgement and one local commit after reconnect.
 - [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log
+**Evidence**  scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
 
 ### M22 · Build Profiles, permissions and parity
 
@@ -419,7 +432,7 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-The locked workspace passed 1,515 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+At 46a5c99 the locked workspace passed 1,527 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
@@ -503,7 +516,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Before and after values, text diff, candidate checks and branch destination.
 
-**Current evidence**  The two local Companion integrations have exact-SHA test evidence. That evidence does not exercise the redesigned Merge screen.
+**Current evidence**  The Companion 48 fixture displays the reviewed revisions, blocked checks and changed files. Disposable engine tests verify exact parents and refuse stale offers. The desktop panel and a live phone still need a combined input pass.
 
 - [ ] Show base, candidate and target. Pair each check with a tested revision and provide a failure jump. Keep local merge, revert and remote publication separate.
 - [ ] Advance the branch during review. Expire previous checks, block the stale merge and test merge and revert in a disposable checkout.
