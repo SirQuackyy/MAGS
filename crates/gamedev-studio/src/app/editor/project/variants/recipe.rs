@@ -368,25 +368,24 @@ fn decode(source: PathBuf, bytes: &[u8], detached: bool, previous: Option<&[u8]>
             }
             AssetKind::Model => {
                 let tile = thumbnail::model(&body)?;
-                let scene = studio_mesh::scene::load_scene(&path)?;
+                let (scene, geometry) = if (1..=3).contains(&i) {
+                    let geometry = takes[0]
+                        .report
+                        .as_ref()
+                        .context("Missing source geometry")?
+                        .geometry
+                        .clone();
+                    (studio_mesh::scene::load_scene(&path)?, geometry)
+                } else {
+                    let (scene, review) = studio_mesh::topology::load_for_review(&path)?;
+                    (scene, Arc::new(geometry::Geometry::new(review)))
+                };
                 let tris = scene.triangle_count();
                 let size =
                     studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene))
                         .context("Invalid bounds")?;
                 let dim = size.1 - size.0;
                 let center = (size.0 + size.1) * 0.5;
-                // Local tints preserve the entire binary chunk and change only
-                // material factors. A previous import can have different UVs.
-                let geometry = if (1..=3).contains(&i) {
-                    takes[0]
-                        .report
-                        .as_ref()
-                        .context("Missing source geometry")?
-                        .geometry
-                        .clone()
-                } else {
-                    Arc::new(geometry::Geometry::new(&scene))
-                };
                 let mut materials = Vec::new();
                 let mut seen = std::collections::HashSet::new();
                 for slot in scene.meshes.iter().flat_map(|m| &m.material_slots) {

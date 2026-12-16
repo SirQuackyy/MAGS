@@ -93,12 +93,12 @@ impl Variants {
         };
         self.unity = None;
         self.audit = None;
-        if !take
-            .report
-            .as_ref()
-            .is_some_and(|r| r.geometry.has_issues())
-        {
-            self.geometry.flags = false;
+        if let Some(r) = &take.report {
+            let map = r.geometry.channel(self.geometry.channel);
+            if map.number != self.geometry.channel || !map.has_issues() {
+                self.geometry.flags = false;
+            }
+            self.geometry.channel = map.number;
         }
         self.selected = index;
         self.return_to = None;

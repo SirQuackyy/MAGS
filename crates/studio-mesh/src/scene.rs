@@ -285,7 +285,7 @@ pub fn load_scene(path: &Path) -> Result<Scene> {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "gltf" | "glb" => load_gltf(path).with_context(|| format!("loading glTF {}", path.display())),
+        "gltf" | "glb" => load_gltf(path, None).with_context(|| format!("loading glTF {}", path.display())),
         "fbx" => load_fbx(path).with_context(|| format!("loading FBX {}", path.display())),
         other => bail!("unsupported mesh format '.{other}' (expected .glb, .gltf or .fbx)"),
     }
@@ -295,7 +295,7 @@ pub fn load_scene(path: &Path) -> Result<Scene> {
 // glTF
 // ---------------------------------------------------------------------------
 
-fn load_gltf(path: &Path) -> Result<Scene> {
+pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::UvSets>) -> Result<Scene> {
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path)?;
     let base = path.parent();
     let format = if blob.is_some() { SourceFormat::Glb } else { SourceFormat::Gltf };
@@ -379,6 +379,20 @@ fn load_gltf(path: &Path) -> Result<Scene> {
             match reader.read_normals() {
                 Some(n) => normals.extend(n),
                 None => normals.extend(std::iter::repeat_n([0.0, 0.0, 0.0], count)),
+            }
+            if let Some(sets) = review.as_deref_mut() {
+                // Capture in the same primitive and instance order as the decoded positions.
+                // Never replace UV0 in the scene used for rendering, export or budget checks.
+                for (semantic, accessor) in prim.attributes() {
+                    if let gltf::Semantic::TexCoords(set) = semantic {
+                        if sets.accepts(set, count) && accessor.count() == count {
+                            if let Some(values) = reader.read_tex_coords(set) {
+                                sets.record(set, count, values.into_f32());
+                            }
+                        }
+                    }
+                }
+                sets.advance(count);
             }
             match reader.read_tex_coords(0) {
                 Some(t) => uv0.extend(t.into_f32()),

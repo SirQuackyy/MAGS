@@ -1,4 +1,4 @@
-//! Static, index-based geometry diagnostics and a UV0 map for asset review.
+//! Static, index-based geometry diagnostics and UV maps for asset review.
 //! Split vertices stay split. This deliberately makes no manifold or overlap
 //! claims about a hypothetical welded mesh or a different LOD.
 use crate::scene::Mesh;
@@ -103,18 +103,92 @@ fn line(img: &mut RgbaImage, a: DVec2, b: DVec2, c: Rgba<u8>) {
     }
 }
 
+const MAX_VERTICES: usize = 500_000;
+const MAX_SETS: u32 = 4;
+
+#[derive(Default)]
+pub(crate) struct UvSets {
+    vertices: usize,
+    channels: std::collections::BTreeMap<u32, Vec<[f32; 2]>>,
+    skipped: bool,
+}
+
+impl UvSets {
+    pub(crate) fn accepts(&mut self, set: u32, count: usize) -> bool {
+        if set >= MAX_SETS || count > MAX_VERTICES.saturating_sub(self.vertices) {
+            self.skipped = true;
+            return false;
+        }
+        self.channels.entry(set).or_default();
+        true
+    }
+    pub(crate) fn record(
+        &mut self,
+        set: u32,
+        count: usize,
+        values: impl Iterator<Item = [f32; 2]>,
+    ) {
+        let values_for_set = self.channels.entry(set).or_default();
+        // Missing attributes on one primitive must leave a hole, not shift the
+        // next primitive's coordinates onto the wrong faces.
+        values_for_set.resize(self.vertices, [f32::NAN; 2]);
+        values_for_set.extend(values.take(count));
+    }
+    pub(crate) fn advance(&mut self, count: usize) {
+        self.vertices = self.vertices.saturating_add(count);
+    }
+    fn inspect(mut self, meshes: &[Mesh]) -> UvReview {
+        self.channels.entry(0).or_default();
+        let maps = self
+            .channels
+            .into_iter()
+            .map(|(set, mut coords)| {
+                coords.resize(self.vertices.min(MAX_VERTICES), [f32::NAN; 2]);
+                (set, inspect_coords(meshes, Some(&coords)))
+            })
+            .collect();
+        UvReview {
+            maps,
+            skipped: self.skipped,
+        }
+    }
+}
+
+pub struct UvReview {
+    pub maps: Vec<(u32, Inspection)>,
+    pub skipped: bool,
+}
+
+/// Inspect UV sets 0 through 3 while loading a previously validated local glTF.
+/// The ordinary scene loader does not allocate review maps.
+pub fn load_for_review(path: &std::path::Path) -> anyhow::Result<(crate::Scene, UvReview)> {
+    let mut sets = UvSets::default();
+    let scene = crate::scene::load_gltf(path, Some(&mut sets))?;
+    let review = sets.inspect(&scene.meshes);
+    Ok((scene, review))
+}
+
 /// Run on a worker after the scene has been decoded. All counts refer to the
 /// same bounded subset, including when a file exceeds the inspection limit.
 pub fn inspect(meshes: &[Mesh]) -> Inspection {
+    inspect_coords(meshes, None)
+}
+
+fn inspect_coords(meshes: &[Mesh], coordinates: Option<&[[f32; 2]]>) -> Inspection {
     let mut stats = Statistics::default();
     let mut mapped = Vec::new();
-    let mut vertices_left = 500_000usize;
+    let mut vertices_left = MAX_VERTICES;
     for m in meshes {
         if m.positions.len() > vertices_left || m.triangle_count() > MAX_FACES - stats.faces {
             stats.partial = true;
             break;
         }
+        let start = MAX_VERTICES - vertices_left;
         vertices_left -= m.positions.len();
+        let mapping = match coordinates {
+            Some(values) => values.get(start..start + m.positions.len()),
+            None => m.uv0.as_deref().filter(|u| u.len() == m.positions.len()),
+        };
         stats.missing_normals += (0..m.positions.len())
             .filter(|&i| {
                 m.normals.get(i).is_none_or(|v| {
@@ -146,7 +220,7 @@ pub fn inspect(meshes: &[Mesh]) -> Inspection {
                     *edges.entry((a.min(b), a.max(b))).or_default() += 1;
                 }
             }
-            let Some(uvs) = m.uv0.as_ref().filter(|u| u.len() == m.positions.len()) else {
+            let Some(uvs) = mapping else {
                 continue;
             };
             let uv = idx.map(|i| DVec2::new(uvs[i][0] as f64, uvs[i][1] as f64));
@@ -207,6 +281,28 @@ mod tests {
             skin: None,
             source_vertex_count: 4,
         }
+    }
+    #[test]
+    fn missing_channels_do_not_shift_or_borrow_from_other_instances() {
+        let mut sets = UvSets::default();
+        let uv = square().uv0.unwrap();
+        assert!(sets.accepts(0, 4));
+        sets.record(0, 4, uv.iter().copied());
+        sets.advance(4);
+        assert!(sets.accepts(2, 4));
+        sets.record(2, 4, uv.iter().map(|p| [p[0] + 2., p[1]]));
+        sets.advance(4);
+        assert!(!sets.accepts(4, 4));
+        assert!(!sets.accepts(3, MAX_VERTICES));
+        let review = sets.inspect(&[square(), square(), square()]);
+        assert!(review.skipped);
+        assert_eq!(review.maps.len(), 2);
+        let summary = review
+            .maps
+            .iter()
+            .map(|(i, r)| (*i, r.stats.faces, r.stats.mapped, r.stats.tiled))
+            .collect::<Vec<_>>();
+        assert_eq!(summary, [(0, 6, 2, 0), (2, 6, 2, 2)]);
     }
     #[test]
     fn shared_diagonal_and_split_boundaries() {

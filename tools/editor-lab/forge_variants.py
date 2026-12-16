@@ -22,7 +22,7 @@ def glb_payload(data):
 
 
 def mapped_lantern(original):
-    """Add a deterministic UV set to the unindexed disposable pier model."""
+    """Add two different UV sets to the unindexed disposable pier model."""
     body = glb_payload(original)
     header = json.loads(original[20:len(original) - len(body)])
     primitive = header["meshes"][0]["primitives"][0]
@@ -44,6 +44,19 @@ def mapped_lantern(original):
                                     count=672, type="VEC2", byteOffset=0))
     header["bufferViews"].append(dict(buffer=0, byteLength=len(pixels), byteOffset=len(body) - 8))
     payload = body[8:] + pixels
+    # A second, clean set of islands. Normalized shorts exercise a different
+    # glTF attribute encoding and must not inherit the primary set's flags.
+    atlas = bytearray()
+    for face in range(224):
+        x, y = face % 16, face // 16
+        for u, v in [(0, 0), (1, 0), (.5, 1)]:
+            atlas.extend(struct.pack("<HH", round(65535 * (x + .1 + .8 * u) / 16),
+                                     round(65535 * (y + .1 + .8 * v) / 14)))
+    attrs["TEXCOORD_1"] = len(header["accessors"])
+    header["accessors"].append(dict(bufferView=len(header["bufferViews"]), componentType=5123,
+                                    normalized=True, count=672, type="VEC2", byteOffset=0))
+    header["bufferViews"].append(dict(buffer=0, byteLength=len(atlas), byteOffset=len(payload)))
+    payload += atlas
     header["buffers"][0]["byteLength"] = len(payload)
     doc = json.dumps(header, separators=(",", ":")).encode()
     doc += b" " * (-len(doc) % 4)
@@ -148,13 +161,18 @@ def run(args):
     try:
         model.write_bytes(mapped_lantern(original))
         originals[names[2]] = sha(model.read_bytes())
-        mapped = replay("mesh-layout", 10)
+        mapped = replay("mesh-layout", 11)
         views = [t["geometry"] for t in mapped]
-        need(all(g["mapped"] == g["faces"] == 224 and g["collapsed"] == 3 and g["tiled"] == 4
-                 and not g["partial"] for g in views[1:]), "Wrong UV diagnostics")
+        need(all(g["sets"] == 2 and g["mapped"] == g["faces"] == 224 and not g["partial"]
+                 for g in views[1:]), "Missing UV sets or partial diagnostics")
+        need(all(g["channel"] == 0 and g["collapsed"] == 3 and g["tiled"] == 4
+                 for g in views[1:6] + views[9:]), "Incorrect UV 0 diagnostics")
+        need(all(g["channel"] == 1 and not g["flags"] and g["tiled"] == g["collapsed"] == 0
+                 for g in views[6:9]), "UV 1 inherited incorrect flags")
         need(views[2]["open"] and views[3]["flags"] and views[4]["large"] and not views[5]["large"]
-             and not views[6]["flags"] and mapped[7]["take"] == "Glacier" and views[7]["open"]
-             and mapped[7]["view"] != mapped[8]["view"] and not views[9]["open"] and head() == base,
+             and mapped[5]["view"] == mapped[6]["view"] and mapped[7]["take"] == "Glacier"
+             and views[7]["open"] and mapped[7]["view"] != mapped[8]["view"]
+             and mapped[8]["view"] == mapped[9]["view"] and not views[10]["open"] and head() == base,
              "UV controls, orbit or selection changed unexpectedly")
     finally:
         model.write_bytes(original)

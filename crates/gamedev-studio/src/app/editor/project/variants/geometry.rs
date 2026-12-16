@@ -3,24 +3,46 @@ use super::*;
 use studio_mesh::topology::{self, Statistics};
 
 pub(super) struct Geometry {
+    pub maps: Vec<Channel>,
+    skipped: bool,
+}
+pub(super) struct Channel {
+    pub number: u32,
     pub stats: Statistics,
     atlas: Option<Arc<RenderImage>>,
     issues: Option<Arc<RenderImage>>,
 }
 impl Geometry {
-    pub fn new(scene: &studio_mesh::Scene) -> Self {
-        let r = topology::inspect(&scene.meshes);
+    pub fn new(review: topology::UvReview) -> Self {
         Self {
-            stats: r.stats,
-            atlas: r.atlas.map(recipe::image),
-            issues: r.issues.map(recipe::image),
+            maps: review
+                .maps
+                .into_iter()
+                .map(|(number, r)| Channel {
+                    number,
+                    stats: r.stats,
+                    atlas: r.atlas.map(recipe::image),
+                    issues: r.issues.map(recipe::image),
+                })
+                .collect(),
+            skipped: review.skipped,
         }
+    }
+    pub fn channel(&self, number: u32) -> &Channel {
+        self.maps
+            .iter()
+            .find(|c| c.number == number)
+            .unwrap_or(&self.maps[0])
     }
     pub fn release(&self, cx: &mut Context<StudioApp>) {
-        for image in self.atlas.iter().chain(&self.issues) {
-            cx.drop_image(image.clone(), None);
+        for map in &self.maps {
+            for image in map.atlas.iter().chain(&map.issues) {
+                cx.drop_image(image.clone(), None);
+            }
         }
     }
+}
+impl Channel {
     pub fn has_issues(&self) -> bool {
         self.issues.is_some()
     }
@@ -31,16 +53,38 @@ pub(super) struct View {
     pub open: bool,
     pub flags: bool,
     pub large: bool,
+    pub channel: u32,
 }
 
 impl StudioApp {
-    pub(super) fn geometry_view(&self, g: &Geometry, cx: &mut Context<Self>) -> Div {
+    pub(super) fn geometry_view(&self, maps: &Geometry, cx: &mut Context<Self>) -> Div {
         let view = &self.editor.variants.geometry;
+        let g = maps.channel(view.channel);
         let flags = view.flags && g.has_issues();
         let r = &g.stats;
-        let mut controls = row()
-            .flex_wrap()
-            .child(chip("UV 0", ACCENT))
+        let mut controls = row().flex_wrap();
+        for channel in &maps.maps {
+            let num = channel.number;
+            let (id, title) = [
+                ("uv-0", "UV 0"),
+                ("uv-1", "UV 1"),
+                ("uv-2", "UV 2"),
+                ("uv-3", "UV 3"),
+            ][num as usize];
+            if num == g.number {
+                controls = controls.child(chip(title, ACCENT));
+            } else {
+                controls = controls.child(measure(self, id, button(id, title, MUTED)).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        let view = &mut s.editor.variants.geometry;
+                        view.channel = num;
+                        view.flags = false;
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+        controls = controls
             .child(label(format!("{} / {} faces mapped", r.mapped, r.faces)).text_xs())
             .child(div().flex_1());
         if g.has_issues() {
@@ -102,6 +146,13 @@ impl StudioApp {
             );
         }
         let mut stats = div().flex().flex_col().min_w(px(194.)).flex_1().gap_1();
+        if maps.skipped {
+            stats = stats.child(
+                label("Some UV data exceeds the preview limits · sets 0–3")
+                    .text_xs()
+                    .text_color(rgb(WARN)),
+            );
+        }
         if r.partial {
             stats = stats.child(
                 label("Partial mesh check · inspection limit or incomplete faces")
@@ -112,9 +163,9 @@ impl StudioApp {
         if map.is_none() {
             stats = stats.child(
                 label(if r.faces == 0 {
-                    "UV preview unavailable"
+                    "UV preview unavailable".to_owned()
                 } else {
-                    "No complete UV 0 faces"
+                    format!("No complete UV {} faces", g.number)
                 })
                 .text_xs()
                 .text_color(rgb(WARN)),

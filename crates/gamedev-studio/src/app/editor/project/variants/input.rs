@@ -97,8 +97,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ],
         "mesh-original" => &["open", "geometry", "orbit", "geometry", "finish"],
         "mesh-layout" => &[
-            "open", "geometry", "uv-flags", "uv-size", "uv-size", "uv-flags", "second", "orbit",
-            "geometry", "finish",
+            "open", "geometry", "uv-flags", "uv-size", "uv-size", "uv-1", "second", "orbit",
+            "uv-0", "geometry", "finish",
         ],
         "impact-inspect" => &[
             "open",
@@ -269,8 +269,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 _ => "03  Lantern.glb",
             };
             let geometry=t.and_then(|t| t.report.as_ref()).map(|r|{
-                let stats=&r.geometry.stats;
-                json!({"open":v.geometry.open, "flags":v.geometry.flags, "large":v.geometry.large,
+                let map=r.geometry.channel(v.geometry.channel);
+                let stats=&map.stats;
+                json!({"channel":map.number,"sets":r.geometry.maps.len(),"open":v.geometry.open, "flags":v.geometry.flags, "large":v.geometry.large,
                     "mapped":stats.mapped,"faces":stats.faces,"tiled":stats.tiled,"collapsed":stats.collapsed,
                     "normals":stats.missing_normals,"partial":stats.partial})
             });
