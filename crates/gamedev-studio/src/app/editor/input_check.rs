@@ -97,6 +97,13 @@ impl StudioApp {
             let mut index=0;
             let mut start=Instant::now();
             let build_keys=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("build-keys");
+            let preflight=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("build-profiles");
+            if preflight && !this.update(cx,|app,_|app.backend.studio().is_none()
+                && app.editor.lab.as_ref().is_some_and(|lab|lab.join(".mags-profile-fixture").is_file()
+                    && !lab.join("ProjectSettings").exists())
+                && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")).unwrap_or(false) {
+                cx.update(|app|app.quit());return;
+            }
             let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
@@ -120,7 +127,14 @@ impl StudioApp {
             let lower=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("lower");
             let timing=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("timing");
             let child=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("child");
-            let steps:&[&str]=if build_keys {
+            let steps:&[&str]=if preflight {
+                &["ctrl-1","ctrl-shift-b","target-android","target-check-player","target-build-issue",
+                    "target-build-signing","target-webgl","target-check-player","target-build-issue",
+                    "target-build-prev","target-build-next","target-build-summary","target-ios",
+                    "target-check-player","target-build-scenes","target-linux64","target-check-player",
+                    "target-windows64","target-check-player","target-macos","target-check-player",
+                    "target-build-scenes","ctrl-1","finish"]
+            }else if build_keys {
                 &["ctrl-1","ctrl-b","target-windows64","target-android","target-ios","target-webgl",
                     "target-linux64","target-macos","ctrl-1","cmd-b","cmd-1","ctrl-shift-u","cmd-shift-u","f5",
                     "prompt","cmd-b","ctrl-b","cmd-shift-u","f5","finish"]
@@ -178,6 +192,7 @@ impl StudioApp {
                 }).unwrap_or(false);
                 if !ready || start.elapsed()<Duration::from_millis(650){continue}
                 let step=steps[index];
+                if preflight && step!="target-macos" && this.update(cx,|app,_|app.editor.profile_pending()).unwrap_or(true) {continue;}
                 if matches!(step,"capture"|"letterbox") && !this.update(cx,|app,_|{
                     let e=&app.editor;
                     if !e.game_ready(){println!("MAGS_WAIT playing={} age={:?} available={:?}",e.state["playing"],e.game.as_ref().map(|f|now().saturating_sub(f.capture)),e.game.as_ref().map(|f|f.input));}
@@ -207,6 +222,7 @@ impl StudioApp {
                 let info=this.update(cx,|app,cx|{
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
+                    if preflight {e.trace_profile(step,app.tab);}
                     if build_keys && !step.starts_with("target-") {
                         println!("MAGS_BUILD_KEYS before={step} tab={:?} clean={} blocked={}",
                             app.tab,e.state["dirty"]==false,e.message=="Unavailable in this context");
@@ -444,7 +460,7 @@ impl StudioApp {
                         _=>{w.dispatch_keystroke(Keystroke::parse(match step {"scene"=>"ctrl-1","prev-row"=>"up","next-row"=>"down","undo-duplicate"|"undo-snap"|"undo-child"=>"ctrl-z",_=>step}).unwrap(),cx);}
                     }
                 }).unwrap();
-                if (build_keys || groups) && step.starts_with("target-") {
+                if (build_keys || groups || preflight) && step.starts_with("target-") {
                     // GPUI installs click handling across a pressed-state paint.
                     // Keep separate frames between press, release and observation.
                     if let Some(b)=profile {

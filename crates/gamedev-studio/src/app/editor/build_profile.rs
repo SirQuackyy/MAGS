@@ -1,16 +1,22 @@
 //! Preview a player destination using the same target rules as the build.
 //! A camera attached to a disposable lab does not grant a build workspace.
+mod preflight;
 use super::*;
 use gpui::{Div, FontWeight};
+pub(super) use preflight::Profile;
+use preflight::{Detail, Report};
 use shell::{label, row};
 use studio_core::build_targets::BuildTarget;
 
 fn destination(target: BuildTarget, folder: &std::path::Path, name: &str, bundle: bool) -> String {
     use std::path::Component;
     // The dock can be screen-shared. Avoid exposing a configured external path.
-    let external = folder
-        .components()
-        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir));
+    let raw = folder.to_string_lossy();
+    let external = raw.contains(':')
+        || (!cfg!(windows) && raw.contains('\\'))
+        || folder
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir));
     let base = if external {
         std::path::Path::new("External folder")
     } else {
@@ -32,9 +38,122 @@ fn field(title: &'static str, value: String, tint: u32) -> Div {
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .id(title)
+                .tooltip(crate::app::perf::tip(value.clone()))
                 .text_color(rgb(tint))
                 .child(value),
         )
+}
+
+fn measured(_e: &Editor, _name: &'static str, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    #[cfg(debug_assertions)]
+    if _e.lab.is_some() {
+        let targets = _e.lab_targets.clone();
+        return button.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    targets.borrow_mut().insert(_name, bounds);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+    }
+    button
+}
+
+fn choice(id: &'static str, name: impl Into<SharedString>, selected: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .bg(rgb(if selected { 0x2858c9 } else { 0x282d36 }))
+        .hover(|d| d.bg(rgb(0x3b5081)))
+        .child(name.into())
+}
+
+const PAGE_SIZE: usize = 4;
+#[derive(PartialEq, Eq, Debug)]
+struct Blocker(Detail, usize, String);
+fn first_issue(report: &Report, target: BuildTarget) -> Option<Blocker> {
+    if !report.host {
+        return Some(Blocker(
+            Detail::Support,
+            0,
+            "This export requires a Mac".into(),
+        ));
+    }
+    if !report.module {
+        return Some(Blocker(
+            Detail::Support,
+            0,
+            format!("Add {} Build Support", target.label()),
+        ));
+    }
+    if report.scenes.is_empty() {
+        return Some(Blocker(
+            Detail::Scenes,
+            0,
+            "Enable a scene in Unity Build Profiles".into(),
+        ));
+    }
+    for (label, predicate) in [("Missing scene", false), ("Unsaved changes", true)] {
+        if let Some((i, scene)) =
+            report
+                .scenes
+                .iter()
+                .enumerate()
+                .find(|(_, s)| if predicate { s.dirty } else { !s.found })
+        {
+            let name = scene
+                .path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unresolved path");
+            return Some(Blocker(
+                Detail::Scenes,
+                i / PAGE_SIZE,
+                format!("{label}  ·  #{i}  {name}"),
+            ));
+        }
+    }
+    None
+}
+
+fn architecture(target: BuildTarget) -> &'static str {
+    match target {
+        BuildTarget::Windows64 | BuildTarget::Linux64 => "x86_64",
+        BuildTarget::Ios => "Xcode project",
+        BuildTarget::Webgl => "WebAssembly",
+        BuildTarget::Android | BuildTarget::Macos => "Check Player Settings",
+    }
+}
+
+fn select_detail(
+    e: &Editor,
+    id: &'static str,
+    name: impl Into<SharedString>,
+    detail: Detail,
+    page: usize,
+    cx: &mut Context<StudioApp>,
+) -> impl IntoElement {
+    measured(
+        e,
+        id,
+        choice(id, name, e.profile_check.detail == detail && page == 0).on_click(cx.listener(
+            move |s, _, _, cx| {
+                s.editor.profile_check.detail = detail;
+                s.editor.profile_check.page = page;
+                cx.notify();
+            },
+        )),
+    )
 }
 
 impl StudioApp {
@@ -45,87 +164,13 @@ impl StudioApp {
     ) -> Div {
         let studio = self.backend.studio();
         let lab = studio.is_none();
+        let e = &self.editor;
         let selected = if lab {
-            self.editor.lab_target.unwrap_or_else(BuildTarget::host)
+            e.lab_target.unwrap_or_else(BuildTarget::host)
         } else {
             selected
         };
         let remote = studio.as_ref().is_some_and(|s| s.build_runner().is_some());
-        let e = &self.editor;
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .bg(rgb(0x1c2027))
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0x343a44))
-            .child(
-                row()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Player output"),
-                    )
-                    .child(div().flex_1())
-                    .child(label(if lab {
-                        "Preview only"
-                    } else if remote {
-                        "Configured runner"
-                    } else {
-                        "Local Unity"
-                    })),
-            );
-        if lab {
-            let mut buttons = row().flex_wrap();
-            for t in BuildTarget::ALL {
-                #[cfg(debug_assertions)]
-                let hit = e.lab_targets.clone();
-                buttons = buttons.child(
-                    div()
-                        .id(("profile-target", t as usize))
-                        .relative()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .bg(rgb(if t == selected { 0x2858c9 } else { 0x282d36 }))
-                        .hover(|d| d.bg(rgb(0x3b5081)))
-                        .child(t.label())
-                        .children({
-                            #[cfg(debug_assertions)]
-                            let measure = Some(
-                                gpui::canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, _, _| {
-                                        hit.borrow_mut().insert(t.id(), bounds);
-                                    },
-                                )
-                                // A full-sized absolute child without an origin
-                                // follows the label's static layout position.
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .into_any_element(),
-                            );
-                            #[cfg(not(debug_assertions))]
-                            let measure = None::<gpui::AnyElement>;
-                            measure
-                        })
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if s.editor.lab.is_none() || s.backend.studio().is_some() {
-                                return;
-                            }
-                            s.editor.lab_target = Some(t);
-                            w.focus(&s.pane_focus(w), cx);
-                            cx.notify();
-                        })),
-                );
-            }
-            card = card.child(buttons);
-        }
         let root = studio
             .as_ref()
             .map(|s| s.paths.root.as_path())
@@ -149,68 +194,415 @@ impl StudioApp {
             name,
             !lab && !remote && self.ship.app_bundle,
         );
-        let scene = if e.connected {
-            e.state["activeScene"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Unsaved scene")
-        } else {
-            "Unity disconnected"
-        };
-        let scene = if e.connected && e.state["dirty"] == true {
-            format!("{scene} · Unsaved changes")
-        } else {
-            scene.to_owned()
-        };
-        card = card
+        let profile = &e.profile_check;
+        let scope = root
+            .filter(|_| !remote)
+            .and_then(|p| e.profile_scope(p, selected));
+        let current = scope.is_some() && scope == profile.scope;
+        let pending = current && profile.request.is_some();
+        let report = profile.report.as_ref().filter(|_| current);
+        let issue = profile.issue.filter(|_| current);
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(rgb(0x1c2027))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x343a44))
             .child(
-                div()
-                    .rounded_sm()
-                    .bg(rgb(0x12161c))
-                    .p_2()
+                row()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "{}  ·  {}",
+                        selected.label(),
+                        selected.unity_build_target()
+                    )))
+                    .child(div().flex_1())
                     .child(label(if lab {
-                        "Example destination"
+                        "Preview only"
+                    } else if remote {
+                        "Configured runner"
                     } else {
-                        "Expected destination"
-                    }))
-                    .child(div().text_color(rgb(0x9fbfff)).child(path)),
-            )
-            .child(field(
-                "Unity target",
-                selected.unity_build_target().to_string(),
-                0xd5dce8,
-            ))
-            .child(field("Active scene", scene, 0xd5dce8))
-            .child(field(
-                "Scene inclusion",
-                "Unverified · check Unity Build Profiles".into(),
-                0xadb8c9,
-            ));
-        if lab {
-            card=card.child(field("Build support","Unchecked".into(),0xadb8c9))
-                .child(div().text_color(rgb(0xb4c0d1)).child("The lab lets you compare destinations. Building and publishing require a Studio project."));
-        } else if remote {
-            card = card.child(div().text_color(rgb(WARN)).child(
-                "This runner builds committed HEAD. Unsaved and uncommitted changes are excluded.",
+                        "Local Unity"
+                    })),
+            );
+        let mut targets = row().flex_wrap();
+        for target in BuildTarget::ALL {
+            targets = targets.child(measured(
+                e,
+                target.id(),
+                choice(target.id(), target.label(), target == selected).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        if let Some(studio) = s.backend.studio() {
+                            if s.editor.lab.is_some() || lab {
+                                return;
+                            }
+                            s.ship.target = Some(target);
+                            studio.set_last_build_target(target);
+                            if s.ship.confirm_tool == Some("module") {
+                                s.ship.confirm_tool = None;
+                            }
+                        } else if lab && s.editor.lab.is_some() {
+                            s.editor.lab_target = Some(target);
+                        } else {
+                            return;
+                        }
+                        s.editor.profile_check = Profile::default();
+                        w.focus(&s.pane_focus(w), cx);
+                        cx.notify();
+                    },
+                )),
             ));
         }
-        card.child(
+        card = card.child(targets).child(
+            div()
+                .rounded_sm()
+                .bg(rgb(0x12161c))
+                .p_2()
+                .child(label(if lab {
+                    "Example destination"
+                } else if remote {
+                    "Expected return location"
+                } else {
+                    "Expected destination"
+                }))
+                .child(div().text_color(rgb(0x9fbfff)).child(path)),
+        );
+
+        let alias = !lab && !self.ship.key_alias.read(cx).text.trim().is_empty();
+        let keystore = !lab && !self.ship.keystore.read(cx).text.trim().is_empty();
+        let signing_issue = selected == BuildTarget::Android && keystore && (remote || !alias);
+        let first = if signing_issue {
+            Some(Blocker(
+                Detail::Signing,
+                0,
+                if remote {
+                    "Signed Android builds require local Unity"
+                } else {
+                    "Add the Android key alias"
+                }
+                .into(),
+            ))
+        } else {
+            report.and_then(|r| first_issue(r, selected))
+        };
+        let mut action = row().flex_wrap();
+        if let Some(expected) = scope
+            .as_ref()
+            .filter(|_| !pending && !e.busy && e.drag.is_none())
+        {
+            let expected = expected.clone();
+            action = action.child(measured(
+                e,
+                "check-player",
+                choice(
+                    "check-player",
+                    if report.is_some() {
+                        "Recheck"
+                    } else {
+                        "Check in Unity"
+                    },
+                    true,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| s.inspect_profile(&expected, cx))),
+            ));
+        }
+        if let Some(Blocker(detail, page, why)) = first {
+            action = action.child(measured(
+                e,
+                "build-issue",
+                row()
+                    .id("build-issue")
+                    .min_w_0()
+                    .flex_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .px_1()
+                    .py_1()
+                    .hover(|d| d.bg(rgb(0x423629)))
+                    .text_color(rgb(WARN))
+                    .tooltip(crate::app::perf::tip(why.clone()))
+                    .child(div().min_w_0().flex_1().truncate().child(why))
+                    .child("›")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.editor.profile_check.detail = detail;
+                        s.editor.profile_check.page = page;
+                        cx.notify();
+                    })),
+            ));
+        } else {
+            let hint = if remote {
+                "Runner checks unavailable here. Only committed HEAD will be sent."
+            } else if pending {
+                "Reading enabled scenes and player support…"
+            } else if let Some(problem) = issue {
+                problem.message()
+            } else if report.is_some() {
+                "Last check found the module and scenes. License and signing remain unverified."
+            } else if !e.connected {
+                "Attach Unity to check scene order and modules."
+            } else if !e.modern {
+                "Inspect Build Profiles in Unity or upgrade AgentBridge."
+            } else if e.state["playing"] != false {
+                "Stop Play to check this target."
+            } else if e.drag.is_some() || e.busy {
+                "Finish the active operation to inspect this target."
+            } else if profile.scope.is_some() && !current {
+                "The profile changed. Run a fresh check."
+            } else {
+                "Read scene order and installed support without building."
+            };
+            action = action.child(label(hint).min_w_0().flex_1());
+        }
+        card = card.child(action);
+        let mut tabs = row().flex_wrap();
+        for (id, name, view) in [
+            ("build-summary", "Summary", Detail::Summary),
+            ("build-scenes", "Scenes", Detail::Scenes),
+            ("build-support", "Support", Detail::Support),
+            ("build-signing", "Signing", Detail::Signing),
+        ] {
+            tabs = tabs.child(select_detail(e, id, name, view, 0, cx));
+        }
+        card = card.child(tabs);
+        let active = e.state["activeScene"]
+            .as_str()
+            .filter(|v| !v.is_empty() && e.connected);
+        let module = report
+            .map(|r| {
+                if r.module {
+                    "Supported by attached Editor"
+                } else {
+                    "Missing in attached Editor"
+                }
+            })
+            .unwrap_or("Unchecked");
+        let summary = match profile.detail {
+            Detail::Summary => {
+                let scene = active.unwrap_or(if e.connected {
+                    "Unsaved scene"
+                } else {
+                    "Unity disconnected"
+                });
+                let active_text = if e.connected && e.state["dirty"] == true {
+                    format!("{scene}  ·  Unsaved")
+                } else {
+                    scene.to_owned()
+                };
+                let included = match (report, active) {
+                    (Some(r), Some(path)) => r
+                        .scenes
+                        .iter()
+                        .position(|s| s.path == path && s.found)
+                        .map(|i| format!("#{i} of {} enabled", r.scenes.len()))
+                        .unwrap_or_else(|| "Outside the enabled list".to_owned()),
+                    _ => "Unverified".to_owned(),
+                };
+                let revision = e
+                    .repo
+                    .as_ref()
+                    .and_then(|repo| repo.head.as_deref())
+                    .filter(|s| s.len() >= 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(|s| {
+                        format!(
+                            "{} · {}",
+                            &s[..8],
+                            if remote {
+                                "Runner source"
+                            } else {
+                                "Working tree may differ"
+                            }
+                        )
+                    })
+                    .unwrap_or_else(|| "Unverified".into());
+                div()
+                    .child(field(
+                        "Player format",
+                        architecture(selected).into(),
+                        0xd5dce8,
+                    ))
+                    .child(field("Active scene", active_text, 0xd5dce8))
+                    .child(field("Scene inclusion", included, 0xd5dce8))
+                    .child(field("Build support", module.into(), 0xd5dce8))
+                    .child(field("Git HEAD", revision, 0xadb8c9))
+            }
+            Detail::Support => {
+                let note = if remote {
+                    "Check this target on the configured runner. Modules on this computer cannot verify the runner."
+                } else if selected == BuildTarget::Ios {
+                    "Use a Mac with Xcode and iOS Build Support. Signing happens in Xcode."
+                } else if selected == BuildTarget::Android {
+                    "Install Android Build Support, SDK, NDK and OpenJDK for the same Editor version."
+                } else {
+                    "Use Unity Hub → Installs → Add modules for the attached Editor. Check activation in Unity Hub."
+                };
+                div()
+                    .child(field("Module ID", selected.module_id().into(), 0xd5dce8))
+                    .child(field("Player support", module.into(), 0xd5dce8))
+                    .child(field("License", "Unverified".into(), 0xadb8c9))
+                    .child(label(note))
+            }
+            Detail::Signing => {
+                let note=match selected{
+                    BuildTarget::Android if keystore && remote=>"Use local Unity for a signed build. Keystore credentials stay on this computer.",
+                    BuildTarget::Android if keystore && !alias=>"Enter a key alias beside the keystore, then save the Android settings.",
+                    BuildTarget::Android if keystore=>"Keystore and alias entered. Check saved settings and credentials before a local signed build.",
+                    BuildTarget::Android=>"No custom keystore entered. Android uses debug signing. Configure a keystore for distribution.",
+                    BuildTarget::Ios=>"Unity exports an Xcode project. Choose a signing team and provisioning profile in Xcode.",
+                    BuildTarget::Macos=>"Check Developer ID signing and notarization before distributing the app.",
+                    BuildTarget::Windows64=>"Check the signing certificate before distributing an installer.",
+                    BuildTarget::Linux64|BuildTarget::Webgl=>"Verify artifact integrity and publication settings separately.",
+                };
+                div().child(label(note)).child(field(
+                    "Credentials",
+                    "Not inspected".into(),
+                    0xadb8c9,
+                ))
+            }
+            Detail::Scenes => scene_list(e, report, active, cx),
+        };
+        card.child(summary).child(
             row()
                 .flex_wrap()
                 .child(
                     crate::widgets::button("profile-review-console", "Console", 0x92b5ff).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            s.editor_command(Command::Console, cx);
-                        }),
+                        cx.listener(|s, _, _, cx| s.editor_command(Command::Console, cx)),
                     ),
                 )
                 .child(
                     crate::widgets::button("profile-review-scene", "Back to Scene", 0x92b5ff)
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.editor_command(Command::Panel(Panel::Scene), cx);
+                            s.editor_command(Command::Panel(Panel::Scene), cx)
                         })),
                 ),
         )
+    }
+}
+
+fn scene_list(
+    e: &Editor,
+    report: Option<&Report>,
+    active: Option<&str>,
+    cx: &mut Context<StudioApp>,
+) -> Div {
+    let Some(r) = report else {
+        return div().child(label(
+            "Check in Unity to read the enabled order. The active scene can be excluded.",
+        ));
+    };
+    let mut list = div().child(label(format!(
+        "{} enabled  ·  {} disabled  ·  Last check",
+        r.scenes.len(),
+        r.disabled
+    )));
+    if r.scenes.is_empty() {
+        return list.child(label(
+            "Add a scene in Unity → File → Build Profiles → Scene List.",
+        ));
+    }
+    let last = (r.scenes.len() - 1) / PAGE_SIZE;
+    let page = e.profile_check.page.min(last);
+    for (i, scene) in r
+        .scenes
+        .iter()
+        .enumerate()
+        .skip(page * PAGE_SIZE)
+        .take(PAGE_SIZE)
+    {
+        let path = if scene.path.is_empty() {
+            "Unresolved scene"
+        } else {
+            &scene.path
+        };
+        let status = if !scene.found {
+            "Missing"
+        } else if scene.dirty {
+            "Unsaved"
+        } else if active == Some(path) {
+            "Active"
+        } else if i == 0 {
+            "Entry"
+        } else {
+            "Found"
+        };
+        list = list.child(
+            row()
+                .id(("build-scene", i))
+                .h(px(26.))
+                .tooltip(crate::app::perf::tip(path.to_owned()))
+                .child(label(format!("#{i}")).w(px(30.)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(path.trim_start_matches("Assets/").to_owned()),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(if scene.dirty || !scene.found {
+                            WARN
+                        } else {
+                            0x9fbfff
+                        }))
+                        .child(status),
+                ),
+        );
+    }
+    if last > 0 {
+        let mut nav = row().child(label(format!("Page {} / {}", page + 1, last + 1)));
+        if page > 0 {
+            nav = nav.child(select_detail(
+                e,
+                "build-prev",
+                "Previous",
+                Detail::Scenes,
+                page - 1,
+                cx,
+            ));
+        }
+        if page < last {
+            nav = nav.child(select_detail(
+                e,
+                "build-next",
+                "Next",
+                Detail::Scenes,
+                page + 1,
+                cx,
+            ));
+        }
+        list = list.child(nav);
+    }
+    list
+}
+#[cfg(debug_assertions)]
+impl Editor {
+    pub(super) fn profile_pending(&self) -> bool {
+        self.profile_check.request.is_some()
+    }
+    pub(super) fn trace_profile(&self, step: &str, tab: Tab) {
+        let profile = &self.profile_check;
+        let selected = self.lab_target.unwrap_or_else(BuildTarget::host);
+        let expected = self
+            .lab
+            .as_ref()
+            .and_then(|root| self.profile_scope(root, selected));
+        let current = expected.is_some() && profile.scope == expected;
+        let report = profile.report.as_ref().filter(|_| current);
+        println!(
+            "MAGS_BUILD_PROFILE {}",
+            json!({
+                "step":step,"tab":format!("{tab:?}"),"target":selected.id(),
+                "detail":format!("{:?}",profile.detail),"page":profile.page,
+                "pending":self.profile_pending(),"checked":report.is_some(),
+                "issue":profile.issue.map(|problem|format!("{problem:?}")),
+                "blocker":report.and_then(|r|first_issue(r,selected)).map(|b|format!("{:?}",b.0)),
+                "count":report.map(|r|r.scenes.len()),"disabled":report.map(|r|r.disabled),
+                "missing":report.and_then(|r|r.scenes.iter().position(|scene|!scene.found)),
+                "dirty":report.and_then(|r|r.scenes.iter().position(|scene|scene.dirty))
+            })
+        );
     }
 }
 
@@ -226,7 +618,14 @@ mod tests {
                 destination(t, Path::new("Builds"), "Pier", false),
                 expected.to_string_lossy().replace('\\', "/")
             );
-            assert!(!destination(t, Path::new("../private"), "Pier", false).contains("private"));
+            for outside in [
+                "../private",
+                "/private/user",
+                r"C:\private\user",
+                r"\\private\share",
+            ] {
+                assert!(!destination(t, Path::new(outside), "Pier", false).contains("private"));
+            }
         }
         assert!(
             destination(BuildTarget::Android, Path::new("Builds"), "Pier", true).ends_with(".aab")

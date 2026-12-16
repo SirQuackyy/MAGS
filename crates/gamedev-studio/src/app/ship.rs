@@ -351,7 +351,7 @@ impl StudioApp {
             .flex_col()
             .gap_1()
             .child(desk.heading("Build target", "Build target"))
-            .child(div().flex().flex_wrap().gap_1().children(target_btns).child(button("bt-rescan", "Rescan modules", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex().flex_wrap().gap_1().when(!self.editor_visible(), |d|d.children(target_btns)).child(button("bt-rescan", "Rescan modules", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.ship_refresh_modules();
                 cx.notify();
             }))))

@@ -437,6 +437,7 @@ pub(super) struct Editor {
     #[cfg(debug_assertions)]
     pub(super) patch_sample: bool,
     lab_target: Option<studio_core::build_targets::BuildTarget>,
+    profile_check: build_profile::Profile,
     #[cfg(debug_assertions)]
     pub(super) lab_targets: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     link: Option<Connection>,

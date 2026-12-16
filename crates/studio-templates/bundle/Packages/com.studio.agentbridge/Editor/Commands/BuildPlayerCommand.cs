@@ -15,6 +15,44 @@ namespace Studio.AgentBridge
 
         static readonly string[] Targets = { "windows64", "macos", "linux64", "android", "ios", "webgl" };
 
+        // Invoked by Bridge.OnUpdate on the Editor thread. This check does not
+        // switch targets, import scenes, read signing credentials or start a job.
+        [CliCommand("build_preflight", Description = "Inspect installed player support and enabled scene order in this attached Editor.")]
+        public static object Preflight(JObject args)
+        {
+            if (Application.isBatchMode || (string)args["editorEpoch"] != Bridge.Epoch ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                EditorApplication.isPlayingOrWillChangePlaymode || JobStore.ExclusiveJob != null)
+                throw new CliException("Attach an idle Editor in Edit Mode.");
+            string target = CliArgs.RequireStr(args, "target");
+            if (Array.IndexOf(Targets, target) < 0) throw new CliException("Unknown player target.");
+            BuildTarget bt = ToBuildTarget(target);
+            var settings = EditorBuildSettings.scenes;
+            var enabled = settings.Where(s => s.enabled).ToArray();
+            if (enabled.Length > 256) throw new CliException("Inspect large scene lists in Unity Build Profiles.");
+            var scenes = new JArray();
+            foreach (var entry in enabled)
+            {
+                var path = entry.path ?? "";
+                if (path.Length > 1024 || path.Contains("..") || path.Contains("\\") || path.Contains(":")
+                    || !(path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal))
+                    || !path.EndsWith(".unity", StringComparison.Ordinal))
+                    path = "";
+                bool exists = path.Length != 0 && AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null;
+                var loaded = exists ? UnityEngine.SceneManagement.SceneManager.GetSceneByPath(path) : default;
+                scenes.Add(new JObject {
+                    ["index"] = scenes.Count, ["path"] = path, ["found"] = exists,
+                    ["dirty"] = loaded.IsValid() && loaded.isLoaded && loaded.isDirty
+                });
+            }
+            return new JObject {
+                ["schema"] = 1, ["epoch"] = Bridge.Epoch, ["target"] = target,
+                ["module"] = BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(bt), bt),
+                ["host"] = target != "ios" || Application.platform == RuntimePlatform.OSXEditor,
+                ["disabled"] = settings.Length - enabled.Length, ["scenes"] = scenes
+            };
+        }
+
         [CliCommand("build_player", Exclusive = true, Description = "Build a player: target windows64 (.exe), macos (.app), linux64 (.x86_64), android (.apk/.aab), ios (Xcode project folder, Mac only) or webgl (folder); Development by default.")]
         public static object Run(JObject args)
         {
