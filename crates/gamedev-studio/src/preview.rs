@@ -38,69 +38,8 @@ pub(crate) struct ModelView {
     params: RenderParams,
 }
 
-pub struct AudioState {
-    stats: Value,
-    waveform: Vec<(f32, f32)>,
-    duration: f32,
-    looped: bool,
-    player: Option<studio_media::player::AudioPlayer>,
-    player_err: Option<String>,
-}
-
-impl AudioState {
-    // Open the current output on demand. A disconnected device at preview
-    // load time must not leave a perfectly good waveform with a dead Play button.
-    fn toggle(&mut self, path: &std::path::Path, connect: impl FnOnce() -> anyhow::Result<studio_media::player::AudioPlayer>) {
-        if let Some(player) = self.player.as_ref() {
-            if player.is_paused() || player.is_playing() {
-                player.set_paused(!player.is_paused());
-                return;
-            }
-        }
-        // A fresh play also picks up changes to the OS default after Stop.
-        self.player = None;
-        let result = connect().and_then(|mut player| {
-            player.play(path, self.looped)?;
-            Ok(player)
-        });
-        match result {
-            Ok(player) => {
-                self.player = Some(player);
-                self.player_err = None;
-            }
-            Err(e) => {
-                #[cfg(debug_assertions)]
-                if std::env::var_os("MAGS_EDITOR_LAB").is_some() {
-                    eprintln!("MAGS_AUDIO unavailable · {}", e.root_cause());
-                }
-                self.player_err = Some(format!("{e:#}"));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod audio_recovery_tests {
-    use super::*;
-    #[test]
-    fn output_failure_keeps_the_waveform_and_retries_only_on_explicit_input() {
-        let mut audio = AudioState {
-            stats: Value::Null, waveform: vec![(-0.2, 0.1)], duration: 1.0, looped: true,
-            player: None, player_err: None,
-        };
-        let mut tries = 0;
-        for expected in 1..=2 {
-            audio.toggle(std::path::Path::new("unopened.wav"), || {
-                tries += 1;
-                anyhow::bail!("output unavailable {tries}");
-            });
-            assert_eq!(tries, expected);
-            assert_eq!(audio.player_err, Some(format!("output unavailable {expected}")));
-            assert!(audio.player.is_none() && audio.looped);
-            assert_eq!(audio.waveform, [(-0.2, 0.1)]);
-        }
-    }
-}
+mod audition;
+pub use audition::AudioState;
 
 pub enum Content {
     Empty,
@@ -122,6 +61,7 @@ pub struct AssetPreview {
     review_view: Option<RenderParams>,
     compact: bool,
     review_panel: bool,
+    audio_session: Option<audition::Session>,
 }
 
 fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
@@ -134,7 +74,7 @@ fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
 
 impl AssetPreview {
     pub fn new() -> Self {
-        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false, review_panel: false }
+        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false, review_panel: false, audio_session: None }
     }
 
     fn model_content(&self, scene: Arc<Scene>, rest_size_m: Option<[f32; 3]>) -> Content {
@@ -216,7 +156,7 @@ impl AssetPreview {
     pub(crate) fn variant_ready(&self, path: &std::path::Path) -> bool {
         self.path.as_deref() == Some(path) && match &self.content {
             Content::Mesh(m) => m.image.is_some(),
-            Content::Audio(a) => !a.waveform.is_empty() && a.duration > 0.0,
+            Content::Audio(a) => !a.clip.envelope.is_empty() && a.duration() > 0.0,
             _ => false,
         }
     }
@@ -299,6 +239,7 @@ impl AssetPreview {
         self.generation = self.generation.wrapping_add(1);
         self.review_view = None;
         self.stop_audio();
+        self.audio_session = None;
         if let Content::Mesh(mesh)=&mut self.content {
             if let Some(image)=mesh.image.take(){cx.drop_image(image,None);}
             for old in mesh.stale.drain(..){cx.drop_image(old,None);}
@@ -310,15 +251,13 @@ impl AssetPreview {
 
     fn stop_audio(&mut self) {
         if let Content::Audio(a) = &mut self.content {
-            if let Some(p) = &mut a.player {
-                p.stop();
-            }
+            a.stop();
         }
     }
 
-    /// Carry only camera and display settings between compared versions.
-    /// Animation tracks, time, playback and decoder state belong to one file.
+    /// Keep the review's camera or listening mode, never its playback clock.
     pub(crate) fn switch_version(&mut self, path: PathBuf, kind: AssetKind, cx: &mut Context<Self>) {
+        if kind == AssetKind::Audio && self.switch_audio(&path, cx) { return; }
         let view = match &self.content {
             Content::Mesh(m) => Some(m.params.clone()),
             _ => self.review_view.clone(),
@@ -336,7 +275,7 @@ impl AssetPreview {
     pub(crate) fn review_sample(&self) -> (&'static str, f32, f32) {
         match &self.content {
             Content::Mesh(m) if m.image.is_some() => ("mesh", m.params.yaw_deg, m.params.zoom),
-            Content::Audio(a) => ("audio", a.duration, a.player.as_ref().map_or(0., |p| {
+            Content::Audio(a) => ("audio", a.duration(), a.player.as_ref().map_or(0., |p| {
                 if p.is_paused() { 2. } else if p.is_playing() { 1. } else { 0. }
             })),
             Content::Error(_) => ("error", 0., 0.),
@@ -360,8 +299,15 @@ impl AssetPreview {
                 m.last_tick = None;
             }
             Content::Audio(a) => {
-                let Some(path) = self.path.as_deref() else { return };
-                a.toggle(path, studio_media::player::AudioPlayer::new);
+                #[cfg(debug_assertions)]
+                if std::env::var("MAGS_CHECK_AUDIO_LEVELS").as_deref() == Ok("1")
+                    && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("outputs")
+                {
+                    a.player_err = Some("The level test does not open a device.".into());
+                    cx.notify();
+                    return;
+                }
+                a.toggle(studio_media::player::AudioPlayer::new);
             }
             _ => return,
         }
@@ -369,6 +315,10 @@ impl AssetPreview {
     }
 
     pub fn load(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, cx: &mut Context<Self>) {
+        self.load_with_reference(path, kind, previews, report, None, cx);
+    }
+
+    pub(crate) fn load_with_reference(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, peer: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.path.as_ref() == Some(&path) {
             return;
         }
@@ -409,35 +359,7 @@ impl AssetPreview {
                 })
                 .detach();
             }
-            AssetKind::Audio => {
-                self.content = Content::Loading;
-                cx.spawn(async move |this, cx| {
-                    let p = path.clone();
-                    let data = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let stats = studio_media::audio::analyze(&p)?;
-                            let wf = studio_media::audio::waveform(&p, 480)?;
-                            anyhow::Ok((serde_json::to_value(&stats)?, stats.duration_s as f32, wf))
-                        })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.generation != generation || this.path.as_ref() != Some(&path) {
-                            return;
-                        }
-                        this.content = match data {
-                            Ok((stats, duration, waveform)) => {
-                                let player_err = (!cfg!(any(windows, target_os = "macos")))
-                                    .then(|| "Audio output is unavailable on this platform".to_owned());
-                                Content::Audio(Box::new(AudioState { stats, waveform, duration, looped: false, player: None, player_err }))
-                            }
-                            Err(e) => Content::Error(format!("{e:#}")),
-                        };
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
+            AssetKind::Audio => self.prepare_audio(path, peer, cx),
             AssetKind::Sprite => self.content = Content::Image { path, report },
             AssetKind::Vfx => {
                 // the review filmstrip (or the texture itself) rendered by the gate
@@ -609,7 +531,7 @@ impl AssetPreview {
     }
 
     fn waveform(a: &AudioState, progress: f32, compact: bool) -> impl IntoElement {
-        let wf = a.waveform.clone();
+        let wf = a.clip.envelope.clone();
         canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -639,6 +561,7 @@ impl AssetPreview {
 impl Render for AssetPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = self.compact;
+        let generation = self.generation;
         let header = self.path.as_ref().filter(|_| !compact && !(self.review_panel && self.kind == Some(AssetKind::Model))).map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let body = match &mut self.content {
             Content::Empty => div().text_xs().text_color(rgb(MUTED)).child("Select an item in the review queue."),
@@ -732,64 +655,64 @@ impl Render for AssetPreview {
                     .when_some(controls, |d, controls| d.child(controls))
             }
             Content::Audio(a) => {
+                a.watch(window, cx, generation);
                 let playing = a.player.as_ref().is_some_and(|p| p.is_playing());
                 let paused = a.player.as_ref().is_some_and(|p| p.is_paused());
                 if playing { window.request_animation_frame(); }
-                let progress = if (playing || paused) && a.duration > 0. {
+                let progress = if (playing || paused) && a.duration() > 0. {
                     let seconds = a.player.as_ref().map_or(0., |p| p.position_s()) as f32;
-                    let fraction = seconds / a.duration;
-                    if a.looped { fraction.fract() } else { fraction.min(1.) }
+                    let fraction = seconds / a.duration();
+                    if a.looped || fraction > 1. { fraction.fract() } else { fraction }
                 } else { 0. };
                 if compact {
                     div().flex().flex_col().size_full().min_h_0().gap_1()
                         .child(Self::waveform(a, progress, true))
                         .child(div().flex().items_center().justify_between().gap_1().flex_none()
                             .child(button("project-listen", if playing { "Ⅱ  Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else { "▶ Play" }, ACCENT)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{:.1} / {:.1} s", progress*a.duration, a.duration))))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.generation == generation { this.toggle_playback(cx); }
+                                })))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{:.1} / {:.1} s", progress*a.duration(), a.duration()))))
                         .when_some(a.player_err.clone(), |d, error| d.child(
                             div().id("audio-unavailable").text_xs().text_color(rgb(WARN))
                                 .tooltip(crate::app::tooltip(error))
                                 .child("Playback unavailable · check file and output")))
                 } else {
-                    let lufs = a.stats.get("integratedLufs").and_then(Value::as_f64);
-                    let tp = a.stats.get("truePeakDbtp").and_then(Value::as_f64);
-                    let seam = a.stats.get("loopSeamDb").and_then(Value::as_f64);
+                    let lufs = a.clip.stats.integrated_lufs;
+                    let tp = a.clip.stats.true_peak_dbtp;
+                    let seam = a.clip.stats.loop_seam_db;
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
                         .child(Self::waveform(a, progress, false))
                         .child(div().flex().justify_between().text_xs().text_color(rgb(MUTED))
-                            .child(format!("{:.2} s",progress*a.duration)).child(format!("{:.2} s",a.duration)))
+                            .child(format!("{:.2} s",progress*a.duration())).child(format!("{:.2} s",a.duration())))
                         .child(
                             div()
                                 .flex()
                                 .gap_1()
                                 .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else { "▶ Play" }, OK)
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
-                                .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                                    if let Content::Audio(a) = &mut this.content {
-                                        if let Some(pl) = &mut a.player {
-                                            pl.stop();
-                                        }
-                                        cx.notify();
-                                    }
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.generation == generation { this.toggle_playback(cx); }
                                 })))
-                                .child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                                    if let Content::Audio(a) = &mut this.content {
-                                        a.looped = !a.looped;
-                                        cx.notify();
-                                    }
-                                }))),
+                                .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.generation == generation { this.stop_audio(); cx.notify(); }
+                                })))
+                                .child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_loop(generation, cx)))),
                         )
+                        .child(a.controls(generation, cx))
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
+                                .items_center()
                                 .gap_2()
+                                .child(div().text_xs().text_color(rgb(MUTED)).child("Source"))
                                 .child(chip(format!("{} LUFS", lufs.map(|v| format!("{v:.1}")).unwrap_or("—".into())), ACCENT))
                                 .child(chip(format!("TP {} dBTP", tp.map(|v| format!("{v:.2}")).unwrap_or("—".into())), if tp.unwrap_or(-9.0) > -1.0 { ERR } else { OK }))
-                                .child(chip(format!("{:.2}s", a.duration), MUTED))
+                                .child(chip(format!("{:.2}s", a.duration()), MUTED))
                                 .child(chip(format!("seam {} dB", seam.map(|v| format!("{v:.1}")).unwrap_or("—".into())), MUTED)),
                         )
                         .when_some(a.player_err.clone(), |d, e| d.child(div().text_xs().text_color(rgb(WARN)).child(e)))

@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
+#[cfg(debug_assertions)]
+mod audio_levels;
 mod comparison;
 mod index;
 mod probe;
@@ -895,7 +897,11 @@ impl StudioApp {
                                 if let Some(view) = model {
                                     p.open_model(path, view, cx);
                                 } else {
-                                    p.load(path, kind, previews, report, cx);
+                                    let audio_reference = data.comparison.as_ref()
+                                        .and_then(|c| c.pair.as_ref())
+                                        .filter(|pair| kind == AssetKind::Audio && pair.kind == kind)
+                                        .map(|pair| pair.path(true).to_owned());
+                                    p.load_with_reference(path, kind, previews, report, audio_reference, cx);
                                 }
                             });
                             b.viewer = Some(viewer);
@@ -2209,6 +2215,10 @@ fn review_fixture(path: &Path) -> Result<ReviewItem> {
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
+        if std::env::var("MAGS_CHECK_AUDIO_LEVELS").as_deref() == Ok("1") {
+            self.check_audio_levels(cx);
+            return;
+        }
         use gpui::{AppContext, Keystroke, MouseUpEvent, PlatformInput};
         self._tasks.push(cx.spawn(async move|this,cx|{
             let video = std::env::var_os("MAGS_CHECK_MOVIE").is_some();

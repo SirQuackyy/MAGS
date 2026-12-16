@@ -195,6 +195,16 @@ pub struct MasterReport {
 
 /// Decode any supported file to interleaved f32.
 pub fn decode(path: &Path) -> Result<PcmBuffer> {
+    decode_with_limit(path, None, || true)
+}
+
+// Interactive review holds at most two decoded takes. Bound accumulation
+// before extending the vector, including for compressed or malformed inputs.
+pub(crate) fn decode_preview(path: &Path, active: impl Fn() -> bool) -> Result<PcmBuffer> {
+    decode_with_limit(path, Some(24 * 1024 * 1024), active)
+}
+
+fn decode_with_limit(path: &Path, limit: Option<usize>, active: impl Fn() -> bool) -> Result<PcmBuffer> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -224,6 +234,7 @@ pub fn decode(path: &Path) -> Result<PcmBuffer> {
     let mut channels: u16 = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0);
 
     loop {
+        anyhow::ensure!(active(), "Audio selection changed");
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
@@ -235,13 +246,20 @@ pub fn decode(path: &Path) -> Result<PcmBuffer> {
         }
         match decoder.decode(&packet) {
             Ok(buf) => {
+                if let Some(limit) = limit {
+                    anyhow::ensure!(buf.samples_interleaved() <= limit.saturating_sub(out.len()),
+                        "Audio exceeds the 96 MiB decoded preview limit");
+                    anyhow::ensure!(out.is_empty() || (rate == buf.spec().rate()
+                        && usize::from(channels) == buf.spec().channels().count() as usize),
+                        "Audio format changed during preview");
+                }
                 rate = buf.spec().rate();
                 channels = buf.spec().channels().count() as u16;
                 scratch.resize(buf.samples_interleaved(), 0.0);
                 buf.copy_to_slice_interleaved(&mut scratch);
                 out.extend_from_slice(&scratch);
             }
-            Err(SymError::DecodeError(_)) => continue,
+            Err(SymError::DecodeError(_)) if limit.is_none() => continue,
             Err(e) => return Err(anyhow!("decode: {e}")),
         }
     }

@@ -4,6 +4,7 @@
 //! compile the same API but [`AudioPlayer::new`] returns an error, so the rest of the
 //! studio does not need `cfg` gates.
 
+pub mod audition;
 pub mod timeline;
 
 use std::path::Path;
@@ -62,6 +63,15 @@ mod imp {
             Ok(())
         }
 
+        /// Stream the exact PCM that was measured, including any live monitor gain.
+        pub fn play_preview(&mut self, source: super::audition::Stream) -> Result<()> {
+            self.stop();
+            let player = Player::connect_new(self.sink.mixer());
+            player.append(source);
+            self.player = Some(player);
+            Ok(())
+        }
+
         pub fn stop(&mut self) {
             if let Some(p) = self.player.take() {
                 p.stop();
@@ -103,6 +113,9 @@ mod imp {
             bail!("audio playback is only available on Windows and macOS builds")
         }
         pub fn play(&mut self, _path: &Path, _looped: bool) -> Result<()> {
+            bail!("audio playback is only available on Windows and macOS builds")
+        }
+        pub fn play_preview(&mut self, _source: super::audition::Stream) -> Result<()> {
             bail!("audio playback is only available on Windows and macOS builds")
         }
         pub fn is_paused(&self) -> bool {
@@ -325,6 +338,9 @@ impl AudioPlayer {
     /// Start playing `path`, optionally looping forever (loop tester).
     pub fn play(&mut self, path: &Path, looped: bool) -> Result<()> {
         self.0.play(path, looped)
+    }
+    pub fn play_preview(&mut self, source: audition::Stream) -> Result<()> {
+        self.0.play_preview(source)
     }
     pub fn stop(&mut self) {
         self.0.stop()

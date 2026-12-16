@@ -1,0 +1,274 @@
+//! Playback-only gain for one immutable decoded source. The measured signals
+//! and waveform never pass through a file encoder or a second decoder.
+use crate::audio::{self, AudioStats, PcmBuffer};
+use anyhow::{ensure, Result};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+
+const REFERENCE_LUFS: f64 = -23.;
+const CEILING_DBTP: f64 = -1.;
+
+pub struct Clip {
+    pcm: Arc<PcmBuffer>,
+    pub stats: AudioStats,
+    pub envelope: Vec<(f32, f32)>,
+}
+
+impl Clip {
+    pub fn read(path: &Path, active: impl Fn() -> bool) -> Result<Self> {
+        let pcm = audio::decode_preview(path, &active)?;
+        ensure!(active(), "Audio selection changed");
+        Self::from_pcm(pcm)
+    }
+
+    pub fn from_pcm(pcm: PcmBuffer) -> Result<Self> {
+        ensure!(
+            (1..=8).contains(&pcm.channels)
+                && (8_000..=192_000).contains(&pcm.sample_rate)
+                && pcm.frames() > 0
+                && pcm.samples.len() % pcm.channels as usize == 0
+                && pcm.samples.len() <= 24 * 1024 * 1024
+                && pcm.samples.iter().all(|v| v.is_finite()),
+            "Preview needs finite, complete audio frames, 1–8 channels, 8–192 kHz"
+        );
+        // Keep opposite-phase channels visible. Averaging them before
+        // drawing would present a loud stereo clip as digital silence.
+        let frames = pcm.frames();
+        let columns = frames.min(480);
+        let channels = usize::from(pcm.channels);
+        let envelope = (0..columns)
+            .map(|i| {
+                let start = (i * frames / columns) * channels;
+                let end = ((i + 1) * frames / columns) * channels;
+                pcm.samples[start..end]
+                    .iter()
+                    .fold((0f32, 0f32), |(lo, hi), &x| (lo.min(x), hi.max(x)))
+            })
+            .collect();
+        Ok(Self {
+            stats: audio::analyze_pcm(&pcm, -60.)?,
+            envelope,
+            pcm: Arc::new(pcm),
+        })
+    }
+
+    /// Bring both sides down to one level. Neither a quiet reference nor a
+    /// high transient on either side can cause amplification or a clipped match.
+    pub fn level(&self, other: Option<&Self>) -> Option<Level> {
+        fn upper(stats: &AudioStats) -> Option<f64> {
+            let loudness = stats.integrated_lufs.filter(|v| v.is_finite())?;
+            let peak = stats.true_peak_dbtp.filter(|v| v.is_finite())?;
+            Some(loudness + (CEILING_DBTP - peak).min(0.))
+        }
+        let mut target = REFERENCE_LUFS.min(upper(&self.stats)?);
+        if let Some(other) = other {
+            target = target.min(upper(&other.stats)?);
+        }
+        let db = target - self.stats.integrated_lufs?;
+        let gain = 10f64.powf(db / 20.) as f32;
+        (gain > 0. && gain <= 1. && db.is_finite()).then_some(Level {
+            target_lufs: target,
+            gain_db: db,
+            gain,
+        })
+    }
+
+    pub fn stream(&self, level: Option<Level>, looped: bool) -> (Monitor, Stream) {
+        let gain = level.map_or(1., |v| v.gain);
+        let controls = Arc::new(Controls {
+            gain: AtomicU32::new(gain.to_bits()),
+            looped: AtomicBool::new(looped),
+        });
+        let source = Stream {
+            pcm: self.pcm.clone(),
+            controls: controls.clone(),
+            index: 0,
+            remaining: 0,
+            gain,
+            goal: gain,
+        };
+        (Monitor(controls), source)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Level {
+    pub target_lufs: f64,
+    pub gain_db: f64,
+    gain: f32,
+}
+
+struct Controls {
+    gain: AtomicU32,
+    looped: AtomicBool,
+}
+
+pub struct Monitor(Arc<Controls>);
+impl Monitor {
+    pub fn level(&self, level: Option<Level>) {
+        self.0
+            .gain
+            .store(level.map_or(1., |v| v.gain).to_bits(), Ordering::Relaxed);
+    }
+    pub fn looped(&self, looped: bool) {
+        self.0.looped.store(looped, Ordering::Relaxed);
+    }
+}
+
+pub struct Stream {
+    pcm: Arc<PcmBuffer>,
+    controls: Arc<Controls>,
+    index: usize,
+    remaining: u32,
+    gain: f32,
+    goal: f32,
+}
+
+impl Iterator for Stream {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.index >= self.pcm.samples.len() {
+            if !self.controls.looped.load(Ordering::Relaxed) {
+                return None;
+            }
+            self.index = 0;
+        }
+        // Read the target once per frame, keeping stereo channels together.
+        // An 8 ms ramp preserves position and avoids a gain step at the switch.
+        if self.index % self.pcm.channels as usize == 0 {
+            let goal = f32::from_bits(self.controls.gain.load(Ordering::Relaxed));
+            if self.goal != goal {
+                self.goal = goal;
+                self.remaining = self.pcm.sample_rate * 8 / 1000;
+            }
+            if self.remaining > 0 {
+                self.gain += (self.goal - self.gain) / self.remaining as f32;
+                self.remaining -= 1;
+            }
+        }
+        let value = self.pcm.samples[self.index] * self.gain;
+        self.index += 1;
+        Some(value)
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl rodio::Source for Stream {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        std::num::NonZero::new(self.pcm.channels).unwrap()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        std::num::NonZero::new(self.pcm.sample_rate).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        // Looping can be switched during playback.
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(amp: f32) -> Clip {
+        Clip::from_pcm(PcmBuffer {
+            sample_rate: 24_000,
+            channels: 2,
+            samples: (0..24_000)
+                .flat_map(|i| {
+                    let sample = (std::f32::consts::TAU * 440. * i as f32 / 24_000.).sin() * amp;
+                    [sample, -sample]
+                })
+                .collect(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn matching_uses_both_real_signals_without_boost_or_a_write() {
+        let a = tone(0.8);
+        let b = tone(0.025);
+        assert!(a.envelope.iter().any(|&(lo, hi)| lo < -0.7 && hi > 0.7));
+        let va = a.level(Some(&b)).unwrap();
+        let vb = b.level(Some(&a)).unwrap();
+        assert_eq!(va.target_lufs, vb.target_lufs);
+        assert!(va.gain_db < -25. && vb.gain_db.abs() < 1e-6);
+        let (_, first) = a.stream(Some(va), false);
+        let (_, second) = b.stream(Some(vb), false);
+        assert!(first.zip(second).all(|(x, y)| (x - y).abs() < 0.0001));
+        assert!(a.pcm.samples.iter().any(|v| *v > 0.7));
+        let mut transient = tone(0.05);
+        transient.stats.true_peak_dbtp = Some(2.);
+        let cap = transient.level(Some(&a)).unwrap();
+        assert!(cap.gain_db <= -3. + 1e-6);
+        assert_eq!(
+            a.level(Some(&transient)).unwrap().target_lufs,
+            cap.target_lufs
+        );
+        let silence = tone(0.);
+        assert!(a.level(Some(&silence)).is_none());
+        assert!(silence.level(None).is_none());
+    }
+
+    #[test]
+    fn switching_preserves_position_and_channels_and_loop_toggle_takes_effect() {
+        let clip = tone(0.75);
+        let matched = clip.level(None).unwrap();
+        let (handle, mut stream) = clip.stream(None, true);
+        for i in 0..1_000 {
+            let left = stream.next().unwrap();
+            if i == 32 {
+                handle.level(Some(matched));
+            }
+            if i == 350 {
+                handle.level(None);
+            }
+            let right = stream.next().unwrap();
+            assert_eq!(left, -right);
+            if i == 320 {
+                assert_eq!(left, clip.pcm.samples[i * 2] * matched.gain);
+            }
+            if i > 600 {
+                assert_eq!(left, clip.pcm.samples[i * 2]);
+            }
+        }
+        let rest = clip.pcm.samples.len() - 2_000;
+        assert_eq!(stream.nth(rest), Some(clip.pcm.samples[0]));
+        handle.looped(false);
+        assert_eq!(stream.count(), clip.pcm.samples.len() - 1);
+    }
+
+    #[test]
+    fn rejects_invalid_frames_and_cancels_a_decode_without_replacing_a_file() {
+        for samples in [vec![f32::NAN, 0.], vec![0.], vec![]] {
+            assert!(Clip::from_pcm(PcmBuffer {
+                sample_rate: 24_000,
+                channels: 2,
+                samples
+            })
+            .is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("check.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 24_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut file = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..2048 {
+            file.write_sample((i as i16) * 10).unwrap();
+        }
+        file.finalize().unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert!(Clip::read(&path, || false).is_err());
+        let clip = Clip::read(&path, || true).unwrap();
+        assert_eq!(clip.stream(None, false).1.count(), 2048);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+}
