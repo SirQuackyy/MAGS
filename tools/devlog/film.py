@@ -120,6 +120,354 @@ def story(work):
     return dict(tag=tag,headline=headline,lines=lines,done=count,total=len(tasks),prop=prop,
                 rescue=rescue,seed=seed,subject=subject,goal=goal,gate=gate,history=snapshot,beats=beats,
                 checklist=[(plain(t['title'],41) or 'Workflow step',t['status'] in done_states) for t in visible])
+# The same director runs in the embedded desktop renderer and the isolated cloud job.
+# A selection contains only the chosen tasks. No local project file is opened here.
+PRESETS={'short':(45,1600),'medium':(180,4000),'long':(480,9500),'deep':(900,18000)}
+STYLES=('mixed','technical','playful','studio')
+# An analogy, a mechanism, and a proposed check. Never imply these tests were run.
+LESSONS=[
+ ('network|sync|multiplayer|co-op|host|replica|peer','Two clocks','Messages can arrive in a different order than they left.','I would label each update with its turn, like a number on a bakery ticket.','What if yesterday’s message is the last one to arrive?','packets','if (tick < last) return;'),
+ ('rescue|reserve|claim|ownership','One seat','Two people can both see the same empty seat.','A reservation ties that spot to one person until they finish or let go.','What if they walk away in the middle?','queue','if (slot.Free) TryClaim();'),
+ ('collision|physics|movement|jump|gravity','Between frames','A fast object can cross a thin floor between two pictures.','Checking the path between those pictures can catch a crossing.','I’d compare the same jump at two different frame rates.','motion','Sweep(start, end);'),
+ ('input|click|controls|button|keyboard','The held button','One long press can cover a surprising number of frames.','An edge detects the instant a button changes from up to down.','If I hold it for a second, how many actions should happen?','wave','if (pressedNow) Act();'),
+ ('sound|music|audio|voice|mix|record','Room to breathe','Two sounds playing together can hide each other.','Ducking briefly lowers one track so the important sound has room.','I’d listen once on headphones and once through a tiny speaker.','wave','Mix(music, voice);'),
+ ('sprite|art|colour|color|logo|light|shader|texture|illustrat','The silhouette','Details vanish when the picture gets small.','Value is how light or dark a color looks. Separation makes the outline easier to read.','Can I still spot the subject if I squint?','palette','PreviewAtSmallSize();'),
+ ('camera|animat|rig|pose|cutscene','The in-between','Two nice poses can still look strange when they move.','Spacing changes how fast the eye reads a movement between poses.','I’d freeze it halfway through and check the silhouette.','motion','SamplePose(time);'),
+ ('save|load|restore|cache|checkpoint|persist','Time travel','An older save can be missing a field that just got added.','A version number gives the loader a chance to translate the old format.','Can I quit halfway through writing and still open the last good copy?','stack','ReadVersion(data);'),
+ ('pool|performance|memory|allocat|budget','Borrow and return','Creating a fresh object every frame can leave piles of cleanup work.','A pool lends out old objects. Each one needs a reset before it comes back.','I’d borrow the same object twice and look for leftovers.','stack','ResetBeforeReuse();'),
+ ('dialogue|dialog|story|writing|text|localiz|menu|interface|layout','One more word','A sentence that fits in one language can overflow in another.','Wrapping trades width for height. That moves everything underneath.','What happens if the longest line gets twice as long?','layout','MeasureBeforeLayout();'),
+ ('damage|combat|health|boss|hurt|score','Same instant','Two events in the same frame still need an order.','A tie breaker makes the outcome repeatable when both events share a timestamp.','I’d swap their arrival order and compare the outcome.','packets','SortByTickThenOrder();'),
+ ('test|qa |verify|check|validation|replay|audit','The control','If I change two things at once, which one fixed the problem?','A repeatable test keeps the starting conditions and changes one input.','I’d deliberately break the rule once to see if the check notices.','scope','Compare(actual, expected);'),
+ ('build|compile|package|install|deploy|release','Fresh start','A local build can depend on something left over from yesterday.','A clean build starts with declared inputs and leaves old outputs behind.','Would someone starting from an empty folder get the same result?','stack','Build(cleanInputs);'),
+ ('data|contract|schema|protocol|service|message|event','The handoff','One side writes a message. The other side has to know what every field means.','A contract gives those fields names, types and rules about missing values.','I’d try leaving out one required value.','graph','Validate(fields);'),
+ ('plan|design|research|proposal|review','First draft','A promising idea can hide a surprisingly risky assumption.','A small prototype isolates one question before the rest of the work depends on it.','Which result would make me change my mind?','layout','CheckAssumption();'),
+ ('','The smallest example','Every change has a starting point and an outcome we care about.','A useful comparison keeps the starting point fixed and changes one thing.','What is the smallest example where I could see the difference?','graph','Compare(before, after);')]
+LENSES=[
+ ('Before','What does someone see just before this matters?','I’d save that moment so there’s a fair comparison afterwards.'),
+ ('First try','Imagine coming in cold with no instructions.','Where would you look first, and is that where the change shows up?'),
+ ('One variable','I want to isolate the part that changed.','Everything else gets to sit quietly in the corner for this one.'),
+ ('Second try','Now I’d do the same thing twice.','An extra copy or an extra step would be a pretty big clue.'),
+ ('Boundary','Where exactly does the rule stop applying?','I want one example just inside that line and another just outside.'),
+ ('Nothing there','Take away the first thing this depends on.','Would I get a useful explanation, a blank screen, or an extremely awkward silence?'),
+ ('Interruption','Pause right in the middle, then come back.','What should survive the break, and what should start fresh?'),
+ ('Scale','The tiny version is easy to follow. Now imagine a hundred of them.','Which detail would become impossible to keep track of first?'),
+ ('Handoff','Imagine handing this to someone who missed the entire conversation.','Could they tell what changed from the result alone?'),
+ ('Backwards','I’d also try the old example again.','Usually that’s where I find out what I accidentally traded away.'),
+ ('Visibility','How could I make the invisible part obvious for one frame?','A temporary label can answer a question that takes ages to explain out loud.'),
+ ('Slow motion','I’d stretch the interesting moment out, one step at a time.','The first point where the two versions disagree is the one I want.'),
+ ('Undo','Now suppose I decide the previous version was better.','Which part would I need to put back, and what else depends on it?'),
+ ('Out of order','Try the last step first. Yes, on purpose.','A hidden assumption about order is much easier to see backwards.'),
+ ('Evidence','What would actually convince me the change worked?','I want something I can point at, reproduce, and compare against the earlier version.'),
+ ('Next person','What would I leave in the notes for the next person?','A tiny example beats a page of me insisting that everything makes perfect sense.')]
+def director(doc):
+    preset=doc.get('length','short');style=doc.get('style','mixed')
+    target,cap=PRESETS[preset]
+    if style not in STYLES:raise ValueError('style')
+    tasks=doc['tasks']
+    if len(tasks)>256:raise ValueError('selection')
+    p=story(doc);p.update(rescue=False,target=target,cap=cap,style=style,beats=[],lines=[],chapters=[])
+    rows=tasks or [dict(title=doc.get('title'),detail=doc.get('goal'),status='planned')]
+    seed=p['seed'];clips=p['beats'];n=max(8,round(target/5.65))
+    assets=['graph','motion','palette','wave','stack','scope','layout','packets','queue','orbit','flipbook','exploded']
+    choices={'mixed':assets,'technical':['graph','scope','packets','stack','exploded','wave'],'playful':['motion','queue','orbit','flipbook','exploded','palette'],'studio':['layout','wave','palette','flipbook','orbit']}
+    def say(kind,line,label,ix,rule=None):
+        r=rows[ix];line=plain(line,154)
+        if not line:line='What would I check next?'
+        label=plain(label,32) or 'Notes'
+        if kind=='asset':kind=choices[style][(seed+len(clips)*5+ix)%len(choices[style])]
+        if kind in assets and style!='mixed' and kind not in choices[style]:kind=choices[style][(ix+len(clips))%len(choices[style])]
+        if kind=='chapter' and style!='technical' and ix%3!=2:kind='prop'
+        if kind=='notes' and style!='technical' and ix%3==2:kind='prop'
+        if kind=='code' and style=='studio':kind='layout'
+        b=dict(voice=line,label=label.upper(),kind=kind,task=ix,topic=plain(r.get('title'),60) or p['subject'],
+            workflow=plain(r.get('workflow'),64) or p['subject'],status=plain(r.get('status'),22).upper(),seed=seed+ix*577+len(clips)*71,
+            depends=[plain(x,25) for x in (r.get('depends') or [])[:3] if plain(x,25)])
+        if kind=='code':
+            b['line']=len(p['lines']);p['lines'].append(rule or 'Compare(before, after);')
+        clips.append(b)
+    groups=[]
+    for k,r in enumerate(rows):
+        title=plain(r.get('title'),88).rstrip('.') or 'this change'
+        summary=plain(r.get('summary'),460);goal=plain(r.get('detail'),250)
+        status=plain(r.get('status'),22).lower()
+        context=' '.join((title,summary,goal)).lower()
+        lessons=[a for a in LESSONS if a[0] and re.search(r'\b(?:'+a[0]+')',context)] or [LESSONS[-1]]
+        lesson=lessons[0];_,name,hook,how,check,visual,rule=lesson
+        done=status in ('done','completed','complete','succeeded','applied')
+        intro=(['Next up. ','The next piece was this. ','On to the other half. ','Here’s the job. '][k%4] if not done else ['Here’s what I worked on. ','Then I tackled this. ','Another change I made. ','I also worked on this. '][k%4])+title+'.'
+        if status in ('paused','blocked','failed','interrupted','cancelled'):intro='Here’s where it got '+status+'. '+title+'.'
+        beats=[('chapter',intro,title)]
+        if summary:beats.append(('notes',re.split(r'(?<=[.!?])\s+',summary)[0],'Saved result' if done else 'Last update'))
+        if goal and goal!=summary:beats.append((visual,['On paper, the goal was straightforward. ','What I wanted was this. ','My original plan? ','Here’s the idea. '][k%4]+goal,'The plan'))
+        if not summary and not done:beats.append((visual,'This is still '+(status or 'a plan')+'. Here’s the question I’d use to test the idea.','In progress'))
+        for j,(_,label,problem,mechanism,probe,scene,code) in enumerate(lessons):
+            beats.extend([(scene,problem,label),('code' if scene in ('graph','packets','scope','stack') else 'asset',mechanism,label,code),('unity' if scene=='motion' and 'unity' in context else 'asset',probe,'What if?')])
+            if not j:
+                for line in re.split(r'(?<=[.!?])\s+',summary)[1:]:
+                    if line:beats.append(('notes',line,'The details'))
+                if r.get('depends'):beats.append(('graph','This part builds on '+', '.join(plain(x,40) for x in r['depends'][:3])+'.','Dependencies'))
+                for stage in (r.get('stages') or [])[:3]:
+                    if plain(stage,74):beats.append(('stack','Here’s the checkpoint I kept. '+plain(stage,74)+'.','Checkpoint'))
+        groups.append(beats)
+    first=rows[0];hook=plain(first.get('title'),68) or p['subject']
+    opening=next((r[2] for r in LESSONS if re.search(r'\b(?:'+r[0]+')',(hook+' '+plain(first.get('summary'),160)).lower())), 'Where do I start?')
+    say('cold',opening+' I thought I could explain this in one sentence.',p['subject'],0)
+    # Allocate shots across the entire selection. Dense cuts retain every selection in the chapter index.
+    slots=n-2;last=len(rows)-1
+    order=range(len(rows)) if len(rows)<=slots else [round(j*last/(slots-1)) for j in range(slots)]
+    seen={opening}
+    for pos,k in enumerate(order):
+        size=slots//len(order)+(pos<slots%len(order));group=groups[k]
+        p['chapters'].append(dict(shot=len(clips)+1,task=k,title=plain(rows[k].get('title'),90),workflow=plain(rows[k].get('workflow'),80)))
+        if size>=2 and size<=4 and group[1][0]=='notes':
+            group[0]=('chapter',group[0][1],group[0][2])
+            group[1]=(next((x[0] for x in group[2:] if x[0] not in ('notes','chapter','code')),'graph'),group[1][1],group[1][2])
+            if size>2:group[2]=next((x for x in group[2:] if x[1] not in seen and x[0]!=group[1][0]),group[2])
+        if size==1 and len(group)>1 and group[1][0]=='notes':group=[('notes',plain(rows[k].get('title'),48)+'. '+group[1][1],'The change')]
+        for j in range(size):
+            if j<len(group) and group[j][1] not in seen:
+                kind,line,label,*rule=group[j];seen.add(line)
+                say(kind,line,label,k,*rule)
+            else:
+                i=(j+pos*3)%len(LENSES);label,a,b=LENSES[i]
+                title=plain(rows[k].get('title'),46).rstrip('.')
+                # Spread a sparse source into proposed experiments. Only evidence shots claim outcomes.
+                q=(j//len(LENSES))%10
+                variants=[a,b,'For '+title+', '+a[0].lower()+a[1:],
+                    'Here’s my '+label.lower()+' experiment. '+b,
+                    'Before I call this done, '+LENSES[(i+3)%len(LENSES)][1].lower()+' '+b,
+                    a+' '+LENSES[(i+9)%len(LENSES)][2], 'Back to '+title+'. '+b,
+                    a+' '+LENSES[(i+1)%len(LENSES)][2], 'One last thought on '+label.lower()+'. '+a,
+                    b+' '+LENSES[(i+5)%len(LENSES)][1]]
+                line=next((variants[(q+h)%10] for h in range(10) if variants[(q+h)%10] not in seen),variants[q])
+                seen.add(line);say('gag' if j%11==7 and style in ('mixed','playful') else 'asset',line,label,k)
+    outro=(f'{p["done"]} of the {len(tasks)} tasks I picked '+('is' if p["done"]==1 else 'are')+' marked done.' if len(tasks)>1 else
+           'That task is marked done.' if p['done'] else 'I’ve still got work to do.')
+    say('end',outro+' So much for one sentence.','One sentence?',last)
+    # A writer may improve the dialogue, but cannot modify progress or select sources.
+    draft=doc.get('dialogue')
+    if isinstance(draft,list):
+        for b,v in zip(clips[:-1],draft):
+            if isinstance(v,str) and 3<=len(v)<=146 and plain(v,146):b['voice']=plain(v,146)
+    maxlen=(cap//len(clips))-3
+    for b in clips:b['voice']=plain(b['voice'],maxlen) or b['label']
+    p['index']=[dict(workflow=plain(t.get('workflow'),80),title=plain(t.get('title'),96),status=plain(t.get('status'),22)) for t in tasks]
+    return p
+
+MEDIA_LABELS={'play':'UNITY   /   GAME VIEW','replay':'UNITY   /   PLAYTEST STILLS',
+              'camera':'UNITY   /   EDITOR CAMERA','material':'GAME MATERIAL   /   UNITY PREVIEW',
+              'mesh':'GAME MESH   /   PREVIEW LIGHTING','art':'PROJECT ART'}
+def material_image(base,digest):
+    if not re.fullmatch('[0-9a-f]{64}',digest):raise ValueError('frame digest')
+    path=base/(digest+'.jpg')
+    if path.resolve()!=path or path.stat().st_size>4194304:raise ValueError('frame file')
+    import io
+    raw=path.read_bytes()
+    if sha(raw)!=digest:raise ValueError('changed frame')
+    with Image.open(io.BytesIO(raw),formats=['JPEG','PNG']) as im:
+        if im.width*im.height>20_000_000 or min(im.size)<24:raise ValueError('dimensions')
+        im.thumbnail((1280,720))
+        if 'A' in im.getbands() or 'transparency' in im.info:
+            layer=im.convert('RGBA')
+            backdrop=Image.new('RGB',im.size,'#1d202a')
+            backdrop.paste(layer,mask=layer.getchannel('A'));return backdrop
+        return im.convert('RGB')
+
+def choose_media(plan,base):
+    # Only digest-named frames prepared for this cut are eligible. The script
+    # and workflow text can never supply a path or cause a network request.
+    p=base/'media.json'
+    if p.resolve()!=p or not p.is_file() or p.stat().st_size>65536:return
+    try:media=json.loads(p.read_bytes())
+    except (ValueError,OSError):return
+    if not isinstance(media,list):return
+    seen=set();accepted=[]
+    for m in media[:12]:
+        try:
+            kind=m['kind'];task=m['task'];keys=m['frames']
+            if kind not in MEDIA_LABELS or type(task)!=int or not 0<=task<max(1,plan['total']):continue
+            if not isinstance(keys,list) or not 0<len(keys)<=60 or keys[0] in seen:continue
+            seconds=float(m.get('seconds',4))
+            if not 0<seconds<=60:continue
+            for j,key in enumerate(keys):
+                frame_image=material_image(base,key)
+                # Empty blockout cameras often have a flat floor and sky. A little
+                # JPEG noise should not make those useful gameplay evidence.
+                if kind in ('camera','play','replay') and j==len(keys)//2:
+                    sample=frame_image.resize((80,45))
+                    if len({tuple(n//24 for n in c) for c in sample.getdata()})<14:raise ValueError('empty view')
+            seen.add(keys[0])
+            accepted.append(dict(kind=kind,task=task,frames=keys,title=plain(m.get('title'),56),seconds=seconds))
+        except (OSError,ValueError,KeyError,AttributeError,TypeError,Image.DecompressionBombError):continue
+    used=set()
+    for item in sorted(accepted,key=lambda m:['play','replay','art','mesh','material','camera'].index(m['kind'])):
+        possible=[i for i,b in enumerate(plan['beats']) if b.get('task')==item['task'] and i not in used and b['kind'] not in ('cold','end')]
+        if not possible:continue
+        i=min(possible,key=lambda n:0 if plan['beats'][n]['kind'] in ('unity','chapter','notes','layout') else 1)
+        used.add(i);b=plan['beats'][i];b['media']=item;b['kind']='footage'
+    plan['mediaShots']=len(used)
+
+@lru_cache(maxsize=3)
+def fitted_frame(folder,key,full):
+    src=material_image(Path(folder),key)
+    w,h=(W,H) if full else (825,466)
+    ratio=min(w/src.width,h/src.height)
+    return src.resize((max(1,round(src.width*ratio)),max(1,round(src.height*ratio))),Image.Resampling.LANCZOS)
+
+def show_media(img,plan,b,t,span):
+    m=b['media'];kind=m['kind'];keys=m['frames']
+    full=kind in ('play','replay','camera')
+    rate=t/max(.1,m['seconds']) if kind=='play' else t/span
+    key=keys[min(len(keys)-1,int(len(keys)*rate))]
+    src=fitted_frame(plan['_folder'],key,full);d=ImageDraw.Draw(img)
+    if full:
+        img.paste(src,((W-src.width)//2,(H-src.height)//2))
+        box(d,32,27,590,73,12,INK)
+        text(d,54,50,MEDIA_LABELS[kind],19,ACID,'mono','lm')
+        text(d,54,79,m['title'] or b['topic'],17,PAPER,'normal','lm',limit=536)
+        if kind=='play' and t>m['seconds']:text(d,1217,62,'FREEZE FRAME',19,HONEY,'mono','rm',stroke=2)
+    else:
+        for x in range(0,W,46):d.line((x,0,x,H),'#22283c',1)
+        for y in range(0,H,46):d.line((0,y,W,y),'#22283c',1)
+        box(d,62,108,620,449,18,'#24283b',PAPER,3)
+        # Artwork is letterboxed. The camera never distorts the source asset.
+        from PIL import ImageOps
+        pic=ImageOps.contain(src,(584,414))
+        img.paste(pic,(372-pic.width//2,332-pic.height//2))
+        text(d,720,183,MEDIA_LABELS[kind],20,ACID,'mono','lm',limit=495)
+        import textwrap
+        for j,line in enumerate(textwrap.wrap(m['title'] or b['topic'],21)[:3]):
+            text(d,720,247+j*56,line,42,PAPER,'heavy','lm',limit=492)
+        d.line((720,433,720+460*smooth(t/span*2),433),HONEY,5)
+        text(d,720,470,b['workflow'],23,GRAY,'normal','lm',limit=474)
+        cursor(d,*track(1100,540,624,431,t/max(.3,span*.7)),t,span*.7)
+    return img
+
+def illustration(img,b,t,u):
+    # Every take is drawn from geometry. No remote assets, screen capture or recorded input.
+    d=ImageDraw.Draw(img);seed=b['seed'];kind=b['kind'];rng=random.Random(seed)
+    accent=[ACID,SKY,HONEY,VIOLET,CORAL][seed%5];other=[VIOLET,CORAL,SKY,ACID,HONEY][seed%5]
+    bg=['#202439','#1d3041','#1b3434','#30243c'][seed%4]
+    d.rectangle((0,0,W,H),bg)
+    for x in range(0,1290,36):
+        for y in range(0,720,36):oval(d,x,y,1,1,'#455063')
+    text(d,73,61,b['workflow'].upper(),21,accent,'mono','lm',limit=816)
+    text(d,1208,61,b['status'] or 'PLAN',21,PAPER,'mono','rm',limit=293)
+    d.line((72,95,1208,95),'#667083',2)
+    text(d,73,151,b['label'],44,PAPER,'heavy','lm',limit=1090)
+    x0=165;y0=378;v=smooth(u*1.55)
+    if kind=='prop':
+        # A little miniature stage. The task topic drives the cutaway and the
+        # motion. The drawing stays marked as an illustration.
+        scene=(b['topic']+' '+b['voice']).lower()
+        oval(d,327,487,242,46,'#121927')
+        bot(d,295,475,90,t,.43+.23*sin(t),other,35*abs(sin(t*3)))
+        if re.search(r'music|sound|audio|piano',scene):
+            for j in range(10):
+                x=596+j*55;h=80*abs(sin(t*5+j*.6))
+                box(d,x,375-h,45,111+h,8,PAPER if j%3 else accent,INK,3)
+                if j%3:box(d,x-15,300-h,31,93,5,INK)
+        elif re.search(r'save|inventory|slot|pickup|item',scene):
+            for j in range(8):
+                x=650+(j%4)*142;y=290+(j//4)*141
+                box(d,x-61,y-61,123,123,17,INK,accent if j==int(8*u) else GRAY,4)
+                if j<=int(8*u):
+                    for face,poly in cuboid(d,(0,0,0),(1.4,1.4,1.4),t+j,(x,y),34,.55):
+                        d.polygon(poly,[other,HONEY,SKY][face%3],outline=INK,width=3)
+        else:
+            for j in range(3):
+                x=674+j*190;y=383+38*sin(t*3+j*1.7)
+                for face,poly in cuboid(d,(0,0,0),(1.4,1.2+.5*(j%2),1.4),t*.96+j,(x,y),64,.45):
+                    d.polygon(poly,[accent,other,PAPER][(face+2*j)%3],outline=INK,width=4)
+            if .38<u<.8:zap(d,863,274,(u-.38)*3.1,81)
+        text(d,640,548,b['topic'],30,PAPER,'heavy',limit=1080)
+    elif kind in ('chapter','notes','layout'):
+        x=93+int(42*(1-smooth(u*6)))
+        box(d,x,221,1086,309,21,INK,accent,3)
+        import textwrap
+        for j,line in enumerate(textwrap.wrap(b['voice'] if kind=='notes' else b['topic'],43)[:4]):
+            text(d,x+54,279+j*61,line,39,accent if j==0 else PAPER,'heavy','lm',limit=953)
+        d.line((x+54,503,x+54+924*v,503),other,6)
+        cursor(d,*track(1176,174,x+350,483,u/.62),t,.62)
+    elif kind in ('graph','packets','queue'):
+        nodes=(b['depends'][:2]+[b['topic']]) if kind=='graph' and b['depends'] else ['Start',b['label'],'Result?']
+        for j in range(len(nodes)):
+            x=239+800*j/(len(nodes)-1)
+            if j:
+                prev=x-800/(len(nodes)-1)
+                d.line((prev+120,361,x-120,361),GRAY,5)
+                for m in range(1 if kind=='graph' else 3):
+                    dot=prev+120+(x-prev-240)*((u*1.7-m*.28)%1)
+                    oval(d,dot,361,13,13,[accent,other,PAPER][m])
+            dy=13*math.sin(t*3+j);box(d,x-124,297+dy,248,128,19,INK,accent if v>=j*.39 else GRAY,4)
+            text(d,x,361+dy,nodes[j],29,PAPER,limit=222)
+            text(d,x,472,'0'+str(j+1),24,accent,'mono')
+    elif kind=='wave' or kind=='scope':
+        box(d,95,214,1090,303,21,INK)
+        for j in range(2):
+            ph=rng.uniform(0,4);amp=rng.uniform(26,53);freq=rng.randint(3,8)
+            d.line([(x,286+144*j+amp*sin((x/1000*freq*pi)+ph+t*2)*cos(x*.032+t)) for x in range(137,1140,3)],(accent,other)[j],5)
+        d.line((137+995*u,220,137+995*u,510),PAPER,4)
+    elif kind in ('motion','flipbook'):
+        for j in range(6):
+            x=164+j*187
+            if kind=='flipbook':box(d,x-78,234,155,261,12,INK,accent if int(u*12)%6==j else GRAY,3)
+            bot(d,x,450,47,j*.27+t*.26,.22+j*.17,accent if j==int(u*12)%6 else other,88*sin(j*pi/5),.11*sin(j+t))
+    elif kind=='palette':
+        for j in range(8):
+            c=[accent,PAPER,SKY,VIOLET,HONEY,CORAL,ACID,'#657285'][(j+seed)%8]
+            y=245+32*sin(t*3+j*.9)
+            box(d,100+j*136,y,120,207,23,c);text(d,160+j*136,y+246,c,18,PAPER,'mono')
+        cursor(d,*track(163,289,1004,416,u),t,.75)
+    else:
+        for j in range(7):
+            a=j*pi*2/7+t*.8
+            x=640+342*cos(a) if kind=='orbit' else 640+sin(a)*164*smooth(u*2) if kind=='exploded' else 640
+            y=362+118*sin(a) if kind=='orbit' else 370+(j-3)*(33+20*sin(pi*u))
+            for face,poly in cuboid(d,(0,0,0),(1.7 if kind=='orbit' else 4,.62,1.6),t*.54+j*.14,(x,y),42,.4):
+                d.polygon(poly,[accent,other,PAPER][(face+j)%3],outline=INK,width=3)
+    text(d,70,676,'ILLUSTRATION   /   '+b['topic'].upper(),16,GRAY,'mono','lm',limit=992)
+    return img
+
+def timed_audio(plan,work,mode,key,voice):
+    beats=plan['beats'];duration=plan['target']
+    if sum(len(b['voice'])+2 for b in beats)>plan['cap']:raise ValueError('voice limit')
+    if mode=='narrate':
+        # Each chunk has an independent receipt. A lost response must never trigger a billed retry.
+        parts=[];split=[0];at=0
+        for i,b in enumerate(beats):
+            need=len(b['voice'])+2
+            if at+need>1600:split.append(i);at=0
+            at+=need
+        split.append(len(beats))
+        for j,(a,z) in enumerate(zip(split,split[1:])):
+            sub=work.parent/f'narration-{j+1:02d}'/'audio';sub.mkdir(parents=True,exist_ok=True)
+            pcm,cuts,source=eleven({'beats':beats[a:z]},sub,key,voice)
+            parts.extend(pcm[round(start*24000)*2:round(stop*24000)*2] for start,stop in zip(cuts,cuts[1:]))
+        pcm=b''.join(parts)
+        run([FF,'-v','error','-y','-f','s16le','-ar','24000','-ac','1','-i','-',str(work.parent/'narration.mp3')],input=pcm)
+    elif sys.platform=='darwin':
+        pcm,cuts,source=temp_audio(plan,work)
+        parts=[pcm[round(a*24000)*2:round(z*24000)*2] for a,z in zip(cuts,cuts[1:])]
+    else:
+        source='Captions';parts=[b'']*len(beats)
+    measured=[len(part)/48000 for part in parts]
+    spans=[max(2.,v+.09,len(b['voice'].split())/2.65) for b,v in zip(beats,measured)]
+    total=sum(spans)
+    out=bytearray();bounds=[0.];clock=0.
+    for b,part,seconds,weight in zip(beats,parts,measured,spans):
+        clock+=weight
+        end=round(duration*24000*clock/total)
+        size=end*2-len(out)
+        if len(part)>size:
+            ratio=len(part)/size*1.025
+            part=run([FF,'-v','error','-f','s16le','-ac','1','-ar','24000','-i','-', '-af',f'atempo={ratio:.6f}','-f','s16le','-'],input=part,stdout=subprocess.PIPE).stdout
+            if b.get('spoken'):
+                b['spoken']=[(w,t/ratio) for w,t in b['spoken']];b['out']/=ratio
+        out.extend(part[:size]);out.extend(bytes(max(0,size-len(part))))
+        bounds.append(end/24000)
+    return out,bounds,source
+
 def run(args,**kw):
     return subprocess.run(args,stderr=subprocess.PIPE,check=True,timeout=kw.pop('timeout',90),**kw)
 def audio_pcm(path):
@@ -578,10 +926,14 @@ def phrases(b,span):
             groups.append((times[start],end,' '.join(words[start:i+1])))
             start=i+1
     return groups
-def frame(plan,i,t,span,keys):
+def frame(plan,i,t,span,keys,captions=True):
     b=plan['beats'][i];kind=b['kind'];u=t/span
     img=Image.new('RGB',(W,H),INK);d=ImageDraw.Draw(img)
-    if plan.get('rescue'):
+    if kind=='footage':
+        img=show_media(img,plan,b,t,span)
+    elif 'target' in plan and kind not in ('code','unity','cold','gag','end','compare'):
+        img=illustration(img,b,t,u)
+    elif plan.get('rescue'):
         img=rescue_take(img,d,plan,i,t,span,keys)
     elif kind=='code':
         sketch(d,plan,i,t,span,keys)
@@ -594,9 +946,13 @@ def frame(plan,i,t,span,keys):
     d=ImageDraw.Draw(img)
     if (i==0 and t<1.8) or kind in ('code','unity'):
         text(d,32,676,'MAGS  /  RENDERED REPLAY',15,'#ddddea','mono','lm',stroke=2)
-    if i==7:
+    if i and 'target' in plan and t<.17 and i%4==0:
+        edge=round(1440*smooth(t/.17))
+        d.polygon([(edge-154,0),(edge+28,0),(edge-60,H),(edge-242,H)],HONEY)
+    if i==len(plan['beats'])-1:
         text(d,1244,679,plan['tag']+'   '+(str(plan['done'])+' / '+str(plan['total'])+' TASKS' if plan['total'] else 'PLANNING'),17,PAPER,'mono','rm',stroke=2)
     # Give the voice space between clauses. Subtitles stay fixed when the picture cuts.
+    if not captions:return img
     for start,end,s in phrases(b,span):
         if not start<=t<end:continue
         accent=(len(s.split())<=2 or s.endswith(('?','!'))) and len(s)<24
@@ -702,18 +1058,22 @@ def save(path,data):
 def render(plan,out,mode,key=None,voice='TX3LPaxmHKxFdv7VOQHJ',progress=lambda n:None):
     if mode not in ('preview','narrate'):raise ValueError('mode')
     out.mkdir(parents=True,exist_ok=True)
-    if shutil.disk_usage(out).free < 200*2**20:raise OSError('storage')
+    if shutil.disk_usage(out).free < (200+plan.get('target',0))*2**20:raise OSError('storage')
+    if plan.get('target'):choose_media(plan,out)
     shape=json.dumps(plan,ensure_ascii=False,indent=2).encode()
     save(out/'storyboard.json',shape)
+    plan['_folder']=str(out)
     save(out/'script.txt',('\n\n'.join(b['voice'] for b in plan['beats'])+'\n').encode())
     with tempfile.TemporaryDirectory(dir=out) as td:
         work=Path(td)
-        if mode=='narrate':
+        if plan.get('target'):
+            data,times,source=timed_audio(plan,work,mode,key,voice)
+        elif mode=='narrate':
             data,times,source=eleven(plan,work,key,voice)
             save(out/'narration.mp3',(work/'voice.mp3').read_bytes())
         else:data,times,source=temp_audio(plan,work)
-        if times[-1]>120:raise ValueError('duration')
-        fps=30; events=[];captions=[];edits=[]
+        if times[-1]>max(120,plan.get('target',0)+.01):raise ValueError('duration')
+        fps=24 if plan.get("target") else 30; events=[];captions=[];edits=[]
         for i,b in enumerate(plan['beats']):
             a,z=times[i:i+2];span=z-a
             if plan['rescue']:
@@ -744,14 +1104,18 @@ def render(plan,out,mode,key=None,voice='TX3LPaxmHKxFdv7VOQHJ',progress=lambda n
             for left,right,part in phrases(b,span):
                 captions.append(f'{len(captions)+1}\n{stamp(a+left)} --> {stamp(a+right)}\n{part}\n')
             edits.append(dict(shot=i+1,kind=b['kind'],start=a,end=z,keystrokes=keys,
-                              dialogue=b['voice'],label=b['label'],words=b.get('spoken',[])))
+                              dialogue=b['voice'],label=b['label'],words=b.get('spoken',[]),media=b.get('media'),task=b.get('task')))
         save(out/'captions.srt','\n'.join(captions).encode())
         save(out/'timeline.json',json.dumps(dict(fps=fps,audio=source,clips=edits),indent=2).encode())
+        if plan.get('target'):
+            save(out/'chapters.json',json.dumps([dict(c,start=times[c['shot']-1]) for c in plan['chapters']],indent=2).encode())
+            (out/'assets').mkdir(exist_ok=True)
         mix(data,events,times[-1],work/'mix.wav')
+        del data
         # Keep the timeline as independently editable ranges in a single, fast-start H.264 master.
-        cmd=[FF,'-v','error','-f','rawvideo','-vcodec','rawvideo','-pix_fmt','rgb24','-s','1280x720','-r',str(fps),'-i','pipe:0',
-             '-i',str(work/'mix.wav'),'-c:v','libx264','-preset','veryfast','-threads','3','-crf','20','-pix_fmt','yuv420p',
-             '-g','60','-force_key_frames',','.join(str(t) for t in times[:-1]),'-c:a','aac','-b:a','160k','-movflags','+faststart','-shortest',str(work/'cut.mp4')]
+        cmd=[FF,'-v','error','-filter_threads','1','-threads','1','-thread_queue_size','2','-f','rawvideo','-vcodec','rawvideo','-pix_fmt','rgb24','-s','1280x720','-r',str(fps),'-i','pipe:0',
+             '-i',str(work/'mix.wav'),'-c:v','libx264','-preset','veryfast','-tune','zerolatency','-threads','2','-crf','21','-maxrate','2100k','-bufsize','3400k','-pix_fmt','yuv420p',
+             '-g','60','-force_key_frames',','.join(str(t) for t in times[:-1]),'-c:a','aac','-b:a','128k','-movflags','+faststart',str(work/'cut.mp4')]
         child=subprocess.Popen(cmd,stdin=subprocess.PIPE,stderr=subprocess.DEVNULL)
         try:
             for i,edit in enumerate(edits):
@@ -759,27 +1123,39 @@ def render(plan,out,mode,key=None,voice='TX3LPaxmHKxFdv7VOQHJ',progress=lambda n
                 progress(i+1)
                 for n in range(math.ceil(a*fps),math.ceil(z*fps)):
                     im=frame(plan,i,n/fps-a,z-a,edit['keystrokes'])
+                    if plan.get('target') and n==math.ceil((a+(z-a)*.58)*fps):
+                        art=frame(plan,i,(z-a)*.58,z-a,edit['keystrokes'],False)
+                        art.save(out/'assets'/f"{i+1:03d}-{edit['kind']}.png")
                     child.stdin.write(im.tobytes())
             child.stdin.close()
             if child.wait(timeout=45)!=0:raise OSError('encode')
         finally:
             if child.poll() is None:child.kill();child.wait()
         film=work/'cut.mp4'
-        if film.stat().st_size>64*1024*1024:raise ValueError('movie too large')
-        run([FF,'-v','error','-xerror','-i',str(film),'-map','0:v','-map','0:a','-f','null','-'])
+        if film.stat().st_size>268435456:raise ValueError('movie too large')
+        run([FF,'-v','error','-xerror','-threads','2','-i',str(film),'-map','0:v','-map','0:a','-threads','1','-f','null','-'],timeout=900)
         # Split at the actual forced key frames without transcoding or wasting generation credits.
         shots=out/'shots';shots.mkdir(exist_ok=True)
-        run([FF,'-v','error','-y','-i',str(film),'-c','copy','-f','segment','-segment_times',','.join(str(x) for x in times[1:-1]),'-segment_time_delta','0.018','-reset_timestamps','1',str(shots/'take-%02d.mp4')])
-        movie=film.read_bytes();film.replace(out/'cut.mp4')
-        return dict(bytes=len(movie),hash=sha(movie),duration=round(times[-1],2),voice=source)
+        run([FF,'-v','error','-y','-i',str(film),'-c','copy','-f','segment','-segment_times',','.join(str(x) for x in times[1:-1]),'-segment_time_delta','0.022','-reset_timestamps','1',str(shots/'take-%02d.mp4')])
+        digest=hashlib.sha256()
+        with film.open('rb') as stream:
+            while block:=stream.read(1048576):digest.update(block)
+        size=film.stat().st_size;film.replace(out/'cut.mp4')
+        return dict(bytes=size,hash=digest.hexdigest(),duration=round(times[-1],2),voice=source,mediaShots=plan.get('mediaShots',0))
 
 def main():
     os.umask(0o077)
     req=json.loads(sys.stdin.buffer.read(1_048_577))
+    if os.getenv('MAGS_CLOUD_CUT')=='1':
+        if req['mode']=='narrate':req['apiKey']=Path('/run/mags-provider-key').read_text().strip()
+        else:req.pop('apiKey',None)
+        req.pop('voice',None)
+        req.pop('dialogue',None)
+        req.pop('draft',None)
     if not re.fullmatch('[a-f0-9]{64}',req['id']) or not word(req['idea']):raise ValueError('job')
     out=Path.home()/'.mags-private'/'devlogs'/req['id']
     if out.resolve()!=out or not out.is_dir():raise ValueError('directory')
-    plan=story(req)
+    plan=director(req) if req.get("length") else story(req)
     result=render(plan,out,req['mode'],req.get('apiKey'),req.get('voice','TX3LPaxmHKxFdv7VOQHJ'))
     print(json.dumps(result),flush=True)
 if __name__=='__main__':main()

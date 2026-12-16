@@ -120,32 +120,129 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn film_controls(&self,id:&str,cx:&mut Context<Self>) -> gpui::Div {
-        let film=self.backend.studio().map(|s|crate::backend::film::state(&s,id)).unwrap_or_default();
-        let movie_id=film["id"].as_str().unwrap_or("").to_owned();
-        let film_phase=film["state"].as_str().unwrap_or("");
-        let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
-        let mut d=div().flex().items_center().flex_wrap().gap_2();
-                if matches!(film_phase,"queued"|"rendering"){return d.child(hint("Rendering devlog…"))}
-                if film_phase=="ready" {
-                    let key=movie_id.clone();
-                    d=d.child(button(SharedString::from(format!("watch-film-{id}")),"Show video",ACCENT)
-                        .on_click(cx.listener(move|_,_,_,cx|if let Some(p)=crate::backend::film::output(&key){cx.reveal_path(&p)})));
-                }else if matches!(film_phase,"failed"|"interrupted"){d=d.child(hint("Video stopped · see Activity"))}
-                for (mode,label) in [("preview","Film devlog"),("narrate",if video_confirm{"Confirm ElevenLabs credits"}else{"Narrate…"})] {
-                    let target=id.to_owned();let previous=movie_id.clone();
-                    d=d.child(button(SharedString::from(format!("film-{mode}-{id}")),label,MUTED)
+        let mut panel=div().flex().flex_col().gap_2();
+        let Some(s)=self.backend.studio() else{return panel};
+        let open=self.nav.film_anchor==id;
+        let target=id.to_owned();
+        let local=crate::backend::film::state(&s,id);
+        let remote=crate::backend::film::cloud_state(&s,id);
+        let mut header=div().flex().flex_wrap().gap_2().items_center().child(
+            button(SharedString::from(format!("movie-panel-{id}")),if open{"Close composer"}else{"Film devlog…"},ACCENT)
+            .on_click(cx.listener(move|this,_,_,cx|{
+                this.nav.confirm_workflow=None;
+                this.nav.film_sources.clear();
+                this.nav.film_focus.clear();
+                this.nav.film_anchor=if open{String::new()}else{target.clone()};
+                if !open {this.nav.film_sources.insert(target.clone(),Default::default());}
+                cx.notify();
+            })));
+        for (record,location) in [(&local,"Desktop"),(&remote,"Cloud")] {
+            let key=record["id"].as_str().unwrap_or("").to_owned();
+            let phase=record["state"].as_str().unwrap_or("");
+            if phase=="ready" {
+                header=header.child(button(SharedString::from(format!("watch-{location}-{id}")),format!("Show video · {location}"),ACCENT)
+                    .on_click(cx.listener(move|_,_,_,cx|if let Some(p)=crate::backend::film::output(&key){cx.reveal_path(&p)})));
+            }else if !phase.is_empty(){
+                header=header.child(hint(format!("{location} · {}",if phase=="submitting"{"waiting for sync"}else{phase})));
+            }
+        }
+        panel=panel.child(header);
+        if !open{return panel}
+        let (connected,shared)=self.movie_cloud_sources();
+        let lengths=[("short","Short · 45s","1,600"),("medium","Medium · 3m","4,000"),("long","Long · 8m","9,500"),("deep","In depth · 15m","18,000")];
+        let styles=[("mixed","Mixed"),("technical","Diagrams"),("playful","Animation"),("studio","Studio art")];
+        let mut row=div().flex().flex_wrap().gap_2().items_center();
+        for (i,(_,label,_)) in lengths.iter().enumerate(){
+            row=row.child(button(SharedString::from(format!("movie-time-{i}")),*label,if self.nav.film_length==i{ACCENT}else{MUTED})
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_length=i;this.nav.confirm_workflow=None;cx.notify();})));
+        }
+        panel=panel.child(row);
+        let mut row=div().flex().flex_wrap().gap_2().items_center().child(hint("Generated visuals"));
+        for (i,(_,label)) in styles.iter().enumerate(){
+            row=row.child(button(SharedString::from(format!("movie-art-{i}")),*label,if self.nav.film_style==i{ACCENT}else{MUTED})
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_style=i;this.nav.confirm_workflow=None;cx.notify();})));
+        }
+        panel=panel.child(row).child(hint("Select workflows. Open Tasks to focus on particular changes."));
+        let mut sources=self.model.ideas.iter().map(|(k,v)|(k.clone(),v.title.clone(),v.nodes.iter().map(|n|(n.id.clone(),n.title.clone())).collect::<Vec<_>>())).collect::<Vec<_>>();
+        for f in shared{sources.push((f.source,format!("Cloud · {}",f.blueprint.title),f.blueprint.tasks.into_iter().map(|n|(n.id,n.title)).collect()));}
+        sources.sort_by_key(|(k,title,_)|(k!=id,title.clone()));
+        let mut plan=Vec::new();
+        let mut count=0;
+        for (i,(k,title,nodes)) in sources.into_iter().enumerate(){
+            let chosen=self.nav.film_sources.get(&k);
+            let enabled=chosen.is_some();let key=k.clone();let focus=k.clone();let current=self.nav.film_focus==k;
+            let mut row=div().flex().items_center().flex_wrap().gap_2();
+            if let Some(pick)=chosen{
+                count+=if pick.is_empty(){nodes.len()}else{pick.len()};
+                plan.push(serde_json::json!({"idea":k,"tasks":pick}));
+            }
+            if k==id{row=row.child(hint("Included"))}else{
+                row=row.child(button(SharedString::from(format!("movie-add-{i}")),if enabled{"Remove"}else{"Add"},if enabled{ACCENT}else{MUTED})
+                    .on_click(cx.listener(move|this,_,_,cx|{
+                        if enabled{this.nav.film_sources.remove(&key);}else{this.nav.film_sources.insert(key.clone(),Default::default());}
+                        this.nav.confirm_workflow=None;cx.notify();
+                    })));
+            }
+            let label=chosen.filter(|v|!v.is_empty()).map(|v|format!("{} selected",v.len())).unwrap_or_else(||if enabled{"All tasks".into()}else{"Tasks".into()});
+            row=row.child(button(SharedString::from(format!("movie-tasks-{i}")),label,MUTED)
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_focus=if current{String::new()}else{focus.clone()};cx.notify();}))).child(hint(title));
+            panel=panel.child(row);
+            if current {
+                let mut steps=div().flex().flex_wrap().gap_2().pl_3();
+                let all=k.clone();
+                steps=steps.child(button("movie-all","Include all",ACCENT).on_click(cx.listener(move|this,_,_,cx|{
+                    this.nav.film_sources.insert(all.clone(),Default::default());this.nav.confirm_workflow=None;cx.notify();
+                })));
+                for (j,(tid,label)) in nodes.into_iter().enumerate(){
+                    let key=k.clone();
+                    let picked=chosen.is_some_and(|v|v.contains(&tid));
+                    let text=format!("{} {}",if picked{"✓"}else{"+"},label);
+                    steps=steps.child(button(SharedString::from(format!("movie-step-{j}")),text,if picked{ACCENT}else{MUTED})
                         .on_click(cx.listener(move|this,_,_,cx|{
-                            if mode=="narrate"&&!video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
-                            else if let Some(s)=this.backend.studio(){
-                                this.nav.confirm_workflow=None;
-                                this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone());
-                            }
-                            cx.notify();
+                            let ids=this.nav.film_sources.entry(key.clone()).or_default();
+                            if !ids.insert(tid.clone()){ids.remove(&tid);}
+                            this.nav.confirm_workflow=None;cx.notify();
                         })));
                 }
-                if video_confirm {d=d.child(hint("Send script to ElevenLabs · up to 1,600 characters · sync video to paired devices"))
-                    .child(button(SharedString::from(format!("no-film-{id}")),"Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
-        d
+                panel=panel.child(steps);
+            }
+        }
+        let cloud=self.nav.film_cloud;
+        let (length,_,limit)=lengths[self.nav.film_length];
+        let mut row=div().flex().items_center().flex_wrap().gap_2();
+        for (remote,label) in [(false,"This desktop"),(true,"Cloud")]{
+            row=row.child(button(SharedString::from(format!("movie-on-{remote}")),label,if cloud==remote{ACCENT}else{MUTED})
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_cloud=remote;this.nav.confirm_workflow=None;cx.notify();})));
+        }
+        panel=panel.child(row.child(hint(format!("{} workflows · {count} tasks",plan.len()))));
+        if cloud&&!connected{return panel.child(hint("Connect the project to submit this cloud render."))}
+        if plan.len()>32||count>256||plan.len()!=self.nav.film_sources.len(){return panel.child(hint("Refresh selection or choose up to 32 workflows and 256 tasks."))}
+        let include=!self.nav.film_without_media;
+        panel=panel.child(div().flex().flex_wrap().items_center().gap_2().child(
+            button("movie-unity",if include{"✓ Unity & game assets"}else{"Use Unity & game assets"},if include{ACCENT}else{MUTED})
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_without_media=include;this.nav.confirm_workflow=None;cx.notify();})))
+            .child(hint("Play the feature in Unity before rendering to capture the Game view. Otherwise MAGS looks for saved playtests and relevant art.")));
+        let opts=serde_json::json!({"length":length,"style":styles[self.nav.film_style].0,"sources":plan,"unity":include});
+        let film=if cloud{remote}else{local};
+        if matches!(film["state"].as_str(),Some("submitting"|"queued"|"rendering")){return panel}
+        let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
+        let mut row=div().flex().items_center().flex_wrap().gap_2();
+        for (mode,label) in [("preview","Create preview"),("narrate",if video_confirm{"Confirm ElevenLabs credits"}else{"Narrate…"})] {
+            let target=id.to_owned();let previous=film["id"].as_str().unwrap_or("").to_owned();let options=opts.clone();
+            row=row.child(button(SharedString::from(format!("film-{mode}-{id}")),label,ACCENT)
+                .on_click(cx.listener(move|this,_,_,cx|{
+                    if mode=="narrate"&&!video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
+                    else if let Some(s)=this.backend.studio(){
+                        this.nav.confirm_workflow=None;
+                        this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone(),options.clone(),cloud);
+                    }
+                    cx.notify();
+                })));
+        }
+        if cloud {panel=panel.child(hint("Selected notes and included media sync privately. Once queued, the movie can finish offline."))}
+        if video_confirm {row=row.child(hint(format!("Send up to {limit} characters to ElevenLabs. Voice credits apply.")))
+            .child(button("movie-back","Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
+        panel.child(row)
     }
 
     fn run_row(&self, id: &str, v: &crate::state::IdeaView, status: workflow::Status, cx: &mut Context<Self>) -> gpui::Div {

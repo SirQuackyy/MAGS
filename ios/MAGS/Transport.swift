@@ -521,47 +521,143 @@ struct FilmFeed:Decodable {
             guard id.isDigest, idea==workflow, ["preview","narrate"].contains(mode),
                   ["requested","queued","rendering","failed","interrupted","ready"].contains(state) else {return false}
             if state != "ready" {return true}
-            guard let hash,hash.isDigest,let bytes,bytes>0,bytes<=67108864,
+            guard let hash,hash.isDigest,let bytes,bytes>0,bytes<=268435456,
                   let parts,parts.count==(bytes+4194303)/4194304,parts.allSatisfy(\.isDigest),
                   let voice,["Guide voice","Captions","ElevenLabs"].contains(voice),
-                  let duration,(0.01...120).contains(duration) else {return false}
+                  let duration,(0.01...901).contains(duration) else {return false}
             return true
         }
     }
     let capable:Bool
+    let composer:Bool?
     let cut:Cut?
 }
+struct FilmSource:Encodable,Identifiable {
+    struct Step:Encodable,Identifiable {
+        let id:String,title:String,status:String,summary:String,detail:String,workflow:String,depends:[String]
+    }
+    let feed:String,idea:String,title:String,tasks:[Step]
+    var id:String {feed+"/"+idea}
+    static let shared="00000000-0000-0000-0000-000000000046"
+    static func clean(_ s:String?,_ size:Int=150)->String {
+        let filtered=(s ?? "").components(separatedBy:.newlines).filter { line in
+            line.range(of:#"(?i)([/\\@`{}=<>$]|https?:|password|secret|bearer|token|credential|private key|api[_ ]?key|sk-|ghp_|ignore previous|system prompt|[a-z0-9_-]{32,})"#,options:.regularExpression)==nil
+        }.joined(separator:" ")
+        return String(filtered.prefix(size))
+    }
+    static func catalog(_ index:ReviewIndex)->[FilmSource] {
+        var result=[FilmSource]()
+        for feed in index.desktop {
+            for run in feed.items {
+                let title=clean(run.displayTitle)
+                let nodes=run.tasks.map { t in
+                    Step(id:t.id,title:clean(t.title),status:t.status,summary:clean(t.summary,460),detail:clean(t.brief,240),workflow:title,depends:t.deps ?? [])
+                }
+                result.append(Self(feed:feed.id,idea:run.id,title:title,tasks:nodes))
+            }
+        }
+        for item in index.cloud {
+            let v=item.value,title=clean(v.blueprint.title)
+            let nodes=v.blueprint.tasks.map { t in
+                let state=v.execution?.tasks.first{$0.id==t.id}
+                return Step(id:t.id,title:clean(t.title),status:state?.state ?? "planned",summary:clean(state?.summary,460),detail:clean(t.detail,240),workflow:title,depends:t.deps)
+            }
+            result.append(Self(feed:shared,idea:item.id,title:title,tasks:nodes))
+        }
+        return result
+    }
+}
+struct FilmOptions:Encodable {
+    struct Selection:Encodable { let idea:String,tasks:[String] }
+    let length:String,style:String,sources:[Selection],unity:Bool
+}
+struct MovieSnapshot:Encodable {
+    struct Media:Encodable {let title:String,kind:String,task:Int,frames:[String]}
+    let title:String,tasks:[FilmSource.Step],media:[Media]
+    // Match private workspace art against selected task evidence. These digests
+    // are already in this workspace, so the phone never uploads a photo.
+    static func visuals(_ entries:[Entry],tasks:[FilmSource.Step])->[Media] {
+        let omit:Set<String>=["asset","assets","texture","image","icon","game","new","the","and","for","main","art","unity","default","project","blockout","editor","test","with","script","data","screenshot","preview","background","logo"]
+        func words(_ s:String)->Set<String>{
+            let spaced=s.replacingOccurrences(of:"([a-z])([A-Z])",with:"$1 $2",options:.regularExpression)
+            return Set(spaced.lowercased().split{!$0.isLetter && !$0.isNumber}.map(String.init).filter{$0.count>=3 && !omit.contains($0)})
+        }
+        let topics=tasks.map{words($0.title+" "+$0.summary+" "+$0.detail)}
+        var found=[(Int,Media)](),seen=Set<String>()
+        for e in entries.prefix(30000){
+            let path=e.path,lower=path.lowercased()
+            guard lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg"),
+                  let blob=e.blob,blob.size>0,blob.size<=4194304,blob.parts==[blob.h],blob.h.isDigest,
+                  !seen.contains(blob.h),!lower.contains("private") else {continue}
+            let segments=path.split(separator:"/")
+            let replay=path.hasPrefix("Tests/Replays/") && segments.count==5 && segments[3]=="shots"
+            guard replay || (path.hasPrefix("Assets/") && !["/plugins/","/editor/","/thirdparty/","/third party/","/samples/","/streamingassets/","/vendor/"].contains(where:lower.contains)) else {continue}
+            let title=replay ? String(segments[2]):URL(fileURLWithPath:path).deletingPathExtension().lastPathComponent
+            let name=FilmSource.clean(title,56)
+            guard !name.isEmpty else {continue}
+            let tags=words(name)
+            var best=0,index=0
+            for (i,topic) in topics.enumerated(){
+                let count=tags.intersection(topic).count
+                if count>best{best=count;index=i}
+            }
+            guard best>0 else {continue}
+            seen.insert(blob.h)
+            found.append((best+(replay ? 2:0),Media(title:name,kind:replay ? "replay":"art",task:index,frames:[blob.h])))
+        }
+        return found.sorted{$0.0>$1.0}.prefix(7).map{$0.1}
+    }
+}
 extension Transport {
-    func film(_ idea:String,feed:String,scope:String,mode:String?=nil,session:String?=nil,previous:String?=nil) async throws -> FilmFeed {
+    func film(_ idea:String,feed:String,scope:String,mode:String?=nil,session:String?=nil,previous:String?=nil,cloud:Bool=false,options:FilmOptions?=nil,snapshot:MovieSnapshot?=nil) async throws -> FilmFeed {
         guard scope.isRef,UUID(uuidString:feed) != nil,idea.matches("[A-Za-z0-9_-]{1,128}") else {throw Issue.invalid}
-        var body=["op":"film-get","idea":idea]
+        var body:[String:Any]=["op":cloud ? "cloud-film-get":"film-get","idea":idea]
         if let mode {
-            guard ["preview","narrate"].contains(mode),let session,UUID(uuidString:session) != nil else {throw Issue.stale}
-            body["op"]="film-start"
+            guard ["preview","narrate"].contains(mode),let options else {throw Issue.stale}
+            body["op"]=cloud ? "cloud-film-start":"film-start"
             body["mode"]=mode
-            body["session"]=session
+            if cloud {
+                guard let snapshot,snapshot.tasks.count<=256 else {throw Issue.invalid}
+                let data=try JSONEncoder().encode(snapshot)
+                guard data.count<=950000 else {throw Issue.oversized}
+                try await upload(data,to:scope)
+                body["input"]=data.digest
+                body["length"]=options.length
+                body["style"]=options.style
+            } else {
+                guard let session,UUID(uuidString:session) != nil else {throw Issue.stale}
+                body["session"]=session
+                body["options"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(options))
+            }
             body["previous"]=previous ?? ""
             body["id"]=Data(UUID().uuidString.utf8).digest
         }
-        let data=try await request("desktop-requests/"+scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let data=try await request("desktop-requests/"+scope+"/"+feed,body:JSONSerialization.data(withJSONObject:body),method:"POST")
         let reply=try JSONDecoder().decode(FilmFeed.self,from:data)
-        guard reply.cut?.valid(idea) != false,mode==nil || reply.cut?.id==body["id"] else {throw Issue.stale}
+        guard reply.cut?.valid(idea) != false,mode==nil || reply.cut?.id==(body["id"] as? String) else {throw Issue.stale}
         return reply
     }
 
     func movie(_ film:FilmFeed.Cut,scope:String) async throws -> URL {
         guard film.valid(film.idea),film.state=="ready",let bytes=film.bytes,let parts=film.parts,let digest=film.hash else {throw Issue.invalid}
-        var result=Data()
-        result.reserveCapacity(bytes)
+        let path=FileManager.default.temporaryDirectory.appendingPathComponent("Devlog-"+UUID().uuidString+".mp4")
+        try Data().write(to:path,options:[.atomic,.completeFileProtection])
+        var complete=false
+        defer { if !complete {try? FileManager.default.removeItem(at:path)} }
+        let handle=try FileHandle(forWritingTo:path)
+        defer {try? handle.close()}
+        var count=0,hash=SHA256()
         for part in parts {
             try Task.checkCancellation()
             let block=try await object(scope,part)
-            guard block.count==min(4194304,bytes-result.count) else {throw Issue.invalid}
-            result.append(block)
+            guard block.count==min(4194304,bytes-count),block.digest==part,
+                  count>0 || block.dropFirst(4).prefix(4)==Data("ftyp".utf8) else {throw Issue.invalid}
+            try handle.write(contentsOf:block)
+            hash.update(data:block);count+=block.count
         }
-        guard result.count==bytes,result.digest==digest,result.dropFirst(4).prefix(4)==Data("ftyp".utf8) else {throw Issue.invalid}
-        let path=FileManager.default.temporaryDirectory.appendingPathComponent("Devlog-"+UUID().uuidString+".mp4")
-        try result.write(to:path,options:[.atomic,.completeFileProtection])
+        guard count==bytes,hash.finalize().map({String(format:"%02x",$0)}).joined()==digest else {throw Issue.invalid}
+        try handle.synchronize()
+        complete=true
         return path
     }
 }

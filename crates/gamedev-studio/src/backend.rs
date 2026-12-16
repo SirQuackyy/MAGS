@@ -11,6 +11,7 @@ pub mod voice;
 pub mod deps;
 pub mod narrative;
 pub mod film;
+mod footage;
 pub mod music;
 pub mod voice_dub;
 pub mod systems;

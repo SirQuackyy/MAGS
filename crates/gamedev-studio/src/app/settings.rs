@@ -268,6 +268,7 @@ impl StudioApp {
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
                 let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_COMPOSER_V2", if reviews { "1" } else { "0" })
                     .env("MAGS_DEVLOG_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_HANDOFF_V1", if reviews { "1" } else { "0" })
@@ -342,11 +343,19 @@ impl StudioApp {
                         }
                         continue;
                     }
-                    if let Some(raw) = line.strip_prefix("MAGS_DEVLOG ") {
+                    if let Some(raw)=line.strip_prefix("MAGS_CLOUD_FILM "){
                         if watching && raw.len()<=1024 {
+                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)){
+                                let _=crate::backend::film::cloud_receipt(&active,&v);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_DEVLOG ") {
+                        if watching && raw.len()<=32768 {
                             if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)) {
                                 let field=|k:&str|v[k].as_str().unwrap_or("").to_owned();
-                                b.film(active,field("idea"),field("id"),field("mode"),field("previous"));
+                                b.film(active,field("idea"),field("id"),field("mode"),field("previous"),v["options"].clone(),false);
                             }
                         }
                         continue;
@@ -829,5 +838,12 @@ mod project_session_tests {
         assert!(!trusted_adapter(&dir.join("unrelated"), &dir));
         std::fs::remove_file(path).unwrap();
         let _ = std::fs::remove_dir(dir);
+    }
+}
+
+impl StudioApp {
+    pub(super) fn movie_cloud_sources(&self)->(bool,Vec<super::cloud_records::CloudFlow>){
+        let Some(s)=self.backend.studio() else{return Default::default()};
+        self.settings.connections.lock().ok().and_then(|m|m.get(&s.paths.root).map(|v|(v.connected,v.cloud_flows.clone()))).unwrap_or_default()
     }
 }
