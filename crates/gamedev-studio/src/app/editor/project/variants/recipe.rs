@@ -29,7 +29,17 @@ pub(super) struct Take {
     pub sha: String,
     pub bytes: usize,
     pub image: Arc<RenderImage>,
+    pub channels: Option<channels::Channels>,
 }
+impl Take {
+    pub(super) fn release_images(&self, cx: &mut gpui::Context<StudioApp>) {
+        if let Some(views) = &self.channels {
+            views.release(cx);
+        }
+        cx.drop_image(self.image.clone(), None);
+    }
+}
+
 pub(super) struct Set {
     pub detached: bool,
     pub tiling: bool,
@@ -562,6 +572,7 @@ fn decode_family(
             path,
             sha: forge::digest(&body),
             bytes: body.len(),
+            channels: (kind == AssetKind::Sprite).then(|| channels::Channels::prepare(&preview)),
             image: image(preview),
         });
     }

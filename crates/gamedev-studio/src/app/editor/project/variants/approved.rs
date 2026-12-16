@@ -65,7 +65,7 @@ impl Variants {
                 if let Some(report) = &old.report {
                     report.geometry.release(cx);
                 }
-                cx.drop_image(old.image.clone(), None);
+                old.release_images(cx);
             }
             self.set = Some(Arc::new(decoded));
             (0, None)
@@ -83,7 +83,7 @@ impl Variants {
                 if let Some(report) = &retired.report {
                     report.geometry.release(cx);
                 }
-                cx.drop_image(retired.image, None);
+                retired.release_images(cx);
             }
             let index = set.takes.len();
             set.takes.push(decoded.takes.remove(0));

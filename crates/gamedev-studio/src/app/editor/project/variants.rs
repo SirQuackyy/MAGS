@@ -10,6 +10,7 @@ use studio_core::{
 };
 mod approved;
 mod audit;
+mod channels;
 mod geometry;
 #[cfg(debug_assertions)]
 mod input;
@@ -35,6 +36,7 @@ pub(in crate::app::editor) struct Variants {
     compare: usize,
     return_to: Option<usize>,
     fill: bool,
+    plane: channels::Plane,
     enlarged: bool,
     busy: Option<Arc<()>>,
     confirm: Option<Act>,
@@ -75,7 +77,7 @@ impl Variants {
                         report.geometry.release(cx);
                     }
                 }
-                cx.drop_image(take.image.clone(), None);
+                take.release_images(cx);
             }
         }
         *self = Self::default();
@@ -544,7 +546,7 @@ impl StudioApp {
             picture = picture.child(viewer.clone());
         } else {
             picture = picture.child(
-                img(selected.image.clone())
+                img(selected.channels.as_ref().and_then(|views| views.image(v.plane)).unwrap_or_else(|| selected.image.clone()))
                     .absolute()
                     .top_0()
                     .left_0()
@@ -556,6 +558,9 @@ impl StudioApp {
                         gpui::ObjectFit::Contain
                     }),
             );
+        }
+        if selected.channels.is_some() {
+            picture = picture.child(self.channel_controls(cx));
         }
         let mut caption = row().child(
             label(selected.info.clone())

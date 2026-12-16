@@ -239,6 +239,14 @@ def run(args):
         return root / target
 
     if args.tile_only:
+        planes = replay("channel-preview", 10)
+        need([t["plane"] for t in planes[2:]] == [
+            "Color", "Red", "Green", "Blue", "Alpha", "Alpha", "Alpha", "Color"],
+            "Channel selection failed to follow comparison")
+        need(all(t["planes_ready"] and not t["pending"] for t in planes[2:])
+             and planes[6]["sha"] != planes[7]["sha"]
+             and planes[6]["sha"] == planes[8]["sha"] == planes[9]["sha"]
+             and head() == base, "Channel view changed the asset or staged a preview")
         stage = replay("tile-preview", 11)
         need([t["take"] for t in stage[2:]] == [
              "Copper", "Blend 8%", "Original", "Blend 20%", "Mirror", "Copper",
