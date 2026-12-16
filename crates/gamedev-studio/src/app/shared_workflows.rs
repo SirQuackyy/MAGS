@@ -69,7 +69,8 @@ impl StudioApp {
                         .text_color(rgb(ACCENT))
                         .child(flow.gate.replace('-', " ")),
                 )
-                .child(div().text_xs().child(flow.blueprint.summary.clone()));
+                .child(div().text_xs().child(flow.blueprint.summary.clone()))
+                .child(self.film_controls(&flow.source,cx));
             for task in &flow.blueprint.tasks {
                 let execution_task = flow
                     .execution

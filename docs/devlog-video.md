@@ -1,17 +1,23 @@
 # Film a workflow
 
-Open a workflow on the desktop and choose **Film devlog** to render a private preview of its current task list. **Show video** reveals the MP4, the source clips under `shots`, a script, an edit timeline and captions. Rendering is optional. It does not run a game task or record your screen, keyboard or microphone. Starting a new cut leaves prior exports on the desktop. Start another cut after the workflow changes to include the latest results.
+In MAGS 45 open **Workflows** and choose a desktop workflow or a synced cloud workflow. **Film devlog** makes a private preview of the selected work as it stands. **Narrate…** asks for confirmation before sending the script to ElevenLabs. **Show video** opens the export folder. Each request makes a separate cut and keeps your earlier exports. The workflow can continue during a render.
 
-In Companion 44 open **Workflows**, select a desktop workflow and expand **Devlog video**. Choose **Film devlog preview** or **Render with ElevenLabs**. The named computer must be online with the updated adapter and renderer. After sync, choose **Watch**. The previously published video is available while the desktop is offline. Use **Share video** to save or share it yourself.
+On Companion 45, choose the same workspace, open **Workflows** and select the workflow. Expand **Devlog video**. For a shared cloud workflow, choose **Render on** to select a connected computer. A desktop workflow already belongs to a particular computer. Choose **Film devlog preview** or **Render with ElevenLabs…** and confirm. When the movie arrives, choose **Watch**. **Share video** opens the iPhone share sheet. You can play a synced cut after its desktop goes offline. To make a new cut, open the updated desktop and wait for its project to sync.
 
-## Narration and privacy
+## What the movie shows
 
-The desktop prepares a script with its read-only writing agent using the selected workflow title, task names and states. It has a local fallback when the writing session is unavailable. Clips are labeled replays. Typing uses illustrative pseudocode and the scene view uses animated stand-ins. The counts come from the saved workflow snapshot. Gameplay footage, live editor input, terminal logs and credentials are not included. Review generated explanations before publishing.
+The writer uses the workflow’s title, goal, task outcomes, attempts and short excerpts of available summaries and checkpoints. It can choose a player problem, an awkward moment or a failed experiment to explain. A plan without results gets a planning video. The local fallback uses the same evidence when the writing session is unavailable. Review the script, jokes and any technical claims before publishing.
 
-Previews use a local guide voice on macOS when available, or captions. **Narrate** asks for confirmation before sending the short script to ElevenLabs with the key in **Settings → API keys**. It uses Liam and a maximum of 1,600 characters per request. If the app closes during a render, check the status before requesting a new one. The desktop does not automatically replay a billed request. Provider usage can occur before a failed export.
+A devlog is a rendered reconstruction. The cursor, typed pseudocode, scene editor, animated characters and cutaways are illustrative. The movie does not record your screen, keyboard, microphone or gameplay. Progress and log inserts are taken from the selected workflow snapshot. A finished task can still require integration and testing.
 
-Paired devices receive the rendered movie through the private workspace. The upload uses verified objects of up to 4 MiB. The phone checks every chunk and the assembled movie before playback. Local shot files, source scripts and API responses stay under `~/.mags-private/devlogs`. Keep that directory private.
+The export includes the MP4, eight separate clips in the shots folder, a script, subtitles, a storyboard and an edit timeline. The timeline carries dialogue, shot labels, keyboard events and available speech timings. Narrated cuts include an MP3. Clips use original effects and music.
 
-## Setup for another desktop
+## Cost and privacy
 
-With Python 3.10 or newer and a supported Python wheel for the platform, run `python3 tools/devlog/setup.py` from MAGS. On Windows use `py -3 tools/devlog/setup.py`. This creates a per-user environment under `~/.local/share/mags-private/devlog` with Pillow and a private FFmpeg. Install the matching desktop and adapter, reopen the desktop when workflow activity allows, and verify the connection in Companion. A missing renderer or voice key affects the film only.
+Previews use a local guide voice on macOS when available, or captions. The writing agent may use your configured account. Narration uses the Liam voice with the key in **Settings → API keys** and a maximum of 1,600 characters per request. Check the status if a render stops. The desktop will not automatically repeat a billed request. Provider usage can occur before an export fails.
+
+Paired devices receive the MP4 through the private workspace. The phone checks each chunk and the assembled movie before playback. The local editing files stay under `~/.mags-private/devlogs`. Keep that directory private. A later render replaces the current workflow video in Companion. Save a copy on your phone to keep older cuts there.
+
+## Another computer
+
+Install the updated desktop and adapter. With Python 3.10 or newer and a supported Python wheel for your platform, run `python3 tools/devlog/setup.py` in MAGS, or `py -3 tools/devlog/setup.py` on Windows. The release also contains the same setup script. It creates a separate environment for this user under `~/.local/share/mags-private/devlog` with Pillow and a private FFmpeg. Reopen MAGS when workflow activity allows. A missing renderer or voice key affects only the video.

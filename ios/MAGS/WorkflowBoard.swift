@@ -245,6 +245,7 @@ struct WorkflowBoard: View {
             Text(run.stateLabel)
             Text(progress(run)).font(.subheadline)
             if latest != nil { DesktopWorkflowControl(run:run,feed:feed.id,task:nil) }
+            else { WorkflowFilm(idea:run.id,feed:feed.id).id(key+"/"+(studio.space?.scope ?? "")) }
             if latest == nil || !studio.onlineFeeds.contains(feed.id) {
                 Label("Last synced status. Reconnect this desktop for live updates.",systemImage:"clock")
             }
@@ -560,6 +561,9 @@ struct WorkflowDetail: View {
                     Text(data.blueprint.summary).textSelection(.enabled)
                 }.padding(.vertical,3)
             }.listRowBackground(Color.ink)
+            Section("Devlog video") {
+                CloudWorkflowFilm(idea:flow.id)
+            }.listRowBackground(Color.panel)
             if !data.blueprint.tasks.isEmpty {
                 Section {
                     HStack {
@@ -2518,7 +2522,7 @@ struct DesktopWorkflowControl:View {
     private var endLabel:String {deleting ? "Delete workflow":"Cancel workflow"}
     private var enabled:Bool {device?.ready==true && !sending && studio.onlineFeeds.contains(feed)}
     var body:some View {
-        if task==nil && !run.tasks.isEmpty {
+        if task==nil {
             WorkflowFilm(idea:run.id,feed:feed).id(feed + "/" + run.id + "/" + (studio.space?.scope ?? ""))
         }
         Group {
@@ -2568,6 +2572,30 @@ struct DesktopWorkflowControl:View {
     }
 }
 
+private struct CloudWorkflowFilm:View {
+    @EnvironmentObject private var studio:Studio
+    let idea:String
+    @State private var selected=""
+    private var feeds:[String] {
+        let known=(studio.verifiedReviews?.desktop ?? []).map { $0.id }
+        return Set(known+studio.devices.map { $0.feed }).sorted()
+    }
+    var body:some View {
+        let available=feeds
+        if available.isEmpty {
+            Text("Open MAGS on a desktop paired with this workspace to render a devlog.")
+        } else {
+            let feed=available.contains(selected) ? selected : (available.first(where:{studio.onlineFeeds.contains($0)}) ?? available[0])
+            Picker("Render on",selection:Binding(get:{feed},set:{selected=$0})) {
+                ForEach(available,id:\.self) { id in
+                    Text(studio.desktopName(id)+(studio.onlineFeeds.contains(id) ? "" : " · Offline")).tag(id)
+                }
+            }.onAppear {if selected.isEmpty {selected=feed}}
+            WorkflowFilm(idea:idea,feed:feed).id(feed+"/"+idea+"/"+(studio.space?.scope ?? ""))
+        }
+    }
+}
+
 private struct WorkflowFilm:View {
     @EnvironmentObject private var studio:Studio
     let idea:String,feed:String
@@ -2584,7 +2612,7 @@ private struct WorkflowFilm:View {
     private var canStart:Bool {info?.capable==true && !busy && !processing && device?.ready==true && studio.onlineFeeds.contains(feed)}
     var body:some View {
         DisclosureGroup(isExpanded:$expanded) {
-            Text("Rendered replay from saved tasks on "+studio.desktopName(feed)+". The finished video syncs to this workspace.").font(.footnote)
+            Text("Edited replay from the workflow and saved results on "+studio.desktopName(feed)+". The finished video syncs to this workspace.").font(.footnote)
             if let cut=info?.cut {
                 if cut.state=="ready" {
                     if let player {
