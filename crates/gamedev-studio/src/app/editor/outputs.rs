@@ -223,8 +223,18 @@ fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bo
     (items, result.partial)
 }
 
+#[derive(Clone, Copy)]
+enum PixelSource {
+    Image,
+    Animation,
+    UnityThumbnail,
+    #[cfg(target_os = "macos")]
+    MovieSample,
+}
+
 #[derive(Clone)]
 struct Photo {
+    source: PixelSource,
     image: Arc<RenderImage>,
     width: u32,
     height: u32,
@@ -420,6 +430,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
             }
             result.sequence.push((
                 Photo {
+                    source: PixelSource::Animation,
                     image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
                     width,
                     height,
@@ -459,6 +470,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
                 alpha |= pixel.0[3] < 255
             }
             Ok(Photo {
+                source: PixelSource::Image,
                 image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
                 width,
                 height,
@@ -2111,12 +2123,16 @@ impl StudioApp {
                 Some(_) => format!("Silent · {position}"),
                 None => format!("GIF · {position}"),
             };
-            footer = footer.px_1()
-                .child(transport(b.advance_at.is_some(), cx))
-                .when(w >= 320. && n <= 32, |d| {
+            footer = footer.px_1().child(transport(b.advance_at.is_some(), cx));
+            if let Some(sample) = b.pixel((w, h)) {
+                // Keep playback accessible even in a narrow dock.
+                footer = footer.child(sample.swatch())
+                    .child(label(sample.compact()).text_xs().min_w_0().truncate());
+            } else {
+                footer = footer.when(w >= 320. && n <= 32, |d| {
                     d.child(sample_strip(n, b.frame, cx).flex_1().h(px(16.)))
-                })
-                .child(label(text).min_w_0().truncate());
+                }).child(label(text).min_w_0().truncate());
+            }
         } else if let Some(sample) = b.pixel((w, h)) {
             footer = footer.px_3().gap_2()
                 .child(sample.swatch())
@@ -2447,6 +2463,7 @@ async fn unity_photo(
             anyhow::bail!("Unreadable thumbnail")
         };
         photo.name = name;
+        photo.source = PixelSource::UnityThumbnail;
         let caption = if let Some(shader) = r["shader"].as_str() {
             format!("Unity thumbnail   ·   {shader}")
         } else if r["renderers"].is_number() {

@@ -7,17 +7,23 @@ pub(super) struct Sample {
     side: &'static str,
     x: usize,
     y: usize,
-    reduced: bool,
+    kind: &'static str,
     rgb: u32,
     alpha: u8,
 }
 
 impl Sample {
     pub(super) fn label(self) -> String {
-        let kind = if self.reduced { " preview" } else { "" };
+        let kind = self.kind;
         format!(
             "{}{}  ·  {}, {}  ·  #{:06X}  ·  A {}",
             self.side, kind, self.x, self.y, self.rgb, self.alpha
+        )
+    }
+    pub(super) fn compact(self) -> String {
+        format!(
+            "{}{} #{:06X} A{}",
+            self.side, self.kind, self.rgb, self.alpha
         )
     }
     pub(super) fn swatch(self) -> Div {
@@ -91,7 +97,20 @@ fn pixel_at(
         side,
         x,
         y,
-        reduced: (width, height) != (p.width as usize, p.height as usize),
+        kind: match p.source {
+            PixelSource::UnityThumbnail => " thumbnail",
+            PixelSource::Animation => " frame",
+            // The movie sampler supplies premultiplied BGRA. Never label a
+            // translucent sample as an unmodified RGB value.
+            #[cfg(target_os = "macos")]
+            PixelSource::MovieSample if bgra[3] < 255 => return None,
+            #[cfg(target_os = "macos")]
+            PixelSource::MovieSample => " sample",
+            PixelSource::Image if (width, height) != (p.width as usize, p.height as usize) => {
+                " preview"
+            }
+            PixelSource::Image => "",
+        },
         rgb: u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]]),
         alpha: bgra[3],
     })
@@ -104,6 +123,7 @@ mod tests {
         let buffer =
             image::RgbaImage::from_raw(2, 1, vec![0x56, 0x34, 0x12, 0, 7, 8, 9, 144]).unwrap();
         Photo {
+            source: PixelSource::Image,
             image: Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
             name: "2x1".into(),
             width: 2,
@@ -145,5 +165,20 @@ mod tests {
         );
         assert_eq!(at(70., 60.).unwrap().x, 1);
         assert!(at(2., 9.).is_none() && at(125., 55.).is_none());
+    }
+
+    #[test]
+    fn sampled_frames_and_pinned_thumbnails_keep_their_provenance() {
+        let mut p = image();
+        let read = |p: &Photo| pixel_at(p, "A", (20., 10.), 1., (0., 0.), (2., 3.));
+        p.source = PixelSource::UnityThumbnail;
+        assert_eq!(read(&p).unwrap().compact(), "A thumbnail #123456 A0");
+        p.source = PixelSource::Animation;
+        assert_eq!(read(&p).unwrap().compact(), "A frame #123456 A0");
+        #[cfg(target_os = "macos")]
+        {
+            p.source = PixelSource::MovieSample;
+            assert!(read(&p).is_none());
+        }
     }
 }
