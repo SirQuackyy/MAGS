@@ -2505,48 +2505,80 @@ pub(super) async fn dock_thumbnail(
     Ok((photo.image, caption))
 }
 
+// The browser owns the only strong token. Closing or replacing the selection
+// cancels further thumbnail polls even while GPUI waits for a reply.
+fn begin_thumbnail(b: &mut Browser) -> std::sync::Weak<()> {
+    let token = Arc::new(());
+    let weak = Arc::downgrade(&token);
+    b.request = Some(token);
+    b.loading = true;
+    weak
+}
+
+fn thumbnail_epoch<'a>(editor: &'a Editor, project: &Path) -> Option<&'a str> {
+    let link = editor.link.as_ref()?;
+    if !editor.connected
+        || link.send.is_closed()
+        || editor.state["playing"] != false
+        || editor.state["assetThumbnails"] != true
+        || link.root != project
+        || editor.outputs.root.as_deref() != Some(project)
+    {
+        return None;
+    }
+    editor.state["epoch"].as_str().filter(|s| !s.is_empty())
+}
+
 impl StudioApp {
     fn fetch_thumbnail(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else { return };
         let e = &mut self.editor;
-        if !e.connected
-            || e.busy
-            || e.state["playing"] != false
-            || e.state["assetThumbnails"] != true
-        {
+        if self.tab != Tab::Review || e.busy || e.outputs.loading {
             return;
         }
+        let Some(epoch) = thumbnail_epoch(e, &root).map(str::to_owned) else { return };
+        let Some(session) = e.link.as_ref().map(|l| l.send.downgrade()) else { return };
         let b = &mut e.outputs;
-        if b.loading {
-            return;
-        }
-        let (Some(item), Some(data), Some(epoch)) =
-            (&b.chosen, &b.loaded, e.state["epoch"].as_str())
-        else {
-            return;
-        };
+        let (Some(item), Some(data)) = (&b.chosen, &b.loaded) else { return };
         if !item.unity_thumbnail() || data.photo.is_some() {
             return;
         }
-        let epoch = epoch.to_owned();
-        let root = item.root.clone();
-        let path = item.rel.to_string_lossy().replace('\\', "/");
-        let name = item.name();
+        let selected = item.clone();
         let digest = data.sha.clone();
-        let token = Arc::new(());
-        b.request = Some(token.clone());
-        b.loading = true;
-        let weak = Arc::downgrade(&token);
-        let task = self.backend.rt.spawn(unity_photo(root, epoch, path, digest, name, None,
-            move || weak.strong_count() > 0));
+        let ticket = begin_thumbnail(b);
+        let worker = ticket.clone();
+        let project = root.clone();
+        let expected = epoch.clone();
+        let input = selected.clone();
+        let sha = digest.clone();
+        let connection = session.clone();
+        let task = self.backend.rt.spawn(async move {
+            let active = move || worker.strong_count() > 0 && connection.upgrade().is_some();
+            ensure!(active(), "Preview closed");
+            // Catalog paths may have the Windows extended-path prefix.
+            ensure!(input.root == project || input.root.canonicalize()? == project.canonicalize()?,
+                "Thumbnail belongs to a different project");
+            let path = input.rel.to_string_lossy().replace('\\', "/");
+            unity_photo(project, expected, path, sha, input.name(), None, active).await
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
-                let b = &mut s.editor.outputs;
-                if !b.request.as_ref().is_some_and(|t| Arc::ptr_eq(&token, t)) {
+                let e = &s.editor;
+                if !e.outputs.request.as_ref().is_some_and(|t| ticket.ptr_eq(&Arc::downgrade(t))) {
                     return;
                 }
+                let current = s.tab == Tab::Review
+                    && s.output_root().as_ref() == Some(&root)
+                    && session.upgrade().is_some_and(|sender| {
+                        e.link.as_ref().is_some_and(|l| sender.same_channel(&l.send))
+                    })
+                    && thumbnail_epoch(e, &root) == Some(epoch.as_str())
+                    && e.outputs.chosen.as_ref().is_some_and(|item| item.unity_thumbnail() && item.same(&selected));
+                let b = &mut s.editor.outputs;
+                b.request = None;
                 b.loading = false;
-                if let Some(data) = b.loaded.as_mut() {
+                if let Some(data) = b.loaded.as_mut().filter(|d| current && d.sha == digest && d.photo.is_none()) {
                     match result {
                         Ok(Ok((photo, caption))) => {
                             data.photo = Some(photo);
@@ -2565,6 +2597,49 @@ impl StudioApp {
         cx.notify();
     }
 }
+
+#[test]
+fn thumbnail_waiters_do_not_extend_a_closed_or_replaced_selection() {
+    let mut b = Browser::default();
+    let waiter = begin_thumbnail(&mut b);
+    let worker = waiter.clone();
+    assert_eq!(worker.strong_count(), 1);
+    let fresh = begin_thumbnail(&mut b);
+    assert_eq!(worker.strong_count(), 0);
+    assert!(!waiter.ptr_eq(&fresh));
+    b.request = None;
+    assert_eq!(fresh.strong_count(), 0);
+}
+
+#[test]
+fn thumbnail_epoch_requires_the_attached_project_and_edit_mode() {
+    let root = Path::new("lab");
+    let mut e = Editor::default();
+    let (send, receiver) = async_channel::bounded(1);
+    e.link = Some(Connection {
+        root: root.into(),
+        send,
+        updates: async_channel::bounded(1).1,
+        frames: async_channel::bounded(1).1,
+        game: async_channel::bounded(1).1,
+    });
+    e.outputs.root = Some(root.into());
+    e.connected = true;
+    e.state = json!({"epoch":"first", "playing":false, "assetThumbnails":true});
+    let shown = thumbnail_epoch(&e, root).unwrap().to_owned();
+    assert!(thumbnail_epoch(&e, Path::new("other")).is_none());
+    e.state["epoch"] = json!("reopened");
+    assert_ne!(thumbnail_epoch(&e, root), Some(shown.as_str()));
+    e.state["playing"] = json!(true);
+    assert!(thumbnail_epoch(&e, root).is_none());
+    e.state["playing"] = json!(false);
+    e.connected = false;
+    assert!(thumbnail_epoch(&e, root).is_none());
+    e.connected = true;
+    drop(receiver);
+    assert!(thumbnail_epoch(&e, root).is_none());
+}
+
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(super) fn check_thumbnail(&mut self, cx: &mut Context<Self>) {
