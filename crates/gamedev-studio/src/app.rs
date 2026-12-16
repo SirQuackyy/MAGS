@@ -1848,6 +1848,7 @@ impl Render for StudioApp {
             .on_action(cx.listener(Self::editor_action))
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
                 if this.keyboard_open() {
+                    if this.keyboard_search_key(ev, _window, cx) { return; }
                     this.keyboard_input(ev, cx);
                     cx.stop_propagation();
                     return;

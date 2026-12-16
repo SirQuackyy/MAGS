@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from review_inputs import need
 
@@ -44,6 +45,10 @@ def run(args):
         need(len(rows) == count and rows[-1]["step"] == "finish", "Incomplete " + phase)
         need(all(r["i"] == i and not (r["panel"] and r["palette"]) for i, r in enumerate(rows)),
              "Conflicting keyboard owners")
+        if sys.platform == "darwin":
+            need(all(r["menu"] and r["menu"]["exact"] and r["menu"]["count"] > 0
+                     and r["menu"]["move"] == r["label"] for r in rows),
+                 "Installed platform menu actions or current shortcuts disagree with the registry")
         if phase == "edit":
             need(rows[2]["palette"] and rows[4]["panel"], "Palette failed to open shortcut editor")
             need(rows[5]["panel"]["details"] and rows[5]["panel"]["applied"] == 1 and

@@ -1,4 +1,5 @@
 use super::*;
+mod search;
 use crate::app::{
     editor::{
         shell::row,
@@ -8,6 +9,7 @@ use crate::app::{
 };
 use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, KeyDownEvent, Window};
+use search::{Filter, Search};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,7 @@ pub(in crate::app::editor) struct Panel {
     draft: Remaps,
     rows: Vec<(Command, &'static str, &'static str)>,
     selected: usize,
+    search: Search,
     stage: Stage,
     note: String,
     report: import::Report,
@@ -61,6 +64,7 @@ impl Panel {
             initial,
             rows,
             selected: 0,
+            search: Search::default(),
             stage: Stage::Browse,
             note: String::new(),
             details: false,
@@ -78,9 +82,7 @@ impl Panel {
     }
     fn choose(&mut self, row: usize) {
         self.selected = row;
-        let g = group(self.rows[row].0);
-        self.scroll
-            .scroll_to_item(self.rows[..row].iter().filter(|r| group(r.0) == g).count());
+        self.reveal_selected();
         self.stage = Stage::Browse;
         self.details = false;
         self.note.clear();
@@ -107,7 +109,10 @@ impl Panel {
             return;
         }
         if let Err(why) = check_target(to, voice) {
-            self.note = why.into();
+            self.note = match owner(&self.draft, to).and_then(name) {
+                Some(title) if fixed(to) => format!("Reserved by {title}. This shortcut is fixed."),
+                _ => why.into(),
+            };
             return;
         }
         if let Some(other) = owner(&self.draft, to).filter(|k| *k != from) {
@@ -179,6 +184,8 @@ impl Panel {
 #[derive(Clone, Copy)]
 enum Edit {
     Select(usize),
+    Filter(Filter),
+    Clear,
     Group(usize),
     Log(usize),
     Record,
@@ -205,17 +212,28 @@ impl StudioApp {
             return;
         }
         match action {
-            Edit::Select(i) => p.choose(i),
+            Edit::Select(i) if p.stage == Stage::Browse && p.matches_row(i) => p.choose(i),
+            Edit::Select(_) => return,
+            Edit::Filter(scope) if p.stage == Stage::Browse => p.change_filter(scope),
+            Edit::Clear if p.stage == Stage::Browse => p.clear_search(cx),
+            Edit::Clear | Edit::Filter(_) => return,
+            Edit::Record | Edit::Reset if !p.matches_row(p.selected) => return,
             Edit::Log(i) => p.log_page = i,
             Edit::Group(g) => p.tab(g),
             Edit::Record => p.start(),
-            Edit::Reset => p.change(p.rows[p.selected].2, &voice),
+            Edit::Reset => {
+                p.change(p.rows[p.selected].2, &voice);
+                p.reconcile_search();
+            }
             Edit::Defaults => {
                 p.stage = Stage::Defaults;
                 p.note.clear();
                 p.details = false;
             }
-            Edit::Confirm => p.confirm(&voice),
+            Edit::Confirm => {
+                p.confirm(&voice);
+                p.reconcile_search();
+            }
             Edit::Back => p.choose(p.selected),
             Edit::Cancel => self.editor.keyboard = None,
             Edit::Save => match p.save(&voice) {
@@ -305,6 +323,7 @@ impl StudioApp {
             };
             p.details = true;
             p.log_page = 0;
+            p.reconcile_search();
         }
         cx.notify();
     }
@@ -332,6 +351,7 @@ impl StudioApp {
                     p.stage = Stage::Browse;
                 } else {
                     p.change(key, &self.backend.config().voice.push_to_talk);
+                    p.reconcile_search();
                 }
                 cx.notify();
                 return;
@@ -353,6 +373,14 @@ impl StudioApp {
             "right" if p.details => Edit::Log((p.log_page + 1).min(
                 (p.report.skipped.len() + p.report.accepted.len()).saturating_sub(1) / LOG_PAGE,
             )),
+            "enter" | "backspace" if !p.matches_row(i) => return,
+            "up" | "down" if p.searching() => {
+                let Some(row) = p.move_result(key == "up") else {
+                    return;
+                };
+                Edit::Select(row)
+            }
+            "left" | "right" if p.searching() => return,
             "enter" => Edit::Record,
             "up" => Edit::Select((i + n - 1) % n),
             "down" => Edit::Select((i + 1) % n),
@@ -379,8 +407,12 @@ fn control(
     } else {
         button(id, title, MUTED)
     };
-    b.flex_none()
-        .on_click(cx.listener(move |s, _, _, cx| s.edit_key(action, cx)))
+    b.flex_none().on_click(cx.listener(move |s, _, w, cx| {
+        if !matches!(action, Edit::Filter(_)) {
+            w.focus(&s.focus, cx);
+        }
+        s.edit_key(action, cx)
+    }))
 }
 
 impl Panel {
@@ -454,12 +486,32 @@ impl Panel {
     }
     fn list(&self, cx: &mut Context<StudioApp>) -> Div {
         let current = group(self.rows[self.selected].0);
+        let filtered = self.searching();
+        let count = if filtered { self.results().len() } else { 0 };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
+            .child(self.search_bar(cx))
+            .child(if filtered {
+                row()
+                    .pb_2()
+                    .gap_2()
+                    .child(chip(
+                        if count == 1 {
+                            "1 match".to_owned()
+                        } else {
+                            format!("{count} matches")
+                        },
+                        ACCENT,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("All groups   ·   ↑ ↓ Select   ·   Esc clears filters"),
+                    )
+            } else {
                 row()
                     .flex_wrap()
                     .pb_2()
@@ -476,8 +528,8 @@ impl Panel {
                             .on_click(
                                 cx.listener(move |s, _, _, cx| s.edit_key(Edit::Group(i), cx)),
                             )
-                    })),
-            )
+                    }))
+            })
             .child(
                 row()
                     .px_2()
@@ -495,11 +547,24 @@ impl Panel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when(filtered && count == 0, |d| {
+                        d.child(
+                            div().p_3().text_color(rgb(MUTED)).child(
+                                "No matching shortcuts. Try another command, key or filter.",
+                            ),
+                        )
+                    })
                     .children(
                         self.rows
                             .iter()
                             .enumerate()
-                            .filter(|(_, r)| group(r.0) == current)
+                            .filter(|(i, r)| {
+                                if filtered {
+                                    self.matches_row(*i)
+                                } else {
+                                    group(r.0) == current
+                                }
+                            })
                             .map(|(i, &(cmd, title, before))| {
                                 let after = binding(&self.draft, before);
                                 let selected = i == self.selected;
@@ -524,6 +589,11 @@ impl Panel {
                                     .hover(|d| d.bg(rgb(BORDER)))
                                     .tooltip(crate::app::perf::tip(title))
                                     .child(div().flex_1().min_w_0().truncate().child(title))
+                                    .when(filtered, |d| {
+                                        d.child(
+                                            div().text_color(rgb(MUTED)).child(GROUPS[group(cmd)]),
+                                        )
+                                    })
                                     .when(fixed(before), |d| {
                                         d.child(div().text_color(rgb(MUTED)).child("Fixed"))
                                     })
@@ -540,7 +610,13 @@ impl Panel {
                                             format_key(cmd, after)
                                         },
                                     ))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        if !s.editor.keyboard.as_ref().is_some_and(|p| {
+                                            p.stage == Stage::Browse && p.matches_row(i)
+                                        }) {
+                                            return;
+                                        }
+                                        w.focus(&s.focus, cx);
                                         s.edit_key(Edit::Select(i), cx);
                                         if !fixed(before) {
                                             s.edit_key(Edit::Record, cx);
@@ -616,11 +692,17 @@ impl Panel {
                     Edit::Confirm,
                     true,
                 )),
+            Stage::Browse if !self.matches_row(self.selected) => base.child(hint(
+                "No command selected. Your draft is unchanged.".into(),
+                MUTED,
+            )),
             Stage::Browse => base
                 .child(hint(
                     if self.note.is_empty() {
                         if fixed(before) {
                             "This shortcut is fixed.".into()
+                        } else if self.searching() {
+                            "Enter records a shortcut. Esc clears all filters.".into()
                         } else {
                             "↑ ↓  Select    ·    ← →  Group    ·    Enter  Record".into()
                         }
@@ -644,6 +726,7 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let p = self.editor.keyboard.as_mut()?;
+        p.attach_search(cx);
         if p.was_active && !w.is_window_active() && p.stage == Stage::Record {
             p.stage = Stage::Browse;
             p.note = "Recording canceled when the window lost focus.".into();
@@ -670,7 +753,11 @@ impl StudioApp {
                     .child(chip("Unity-style",ACCENT)).child(div().flex_1())
                     .when(log,|d|d.child(control(cx,"keys-report",if p.details{"Shortcuts".to_string()}else{format!("Import log · {} skipped",p.report.skipped.len())},Edit::Details,false)))
                     .child(control(cx,"keys-import",if p.picker.is_some(){"Reading…"}else{"Import Unity…"},Edit::Import,false)))
-                .child(div().text_color(rgb(MUTED)).child("Local preferences for all projects. Select a shortcut to record a replacement."))
+                .child(div().text_color(rgb(MUTED)).child(if cfg!(target_os="macos"){
+                    "All projects   ·   Search by name or current shortcut   ·   ⌘1 / ⌘2 / ⌘3 toggle filters"
+                }else{
+                    "All projects   ·   Search by name or current shortcut   ·   Ctrl+1 / 2 / 3 toggle filters"
+                }))
                 .when_some(p.initial.blocked,|d,why|d.child(div().text_color(rgb(ERR)).child(why)))
                 .child(if p.details{p.log(cx)}else{p.list(cx)})
                 .child(p.actions(cx))
@@ -687,6 +774,8 @@ impl StudioApp {
 impl Panel {
     pub(super) fn probe(&self) -> serde_json::Value {
         serde_json::json!({"selected":self.rows[self.selected].2,"state":format!("{:?}",self.stage),"changed":self.changed(),
+            "query":self.search.query,"filter":format!("{:?}",self.search.scope),
+            "results":self.results().iter().map(|i|self.rows[*i].2).collect::<Vec<_>>(),
             "move":binding(&self.draft,"w"),"rotate":binding(&self.draft,"e"),"note":self.note,
             "applied":self.report.accepted.len(),"skipped":self.report.skipped.len(),"details":self.details})
     }

@@ -6,6 +6,45 @@ use crate::app::{
 };
 use gpui::{AppContext, Context, EntityInputHandler, Keystroke};
 use std::time::Duration;
+mod find;
+use shortcuts::EditorAction;
+
+/// Verify the entries the platform actually accepted, including remapped
+/// labels. Dispatch callers can extract the menu's own boxed GPUI action.
+fn menu_actions(cx: &gpui::App) -> Option<Vec<(Command, String, Box<dyn gpui::Action>)>> {
+    let mut output = Vec::new();
+    for item in cx.get_menus()?.into_iter().flat_map(|m| m.items) {
+        if let gpui::OwnedMenuItem::Action {
+            name,
+            action,
+            disabled: false,
+            ..
+        } = item
+        {
+            if let Some(target) = action.as_any().downcast_ref::<EditorAction>() {
+                output.push((target.0, name, action));
+            }
+        }
+    }
+    Some(output)
+}
+
+fn menu_report(cx: &gpui::App) -> Option<serde_json::Value> {
+    let entries = menu_actions(cx)?;
+    let equal = entries.len() == shortcuts::REGISTRY.len()
+        && shortcuts::REGISTRY.iter().all(|(cmd, _, _)| {
+            entries
+                .iter()
+                .filter(|(id, name, _)| id == cmd && name == &shortcuts::label(*cmd))
+                .count()
+                == 1
+        });
+    let name = entries
+        .iter()
+        .find(|(c, _, _)| *c == Command::Tool(1))
+        .map(|e| e.1.as_str());
+    Some(serde_json::json!({"count":entries.len(),"exact":equal,"move":name}))
+}
 impl StudioApp {
     pub(in crate::app::editor) fn check_shortcut_profile(&mut self, cx: &mut Context<Self>) {
         let Some(lab) = self.editor.lab.as_ref() else {
@@ -18,6 +57,10 @@ impl StudioApp {
             || studio_core::config::studio_config_dir()
                 != Some(lab.join("Library/Preferences/gamedev-studio"))
         {
+            return;
+        }
+        if std::env::var("MAGS_KEY_PHASE").as_deref() == Ok("find") {
+            self._tasks.push(cx.spawn(find::replay));
             return;
         }
         self._tasks.push(cx.spawn(replay));
@@ -75,7 +118,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             if s.backend.studio().is_some() || e.connected {return None;}
             let state=serde_json::json!({"step":step,"i":i,"palette":s.palette_open,"panel":e.keyboard.as_ref().map(|p|p.probe()),
                 "tool":e.tool,"move":shortcuts::key(Command::Tool(1)),"rotate":shortcuts::key(Command::Tool(2)),
-                "label":shortcuts::label(Command::Tool(1)),
+                "label":shortcuts::label(Command::Tool(1)), "menu":menu_report(cx),
                 "palette_move":s.palette_open.then(||s.palette_matches(cx).iter().find(|hit|hit.item.label=="Move").map(|hit|hit.item.keys.clone()))});
             println!("MAGS_SHORTCUT {state}");
             Some((e.windows.main?,s.palette_input.clone()))
