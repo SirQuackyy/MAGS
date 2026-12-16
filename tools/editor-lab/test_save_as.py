@@ -1,6 +1,16 @@
 """Exercise only the Save As fixture state machine. No application is launched."""
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
 import unittest
+from unittest.mock import patch
+import uuid
+
+from chooser_camera import Camera, OPEN, PAYLOAD, PREFIX, SPLIT
 
 from save_as import CASES, CHOOSER_SECONDS, COPY, EPOCH, POST_RECEIPT_SECONDS, SOURCE
 from save_as import Peer, check_write_origin, verify
@@ -71,7 +81,7 @@ def replay(case):
 
 class SaveAs(unittest.TestCase):
     def test_all_cases_and_default_compatibility(self):
-        for case in CASES:
+        for case in (c for c in CASES if c != "camera"):
             with self.subTest(case=case):
                 peer, log = replay(case)
                 self.assertEqual(len(verify(peer, log)), 3 if case == "identity" else 11)
@@ -140,6 +150,144 @@ class SaveAs(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(peer, bad)
         peer.recoveries.pop()
+        with self.assertRaises(ValueError):
+            verify(peer, log)
+
+
+def camera_trace(camera):
+    lines = ["MAGS_CAMERA stream=0 connected", "MAGS_RESOLUTION 0 960 540"]
+    for seq, (stamp, fingerprint) in camera.frames.items():
+        if seq == camera.partial:
+            continue
+        lines.extend([f"MAGS_PIXELS 0 {seq} 0 {fingerprint}",
+                      f"MAGS_RX scene {seq} {stamp} {stamp + 10} 400 0",
+                      f"MAGS_FRAME {seq} 25 {stamp + 25}"])
+    for i, (step, seq) in enumerate(zip(
+            ["focus", "ctrl-1", "ctrl-shift-s", "busy", "resumed", "finish"],
+            [2, 2, 3, 3, 5, 6], strict=True)):
+        row = dict(i=i, step=step, panel="Scene", root=True, field=False,
+                   scene=SOURCE, id="source-1", revision=7, dirty=True, busy=i == 3,
+                   cancelled=i >= 4, stale=False, camera=dict(stream=0, sequence=seq,
+                   capture=camera.frames[seq][0], held=i == 3, navigable=i != 3))
+        lines.append("MAGS_SAVE_AS " + json.dumps(row))
+        if i == 3:
+            lines.append('MAGS_RECEIPT "saveAs" ok=false ms=6755')
+    return "\n".join(lines)
+
+
+class CameraSaveAs(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin LOCAL_PEERPID")
+    def test_token_sent_only_to_private_fixture_process(self):
+        owner = uuid.uuid4().hex
+        args = dict(OPEN, owner=owner, editorEpoch=EPOCH)
+        folder = Path("/tmp") / f"mags-{owner}"
+        folder.mkdir(mode=0o700)
+        self.addCleanup(folder.rmdir)
+        node = folder / "frames"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(node))
+            self.addCleanup(node.unlink)
+            listener.listen(1)
+            listener.settimeout(2)
+            for pid in [os.getpid() + 1, os.getpid()]:
+                camera = Camera()
+                camera.pid = pid
+                with self.assertRaises(ValueError):
+                    camera.open(dict(args, owner="../other"), EPOCH)
+                with self.assertRaises(ValueError):
+                    camera.open(dict(args, editorEpoch="other"), EPOCH)
+                try:
+                    if pid == os.getpid():
+                        self.assertEqual(camera.open(args, EPOCH)["wire"], 3)
+                        with self.assertRaises(ValueError):
+                            camera.open(args, EPOCH)
+                    else:
+                        with self.assertRaises(ValueError):
+                            camera.open(args, EPOCH)
+                finally:
+                    camera.close()
+                with listener.accept()[0] as client:
+                    client.settimeout(2)
+                    self.assertEqual(client.recv(32), owner.encode() if pid == os.getpid() else b"")
+
+    @patch("chooser_camera.time")
+    def test_binary_pause_resume_and_fail_closed_evidence(self, clock):
+        peer = Peer("fixture", "camera")
+        camera = peer.camera
+        hello, _ = peer.respond(dict(protocol=1, id="hello", command="ping"))
+        self.assertIn("viewport_open", hello["result"]["commands"])
+        peer.respond(request("initial", "snapshot"))
+        peer.respond(request("poll", "status", timeout=6000))
+        fixture, client = socket.socketpair()
+        fixture.settimeout(2)
+        client.settimeout(2)
+        camera.sock = fixture
+        size = PREFIX + PAYLOAD
+
+        def tick(at):
+            clock.monotonic.return_value = at
+            clock.time_ns.return_value = round(at * 1e9)
+            camera.tick()
+
+        def read(count):
+            data = bytearray()
+            while len(data) < count:
+                chunk = client.recv(min(131072, count - len(data)))
+                self.assertTrue(chunk)
+                data.extend(chunk)
+            return data
+
+        with fixture, client, ThreadPoolExecutor(max_workers=1) as pool:
+            for seq in range(1, 4):
+                data = pool.submit(read, size)
+                tick(10 + seq)
+                wire = data.result(3)
+                self.assertEqual(struct.unpack_from("<8Q", wire),
+                                 (seq, 1000 * (10 + seq), 0, 960, 540, PAYLOAD, 0, 0))
+                self.assertEqual(wire[64:PREFIX], bytes(76))
+            prefix = pool.submit(read, SPLIT)
+            response, delay = peer.respond(request("write", "saveAs"))
+            self.assertEqual((response["error"], delay), ("Save cancelled", CHOOSER_SECONDS))
+            prefix = prefix.result(3)
+            self.assertEqual(struct.unpack_from("<Q", prefix)[0], 4)
+            client.sendall(bytes(50))
+            tick(14)
+            self.assertIsNotNone(camera.tail)
+            for bad in [request("repeat", "saveAs"), request("early", "status"),
+                        dict(protocol=1, id="close", command="viewport_close", args={})]:
+                with self.assertRaises(ValueError):
+                    peer.respond(bad)
+            fresh = peer.receipt_published("write", 13 + delay)
+            peer.heartbeat_published(fresh)
+            tick(fresh)
+            self.assertIsNotNone(camera.tail)
+            peer.respond(request("recovery", "status"))
+            data = pool.submit(read, size - SPLIT + size)
+            tick(fresh + .2)
+            pair = prefix + data.result(3)
+            self.assertEqual(pair[PREFIX:size], wire[PREFIX:])
+            self.assertEqual(struct.unpack_from("<Q", pair, size)[0], 5)
+            self.assertNotEqual(pair[size + PREFIX:], wire[PREFIX:])
+            data = pool.submit(read, size)
+            tick(fresh + .7)
+            self.assertEqual(struct.unpack_from("<Q", data.result(3))[0], 6)
+            peer.respond(request("continued", "status", timeout=6000))
+            with self.assertRaises(ValueError):
+                peer.respond(request("replay", "saveAs"))
+        log = camera_trace(camera)
+        self.assertEqual(len(verify(peer, log)), 6)
+        self.assertEqual(peer.camera_evidence["skippedSequence"], 4)
+        self.assertEqual(peer.camera_evidence["holdMs"], 12200)
+        for bad in [log + "\nMAGS_CAMERA stream=1 connected",
+                    log + "\nMAGS_RX scene 4 10000 12000 400 0",
+                    log.replace("MAGS_PIXELS 0 5 0 ", "MAGS_PIXELS 0 5 0 9"),
+                    log.replace("MAGS_FRAME", "REMOVED"),
+                    log.replace('"navigable": false', '"navigable": true'),
+                    log.replace('"cancelled": true', '"cancelled": false'),
+                    log + '\nMAGS_RECEIPT "saveAs" ok=false ms=6755']:
+            with self.assertRaises(ValueError):
+                verify(peer, bad)
+        camera.polls[1] = 0
         with self.assertRaises(ValueError):
             verify(peer, log)
 

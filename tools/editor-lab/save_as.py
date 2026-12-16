@@ -3,7 +3,8 @@
 Use a debug-assertion desktop binary and a new directory. The synthetic peer
 accepts only ping, state reads and the expected conditional saves. The default
 keeps the original Save As replay. Additional cases exercise a blocked Editor
-heartbeat, ordinary Save of an untitled scene and a changed session.
+heartbeat, ordinary Save of an untitled scene and a changed session. On macOS,
+--case camera adds a private wire-v3 peer with a mid-frame dialog stall.
 """
 import argparse
 import json
@@ -14,13 +15,14 @@ import subprocess
 import sys
 import time
 
+from chooser_camera import Camera
 from hierarchy_groups import publish
 from review_inputs import need
 
 SOURCE = "Assets/Original.unity"
 COPY = "Assets/Alternate.unity"
 EPOCH = "save-as-fixture"
-CASES = ("default", "delayed", "untitled", "identity")
+CASES = ("default", "delayed", "untitled", "identity", "camera")
 CHOOSER_SECONDS = 6.75
 POST_RECEIPT_SECONDS = 5.25
 
@@ -38,6 +40,7 @@ class Peer:
     def __init__(self, root, case="default"):
         need(case in CASES, "Unknown Save As scenario")
         self.case = case
+        self.camera = Camera() if case == "camera" else None
         self.identity = dict(projectPath=str(root), pid=os.getpid(), unityVersion="Save As fixture")
         self.state = scene(False, case == "untitled")
         self.saves = []
@@ -72,16 +75,29 @@ class Peer:
         if request["command"] == "ping":
             need(self.pings == 0, "Unexpected reconnect")
             self.pings += 1
-            response["result"] = dict(**self.identity, epoch=EPOCH, commands=["ping", "editor_objects"])
+            commands = ["ping", "editor_objects"]
+            if self.camera:
+                commands.extend(["viewport_open", "viewport_close"])
+            response["result"] = dict(**self.identity, epoch=EPOCH, commands=commands)
             return response, 0
         args = request["args"]
+        if self.camera and request["command"] == "viewport_open":
+            need(self.snapshots == [7] and self.pending is None, "Out-of-order camera open")
+            response["result"] = self.camera.open(args, EPOCH)
+            return response, 0
         need(request["command"] == "editor_objects" and args["editorEpoch"] == EPOCH,
              "Unexpected command or Editor epoch")
         action = args["action"]
+        if self.camera and self.pending is None and action == "status":
+            need(request["timeoutMs"] == 6000 and args == dict(action="status", editorEpoch=EPOCH),
+                 "Expected ordinary status request")
+            self.camera.status(False)
         if self.pending is not None:
             need("heartbeatAfterMs" in self.pending, "Request before a fresh post-dialog heartbeat")
             need(args == dict(action="status", editorEpoch=EPOCH) and 0 < request.get("timeoutMs", 0) <= 2000,
                  "Expected only a bounded read-only epoch check after the dialog")
+            if self.camera:
+                self.camera.status(True)
             self.changed = self.case == "identity"
             self.recoveries.append(dict(id=self.pending["id"], statusId=ident,
                                         heartbeatAfterMs=self.pending["heartbeatAfterMs"],
@@ -97,7 +113,7 @@ class Peer:
                 response["result"].update(rows=[row], limited=False)
             return response, 0
         expected = "save" if self.case == "untitled" and len(self.saves) < 2 else "saveAs"
-        need(action == expected and len(self.saves) < (1 if self.case == "identity" else 3),
+        need(action == expected and len(self.saves) < (1 if self.case in ("identity", "camera") else 3),
              "Unexpected action or replay")
         need(request["timeoutMs"] == 120000, "Missing chooser timeout")
         need(args == dict(action=expected, revision=self.state["revision"],
@@ -105,6 +121,8 @@ class Peer:
              "Wrong origin, selection, revision or injected destination")
         self.saves.append(dict(id=ident, revision=args["revision"], action=action))
         if len(self.saves) == 1:
+            if self.camera:
+                self.camera.pause()
             response.update(ok=False, error="Save cancelled")
         elif len(self.saves) == 2:
             self.state = scene(True)
@@ -159,6 +177,8 @@ def verify(peer, trace):
         steps[2:4] = ["ctrl-s", "cmd-s"]
     if identity:
         steps = steps[:3]
+    if peer.camera:
+        steps = steps[:3] + ["busy", "resumed", "finish"]
     need([r["step"] for r in rows] == steps and all(i == r["i"] for i, r in enumerate(rows)),
          "Incomplete Save As replay")
     need(not any(s in trace for s in ["MAGS_INPUT_GUARD", "MAGS_INPUT_TIMEOUT", "panicked at"]),
@@ -173,18 +193,23 @@ def verify(peer, trace):
                                             changed=True, revision=7, dirty=True)],
              "Missing confirmed cancellation and safe disconnect after identity change")
         need(not any(r["busy"] for r in rows), "Unexpected write before cancellation")
+    elif peer.camera:
+        need(not lost and not peer.changed and [r["i"] for r in rows if r["busy"]] == [3]
+             and all(r["cancelled"] and not r["stale"] for r in rows[4:]),
+             "Missing save cancellation or unexpected disconnection")
     else:
         need(not lost and not peer.changed, "Unexpected Editor identity loss")
         need([r["i"] for r in rows if r["busy"]] == [4] and rows[3]["cancelled"] and rows[6]["stale"],
              "Cancellation, duplicate-in-flight input or stale epoch handling failed")
     for i, row in enumerate(rows):
-        expected = scene(i >= 5, untitled)
+        expected = scene(i >= 5 and not peer.camera, untitled)
         need((row["scene"], row["id"], row["revision"], row["dirty"]) ==
              (expected["activeScene"], expected["selection"]["id"], expected["revision"], expected["dirty"]),
              f"Unexpected scene or selection at observation {i}")
-    need(peer.pings == 1 and peer.snapshots == ([7] if identity else [7, 8]), "Unexpected reconnect or refresh")
+    single = identity or bool(peer.camera)
+    need(peer.pings == 1 and peer.snapshots == ([7] if single else [7, 8]), "Unexpected reconnect or refresh")
     actions = ["save" if untitled else "saveAs"] * 2 + ["saveAs"]
-    expected_writes = list(zip(actions, [7, 7, 8]))[:1 if identity else 3]
+    expected_writes = list(zip(actions, [7, 7, 8]))[:1 if single else 3]
     need([(s["action"], s["revision"]) for s in peer.saves] == expected_writes, "Duplicate or missing save")
     receipts = save_receipts(trace)
     expected_receipts = list(zip(actions, ["false", "true", "false"]))[:len(expected_writes)]
@@ -192,13 +217,15 @@ def verify(peer, trace):
     if peer.case == "default":
         need(int(receipts[1][2]) > 6000, "Missing slow success")
     else:
-        count = 1 if identity else 2
+        count = 1 if single else 2
         need(peer.pending is None and [r["id"] for r in peer.recoveries] ==
              [s["id"] for s in peer.saves[:count]], "Missing status after heartbeat recovery")
         for recovery, (_, _, ms) in zip(peer.recoveries, receipts[:count], strict=True):
             need(recovery["heartbeatAfterMs"] >= POST_RECEIPT_SECONDS * 1000
                  and recovery["changed"] == identity, "Wrong post-dialog identity or timing")
             need(int(ms) > 6000, "The chooser did not exercise the extended timeout")
+    if peer.camera:
+        peer.camera_evidence = peer.camera.verify(rows, trace)
     return rows
 
 
@@ -222,6 +249,10 @@ def run(args):
 
     if args.case != "default":
         env["MAGS_SAVE_AS_CASE"] = args.case
+    if peer.camera:
+        (root / ".mags-chooser-camera").touch()
+        del env["MAGS_DISABLE_STREAM"]
+        env.update(MAGS_TRACE_STREAM="1", MAGS_PREVIEW_SIZE="960x540")
 
     def heartbeat():
         publish(bridge / "heartbeat.json", dict(**peer.identity, protocol=1, utcMs=time.time_ns() // 1000000))
@@ -231,6 +262,8 @@ def run(args):
     log = out / "input.log"
     with log.open("x") as output, subprocess.Popen([binary], env=env, cwd=out, stdout=output,
                                                      stderr=subprocess.STDOUT) as proc:
+        if peer.camera:
+            peer.camera.pid = proc.pid
         delayed = None
         resume_at = 0.
         try:
@@ -257,11 +290,22 @@ def run(args):
                     reply, delay = peer.respond(request)
                     receipt = bridge / "outbox" / path.name
                     if delay:
-                        delayed = (now + delay, receipt, reply)
+                        delayed = (time.monotonic() + delay, receipt, reply)
                     else:
                         publish(receipt, reply)
+                if peer.camera:
+                    try:
+                        peer.camera.tick()
+                    except ConnectionError:
+                        # The app can close its endpoint between poll() and recv().
+                        rows = observations(log.read_text())
+                        if not rows or rows[-1]["step"] != "finish":
+                            raise
+                        proc.wait(timeout=3)
                 time.sleep(.01)
         finally:
+            if peer.camera:
+                peer.camera.close()
             if proc.poll() is None:
                 proc.kill()
     need(proc.returncode == 0 and delayed is None, "MAGS failed or quit before the delayed reply")
@@ -273,6 +317,8 @@ def run(args):
     evidence = dict(case=peer.case, steps=rows, saves=peer.saves, recoveries=peer.recoveries,
                     snapshots=peer.snapshots, pings=peer.pings, receipts=receipts,
                     disconnections=disconnections(trace))
+    if peer.camera:
+        evidence["camera"] = peer.camera_evidence
     (out / "observations.json").write_text(json.dumps(evidence, indent=2))
     print(f"PASS native GPUI and synthetic Unity peer, {peer.case}, "
           f"{len(peer.saves)} conditional requests, {len(peer.recoveries)} post-dialog checks")
@@ -283,5 +329,5 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--case", choices=CASES, default="default",
-                        help="Delayed heartbeat, untitled Save or changed status epoch after cancellation")
+                        help="Delayed heartbeat, untitled Save, changed epoch or a paused binary camera")
     run(parser.parse_args())
