@@ -1781,8 +1781,8 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
               value.snapshot.isEmpty || value.snapshot.isDigest,value.backup?.isRef != false,
               value.role.isEmpty || value.role.matches("[a-zA-Z0-9_-]{1,128}"),
               value.files.count<=256,Set(value.files.map(\.path)).count==value.files.count,
-              value.files.allSatisfy({$0.valid}),
-              stage != "review" || (value.snapshot.isDigest && !value.files.isEmpty && (value.reason=="edits" && ["archive","owner"].contains(value.agent) ||
+              value.files.allSatisfy({$0.valid}),value.validDraft,
+              stage != "review" || (value.snapshot.isDigest && !value.files.isEmpty && (value.agent=="patch" || value.reason=="edits" && ["archive","owner"].contains(value.agent) ||
               (value.reason=="conflict" && value.agent=="resolve" && !value.task.isEmpty &&
                value.choices.count==value.files.count && value.choices.allSatisfy{["task","role"].contains($0)})))
         else{throw Issue.invalid}
@@ -1790,6 +1790,53 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
     }
 }
 struct RepairDetail:Decodable {
+    struct DraftReview:Decodable {
+        struct Row:Decodable {
+            let index:Int
+            let choice,why,diff:String
+            let result:String?
+            var choiceTitle:String {
+                switch choice {
+                case "combined":return "Combined by agent"
+                case "local":return "Keep local version"
+                default:return "Keep task version"
+                }
+            }
+        }
+        let summary,question,parent,incoming,payload:String
+        let dialogue:[String]
+        let rows:[Row]
+    }
+    let draft:DraftReview?
+    let composer:Bool?
+    var validDraft:Bool {
+        guard let draft else{return agent != "patch" && agent != "question"}
+        guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),
+              !task.isEmpty,draft.parent.isRef,draft.incoming.isRef,!draft.summary.isEmpty,draft.dialogue.count<=10 else{return false}
+        if agent=="question" {return stage=="manual" && !draft.question.isEmpty && draft.payload.isEmpty && draft.rows.isEmpty}
+        return draft.payload.isDigest && draft.question.isEmpty && draft.rows.count==files.count &&
+            draft.rows.enumerated().allSatisfy{i,row in
+                i==row.index && ["combined","local","task"].contains(row.choice) && row.result?.isRef != false &&
+                !row.why.isEmpty && (row.choice != "combined" || (row.result != nil && !row.diff.isEmpty))
+            }
+    }
+    var comparisonTitle:String {
+        files.count==1 ? "1 file compared":"\(files.count) files compared"
+    }
+    var comparisonCounts:String {
+        let matches=files.count-different
+        return (different==1 ? "1 differs":"\(different) differ")+" · "+(matches==1 ? "1 matches":"\(matches) match")
+    }
+    var approvalTitle:String {
+        if agent=="patch" {return "Accept edits and recheck"}
+        return agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"
+    }
+    var approvalDetail:String {
+        if agent=="patch" {
+            return (reason=="edits" ? "All local edits will be backed up. Only the reviewed versions will go into the role branch.":"Only the reviewed versions will go into the role branch. Both parents will be kept.")+" This runs checks without approving the final merge."
+        }
+        return agent=="resolve" ? "Keep both parent commits and use only the reviewed choices. Final merge requires separate approval.":"Back up all listed edits on the owning desktop and check only completed task commits. Final merge requires separate approval."
+    }
     struct File:Decodable,Identifiable {
         let path,change:String
         let local,committed:String?
@@ -1822,7 +1869,8 @@ struct RepairDetail:Decodable {
     var different:Int {files.filter{$0.change != "same"}.count}
     var primaryAction:String {
         if stage=="review" {return "review"}
-        if agent=="manual" && !files.isEmpty {return "files"}
+        if agent=="question" {return "answer"}
+        if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
         if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
         if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
         return "repair-plan"
@@ -1839,7 +1887,7 @@ struct RepairDetail:Decodable {
     var recommendation:String{
         switch agent{
         case "resolve":return "The agent selected an existing version for each conflict. Review every choice before applying."
-        case "manual":return "Some edits may be unique. Review the files before setting any work aside."
+        case "manual":return composer==true ? "Some edits may be unique. Ask the agent to combine them in a draft.":"Some edits may be unique. Review the files before setting any work aside."
         case "archive":return "The agent recommends saving local edits separately and using the completed task commits."
         case "owner":return "You chose to back up the local edits and use the completed task commits."
         case "recheck":return "The agent recommends running merge checks again."

@@ -1670,6 +1670,9 @@ private struct MergeRecovery:View {
     @State private var showOptions=false
     @State private var search=""
     @State private var previousSnapshot=""
+    @State private var editingFeedback=false
+    @State private var feedback=""
+    @State private var feedbackRevision=""
     @State private var unchanged=false
     @State private var reload=0
     private var host:DesktopDevice? {
@@ -1710,6 +1713,9 @@ private struct MergeRecovery:View {
                 if host?.ready != true {progress("Waiting for the desktop to finish its last request…")}
                 if !status.isEmpty {Text(status).font(.footnote)}
                 if !advice.isEmpty {Text(advice).font(.footnote)}
+                if v.composer==true && !v.files.isEmpty && !["archive","owner","resolve"].contains(v.agent) {
+                    askAgent(v)
+                }
                 controls(v,o)
             } else if offer != nil && loaded != revision {
                 progress("Reading the comparison…")
@@ -1740,7 +1746,13 @@ private struct MergeRecovery:View {
     }
     private func summary(_ v:RepairDetail)->some View {
         VStack(alignment:.leading,spacing:8) {
-            if v.stage=="manual" {
+            if let proposal=v.draft {
+                Label(v.agent=="question" ? "Question from the agent":"Draft ready",systemImage:v.agent=="question" ? "bubble.left.and.bubble.right":"checkmark.circle.fill")
+                    .font(.subheadline.bold()).foregroundStyle(v.agent=="question" ? Color.linkBlue:Color.signal)
+                Text(verbatim:proposal.summary).font(.subheadline).textSelection(.enabled)
+                if !proposal.question.isEmpty {Text(verbatim:proposal.question).font(.headline)}
+                if v.advice.contains("revisionFailed") {Label("The agent couldn’t revise this proposal. You’re still viewing the previous version.",systemImage:"exclamationmark.circle").foregroundStyle(.orange)}
+            }else if v.stage=="manual" {
                 Label("Agent review complete",systemImage:"checkmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
             }
             if v.stage=="inspected" {
@@ -1749,18 +1761,48 @@ private struct MergeRecovery:View {
             } else if ["failed","interrupted","remaining"].contains(v.stage) {
                 Label(v.stage=="remaining" ? "A check still needs attention":"Review stopped. Inspect the current files to continue.",systemImage:"exclamationmark.circle").foregroundStyle(.orange)
             }
-            Text(v.explanation).font(.subheadline)
+            if v.draft==nil {Text(v.explanation).font(.subheadline)}
             if v.qa {Label("QA failed · See completed tasks for details",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)}
             if !v.recommendation.isEmpty {Text(v.recommendation).font(.subheadline)}
             if !v.findings.isEmpty {Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)}
             if v.stage=="inspected" && v.files.isEmpty {Text("No affected files found. Recheck the merge or inspect the desktop log.").font(.footnote)}
         }.padding(.vertical,3)
     }
+    @ViewBuilder private func askAgent(_ v:RepairDetail)->some View {
+        let answer=v.agent=="question"
+        let editing=editingFeedback && feedbackRevision==revision
+        if answer || editing {
+            VStack(alignment:.leading,spacing:8) {
+                TextField(answer ? "Answer or ask a follow-up":"Ask a question or explain what to change",text:$feedback,axis:.vertical)
+                    .lineLimit(2...6).textFieldStyle(.roundedBorder)
+                    .onChange(of:feedback){_,_ in feedbackRevision=revision}
+                if feedback.utf8.count>4000 {Text("Keep feedback under 4 KB.").font(.caption).foregroundStyle(.orange)}
+                Button {
+                    send("repair-plan",feedback:feedback.trimmingCharacters(in:.whitespacesAndNewlines))
+                }label:{Label(answer ? "Reply to agent":"Send to agent",systemImage:"paperplane.fill")}
+                    .buttonStyle(EditorButton(primary:true))
+                    .disabled(!canSend || feedbackRevision != revision || feedback.utf8.count>4000 || feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                Text("The agent will prepare a new response. Your files stay unchanged.").font(.caption).foregroundStyle(Color.quiet)
+                if !answer {Button("Cancel"){editingFeedback=false}.buttonStyle(.borderless)}
+            }.padding(.vertical,4)
+        }else{
+            Button {
+                if feedbackRevision != revision {feedback=""}
+                feedbackRevision=revision;editingFeedback=true
+            }label:{Label(v.draft==nil ? "Add context or ask a question":"Ask a question or request changes",systemImage:"bubble.left.and.bubble.right")}
+            .font(.subheadline).buttonStyle(.borderless)
+        }
+        if let turns=v.draft?.dialogue,!turns.isEmpty {
+            DisclosureGroup("Conversation · \(turns.count)"){
+                ForEach(turns.indices,id:\.self){i in Text(verbatim:turns[i]).font(.footnote).textSelection(.enabled)}
+            }.font(.subheadline)
+        }
+    }
     @ViewBuilder private func controls(_ v:RepairDetail,_ o:RepairOffer)->some View {
         let open=expanded==revision
         let reviewing=v.stage=="review"
         let manual=v.primaryAction=="files"
-        if (!reviewing && !manual) || !open {
+        if v.agent != "question" && !(editingFeedback && feedbackRevision==revision) && ((!reviewing && !manual) || !open) {
             VStack(alignment:.leading,spacing:7) {
                 Button {
                     if reviewing || manual {expanded=revision;showAll=reviewing;search=""}
@@ -1786,8 +1828,8 @@ private struct MergeRecovery:View {
                     HStack {
                         Image(systemName:"doc.on.doc")
                         VStack(alignment:.leading,spacing:3){
-                            Text("\(v.files.count) files compared").font(.subheadline.bold())
-                            Text("\(v.different) differ · \(v.files.count-v.different) match").font(.caption).foregroundStyle(Color.quiet)
+                            Text(v.comparisonTitle).font(.subheadline.bold())
+                            Text(v.comparisonCounts).font(.caption).foregroundStyle(Color.quiet)
                         }
                         Spacer()
                         Image(systemName:open ? "chevron.up":"chevron.down").font(.caption.bold())
@@ -1805,7 +1847,7 @@ private struct MergeRecovery:View {
             }
         }
         DisclosureGroup(isExpanded:$showOptions) {
-            if reviewing {
+            if reviewing || v.agent=="question" {
                 Button("Dismiss proposal",role:.destructive){send("repair-dismiss")}.disabled(!canSend)
             }else{
                 if v.primaryAction != "repair-inspect" {
@@ -1850,13 +1892,18 @@ private struct MergeRecovery:View {
         let indices=v.files.indices.filter{search.isEmpty || v.files[$0].path.localizedCaseInsensitiveContains(search)}
         let shown=showAll || !search.isEmpty ? indices:Array(indices.prefix(4))
         if reviewing {
-            Text(v.agent=="resolve" ? "Check each selected version. Both parent commits are preserved.":"Every listed edit will be saved separately on this desktop. Only completed task commits will be checked.").font(.footnote)
+            Text(v.approvalDetail).font(.footnote)
+            if let draft=v.draft {
+                Text((v.reason=="edits" ? "Changes against task ":"Changes against role ")+String((v.reason=="edits" ? draft.incoming:draft.parent).prefix(8)))
+                    .font(.caption.monospaced()).foregroundStyle(Color.quiet)
+            }
         } else if v.files.count>4 {
             TextField("Find a file",text:$search).textInputAutocapitalization(.never).autocorrectionDisabled()
         }
         if shown.isEmpty {Text("No files match your search.").font(.footnote)}
         ForEach(shown,id:\.self) {i in
             let file=v.files[i]
+            let row=v.draft?.rows.first{$0.index==i}
             DisclosureGroup {
                 Text(file.path).font(.caption).textSelection(.enabled)
                 Text("Local   "+(file.local ?? "Deleted")+"\nTask    "+(file.committed ?? "Missing")).font(.caption.monospaced()).textSelection(.enabled)
@@ -1864,25 +1911,40 @@ private struct MergeRecovery:View {
                 VStack(alignment:.leading,spacing:4){
                     Text((file.path as NSString).lastPathComponent).font(.subheadline.weight(.medium))
                     Text(file.label).font(.caption).foregroundStyle(file.change=="same" ? Color.signal:Color.quiet)
+                    if let row {
+                        Text(row.choiceTitle).font(.caption.bold()).foregroundStyle(Color.linkBlue)
+                        Text(verbatim:row.why).font(.footnote).foregroundStyle(Color.quiet)
+                    }
                     if v.agent=="resolve",v.choices.indices.contains(i){
                         Text(v.choices[i]=="task" ? "Keep task version":"Keep current version").font(.caption.bold()).foregroundStyle(Color.linkBlue)
                     }
                 }
+            }
+            if let row,!row.diff.isEmpty {
+                Text(verbatim:row.diff).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal:false,vertical:true).padding(.vertical,5)
+                    .accessibilityLabel("Proposed diff for "+file.path+"\n"+row.diff)
             }
         }
         if !reviewing && search.isEmpty && v.files.count>4 {
             Button(showAll ? "Show fewer files":"Show all \(v.files.count) files"){showAll.toggle()}
         }
         if reviewing {
-            Button(v.agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"){approval=o;showApproval=true}
-                .buttonStyle(EditorButton(primary:true)).disabled(!canSend)
-                .confirmationDialog(v.agent=="resolve" ? "Apply the reviewed choices on "+studio.desktopName(feed)+"?":"Set aside all \(v.files.count) edits on \(studio.desktopName(feed))?",isPresented:$showApproval,titleVisibility:.visible){
-                    Button(v.agent=="resolve" ? "Apply choices and recheck":"Save backup and recheck"){
+            if v.agent=="patch" {
+                Button("Request changes instead"){
+                    feedback="";feedbackRevision=revision;editingFeedback=true
+                    expanded="";showAll=false
+                }
+            }
+            Button(v.approvalTitle){approval=o;showApproval=true}
+                .buttonStyle(EditorButton(primary:true)).disabled(!canSend || (editingFeedback && feedbackRevision==revision))
+                .confirmationDialog(v.approvalTitle+" on "+studio.desktopName(feed)+"?",isPresented:$showApproval,titleVisibility:.visible){
+                    Button(v.approvalTitle){
                         guard let a=approval,a==offer else{status="The review changed. Inspect again.";return}
                         send("repair-apply",expected:a)
                     }
                     Button("Cancel",role:.cancel){}
-                }message:{Text(v.agent=="resolve" ? "Both parent commits are preserved. Only the reviewed versions will be used. No final merge is approved.":"Use the completed task commits for integration. The listed edits will be saved separately on this desktop. No project merge is approved.")}
+                }message:{Text(v.approvalDetail)}
         }
     }
     private func load() async {
@@ -1896,6 +1958,7 @@ private struct MergeRecovery:View {
                 previousSnapshot=value.snapshot
                 expanded=key
             }
+            if loaded != key && value.agent=="question" {feedback="";feedbackRevision=key}
             detail=value;loaded=key
         }catch{if key==revision && !Task.isCancelled{detail=nil;loaded=key}}
     }
@@ -1910,14 +1973,14 @@ private struct MergeRecovery:View {
               !Task.isCancelled,v.binding==offer?.digest else{return}
         advice=studio.desktopName(target)+" · "+v.recommendation+" "+v.findings.joined(separator:", ")
     }
-    private func send(_ op:String,expected:RepairOffer?=nil){
+    private func send(_ op:String,expected:RepairOffer?=nil,feedback:String=""){
         guard canSend,let device=host,let o=offer,let v=verified,let base=studio.space,base.scope==scope,
               expected==nil || expected==o,op != "repair-apply" || (expected==o && v.stage=="review"),
               let dest=studio.devices.first(where:{$0.feed==(op=="repair-consult" ? target:feed)}) else{
             status="The review changed. Refresh before trying again.";return
         }
         showOptions=false;status=""
-        studio.sendRepair(op,offer:o,owner:device,target:dest,base:base)
+        studio.sendRepair(op,offer:o,owner:device,target:dest,base:base,feedback:feedback)
     }
     private func cloud()async{
         guard !submitting,let draft=cloudDraft,cloudJob.isEmpty else{return}

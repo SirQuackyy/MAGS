@@ -665,7 +665,7 @@ extension Transport {
 }
 
 extension Transport {
-    func requestRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,in space:Workspace,ticket:UUID)async throws->DesktopDevice.Receipt{
+    func requestRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,in space:Workspace,ticket:UUID,feedback:String="")async throws->DesktopDevice.Receipt{
         guard RepairOffer.ops.contains(op),space.scope.isRef,owner.ready,owner.repairs?.contains(offer)==true,
               offer.valid,!offer.busy,!["advice","passed"].contains(offer.stage),target.ready,target.repairs != nil,
               let session=target.session,(target.feed != owner.feed)==(op=="repair-consult"),
@@ -673,6 +673,11 @@ extension Transport {
         let id=ticket.uuidString.lowercased()
         var payload=["op":op,"id":id,"idea":offer.id,"session":session,"digest":offer.digest]
         if op=="repair-consult"{payload["origin"]=owner.feed}
+        if !feedback.isEmpty {
+            guard op=="repair-plan",feedback.utf8.count<=4000,!feedback.contains("\0"),
+                  !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw Issue.invalid}
+            payload["prompt"]=feedback
+        }
         let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST")
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:bytes)
         guard receipt.valid,receipt.op==op,receipt.id==id else{throw Issue.invalid}

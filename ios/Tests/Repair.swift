@@ -34,6 +34,37 @@ import Foundation
         catch Issue.stale {}
         let draft=try record.consultation(in:space,profile:profile)
         precondition(profile.permits(draft))
+        let feedback="Keep existing movement. Why change input?"
+        let thread=Transport(profile:profile,token:"offline",send:{req in
+            let payload=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
+            precondition(payload["op"]=="repair-plan" && payload["prompt"]==feedback && payload["digest"]==offer.digest)
+            let data=try JSONSerialization.data(withJSONObject:["op":"repair-plan","id":ticket.uuidString.lowercased(),"state":"queued"])
+            return (data,HTTPURLResponse(url:req.url!,statusCode:201,httpVersion:nil,headerFields:nil)!)
+        })
+        host.repairs=[offer]
+        _=try await thread.requestRepair("repair-plan",offer:offer,owner:host,target:host,in:space,ticket:ticket,feedback:feedback)
+        do{_=try await thread.requestRepair("repair-apply",offer:offer,owner:host,target:host,in:space,ticket:ticket,feedback:feedback);fatalError()}catch Issue.invalid{}
+        var patch=raw
+        patch["agent"]="patch";patch["composer"]=true
+        var proposal:[String:Any]=["parent":String(repeating:"1",count:40),"incoming":String(repeating:"2",count:40),
+            "summary":"Combined","question":"","dialogue":["You · Keep both"],"payload":String(repeating:"3",count:64),
+            "rows":[["index":0,"choice":"combined","why":"Keep input","diff":"@@ -1 +1 @@\n-a\n+b","result":String(repeating:"4",count:40)] as [String:Any]]]
+        func verify(_ value:[String:Any],stage:String)throws->RepairDetail {
+            let data=try JSONSerialization.data(withJSONObject:value)
+            return try RepairOffer(id:idea,digest:data.digest,stage:stage).verified(data)
+        }
+        patch["draft"]=proposal
+        let edits=try verify(patch,stage:"review")
+        precondition(edits.primaryAction=="review" && edits.approvalTitle=="Accept edits and recheck" && edits.draft?.rows.count==1)
+        proposal["rows"]=[];patch["draft"]=proposal
+        precondition((try? verify(patch,stage:"review"))==nil)
+        proposal["question"]="Keep both?";proposal["payload"]=""
+        patch["draft"]=proposal;patch["agent"]="question";patch["stage"]="manual"
+        let question=try verify(patch,stage:"manual")
+        precondition(question.primaryAction=="answer")
+        patch["stage"]="review"
+        precondition((try? verify(patch,stage:"review"))==nil)
+        print("PASS reviewable agent edits, follow-up questions, incomplete drafts and feedback scope")
         print("PASS verified comparison, changed bytes, invalid choices, scoped apply, expired offer, cloud review draft")
     }
 }
