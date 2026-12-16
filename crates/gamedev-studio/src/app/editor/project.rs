@@ -121,6 +121,22 @@ impl Browser {
     pub(super) fn depth(&self) -> usize {
         self.folder.as_ref().map_or(0, |v| v.components().count())
     }
+    pub(super) fn clip_frame(&mut self, rel: &Path, sha: &str) -> Option<usize> {
+        let clip = self.peek.as_mut().filter(|p| p.path == rel)?.clip()?;
+        let frame = clip.position_for(sha)?;
+        clip.pause();
+        Some(frame)
+    }
+    pub(super) fn restore_frame(&mut self, rel: &Path, sha: &str, frame: usize) {
+        if let Some(clip) = self
+            .peek
+            .as_mut()
+            .filter(|p| p.path == rel)
+            .and_then(Peek::clip)
+        {
+            clip.restore(sha, frame);
+        }
+    }
     pub(super) fn has_transport(&self) -> bool {
         self.peek.as_ref().is_some_and(Peek::has_transport)
     }

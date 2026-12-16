@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct Clip {
     samples: Vec<outputs::Sample>,
+    sha: String,
     frame: usize,
     deadline: Option<Instant>,
     movie: bool,
@@ -11,9 +12,10 @@ pub(super) struct Clip {
 }
 impl Clip {
     pub(super) fn load(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Self> {
-        let (samples, truncated) = outputs::project_samples(root, rel, active)?;
+        let (samples, truncated, sha) = outputs::project_samples(root, rel, active)?;
         Ok(Self {
             samples,
+            sha,
             frame: 0,
             deadline: None,
             movie: !rel
@@ -23,6 +25,15 @@ impl Clip {
             truncated,
             scrubbing: false,
         })
+    }
+    pub(super) fn position_for(&self, sha: &str) -> Option<usize> {
+        (sha == self.sha).then_some(self.frame)
+    }
+    pub(super) fn restore(&mut self, sha: &str, frame: usize) {
+        if self.position_for(sha).is_some() && frame < self.samples.len() {
+            self.pause();
+            self.frame = frame;
+        }
     }
     pub(super) fn retire(self, cx: &mut Context<StudioApp>) {
         cx.defer(move |cx| {
@@ -302,6 +313,22 @@ mod tests {
         clip.seek(f32::NAN, (0., 0.));
         assert_eq!(clip.frame, 2);
         assert_eq!(bytes, std::fs::read(root.path().join(path)).unwrap());
+    }
+    #[test]
+    fn review_position_is_bound_to_the_exact_source_and_sample_range() {
+        let root = fixture(3);
+        let path = Path::new("Assets/test.gif");
+        let mut clip = Clip::load(root.path(), path, || true).unwrap();
+        let sha = clip.sha.clone();
+        clip.toggle(Instant::now());
+        clip.restore("another-revision", 1);
+        assert!(clip.position_for("another-revision").is_none());
+        assert!(clip.deadline.is_some());
+        clip.restore(&sha, 3);
+        assert_eq!(clip.position_for(&sha), Some(0));
+        clip.restore(&sha, 2);
+        assert_eq!(clip.position_for(&sha), Some(2));
+        assert!(clip.deadline.is_none());
     }
     #[test]
     fn gif_caps_frames_rejects_stale_decodes_and_disables_single_frame_play() {

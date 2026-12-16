@@ -54,6 +54,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             ("next", 742., 678.),
             ("previous", 660., 678.),
             ("scrub", 617., 659.),
+            ("review-clip", 0., 0.),
+            ("review-next", 0., 0.),
+            ("review-return", 0., 0.),
             ("play-click", 700., 678.),
             ("hide", 415., 508.),
             ("return", 260., 508.),
@@ -78,24 +81,26 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.background_executor()
             .timer(Duration::from_millis(delay))
             .await;
-        let handle=this.update(cx,|app,cx|{
-                    let e=&app.editor;
-                    let project=&e.project;
-                    let (kind,a,b)=project.peek.as_ref().map(|p|p.sample(cx)).unwrap_or(("none",0.,0.));
-                    println!("MAGS_GRID before={step} tab={:?} panel={:?} files={} count={} favorites={} only={} size={:?} filter={} preview={kind} a={a:.2} b={b:.2} saved={} offline={} media_tiles={}",
-                        app.tab,e.panel,e.files.len(),e.lower_matches().len(),project.settings.favorites.len(),project.favorites_only,project.settings.scale,project.kind,
-                        e.cached.is_some(),!e.connected,project.tiles.values().filter(|t|matches!(t,Tile::Image(_))).count());
-                    e.windows.main
-                }).unwrap();
+        let handle = this.update(cx, |app, cx| {
+            let e = &app.editor;
+            let project = &e.project;
+            let (kind, a, b) = project.peek.as_ref().map(|p| p.sample(cx)).unwrap_or(("none", 0., 0.));
+            let frame = e.outputs.linked_frame().map_or(-1, |n| n as i32);
+            let tiles = project.tiles.values().filter(|t| matches!(t, Tile::Image(_))).count();
+            println!("MAGS_GRID before={step} tab={:?} panel={:?} files={} count={} favorites={} only={} size={:?} filter={} preview={kind} a={a:.2} b={b:.2} saved={} offline={} media_tiles={tiles} review_frame={frame}",
+                app.tab, e.panel, e.files.len(), e.lower_matches().len(), project.settings.favorites.len(),
+                project.favorites_only, project.settings.scale, project.kind, e.cached.is_some(), !e.connected);
+            e.windows.main
+        }).unwrap();
         if step == "finish" || handle.is_none() {
             cx.update(|app| app.quit());
             return;
         }
         cx.update_window(handle.unwrap(), |_, w, cx| {
             let key = match step {
-                "review" => Some("enter"),
-                "back" | "close" | "close-film" => Some("escape"),
-                "right" => Some("right"),
+                "review" | "review-clip" => Some("enter"),
+                "back" | "close" | "close-film" | "review-return" => Some("escape"),
+                "right" | "review-next" => Some("right"),
                 "play" | "pause" | "resume" | "wrong" | "start-film" | "pause-film" => {
                     Some("space")
                 }

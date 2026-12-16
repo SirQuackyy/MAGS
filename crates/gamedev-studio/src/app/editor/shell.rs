@@ -165,12 +165,13 @@ impl StudioApp {
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
         let reviewing = main && self.tab == Tab::Review;
-        let live_review = reviewing
+        let review_beside_scene = reviewing
             && (self.editor.connected
                 || self.editor.picture.is_some()
-                || self.editor.still.is_some());
-        let docked = main && self.tab != Tab::Home && (!reviewing || live_review);
-        let rail = if live_review
+                || self.editor.still.is_some()
+                || self.editor.cached.is_some());
+        let docked = main && self.tab != Tab::Home && (!reviewing || review_beside_scene);
+        let rail = if review_beside_scene
             || (docked && self.editor.dock.expanded)
             || self.editor.detached(Group::Hierarchy)
         {
@@ -331,7 +332,7 @@ impl StudioApp {
                 Command::Page(Tab::Settings),
                 false,
             ));
-        if reviewing && !live_review {
+        if reviewing && !review_beside_scene {
             if std::mem::take(&mut e.search.to_review) {
                 w.focus(&pane_focus, cx);
             }

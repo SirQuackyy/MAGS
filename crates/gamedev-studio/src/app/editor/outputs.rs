@@ -296,7 +296,7 @@ pub(super) fn project_samples(
     root: &Path,
     rel: &Path,
     active: impl Fn() -> bool,
-) -> Result<(Vec<Sample>, bool)> {
+) -> Result<(Vec<Sample>, bool, String)> {
     let item = Item {
         root: root.to_owned(),
         rel: rel.to_owned(),
@@ -320,7 +320,7 @@ pub(super) fn project_samples(
         });
         elapsed += delay;
     }
-    Ok((samples, truncated))
+    Ok((samples, truncated, loaded.sha))
 }
 
 fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Result<Loaded> {
@@ -554,9 +554,24 @@ pub(super) struct Browser {
     pub(super) confirm: bool,
     frame: usize,
     advance_at: Option<Instant>,
+    linked_clip: bool,
     feedback: Option<Entity<TextInput>>,
 }
 impl Browser {
+    #[cfg(debug_assertions)]
+    pub(super) fn linked_frame(&self) -> Option<usize> {
+        self.linked_clip.then_some(self.frame)
+    }
+    pub(super) fn return_frame(&self, project: &mut project::Browser) {
+        if !self.linked_clip {
+            return;
+        }
+        if let (Some(item), Some(data)) = (&self.chosen, &self.loaded) {
+            if item.source == "Project" && item.review.is_none() && Some(&item.root) == self.root.as_ref() {
+                project.restore_frame(&item.rel, &data.sha, self.frame);
+            }
+        }
+    }
     #[cfg(debug_assertions)]
     pub(super) fn has_unity_thumbnail(&self) -> bool {
         self.loaded.as_ref().is_some_and(|l| {
@@ -604,6 +619,7 @@ impl Browser {
         }
         self.advance_at = None;
         self.media_current = false;
+        self.linked_clip = false;
         self.frame = 0;
         self.request = None;
         self.error = None;
@@ -867,7 +883,21 @@ impl StudioApp {
                             });
                             b.viewer = Some(viewer);
                         }
+                        // Keep the sampled position only when both decoders read the
+                        // same bytes of the selected Project file. Never start playback.
+                        let position = if from_project && it.source == "Project"
+                            && it.review.is_none() && !data.sequence.is_empty()
+                            && Some(&it.root) == b.root.as_ref()
+                        {
+                            s.editor.project.clip_frame(&it.rel, &data.sha)
+                        } else {
+                            None
+                        };
                         b.loaded = Some(data);
+                        if let Some(index) = position {
+                            b.seek_sample(index);
+                            b.linked_clip = true;
+                        }
                         // The user explicitly opened this asset from Project. Never ask
                         // the Editor about a staged file or a list's default selection.
                         if from_project && it.unity_thumbnail() && s.tab == Tab::Review {
