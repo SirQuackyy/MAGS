@@ -6,6 +6,7 @@ use crate::app::editor::shell::{label, row};
 use crate::app::perf::tip;
 use crate::widgets::theme::{ACCENT, BG, BORDER, ERR, MUTED, PANEL, PANEL2, SELECTED, TEXT, WARN};
 use gpui::{Div, FontWeight, Stateful};
+pub(super) mod catalog;
 mod properties;
 
 fn stack() -> Div {
@@ -317,10 +318,21 @@ impl Cards<'_> {
         }
         let token = self.app.editor.components.token.clone();
         let button = self.measured(tag, &action, button);
+        let button = if tag == "component-search" {
+            self.picker_control(button, catalog::Spot::Search, cx)
+        } else {
+            button
+        };
         button
             .cursor_pointer()
             .hover(|d| d.bg(rgb(0x385789)))
-            .on_click(cx.listener(move |s, _, w, cx| {
+            .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
+                if tag == "component-search" && matches!(ev, gpui::ClickEvent::Keyboard(_)) {
+                    return;
+                }
+                if tag == "component-add" {
+                    cx.stop_propagation();
+                }
                 if !s.editor_visible()
                     || !s.editor_unobstructed()
                     || (!local && available(&s.editor).is_some())
@@ -564,7 +576,10 @@ impl Cards<'_> {
                 _ => format!("{count} matches"),
             }));
         }
-        for (index, item) in data["items"].as_array().into_iter().flatten().enumerate() {
+        out = out.child(label(
+            "↑ ↓ select  ·  Enter reviews  ·  / search  ·  Esc closes",
+        ));
+        for (index, item) in catalog::rows(data).iter().enumerate() {
             let name = text(item, "name");
             let ty = text(item, "type");
             let menu = text(item, "menu");
@@ -603,19 +618,18 @@ impl Cards<'_> {
                     .text_color(rgb(ACCENT)),
                 );
             }
-            out = out.child(
-                entry
-                    .id(("catalog-item", index))
-                    .tooltip(tip(type_hint(&format!(
-                        "{}\n{ty}",
-                        if reason.is_empty() { menu } else { reason }
-                    )))),
-            );
+            let entry = entry
+                .id(("catalog-item", index))
+                .tooltip(tip(type_hint(&format!(
+                    "{}\n{ty}",
+                    if reason.is_empty() { menu } else { reason }
+                ))));
+            out = out.child(self.picker_control(entry, catalog::Spot::Row(index), cx));
         }
         out
     }
 
-    fn confirm(&self, action: &Value, cx: &mut Context<StudioApp>) -> Div {
+    fn confirm(&self, action: &Value, cx: &mut Context<StudioApp>) -> Stateful<Div> {
         let remove = action["op"] == "remove";
         let verb = if remove { "Remove" } else { "Add" };
         let name = text(action, "label");
@@ -627,7 +641,8 @@ impl Cards<'_> {
             Some((None, _)) => "Add component?".to_owned(),
             None => "Component changed".to_owned(),
         };
-        stack()
+        let panel = stack()
+            .id("component-confirmation")
             .p_2()
             .rounded_md()
             .bg(rgb(PANEL))
@@ -677,7 +692,12 @@ impl Cards<'_> {
                             })),
                         )
                     }),
-            )
+            );
+        if remove {
+            panel
+        } else {
+            self.picker_control(panel, catalog::Spot::Review, cx)
+        }
     }
 }
 

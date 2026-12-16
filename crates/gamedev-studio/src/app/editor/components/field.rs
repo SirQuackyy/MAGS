@@ -29,6 +29,7 @@ fn retire_draft<D, H: Eq>(draft: &mut Option<D>, closed: H, owner: impl FnOnce(&
 
 impl Components {
     pub(in crate::app::editor) fn retire_window(&mut self, window: gpui::AnyWindowHandle) {
+        self.retire_picker(window);
         if retire_draft(&mut self.field, window, |d| d.window) {
             // Previously painted Apply/Cancel listeners may still be queued.
             self.renew();
@@ -87,7 +88,7 @@ fn parse(kind: &str, text: &str) -> Result<Value> {
 }
 
 impl StudioApp {
-    fn active_inspector_window(&self, cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {
+    pub(super) fn active_inspector_window(&self, cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {
         let e = &self.editor;
         let detached = e.windows.panes[Group::Inspector as usize]
             .as_ref()
@@ -203,7 +204,12 @@ impl StudioApp {
                     && !app.editor.components.field_open()
                     && (d.input.read(cx).focus_handle().is_focused(w) || w.focused(cx).is_none())
                 {
-                    let focus = app.pane_focus(w);
+                    let focus = if !apply && d.command["op"] == "search" {
+                        app.editor.components.picker_return(cx)
+                    } else {
+                        None
+                    }
+                    .unwrap_or_else(|| app.pane_focus(w));
                     w.focus(&focus, cx);
                 }
             });
@@ -216,6 +222,7 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
+        self.land_picker(w, cx);
         let draft = self.editor.components.field.as_mut()?;
         if draft.window != w.window_handle() {
             return None;

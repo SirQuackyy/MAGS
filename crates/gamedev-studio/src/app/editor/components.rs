@@ -24,6 +24,7 @@ pub(super) struct Components {
     origin: Value,
     stamp: Value,
     field: Option<field::Draft>,
+    picker: ui::catalog::Picker,
 }
 fn identity(state: &Value) -> Value {
     if state["componentInspector"] != 1
@@ -108,6 +109,9 @@ impl Components {
             self.data = Value::Null;
             self.catalog = Value::Null;
             self.notice = "Unity changed this object. Refresh and search again.".into();
+            return;
+        }
+        if args["op"] == "catalog" && self.dismissed_catalog() {
             return;
         }
         self.stamp = state["inspectorStamp"].clone();
@@ -196,6 +200,7 @@ impl StudioApp {
         let c = &mut e.components;
         cx.notify();
         if op == "cancel" || op == "closeCatalog" {
+            c.picker_request(cx.active_window(), &q);
             c.confirm = None;
             if op == "closeCatalog" {
                 c.catalog = Value::Null;
@@ -240,6 +245,9 @@ impl StudioApp {
                 return;
             }
         };
+        if matches!(op.as_str(), "catalog" | "add") {
+            c.picker_request(cx.active_window(), &request);
+        }
         if matches!(op.as_str(), "remove" | "add") {
             c.confirm = Some(request);
             c.renew();
