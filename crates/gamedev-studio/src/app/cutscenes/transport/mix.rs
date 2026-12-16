@@ -93,6 +93,8 @@ pub(super) struct Monitor {
     checking_start: bool,
     activation: Option<gpui::Subscription>,
     focus: Option<gpui::Subscription>,
+    #[cfg(debug_assertions)]
+    lab: check::ReplayFocus,
     error: Option<String>,
     #[cfg(debug_assertions)]
     pub button: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -328,11 +330,15 @@ impl StudioApp {
         };
         t.mix.activation = Some(cx.observe_window_activation(w, |s, w, cx| {
             if !w.is_window_active() {
+                #[cfg(debug_assertions)]
+                s.cutscene_ui.transport.mix.note_focus_loss(w);
                 s.cutscene_ui.transport.pause_voice();
                 cx.notify();
             }
         }));
-        t.mix.focus = Some(cx.on_blur(&self.focus, w, |s, _, cx| {
+        t.mix.focus = Some(cx.on_blur(&self.focus, w, |s, _w, cx| {
+            #[cfg(debug_assertions)]
+            s.cutscene_ui.transport.mix.note_focus_loss(_w);
             s.cutscene_ui.transport.pause_voice();
             cx.notify();
         }));

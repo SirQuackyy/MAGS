@@ -40,7 +40,58 @@ def expected_peaks(path):
     return (peak + 24000) / 32768, over, peak / 32768, (loudest, first, bar_sample)
 
 
-def verify(trace, expected):
+PLAY_INTERVALS = {("play", "pause"), ("go", "find-peak"), ("bar-play", "scrub"),
+                  ("continue", "palette"), ("resume", "replace"), ("replay", "stop"),
+                  ("focus-play", "focus-blur"), ("focus-resume", "focus-reset")}
+
+
+def verify_focus(trace, focus_cycle):
+    """Report all interrupted inputs, including a brief blur between active snapshots."""
+    failures = []
+    for previous, current in zip(trace, trace[1:]):
+        pair = previous["before"], current["before"]
+        event = current.get("interruption")
+        intentional = pair == ("palette", "dismiss") or (focus_cycle and pair == ("focus-blur", "focus-return"))
+        if event is not None:
+            if intentional and event == {"after": pair[0], "reason": "focus-lost", "playing": True}:
+                continue
+            detail = f"interruption {event}"
+        elif pair in PLAY_INTERVALS and not current["running"]:
+            detail = "playback stopped without a recorded focus event"
+        elif pair in PLAY_INTERVALS and (current.get("windowActive") is False
+                                         or current.get("editorFocused") is False):
+            detail = "playback continued without active editor focus"
+        else:
+            continue
+        failures.append(f"{pair[0]} → {pair[1]} at {current['seconds']:.6f}s, {detail}, "
+                        f"active={current.get('windowActive')} focused={current.get('editorFocused')}")
+    need(not failures, "Mix interruptions: " + " | ".join(failures))
+    need(all("interruption" in t and isinstance(t.get("windowActive"), bool)
+             and isinstance(t.get("editorFocused"), bool) for t in trace), "Missing mix focus receipts")
+    if not focus_cycle:
+        return trace
+    cycle = trace[12:17]
+    need([r["before"] for r in cycle] == ["focus-play", "focus-blur", "focus-return",
+                                         "focus-resume", "focus-reset"], "Missing same-window focus cycle")
+    start, playing, blurred, returned, resumed = cycle
+    for i, row in enumerate(cycle):
+        need(row["scene"] and row["audio"] and row["silent"] and not row["editing"] and not row["job"]
+             and not row["palette"] and row["error"] is None and row["sample"] is None
+             and row["windowActive"] and row["editorFocused"] == (i != 2)
+             and row["running"] == (i in (1, 4)) and row["frame"] == int(row["seconds"] * 30 + 1e-8),
+             f"Unexpected focus or transport before {row['before']}")
+    need(blurred["interruption"] == {"after": "focus-blur", "reason": "focus-lost", "playing": True},
+         "Same-window blur did not pause active playback")
+    need(abs(start["seconds"] - 2.517) < 1e-7 and start["seconds"] < playing["seconds"]
+         <= blurred["seconds"] == returned["seconds"] < resumed["seconds"],
+         "Focus loss moved the paused cursor or failed to resume")
+    need(all(row["monitor"] is not None and .01 < row["monitor"] <= .50001
+             for row in (playing, resumed)), "No PCM around focus loss")
+    return trace[:12] + trace[17:]
+
+
+def verify(trace, expected, *, focus_cycle=False):
+    trace = verify_focus(trace, focus_cycle)
     mixed, over, solo, sample_positions = expected
     # Keep the original transport regression independent of the new inspection actions.
     added = ["find-peak", "first-over", "bar", "bar-play"]
@@ -99,6 +150,9 @@ def run(args, observe=None):
     make_tone(asset, 24000)
     before = snapshot(root)
     env.update(MAGS_STORY_MIX="1", MAGS_CHECK_DRAW="1")
+    focus_cycle = getattr(args, "focus_cycle", False)
+    if focus_cycle:
+        env["MAGS_MIX_FOCUS_CYCLE"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         app = subprocess.Popen([binary], env=env, cwd=out, stdout=stream, stderr=subprocess.STDOUT)
@@ -126,9 +180,11 @@ def run(args, observe=None):
             if app.poll() is None:
                 app.terminate()
                 app.wait(timeout=10)
-    verify(rows(log), expected_peaks(root / "Assets/Cue.wav"))
+    verify(rows(log), expected_peaks(root / "Assets/Cue.wav"), focus_cycle=focus_cycle)
     need(replaced and snapshot(root) == before, "Project changed outside the replacement fixture")
-    print("Passed 23 silent-sink GPUI checks, exact peak jumps, mixed-rate clipping, scrubbing and stale recovery")
+    print(f"Passed {28 if focus_cycle else 23} silent-sink GPUI checks, exact peak jumps, "
+          "mixed-rate clipping, scrubbing and stale recovery"
+          + (", same-window blur, pause and explicit resume" if focus_cycle else ""))
 
 
 def options():
@@ -136,6 +192,8 @@ def options():
     for name in ["approach", "beacon", "output"]:
         parser.add_argument(name, type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--focus-cycle", action="store_true",
+                        help="Add a same-window blur and check that playback needs explicit resume")
     return parser.parse_args()
 
 
