@@ -38,6 +38,7 @@ Engine action rows total 292, including 37 added, 93 covered, 108 human-only and
 | Crashes tab — crash/log import, multiplayer launcher | app/crashes | `crash_list`, `backlog` | covered | importing files from the user's machine is human-only |
 | Levels tab — level generator | app/levels | `level_generate`, `unity_level_build` | covered |  |
 | Lighting tab — lighting moods/probes/bake | app/lighting | `lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot` | covered |  |
+| Workflow dependency inspector | `simulate_workflow` (engine/dispatch.rs) | — | n/a | Read-only schedule estimate based on the current graph and measured history |
 | Terrain tab — terrain builder | app/terrain | `terrain_generate`, `terrain_build`, `prop_scatter` | covered |  |
 | EnemyAi tab — behaviour trees + debugger | app/enemyai | `ai_tree_check`, `ai_tree_build`, `ai_debug` | covered |  |
 | FeelTuner tab — controller feel | app/feeltuner | `feel_profile` | covered |  |

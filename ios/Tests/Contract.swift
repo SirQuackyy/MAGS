@@ -8,6 +8,9 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        let projection=try JSONDecoder().decode(DesktopActivity.self,from:Data(#"{"v":1,"feed":"desk","cursor":922,"items":[{"id":"a","title":"Demo","gate":"approved","updated":1234,"tasks":[{"id":"preview","title":"Preview","role":"animation-rigging","status":"pending","attempts":0,"retries":0,"waitReason":"Ready · waiting for an agent"}],"transitions":[{"seq":922,"kind":"task","state":"pending","at":1234,"task":"preview"}]}]}"#.utf8))
+        check(projection.cursor==922 && projection.items.first?.transitions?.first?.task=="preview")
+        check(projection.items.first?.stateLabel=="Waiting for an agent" && projection.items.first?.queueExplanation=="Ready · waiting for an agent")
         let planning=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"planning-failed","updated":1,"tasks":[],"planningFailure":"File limit reached"}"#.utf8))
         check(planning.failed && !planning.canRetry && planning.stateLabel=="Planning failed" && planning.planningFailure=="File limit reached")
         let retry=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":2,"tasks":[],"retryingPlan":true}"#.utf8))

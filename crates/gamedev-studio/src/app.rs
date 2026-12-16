@@ -884,9 +884,10 @@ impl StudioApp {
         let max_x = pos.values().map(|p| p.0).fold(0.0f32, f32::max) + W + 24.0;
         let max_y = pos.values().map(|p| p.1).fold(0.0f32, f32::max) + H + 24.0;
         let mut edges: Vec<((f32, f32), (f32, f32), bool)> = vec![];
+        let visible=dag.as_ref().map(Dag::display_edges).unwrap_or_default();
         for n in &nodes {
             let Some(to) = pos.get(&n.id).copied() else { continue };
-            for d in &n.deps {
+            for d in visible.get(&n.id).unwrap_or(&n.deps) {
                 if let Some(from) = pos.get(d).copied() {
                     edges.push((from, to, n.status == TaskStatus::Done));
                 }

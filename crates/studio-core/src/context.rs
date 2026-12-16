@@ -119,7 +119,8 @@ pub fn snapshot(root: &Path, db: Option<&Db>, opts: SnapshotOptions) -> Result<S
         s += "\n## Agent memories\n";
         let per = (opts.max_chars.saturating_sub(s.len()) / ALL_ROLES.len()).clamp(200, 1600);
         for r in ALL_ROLES {
-            let local = crate::instructions::read_memory(root, r);
+            let mut local = crate::instructions::read_memory(root, r);
+            if let Some(db)=db {local.push('\n');local.push_str(&db.role_notes(r)?);}
             let m = match shared_notes(root, r) {
                 Some(notes) if notes.trim() != local.trim() => {
                     // Keep room for the Mac's private notes even in a long-lived project.

@@ -862,6 +862,12 @@ struct DesktopActivity: Decodable, Identifiable {
     let feed: String
     let items: [Run]
     var removed:[String]? = nil
+    var cursor:Int64? = nil
+    struct Transition:Decodable {
+        let seq,at:Int64
+        let kind,state:String
+        let task:String?
+    }
     var id: String { feed }
 
     struct Run: Decodable, Identifiable {
@@ -875,6 +881,13 @@ struct DesktopActivity: Decodable, Identifiable {
         var originalTitle: String? = nil
         var planningFailure: String? = nil
         var retryingPlan: Bool? = nil
+        var transitions:[Transition]? = nil
+        var capacityWait: Bool { tasks.contains { $0.waitReason?.hasPrefix("Ready ·") == true } }
+        var queueExplanation: String? {
+            guard gate=="approved",manualPause != true,!failed,!allDone,!tasks.contains(where:{$0.status=="running"}) else {return nil}
+            let rows=tasks.filter { ["ready","pending"].contains($0.status) && $0.manualPause != true }
+            return rows.first(where:{$0.waitReason?.hasPrefix("Ready ·")==true})?.waitReason ?? rows.compactMap(\.waitReason).first
+        }
         var manualPause:Bool? = nil
         var controlRevision:String? = nil
         var unfinished:Bool { tasks.contains { !["done","failed","cancelled"].contains($0.status) } }
@@ -909,6 +922,8 @@ struct DesktopActivity: Decodable, Identifiable {
             }
             if tasks.contains(where: { $0.status == "running" }) { return "Running" }
             if tasks.contains(where: { $0.status == "paused" }) { return "Paused" }
+            if tasks.contains(where:{$0.status=="awaiting-review"}) {return "Review assets"}
+            if gate=="approved" && tasks.contains(where:{["pending","ready"].contains($0.status)}) {return capacityWait ? "Waiting for an agent" : "Queued"}
             return gate.replacingOccurrences(of:"-",with:" ").capitalized
         }
     }
@@ -923,6 +938,7 @@ struct DesktopActivity: Decodable, Identifiable {
         var pausing:Bool? = nil
         struct Point:Decodable {let label,commitID:String;let stamp:Int64}
         var history:[Point]? = nil
+        var waitReason:String? = nil
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)

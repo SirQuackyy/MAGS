@@ -42,6 +42,7 @@ mod budget_enforce;
 mod recovery;
 mod resource_wait;
 mod diagnosis;
+mod dispatch;
 mod parallel_tasks;
 mod planning;
 mod pause;
@@ -106,6 +107,7 @@ pub struct Studio {
     ideation: tokio::sync::Mutex<Option<AgentSession>>,
     cancel_tx: watch::Sender<bool>,
     parallel: Arc<Semaphore>,
+    admission: Arc<Mutex<crate::coordination::admission::Queue>>,
     checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
@@ -216,6 +218,7 @@ impl Studio {
             ideation: Default::default(),
             cancel_tx,
             parallel: Arc::new(Semaphore::new(parallel)),
+            admission: Default::default(),
             checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
@@ -903,7 +906,7 @@ impl Studio {
     pub fn reject_pitch(&self, pitch_id: i64, reason: &str) -> Result<()> {
         let p = self.db.pitches()?.into_iter().find(|p| p.id == pitch_id).context("pitch not found")?;
         self.db.set_pitch_status(pitch_id, "rejected", Some(reason), None)?;
-        crate::context::memory_append(&self.paths.root, Role::IdeationGeneralist, &format!("{} — rejected: {reason}", p.title), Some("Rejected ideas"))?;
+        self.db.record_memory(Role::IdeationGeneralist, &format!("{} — rejected: {reason}", p.title), Some("Rejected ideas"))?;
         Ok(())
     }
 
@@ -1725,6 +1728,7 @@ impl Studio {
             }
             // A workflow hold also fences a last-second automatic merge.
             if self.db.manually_paused(&idea,None).unwrap_or(true) {
+                self.admission.lock().withdraw(&idea);
                 tokio::select! {
                     _ = self.wake.notified() => {}
                     _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -1756,6 +1760,7 @@ impl Studio {
                     Err(_) => {}
                 }
             }
+            let ready=self.dispatch_order(&idea,&dag,ready,&satisfied,budget_blocked);
             for t in ready {
                 match self.resource_ready(&idea,&t) {
                     Ok(true) => {}
@@ -1769,6 +1774,8 @@ impl Studio {
                     break;
                 }
                 warned_deadlock = false;
+                let max = self.cfg.read().harness.max_parallel_agents.max(1);
+                let Some(admission)=crate::coordination::admission::Queue::reserve(&self.admission,&idea,&t,max) else {continue};
                 let Ok(permit) = self.parallel.clone().try_acquire_owned() else { break };
                 if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
                 let claimed = {
@@ -1804,6 +1811,7 @@ impl Studio {
                             || Arc::strong_count(session) != 1
                     });
                     drop(permit);
+                    drop(admission);
                     worker.finish_worker(current,t,result);
                 });
             }
@@ -1812,6 +1820,7 @@ impl Studio {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
             }
         }
+        self.admission.lock().withdraw(&idea);
         // Stay in `executing` until the merge queue is through, so observers (the
         // autopilot) never see "all done, not merged, not executing" mid-merge.
         if let Ok(dag) = self.load_dag(&idea) {
@@ -1904,8 +1913,11 @@ impl Studio {
         let (node, previous_thread, _) = tasks.iter().find(|(n, _, _)| n.id == task_id).cloned().context("task not found")?;
         let role = node.role;
 
+        // Planning sessions remain read-only. An approved Docs deliverable has
+        // a scoped checkout, and goes through the same role audit as any code.
+        let checked_out=role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(&node);
         // Lazy worktree only for the activated role.
-        let wt: PathBuf = if role.needs_worktree() {
+        let wt: PathBuf = if checked_out {
             // A pre-upgrade interrupted worker may still have uncommitted
             // files in its original role checkout. Only new siblings fork.
             let legacy = previous_thread.is_some() &&
@@ -1946,10 +1958,11 @@ impl Studio {
                 if let Some(s) = summary {
                     upstream.push(format!("{} ({}): {}", dn.title, dn.role, tail(s, 600)));
                 }
-                if dn.role.needs_worktree() && role.needs_worktree() {
+                if (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
                     let (source,branch)=self.task_checkout(idea,dn)?;
                     if source!=wt {
-                        if let MergeOutcome::Conflict(files) = worktree::merge_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"))? {
+                        let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
+                        if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
                             bail!("merge conflict pulling {dep} into {task_id}: {}. Both branches preserved.",files.join(", "))
                         }
                     }
@@ -2009,7 +2022,7 @@ impl Studio {
         let mut s = session.lock().await;
         let thread_before = s.thread_id.clone();
         // Checkpoints only in agent worktrees — never snapshot/rewind the user's own checkout.
-        let cp = if role.needs_worktree() {
+        let cp = if checked_out {
             let cp = checkpoint::create(&self.db, &wt, idea, task_id, &format!("before {}", node.title), Some(&s.thread_id), &json!({"turns": s.turns.len()}))?;
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp.step, id: cp.id, label: cp.label.clone() });
             Some(cp)
@@ -2022,7 +2035,7 @@ impl Studio {
         let db = self.db.clone();
         let cp_id = cp.as_ref().map(|c| c.id);
         let first_turn = Arc::new(Mutex::new(true));
-        let snap_wt = role.needs_worktree().then(|| wt.clone());
+        let snap_wt = checked_out.then(|| wt.clone());
         let snap_thread = s.thread_id.clone();
         let sink: Sink = Arc::new(move |e: AgentEvent| {
             if let (AgentEvent::TurnStarted { turn_id }, Some(id)) = (&e, cp_id) {
@@ -2052,6 +2065,7 @@ impl Studio {
         if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
             upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));
         }
+        self.append_context(idea,&node,&mut upstream);
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
@@ -2076,7 +2090,7 @@ impl Studio {
             self.remote_sync_down(r, idea, role, &wt, &node.title).await?;
         }
 
-        if role.needs_worktree() {
+        if checked_out {
             // Shell writes never produce fileChange items: sweep the whole worktree too.
             let reverted = self.guard_sweep(&wt, role, idea)?;
             for r in &reverted {
@@ -2085,6 +2099,11 @@ impl Studio {
             crate::unity_meta::ensure_meta_files(&wt)?;
             worktree::commit_all(&wt, &format!("{role}: {} ({idea})", node.title))?;
             let cp2 = checkpoint::create(&self.db, &wt, idea, task_id, &format!("after {}", node.title), None, &json!({"status": format!("{:?}", outcome.status)}))?;
+            if let Some(start)=cp.as_ref() {
+                if let Err(e)=crate::coordination::artifacts::index(&self.db,&wt,&start.commit_oid,&cp2.commit_oid){
+                    self.log(Level::Warn,"checkpoint",format!("Could not index changed paths for {task_id}. Keep all validation enabled. {e}"));
+                }
+            }
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp2.step, id: cp2.id, label: cp2.label.clone() });
         }
         let final_summary = if outcome.final_message.chars().count() > 3800 {
@@ -2402,7 +2421,7 @@ impl Studio {
                 let mut seen = vec![];
                 for id in d.topo_order() {
                     let r = d.get(&id).unwrap().role;
-                    if r.needs_worktree() && !seen.contains(&r) {
+                    if (r.needs_worktree() || crate::coordination::admission::needs_doc_checkout(d.get(&id).unwrap())) && !seen.contains(&r) {
                         seen.push(r);
                     }
                 }

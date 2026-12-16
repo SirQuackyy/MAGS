@@ -472,7 +472,7 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          Give unity-systems the gameplay code, editor blockout and accepted runtime wiring. Use the orchestrator for design decisions. \
          Separate reusable contracts, early specialist preproduction, production, integration and final independent QA. \
          Do not invent deliverables for code-only, reuse-only or greybox work. Explicitly honor exclusions. \
-         Assign each manifest id to exactly one owner task via producesAssets and list only required ids in consumesAssets. \
+         Assign producesAssets exactly once to the owning specialist task which actually calls submit_for_review, including when submission follows drafting and specialist review. Use consumesAssets only for accepted inputs. Earlier draft reviewers and the submit task depend on task IDs and check the same staged path and SHA-256, never consume or submit an unaccepted draft. Require a new review after any change. \
          Non-producing tasks use []. Split work by character, screen, cue family or independent file set. \
          Give each task distinct paths, input revisions and handoff evidence. Keep unrelated siblings independent. \
          Schedule shared contracts and foundations early. Use only true producer-consumer edges. \

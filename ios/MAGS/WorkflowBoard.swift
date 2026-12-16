@@ -233,6 +233,9 @@ struct WorkflowBoard: View {
                                 if run.gate == "planning-failed", let reason=run.planningFailure {
                                     Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                                 }
+                                if let reason=run.queueExplanation {
+                                    Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                                }
                                 StageLabel(title:run.stateLabel+" · "+progress(run),tone:run.failed ? .red:run.mergeBlocked || run.gate=="awaiting-approval" ? .orange:run.allDone ? .signal:.linkBlue)
                             }
                         }
@@ -258,6 +261,23 @@ struct WorkflowBoard: View {
                 Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
                 Text(run.stateLabel)
                 Text(progress(run)).font(.subheadline)
+            }
+            if let reason=run.queueExplanation {
+                Label(reason,systemImage:"clock.arrow.circlepath").font(.callout)
+            }
+            if let rows=run.transitions,!rows.isEmpty {
+                DisclosureGroup("Recent activity") {
+                    ForEach(Array(rows.prefix(8).enumerated()),id:\.offset) { _,entry in
+                        HStack(alignment:.firstTextBaseline) {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(entry.state.replacingOccurrences(of:"-",with:" ").capitalized).font(.callout.weight(.medium))
+                                Text(entry.task ?? entry.kind.capitalized).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(Date(timeIntervalSince1970:Double(entry.at)/1000),style:.relative).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
             if run.gate == "planning-failed" || run.retryingPlan == true {
                 Section(run.gate == "planning-failed" ? "Why planning stopped" : "Previous planning issue") {
@@ -331,6 +351,7 @@ struct WorkflowBoard: View {
     private func retryDesktop(_ run:DesktopActivity.Run,feed:String) async {
         guard current,!working,let base=studio.space else { return }
         working=true
+        message="Sending retry to the paired desktop…"
         defer { working=false }
         do {
             let api=try await studio.client()
@@ -3067,6 +3088,9 @@ private struct DesktopTaskSummary:View {
         DisclosureGroup {
             VStack(alignment:.leading,spacing:9) {
                 Text(task.id).font(.caption.monospaced())
+                if let reason=task.waitReason {
+                    Label(reason,systemImage:"clock").font(.callout).foregroundStyle(.secondary)
+                }
                 if let brief=task.brief,!brief.isEmpty {Text(brief)}
                 if let deps=task.deps,!deps.isEmpty { Text("Depends on "+deps.joined(separator:", ")).font(.caption) }
                 Text("Recorded failures \(task.attempts) · Current retry count \(task.retries)").font(.caption)

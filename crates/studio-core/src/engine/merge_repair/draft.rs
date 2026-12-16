@@ -494,6 +494,25 @@ impl Studio {
         );
         Ok(())
     }
+    // Key includes both whole commit trees and the complete reviewed file set.
+    // A saved resolution is only a draft. Rebuild and verify it again, never
+    // transfer authorization, dialogue or negative QA to a new review.
+    fn resolution_key(v:&RepairView,p:&Pair)->Result<String>{
+        let key=digest(&serde_json::to_string(&(&v.id,&v.role,&p.task,&p.parent,&p.incoming,&v.batch,&v.files,&v.binding,&v.snapshot))?);
+        Ok(format!("resolution-v1:{}:{key}",v.id))
+    }
+    fn replay_resolution(&self,v:&RepairView,p:&Pair)->Option<RepairView>{
+        if v.reason!="conflict"||v.qa{return None}
+        let key=Self::resolution_key(v,p).ok()?;
+        let payload=self.db.meta_get(&key).ok()??;
+        if payload.len()!=64||!payload.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
+        let raw=self.db.meta_get(&format!("repair-payload:{}:{payload}",v.id)).ok()??;
+        if digest(&raw)!=payload{return None;}
+        let mut next=v.clone();
+        self.materialize(&mut next,serde_json::from_str(&raw).ok()?,vec![]).ok()?;
+        self.check_draft(&next).ok()?;
+        Some(next)
+    }
     pub(super) async fn propose(
         &self,
         v: &mut RepairView,
@@ -506,6 +525,14 @@ impl Studio {
             "Inspect the task files first"
         );
         let pair = self.draft_pair(v)?;
+        if feedback.trim().is_empty() && prior.draft.is_none() && !automatic {
+            if let Some(reused)=self.replay_resolution(v,&pair){
+                ensure!(self.scan_repair(&v.id)?.snapshot==v.snapshot,"Review changed");
+                self.log(Level::Info,"merge","Restored a matching resolution for fresh review");
+                *v=reused;
+                return Ok(())
+            }
+        }
         let inputs = self.draft_inputs(v, &pair, None)?;
         let mut files = vec![];
         for (i, (local, task)) in inputs.iter().enumerate() {
@@ -906,6 +933,11 @@ impl Studio {
             repo.head()?.peel_to_commit()?.id() == commit,
             "Branch moved"
         );
+        if plan.reason=="conflict" && !plan.qa{
+            if let (Ok(key),Some(draft))=(Self::resolution_key(&plan,&pair),&plan.draft){
+                let _=self.db.meta_set(&key,&draft.payload);
+            }
+        }
         self.approved_repair.lock().remove(idea);
         Ok(())
     }
@@ -1090,6 +1122,13 @@ mod tests {
         });
         s.materialize(&mut plan, answer, vec![]).unwrap();
         s.save_repair(&plan).unwrap();
+        let pair=s.draft_pair(&plan).unwrap();
+        let key=Studio::resolution_key(&plan,&pair).unwrap();
+        assert!(s.replay_resolution(&plan,&pair).is_none());
+        s.db.meta_set(&key,&plan.draft.as_ref().unwrap().payload).unwrap();
+        assert_eq!(s.replay_resolution(&plan,&pair).unwrap().draft.unwrap().rows,plan.draft.as_ref().unwrap().rows);
+        let mut stale=plan.clone();stale.snapshot.push('1');
+        assert!(s.replay_resolution(&stale,&pair).is_none());
         s.recover_empty_inspections();
         assert_eq!(s.repair_view(&id).unwrap().digest(), plan.digest());
         let mut forged = plan.clone();
