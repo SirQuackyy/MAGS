@@ -2,7 +2,7 @@
 
 **14–16 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have partial evidence. **0 have full acceptance.** The 28 milestone sections below contain 65 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have partial evidence. **0 have full acceptance.** The 28 milestone sections below contain 66 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -88,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 62 have partial Mac input evidence. The other 12 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 66 have partial Mac input evidence. The other 8 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -231,7 +231,9 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 - [x] Group loaded scenes, fold and unfold, filter by scene and ancestor, reveal parent and selection, and preserve identity across reordered results in a protocol fixture.
 - [ ] Verify handles under non-uniform parent transforms, clipping and mixed-DPI resizing. Add selection outline, multi-select and scene header controls.
 - [x] Rename one selected prefab instance through F2 and the attached Editor, cancel a draft, Undo, Redo, save and reopen. Check the same-name sibling, pose, overrides and scene identity.
-- [ ] Complete reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As across multiple loaded scenes and unsupported handoff.
+- [x] In the disposable Mac lab, verify Follow by keyboard, menu and palette. Confirm Center/Pivot and Global/Local with the attached Editor. Preserve identity, scene hashes and clean state.
+- [ ] Complete reparent, reorder, lock, hide, mixed values, override comparison, reset, Save As across multiple loaded scenes and unsupported handoff.
+- [ ] Match the Unity Inspector across installed components and custom scripts. Verify ordered component and field pages, missing scripts, enable, edit, reset, add, remove, dependency checks, prefab overrides, multi-object editing, native drawers and one Undo per action. Preserve a labeled Unity handoff when a drawer cannot run in GPUI.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
@@ -520,7 +522,7 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-62 Mac rows have partial input evidence, including fallbacks and tool selection. The other 12 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+66 Mac rows have partial input evidence, including fallbacks and tool selection. The other 8 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
@@ -942,9 +944,9 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K25 | Scene · Rect tool | T | T | Operate on supported RectTransforms or supported 2D bounds. Show precise capability. | partial · input-c.log Unity fallback only · combined64/nav69/dev69g-solo/fly.log · Tool blocked during right-button flight |
 | K26 | Scene · Combined transform tool | Y | Y | Expose move, rotate and scale in one gizmo. | partial · input-c.log tool selection and Inspector guidance only · combined64/nav69/dev69g-solo/fly.log · Tool blocked during right-button flight |
 | K27 | Scene · Frame selection | F | F | Frame selected bounds, including a nested prefab. | partial · panels-final.log and panels1-small.png |
-| K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
-| K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
-| K30 | Scene · Global / local | X | X | Toggle handle orientation. Never consume cut. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | partial · combined64/nav72/studio72b-follow/verified.json · Shift+F, menu and palette passed 19 live steps, including Inspector and text exclusions. Disconnect preserved the 47 saved IDs and clean scene. |
+| K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | partial · combined64/nav72/studio72b-handles/verified.json · Z switched Center and Pivot on Unity-confirmed projections. Held and Inspector input left the modes unchanged. No Scene writes. |
+| K30 | Scene · Global / local | X | X | Toggle handle orientation. Never consume cut. | partial · combined64/nav72/studio72b-handles/verified.json · X switched Global and Local in the same 23-step replay. Scale remained local and the nonuniform parent guard blocked unsafe World rotation. |
 | K31 | Scene · Align selected to view | Ctrl+Shift+F | Cmd+Shift+F | Move the selected object to the editor camera pose. Undoable. Never modify a locked object. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K32 | Scene · Pan | MMB drag | MMB drag | Support trackpad or one-button alternative. Remappable for accessibility. | partial · scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
 | K33 | Scene · Pan alternate | Alt+Ctrl+LMB drag | Option+Cmd+LMB drag | Use Option+Cmd on macOS. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
@@ -982,7 +984,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K65 | Build · Build Profiles | Ctrl+Shift+B | Cmd+Shift+B | Open the build profile chooser. | partial · combined64/keyboard/build69-keys/input.log · Ctrl+Shift+B and Cmd+Shift+B · target browsing and read-only preflight · offline bridge |
 | K66 | Build · Build and Run | Ctrl+B | Cmd+B | Preview target and prerequisites. Require valid build destination. Legacy profile uses BuildDev. | partial · scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys. |
 | K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial · panels-final.log · Ctrl and Cmd palette · combined64/keyboard/acceptance/input.log |
-| K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | guard only · scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested. |
+| K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | partial · combined64/nav72/studio73a-open/verified.log · Cmd+Shift+U activated the same verified macOS Editor. A second keypress while pending, a held key and composer input issued no extra request. Offline launch and other platforms remain open. |
 | K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | partial · combined64/studio70d-f5/verified.json · Eleven GPUI F5 inputs against disposable SQLite records. Verified and restored macOS results reached the observer while WebGL was selected. Held input and composer focus were suppressed. Stale or invalid outputs were refused. OS launch intercepted. |
 | K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | partial · combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft |
 | K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial · text1.log · combined64/keyboard/acceptance/input.log |
