@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -18,6 +19,36 @@ def sha(data):
 
 def glb_payload(data):
     return data[20 + int.from_bytes(data[12:16], "little"):]
+
+
+def mapped_lantern(original):
+    """Add a deterministic UV set to the unindexed disposable pier model."""
+    body = glb_payload(original)
+    header = json.loads(original[20:len(original) - len(body)])
+    primitive = header["meshes"][0]["primitives"][0]
+    attrs = primitive["attributes"]
+    need("TEXCOORD_0" not in attrs and "indices" not in primitive and body[4:8] == b"BIN\0"
+         and header["accessors"][attrs["POSITION"]]["count"] == 672, "Expected original pier geometry")
+    pixels = bytearray()
+    for face in range(224):
+        x, y = (face // 2) % 12, (face // 2) // 12
+        points = [(0, 0), (1, 0), (0, 1)] if face % 2 == 0 else [(1, 0), (0, 1), (1, 1)]
+        if face in (4, 10, 18):
+            points[2] = points[0]
+        if 36 <= face < 40:
+            x += 8
+        for u, v in points:
+            pixels.extend(struct.pack("<ff", (x + 0.08 + u * 0.84) / 12, (y + 0.08 + v * 0.84) / 10))
+    attrs["TEXCOORD_0"] = len(header["accessors"])
+    header["accessors"].append(dict(bufferView=len(header["bufferViews"]), componentType=5126,
+                                    count=672, type="VEC2", byteOffset=0))
+    header["bufferViews"].append(dict(buffer=0, byteLength=len(pixels), byteOffset=len(body) - 8))
+    payload = body[8:] + pixels
+    header["buffers"][0]["byteLength"] = len(payload)
+    doc = json.dumps(header, separators=(",", ":")).encode()
+    doc += b" " * (-len(doc) % 4)
+    return (struct.pack("<4sIII4s", b"glTF", 2, 28 + len(doc) + len(payload), len(doc), b"JSON")
+            + doc + struct.pack("<I4s", len(payload), b"BIN\0") + payload)
 
 
 def run(args):
@@ -99,6 +130,28 @@ def run(args):
         need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
         return root / target
 
+    model = assets / names[2]
+    unmapped = replay("mesh-original", 5)
+    need(unmapped[2]["geometry"]["open"] and unmapped[2]["geometry"]["mapped"] == 0
+         and not unmapped[-1]["geometry"]["open"] and unmapped[2]["view"] != unmapped[3]["view"],
+         "Missing-data explanation or model interaction")
+    original = model.read_bytes()
+    try:
+        model.write_bytes(mapped_lantern(original))
+        originals[names[2]] = sha(model.read_bytes())
+        mapped = replay("mesh-layout", 10)
+        views = [t["geometry"] for t in mapped]
+        need(all(g["mapped"] == g["faces"] == 224 and g["collapsed"] == 3 and g["tiled"] == 4
+                 and not g["partial"] for g in views[1:]), "Wrong UV diagnostics")
+        need(views[2]["open"] and views[3]["flags"] and views[4]["large"] and not views[5]["large"]
+             and not views[6]["flags"] and mapped[7]["take"] == "Glacier" and views[7]["open"]
+             and mapped[7]["view"] != mapped[8]["view"] and not views[9]["open"] and head() == base,
+             "UV controls, orbit or selection changed unexpectedly")
+    finally:
+        model.write_bytes(original)
+        originals[names[2]] = sha(original)
+    if args.geometry_only:
+        return
     a = replay("stage", 12)
     need(a[1]["take"] == "Copper" and a[2]["take"] == "Glacier"
          and a[3]["view"][1] != a[2]["view"][1] and a[4]["view"][2] > a[3]["view"][2]
@@ -166,4 +219,5 @@ if __name__ == "__main__":
     parser.add_argument("capture", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/gamedev-studio"))
+    parser.add_argument("--geometry-only", action="store_true")
     run(parser.parse_args())

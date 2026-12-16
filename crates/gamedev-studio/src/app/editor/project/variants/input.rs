@@ -84,6 +84,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "verify",
             "finish",
         ],
+        "mesh-original" => &["open", "geometry", "orbit", "geometry", "finish"],
+        "mesh-layout" => &[
+            "open", "geometry", "uv-flags", "uv-size", "uv-size", "uv-flags", "second", "orbit",
+            "geometry", "finish",
+        ],
         "impact-inspect" => &[
             "open",
             "scan-files",
@@ -248,7 +253,14 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "approve-image" | "image" => "01  Pier before.png",
                 _ => "03  Lantern.glb",
             };
+            let geometry=t.and_then(|t| t.report.as_ref()).map(|r|{
+                let stats=&r.geometry.stats;
+                json!({"open":v.geometry.open, "flags":v.geometry.flags, "large":v.geometry.large,
+                    "mapped":stats.mapped,"faces":stats.faces,"tiled":stats.tiled,"collapsed":stats.collapsed,
+                    "normals":stats.missing_normals,"partial":stats.partial})
+            });
             let trace = json!({
+                "geometry":geometry,
                 "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
                 "view":sample, "wire":view.is_some_and(|v|v.wireframe()), "busy":v.busy.is_some(),
                 "pending":v.history.pending.as_ref().map(|p|&p.item.sha256),

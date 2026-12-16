@@ -73,6 +73,11 @@ impl AuditBudget {
         Ok(serde_json::from_value(base)?)
     }
 
+    /// Maximum bottom-center distance on any one axis of the rest bounds.
+    pub fn pivot_limit_m(&self, longest_side_m: f32) -> f32 {
+        (longest_side_m * self.pivot_tolerance).max(0.01)
+    }
+
     /// Default budget for a tier.
     pub fn for_tier(tier: AssetTier) -> Self {
         let (tris, mats, tex, bones) = match tier {
@@ -354,7 +359,7 @@ pub fn audit_scene(scene: &Scene, budget: &AuditBudget) -> AuditReport {
     };
     let (bmin, bmax) = anim::pose_bounds(scene, &rest).unwrap_or((Vec3::ZERO, Vec3::ZERO));
     let size = bmax - bmin;
-    let tol = (size.max_element() * budget.pivot_tolerance).max(0.01);
+    let tol = budget.pivot_limit_m(size.max_element());
     let bottom_center = Vec3::new((bmin.x + bmax.x) * 0.5, bmin.y, (bmin.z + bmax.z) * 0.5);
     let pivot_ok = bottom_center.abs().max_element() <= tol;
     if budget.require_bottom_center_pivot && !scene.meshes.is_empty() && !pivot_ok {

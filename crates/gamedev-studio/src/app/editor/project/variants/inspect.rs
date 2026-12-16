@@ -1,7 +1,7 @@
 //! Keep the variant, its limits and the Scene visible together.
 use super::*;
 
-fn check(name: &'static str, value: String, warning: bool) -> Div {
+pub(super) fn check(name: &'static str, value: String, warning: bool) -> Div {
     row()
         .flex_none()
         .text_xs()
@@ -71,8 +71,10 @@ impl StudioApp {
             ));
         if let Some(r) = &take.report {
             let hero = self.forge.hero;
-            let max = if hero { 50_000 } else { 3_000 };
-            let (tex, warn) = texture_limit(&r.textures, if hero { 4096 } else { 1024 });
+            let budget = crate::app::forge::prop_budget(hero);
+            let max = budget.max_tris.unwrap() as usize;
+            let max_materials = budget.max_materials.unwrap() as usize;
+            let (tex, warn) = texture_limit(&r.textures, budget.max_texture_px.unwrap());
             let grid = v
                 .viewer
                 .as_ref()
@@ -106,8 +108,8 @@ impl StudioApp {
                 )
                 .child(check(
                     "Triangles",
-                    format!("{}  /  < {}", r.triangles, max),
-                    r.triangles >= max,
+                    format!("{} / {}", r.triangles, max),
+                    r.triangles > max,
                 ))
                 .child(check("Vertices", r.vertices.to_string(), false))
                 .child(check(
@@ -117,14 +119,16 @@ impl StudioApp {
                 ))
                 .child(check(
                     "Materials",
-                    format!("{} / 2", r.materials.len()),
-                    r.materials.len() > 2,
+                    format!("{} / {}", r.materials.len(), max_materials),
+                    r.materials.len() > max_materials,
                 ))
                 .child(check("Textures", tex, warn))
                 .child(check(
                     "Base center (m)",
                     format!("{:.2}, {:.2}, {:.2}", r.base[0], r.base[1], r.base[2]),
-                    r.base.iter().any(|v| v.abs() > 0.001),
+                    r.base
+                        .iter()
+                        .any(|v| v.abs() > budget.pivot_limit_m(r.longest_side)),
                 ))
                 .child(label("Rest bounds relative to the model origin").text_xs());
             if !r.materials.is_empty() {

@@ -60,14 +60,20 @@ impl ForgeState {
     }
 }
 
+pub(super) fn prop_budget(hero: bool) -> studio_mesh::AuditBudget {
+    use studio_mesh::{AssetTier, AuditBudget};
+    AuditBudget::for_tier(if hero { AssetTier::Hero } else { AssetTier::Prop })
+}
+
 /// Build a fully specified request (prompt + routing labels) for a kind.
 pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&str>, hero: bool) -> (String, Vec<String>) {
     let name = if name.trim().is_empty() { "Untitled" } else { name.trim() };
     let common = "Follow the STYLE_BIBLE. Stage everything under _Staging/<idea-id>/<kind>/, run the automated checks, then call submit_for_review for every file.";
+    let budget = prop_budget(hero);
     let (body, labels) = match kind {
         ForgeKind::Prop => (
-            format!("Create a 3D model prop: **{name}**. {desc}\nBudget: {} tris, ≤ 2 materials (M_Body, M_Trim), textures ≤ {}², UVs unwrapped. Pivot bottom-center at (0,0,0), scale (1,1,1), 1 unit = 1 m, +Z forward. Export .fbx (or .glb). First try asset_library_search (free CC0 + your own packs) and adapt a match; use blender_batch (unity_fbx_export, decimate_lods) for Unity-ready FBX and LODs. Run mesh_budget_and_rig_auditor (tier {}) and style_bible_checker before submitting.",
-                if hero { "Hero < 50k" } else { "Prop < 3k" }, if hero { 4096 } else { 1024 }, if hero { "hero" } else { "prop" }),
+            format!("Create a 3D model prop: **{name}**. {desc}\nBudget: {} ≤ {} tris, ≤ {} materials, textures ≤ {}², UVs unwrapped. Pivot bottom-center at (0,0,0), scale (1,1,1), 1 unit = 1 m, +Z forward. Export .fbx (or .glb). First try asset_library_search (free CC0 + your own packs) and adapt a match; use blender_batch (unity_fbx_export, decimate_lods) for Unity-ready FBX and LODs. Run mesh_budget_and_rig_auditor (tier {}) and style_bible_checker before submitting.",
+                if hero { "Hero" } else { "Prop" }, budget.max_tris.unwrap(), budget.max_materials.unwrap(), budget.max_texture_px.unwrap(), if hero { "hero" } else { "prop" }),
             vec!["art".to_string()],
         ),
         ForgeKind::Character => {
@@ -271,7 +277,9 @@ mod tests {
         let c = classify(&p, &l);
         assert!(c.roles.contains(&studio_core::Role::UnitySystems) && !c.roles.contains(&studio_core::Role::Modeling3d), "{c:?}");
         let (p, l) = build_prompt(ForgeKind::Prop, "Lantern", "", &clips, true);
-        assert!(p.contains("Hero < 50k"));
+        assert!(p.contains("Hero ≤ 50000 tris, ≤ 6 materials, textures ≤ 4096"));
+        let (prop, _) = build_prompt(ForgeKind::Prop, "Lamp", "", &clips, false);
+        assert!(prop.contains("Prop ≤ 3000 tris, ≤ 2 materials, textures ≤ 1024"));
         assert_eq!(classify(&p, &l).kind, TaskKind::AssetOnly);
     }
 }

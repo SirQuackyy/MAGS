@@ -8,6 +8,7 @@ use studio_core::{
     blueprint::AssetKind,
     review::{forge, Recovery},
 };
+mod geometry;
 #[cfg(debug_assertions)]
 mod input;
 mod inspect;
@@ -38,6 +39,7 @@ pub(in crate::app::editor) struct Variants {
     error: bool,
     unity: Option<verify::Check>,
     usage: usage::Usage,
+    geometry: geometry::View,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -56,7 +58,16 @@ impl Variants {
             v.update(cx, |v, cx| v.clear(cx));
         }
         if let Some(set) = self.set.take() {
-            for take in &set.takes {
+            for (i, take) in set.takes.iter().enumerate() {
+                if let Some(report) = &take.report {
+                    if !set.takes[..i]
+                        .iter()
+                        .filter_map(|t| t.report.as_ref())
+                        .any(|r| Arc::ptr_eq(&r.geometry, &report.geometry))
+                    {
+                        report.geometry.release(cx);
+                    }
+                }
                 cx.drop_image(take.image.clone(), None);
             }
         }
@@ -79,6 +90,13 @@ impl Variants {
             return;
         };
         self.unity = None;
+        if !take
+            .report
+            .as_ref()
+            .is_some_and(|r| r.geometry.has_issues())
+        {
+            self.geometry.flags = false;
+        }
         self.selected = index;
         self.return_to = None;
         if (1..=3).contains(&index) {
@@ -434,7 +452,7 @@ impl StudioApp {
         let mut picture = div()
             .relative()
             .w_full()
-            .h(px(174.))
+            .h(px(if v.geometry.open { 136. } else { 174. }))
             .flex_none()
             .rounded_md()
             .overflow_hidden()
@@ -540,6 +558,26 @@ impl StudioApp {
             );
         }
         if set.kind == AssetKind::Model {
+            caption = caption.flex_wrap().child(
+                measure(
+                    self,
+                    "geometry",
+                    button(
+                        "geometry",
+                        if v.geometry.open {
+                            "Hide UVs"
+                        } else {
+                            "Mesh & UVs"
+                        },
+                        ACCENT,
+                    ),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    let v = &mut s.editor.variants.geometry;
+                    v.open = !v.open;
+                    cx.notify()
+                })),
+            );
             caption = caption.child(
                 measure(
                     self,
@@ -602,12 +640,14 @@ impl StudioApp {
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover(|d| d.border_color(rgb(0x8eb4ee)))
-                .child(
-                    img(take.image.clone())
-                        .w_full()
-                        .h(px(49.))
-                        .object_fit(gpui::ObjectFit::Contain),
-                )
+                .when(!v.geometry.open, |d| {
+                    d.child(
+                        img(take.image.clone())
+                            .w_full()
+                            .h(px(49.))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                })
                 .child(div().py_1().child(take.title));
             choices = choices.child(
                 measure(self, ["original", "first", "second", "third"][i], card).on_click(
@@ -620,7 +660,13 @@ impl StudioApp {
                 ),
             );
         }
-        panel = panel.child(choices).child(
+        panel = panel.child(choices);
+        if v.geometry.open {
+            if let Some(report) = &selected.report {
+                panel = panel.child(self.geometry_view(&report.geometry, cx));
+            }
+        }
+        panel = panel.child(
             row()
                 .flex_wrap()
                 .when(imported == Some(v.selected), |r| {

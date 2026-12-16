@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::io::Cursor;
 
 pub(super) struct ModelReport {
+    pub geometry: Arc<geometry::Geometry>,
     pub vertices: usize,
     pub triangles: usize,
     pub meshes: usize,
@@ -13,6 +14,7 @@ pub(super) struct ModelReport {
     pub textures: Vec<(u32, u32)>,
     pub uv_meshes: usize,
     pub base: [f32; 3],
+    pub longest_side: f32,
 }
 
 pub(super) struct Take {
@@ -240,7 +242,7 @@ fn gain(input: &[u8], db: f32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+pub(super) fn image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     for px in pixels.pixels_mut() {
         px.0.swap(0, 2);
     }
@@ -373,11 +375,31 @@ fn decode(source: PathBuf, bytes: &[u8], detached: bool, previous: Option<&[u8]>
                         .context("Invalid bounds")?;
                 let dim = size.1 - size.0;
                 let center = (size.0 + size.1) * 0.5;
+                // Local tints preserve the entire binary chunk and change only
+                // material factors. A previous import can have different UVs.
+                let geometry = if (1..=3).contains(&i) {
+                    takes[0]
+                        .report
+                        .as_ref()
+                        .context("Missing source geometry")?
+                        .geometry
+                        .clone()
+                } else {
+                    Arc::new(geometry::Geometry::new(&scene))
+                };
+                let mut materials = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for slot in scene.meshes.iter().flat_map(|m| &m.material_slots) {
+                    if seen.insert(slot) {
+                        materials.push(slot.clone());
+                    }
+                }
                 report = Some(ModelReport {
+                    geometry,
                     vertices: scene.meshes.iter().map(|m| m.source_vertex_count).sum(),
                     triangles: tris,
                     meshes: scene.meshes.len(),
-                    materials: scene.materials.clone(),
+                    materials,
                     textures: scene.textures.iter().map(|t| (t.width, t.height)).collect(),
                     uv_meshes: scene
                         .meshes
@@ -389,11 +411,12 @@ fn decode(source: PathBuf, bytes: &[u8], detached: bool, previous: Option<&[u8]>
                         })
                         .count(),
                     base: [center.x, size.0.y, center.z],
+                    longest_side: dim.max_element(),
                 });
                 ensure!(tris > 0 && dim.is_finite(), "No finite model geometry");
                 info = format!(
                     "{tris} tris  ·  {} mat  ·  {} tex  ·  {:.2} × {:.2} × {:.2} m{}",
-                    scene.materials.len(),
+                    report.as_ref().unwrap().materials.len(),
                     scene.textures.len(),
                     dim.x,
                     dim.y,
