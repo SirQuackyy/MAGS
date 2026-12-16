@@ -25,9 +25,11 @@ pub(in crate::app::editor) struct Variants {
     shelf: Option<shelf::Shelf>,
     set: Option<Arc<Set>>,
     viewer: Option<Entity<AssetPreview>>,
+    preview_ready: Option<gpui::Subscription>,
     history: forge::History,
     selected: usize,
     compare: usize,
+    return_to: Option<usize>,
     fill: bool,
     busy: Option<Arc<()>>,
     confirm: Option<Act>,
@@ -61,6 +63,14 @@ impl Variants {
     fn is_current(&self, key: &Arc<()>) -> bool {
         self.busy.as_ref().is_some_and(|v| Arc::ptr_eq(key, v))
     }
+    fn ready(&self, cx: &gpui::App) -> bool {
+        let Some(set) = &self.set else { return false };
+        set.kind == AssetKind::Sprite
+            || self
+                .viewer
+                .as_ref()
+                .is_some_and(|v| v.read(cx).variant_ready(&set.takes[self.selected].path))
+    }
     fn choose(&mut self, index: usize, cx: &mut Context<StudioApp>) {
         let Some(set) = &self.set else { return };
         let Some(take) = set.takes.get(index) else {
@@ -68,7 +78,8 @@ impl Variants {
         };
         self.unity = None;
         self.selected = index;
-        if index > 0 {
+        self.return_to = None;
+        if (1..=3).contains(&index) {
             self.compare = index;
         }
         self.confirm = None;
@@ -76,6 +87,14 @@ impl Variants {
             let viewer = self
                 .viewer
                 .get_or_insert_with(|| cx.new(|_| AssetPreview::compact()));
+            let path = take.path.clone();
+            let mut notified = false;
+            self.preview_ready = Some(cx.observe(viewer, move |_, view, cx| {
+                if !notified && view.read(cx).variant_ready(&path) {
+                    notified = true;
+                    cx.notify();
+                }
+            }));
             viewer.update(cx, |v, cx| {
                 if v.path.as_ref() != Some(&take.path) {
                     v.switch_version(take.path.clone(), set.kind, cx);
@@ -163,7 +182,7 @@ impl StudioApp {
                     } else {
                         forge::History::default()
                     };
-                    let set = recipe::build(&root, path, history.pending.as_ref())?;
+                    let set = recipe::build(&root, path, &history)?;
                     anyhow::Ok((set, history))
                 })
                 .await;
@@ -180,7 +199,7 @@ impl StudioApp {
                             .as_ref()
                             .map(|p| p.item.sha256.as_str())
                             .or(history.current.as_deref())
-                            .and_then(|sha| set.takes.iter().position(|t| t.sha == sha))
+                            .and_then(|sha| set.takes.iter().take(4).position(|t| t.sha == sha))
                             .unwrap_or(1.min(set.takes.len() - 1));
                         v.set = Some(Arc::new(set));
                         v.history = history;
@@ -209,14 +228,14 @@ impl StudioApp {
         if !v.history.writable || v.busy.is_some() || v.root.as_ref() != Some(&root) || v.error {
             return;
         }
-        if set.detached && action != Act::Discard {
+        if action != Act::Discard && (set.detached || !v.ready(cx)) {
             return;
         }
         let index = v.selected;
         let draft = v.history.pending.clone();
         match action {
             Act::Stage
-                if index == 0
+                if !(1..=3).contains(&index)
                     || draft.is_some()
                     || v.history.current.as_ref() == Some(&set.takes[index].sha)
                     || set.takes[index].sha == set.takes[0].sha =>
@@ -455,6 +474,44 @@ impl StudioApp {
                 })),
             );
         }
+        let imported = v
+            .history
+            .current
+            .as_ref()
+            .and_then(|sha| set.takes.iter().position(|t| &t.sha == sha));
+        if let Some(current) = imported.filter(|_| !set.detached) {
+            let back = v.return_to.or_else(|| {
+                v.history
+                    .pending
+                    .as_ref()
+                    .and_then(|p| set.takes.iter().position(|t| t.sha == p.item.sha256))
+            });
+            let comparison = if current != v.selected {
+                Some((current, "In project"))
+            } else {
+                back.filter(|&n| n != current)
+                    .map(|n| (n, set.takes[n].title))
+            };
+            if let Some((to, label)) = comparison {
+                let from = v.selected;
+                caption = caption.child(
+                    measure(
+                        self,
+                        "compare-import",
+                        button("compare-import", format!("↔ {label}"), ACCENT),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let v = &mut s.editor.variants;
+                        if v.busy.is_none() && v.selected == from {
+                            v.choose(to, cx);
+                            if to == current {
+                                v.return_to = Some(from);
+                            }
+                        }
+                    })),
+                );
+            }
+        }
         if set.kind == AssetKind::Sprite {
             caption = caption.child(
                 measure(
@@ -519,7 +576,7 @@ impl StudioApp {
         }
         panel = panel.child(picture).child(caption);
         let mut choices = row().gap_2();
-        for (i, take) in set.takes.iter().enumerate() {
+        for (i, take) in set.takes.iter().take(4).enumerate() {
             let active = i == v.selected;
             let card = div()
                 .id(("variant-choice", i))
@@ -557,6 +614,9 @@ impl StudioApp {
         panel = panel.child(choices).child(
             row()
                 .flex_wrap()
+                .when(imported == Some(v.selected), |r| {
+                    r.child(chip("In project", OK))
+                })
                 .child(label(selected.detail.clone()).text_xs())
                 .child(div().flex_1())
                 .child(
@@ -585,6 +645,7 @@ impl StudioApp {
             let change = &p.plan.files[0];
             let matches = p.item.sha256 == selected.sha && set.takes[0].sha == p.origin.sha256;
             let changed = set.detached
+                || (change.current.is_some() && imported.is_none())
                 || p.origin.sha256 != set.takes[0].sha
                 || p.item.auto_report["stagedBranch"] != branch
                 || p.item.auto_report["stagedHead"] != head
@@ -647,6 +708,8 @@ impl StudioApp {
                             .text_xs()
                             .text_color(rgb(WARN)),
                     );
+                } else if matches && !v.ready(cx) {
+                    bar = bar.child(label("Approval needs a loaded preview.").text_xs());
                 } else if matches {
                     bar = bar.child(action(
                         "variant-approve",
@@ -668,7 +731,10 @@ impl StudioApp {
                 label("Preview only · Staging needs a writable project on a named Git branch.")
                     .text_xs(),
             );
-        } else if selected.sha != set.takes[0].sha
+        } else if !v.ready(cx) {
+            panel = panel.child(label("Staging needs a loaded preview.").text_xs());
+        } else if (1..=3).contains(&v.selected)
+            && selected.sha != set.takes[0].sha
             && v.history.current.as_ref() != Some(&selected.sha)
         {
             panel = panel.child(
@@ -713,6 +779,7 @@ impl StudioApp {
             let matched = set
                 .takes
                 .iter()
+                .take(4)
                 .position(|t| t.sha == receipt.sha256 && origin.sha256 == set.takes[0].sha);
             panel = panel
                 .child(

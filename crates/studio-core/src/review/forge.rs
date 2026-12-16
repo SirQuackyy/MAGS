@@ -68,6 +68,8 @@ pub struct History {
     pub writable: bool,
     /// Digest of the latest receipt on this branch, if the local file still matches.
     pub current: Option<String>,
+    /// The receipt is branch-specific even when two takes have identical bytes.
+    pub current_receipt: Option<ImportReceipt>,
     pub pending: Option<Pending>,
     pub receipts: Vec<(Origin, ImportReceipt)>,
 }
@@ -227,6 +229,61 @@ pub fn staged_preview(root: &Path, shown: &Pending) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+// Unity may normalize importer settings after the first import. Compare the
+// GUID against the approved commit, while allowing unrelated settings to differ.
+fn unity_id(data: &[u8]) -> Option<&str> {
+    let mut ids = std::str::from_utf8(data)
+        .ok()?
+        .lines()
+        .filter_map(|line| line.strip_prefix("guid: ").map(str::trim));
+    let id = ids.next()?;
+    (ids.next().is_none() && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(id)
+}
+
+fn verify_previous(root: &Path, head: &str, r: &ImportReceipt) -> Result<()> {
+    let repo = git2::Repository::open(root)?;
+    let commit = git2::Oid::from_str(&r.commit)?;
+    let tip = git2::Oid::from_str(head)?;
+    ensure!(
+        commit == tip || repo.graph_descendant_of(tip, commit)?,
+        "Approval is outside the current branch history"
+    );
+    let meta = PathBuf::from(format!("{}.meta", r.destination));
+    let tree = repo.find_commit(commit)?.tree()?;
+    let blob = repo.find_blob(tree.get_path(&meta)?.id())?;
+    let mut data = Vec::new();
+    File::open(plain(root, &meta)?)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut data)?;
+    ensure!(
+        blob.size() <= 1024 * 1024
+            && data.len() <= 1024 * 1024
+            && unity_id(blob.content()).is_some()
+            && unity_id(blob.content()) == unity_id(&data),
+        "The Unity ID changed. Inspect the destination in Project."
+    );
+    Ok(())
+}
+
+fn prior_on_branch(q: &Queue, branch: &str, rel: &str, dest: &str) -> Result<ImportReceipt> {
+    for item in
+        q.db.review_items(Some(ReviewStatus::Imported))?
+            .into_iter()
+            .rev()
+    {
+        if item.path == rel && item.worktree == q.root && item.destination.as_deref() == Some(dest)
+        {
+            let receipt =
+                ImportReceipt::read(&q.db, &item)?.context("Missing earlier approval receipt")?;
+            if receipt.branch == branch {
+                return Ok(receipt);
+            }
+        }
+    }
+    bail!("The destination has no approval on this branch. Inspect it in Project.")
+}
+
 // Browsing a project with no history never creates a queue or touches Git.
 pub fn history(root: &Path, source: &Path) -> Result<History> {
     let Ok(Some(base)) = import::target(root) else {
@@ -240,6 +297,7 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
         return Ok(result);
     }
     let q = open(root)?;
+    let mut latest = None;
     for item in q.db.review_items(None)?.into_iter().rev() {
         let recipe = origin(&item)?;
         if recipe.source != source || item.worktree != q.root {
@@ -251,24 +309,26 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
                 "Multiple pending variants. Inspect staging."
             );
             result.pending = Some(pending(&q, item)?);
-        } else if item.status == ReviewStatus::Imported && result.receipts.len() < 8 {
+        } else if item.status == ReviewStatus::Imported
+            && (result.receipts.len() < 8 || latest.is_none())
+        {
             if let Some(r) = ImportReceipt::read(&q.db, &item)? {
-                result.receipts.push((recipe, r))
+                if latest.is_none() && r.branch == base.branch {
+                    latest = Some(r.clone());
+                }
+                if result.receipts.len() < 8 {
+                    result.receipts.push((recipe, r))
+                }
             }
         }
     }
-    result
-        .receipts
-        .sort_by_key(|(_, r)| std::cmp::Reverse(r.id));
-    if let Some((_, r)) = result
-        .receipts
-        .iter()
-        .find(|(_, r)| r.branch == base.branch)
-    {
-        if read_source(&q.root, Path::new(&r.destination))
-            .is_ok_and(|bytes| digest(&bytes) == r.sha256)
+    if let Some(r) = latest {
+        if verify_previous(&q.root, &base.head, &r).is_ok()
+            && read_source(&q.root, Path::new(&r.destination))
+                .is_ok_and(|bytes| digest(&bytes) == r.sha256)
         {
             result.current = Some(r.sha256.clone());
+            result.current_receipt = Some(r);
         }
     }
     Ok(result)
@@ -304,32 +364,31 @@ pub fn stage(
         Path::new(&dest) != recipe.source,
         "The original must stay untouched"
     );
-    let prior = q
-        .db
-        .review_items(Some(ReviewStatus::Imported))?
-        .into_iter()
-        .rev()
-        .find(|r| r.path == rel && r.worktree == q.root && r.destination.as_deref() == Some(&dest));
     let mut previous = None;
     // A deleted tracked file is an artist edit, even when the working path is absent.
     if !q.root.join(&dest).try_exists()? {
         let repo = git2::Repository::open(&q.root)?;
         let tree = repo.head()?.peel_to_tree()?;
         ensure!(
+            q.root
+                .join(format!("{dest}.meta"))
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && tree.get_path(Path::new(&format!("{dest}.meta"))).is_err(),
+            "The destination has existing Unity metadata. Inspect it in Project."
+        );
+        ensure!(
             tree.get_path(Path::new(&dest)).is_err(),
             "The destination was removed locally. Check Project before staging."
         );
     }
     if q.root.join(&dest).try_exists()? {
-        let prior = prior
-            .context("The destination already exists outside Forge. Choose a different source.")?;
-        let receipt =
-            ImportReceipt::read(&q.db, &prior)?.context("Missing earlier approval receipt")?;
+        let receipt = prior_on_branch(&q, &base.branch, &rel, &dest)?;
+        verify_previous(&q.root, &base.head, &receipt)
+            .context("Verify the previously approved Unity identity before replacing this asset")?;
         let old = plain(&q.root, Path::new(&dest))?;
         ensure!(
-            old.metadata()?.len() <= LIMIT
-                && sha256_file(&old)? == receipt.sha256
-                && receipt.branch == base.branch,
+            old.metadata()?.len() <= LIMIT && sha256_file(&old)? == receipt.sha256,
             "The destination has edits outside Forge. Check it in Project first."
         );
         ensure!(
@@ -434,6 +493,23 @@ pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
                     && now.item.auto_report["stagedHead"] == head,
                 "The branch advanced. Discard and stage a fresh review."
             );
+            let change = &now.plan.files[0];
+            if let Some(old) = &change.current {
+                let r = prior_on_branch(&q, branch, &now.item.path, &change.destination)?;
+                ensure!(
+                    r.sha256 == old.sha256,
+                    "The approved replacement target changed"
+                );
+                verify_previous(&q.root, head, &r)?;
+            } else {
+                ensure!(
+                    q.root
+                        .join(format!("{}.meta", change.destination))
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+                    "The destination acquired Unity metadata. Inspect it in Project."
+                );
+            }
             accept_compared(&q.db, now.item.id, &now.plan)?.0
         }
     };
@@ -590,6 +666,64 @@ mod tests {
         assert!(send(root, &o).is_err());
         fs::remove_file(&dest).unwrap();
         assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn changed_unity_identity_blocks_replacement_even_after_staging() {
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        let first = approve(root, &send(root, &o).unwrap()).unwrap();
+        let meta = root.join(format!("{}.meta", first.destination));
+        let mut settings = fs::read_to_string(&meta).unwrap();
+        settings.push_str(
+            "
+fixtureSetting: 1
+",
+        );
+        fs::write(&meta, &settings).unwrap();
+        let proposal = stage(root, &o, AssetKind::Model, b"jade", &digest(b"jade")).unwrap();
+        fs::write(&meta, crate::unity_meta::meta_for_file(&"a".repeat(32))).unwrap();
+        assert!(history(root, &o.source).unwrap().current.is_none());
+        assert!(approve(root, &proposal).is_err());
+        assert_eq!(
+            git(root, &["rev-parse", "HEAD"]).unwrap().trim(),
+            first.commit
+        );
+        fs::write(&meta, &settings).unwrap();
+        assert_eq!(approve(root, &proposal).unwrap().parent, first.commit);
+        assert_eq!(fs::read_to_string(&meta).unwrap(), settings);
+    }
+
+    #[test]
+    fn newly_appeared_metadata_cannot_claim_the_new_import() {
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        let p = send(root, &o).unwrap();
+        let dest = root.join(&p.plan.files[0].destination);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let meta = dest.with_extension("glb.meta");
+        fs::write(&meta, b"unrelated").unwrap();
+        assert!(approve(root, &p).is_err());
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&meta).unwrap(), b"unrelated");
+        discard(root, &p).unwrap();
+        assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn other_branch_receipts_do_not_shadow_the_checked_out_approval() {
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        git(root, &["checkout", "-qb", "art-a"]).unwrap();
+        let first = approve(root, &send(root, &o).unwrap()).unwrap();
+        git(root, &["checkout", "-qb", "art-b", &first.parent]).unwrap();
+        let alternate = stage(root, &o, AssetKind::Model, b"jade", &digest(b"jade")).unwrap();
+        approve(root, &alternate).unwrap();
+        git(root, &["checkout", "art-a"]).unwrap();
+        let h = history(root, &o.source).unwrap();
+        assert_eq!(h.current_receipt.as_ref(), Some(&first));
+        let replacement = stage(root, &o, AssetKind::Model, b"blue", &digest(b"blue")).unwrap();
+        assert_eq!(approve(root, &replacement).unwrap().parent, first.commit);
     }
 
     #[test]

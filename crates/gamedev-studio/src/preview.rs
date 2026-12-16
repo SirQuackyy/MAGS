@@ -152,6 +152,14 @@ impl AssetPreview {
         matches!(&self.content, Content::Mesh(m) if m.params.wireframe)
     }
 
+    pub(crate) fn variant_ready(&self, path: &std::path::Path) -> bool {
+        self.path.as_deref() == Some(path) && match &self.content {
+            Content::Mesh(m) => m.image.is_some(),
+            Content::Audio(a) => !a.waveform.is_empty() && a.duration > 0.0,
+            _ => false,
+        }
+    }
+
     pub(crate) fn variant_grid(&self) -> bool {
         matches!(&self.content, Content::Mesh(m) if m.params.show_grid)
     }
@@ -563,6 +571,9 @@ impl Render for AssetPreview {
                         Ok(img) => {
                             if let Some(old) = m.image.replace(to_render_image(img)) {
                                 m.stale.push(old);
+                            } else if compact {
+                                // The parent can now offer actions for the first visible frame.
+                                cx.notify();
                             }
                         }
                         Err(e) => tracing::warn!("preview render failed: {e:#}"),

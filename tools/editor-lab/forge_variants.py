@@ -74,6 +74,7 @@ def run(args):
                  if line.startswith("MAGS_FORGE ")]
         need(len(trace) == count and trace[-1]["step"] == "finish", "Incomplete trace in " + log.name)
         need(all(t["scene"] and not t["busy"] and not t["error"] for t in trace), log.name)
+        need(all(t["ready"] for t in trace if t["take"] is not None), "Unrendered take in " + log.name)
         need(all(sha((assets / n).read_bytes()) == h for n, h in originals.items()), "Source edited")
         need(git("diff", "--cached", "--name-only") == b"Unrelated.txt\n"
              and git("show", ":Unrelated.txt") == b"unrelated", "Unrelated staging changed")
@@ -119,10 +120,32 @@ def run(args):
     prev = head()
     receipt = replay("receipt", 2)[-1]
     need(receipt["receipt"] == prev and receipt["take"] == "Jade" and head() == prev, "Restart replay")
-    c = replay("replace", 6)
+    c = replay("replace", 9)
+    need(c[4]["approve"] and not c[5]["approve"] and c[6]["approve"]
+         and c[4]["sha"] == c[6]["sha"] == c[4]["pending"]
+         and c[5]["sha"] == c[5]["current"] == receipt["sha"]
+         and c[4]["view"] == c[5]["view"] == c[6]["view"], "Replacement comparison lost its target")
     need(verify_commit(c, prev, ".glb") == target and target.with_suffix(".glb.meta").read_bytes() == meta
          and c[-1]["take"] == "Copper" and c[-1]["history"] == 2, "Replacement or identity lost")
+    # An art revision can make the imported take impossible to regenerate.
+    # Only replace the source inside this disposable fixture, then restore it.
+    source = assets / names[2]
+    original = source.read_bytes()
+    changed = git("show", prev + ":" + target.relative_to(root).as_posix())
+    need(changed != original and changed != target.read_bytes(), "Need three distinct versions")
     prev = head()
+    try:
+        source.write_bytes(changed)
+        originals[names[2]] = sha(changed)
+        edited = replay("new-source", 8)
+        need(edited[3]["approve"] and not edited[4]["approve"] and edited[5]["approve"]
+             and edited[4]["take"] == "In project" and edited[4]["sha"] == sha(target.read_bytes())
+             and edited[3]["sha"] == edited[5]["sha"] == edited[4]["pending"]
+             and not edited[-1]["pending"] and head() == prev
+             and sha(target.read_bytes()) == c[-1]["sha"], "Changed source confused the project copy")
+    finally:
+        source.write_bytes(original)
+        originals[names[2]] = sha(original)
     image = replay("image", 9)
     need(image[3]["fill"] and image[4]["fill"] and not image[5]["fill"]
          and not image[-1]["pending"] and not image[-1]["receipt"] and head() == prev, "Image discard")

@@ -136,11 +136,11 @@ impl StudioApp {
         if v.history.current.as_ref() != Some(&take.sha) || take.bytes > 16 * 1024 * 1024 {
             return;
         }
-        let Some((_, r)) = v
+        let Some(r) = v
             .history
-            .receipts
-            .iter()
-            .find(|(_, r)| r.sha256 == take.sha)
+            .current_receipt
+            .as_ref()
+            .filter(|r| r.sha256 == take.sha)
         else {
             return;
         };

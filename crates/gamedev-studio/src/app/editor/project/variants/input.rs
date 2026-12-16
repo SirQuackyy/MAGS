@@ -103,8 +103,21 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         "replace" => &[
             "open",
             "first",
+            "orbit",
             "variant-stage",
+            "compare-import",
+            "compare-import",
             "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "new-source" => &[
+            "open",
+            "third",
+            "variant-stage",
+            "compare-import",
+            "compare-import",
+            "variant-discard",
             "variant-confirm",
             "finish",
         ],
@@ -157,6 +170,27 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 1000
             }))
             .await;
+        // Slow first GPU draws and background file checks may outlast the
+        // observation interval. Wait for a rendered target without retrying a click.
+        let k = match step {
+            "orbit" | "zoom" | "play" => "preview",
+            _ => step,
+        };
+        for _ in 0..60 {
+            let ready = this.update(cx, |app, cx| {
+                let e = &app.editor;
+                let v = &e.variants;
+                let painted = matches!(step, "forge" | "open" | "image" | "audio" | "finish")
+                    || e.lab_targets.borrow().contains_key(k);
+                v.error || (painted && v.busy.is_none() && (v.set.is_none() || v.ready(cx)))
+            });
+            if ready.unwrap_or(true) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
         let Ok(Some((handle, target))) = this.update(cx, |app, cx| {
             let e = &app.editor;
             if !app.manual_writes()
@@ -171,10 +205,6 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let view = v.viewer.as_ref().map(|x| x.read(cx));
             let sample = view.map(|v| v.review_sample());
             let t = v.set.as_ref().map(|set| &set.takes[v.selected]);
-            let k = match step {
-                "orbit" | "zoom" | "play" => "preview",
-                _ => step,
-            };
             let mut targets = e.lab_targets.borrow_mut();
             let hit = targets.get(k).copied();
             let selected = e
@@ -196,7 +226,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "current":v.history.current, "history":v.history.receipts.len(),
                 "confirm":v.confirm.is_some(), "error":v.error, "message":v.notice,
                 "grid":view.is_some_and(|v|v.variant_grid()),"live":e.connected,"seq":e.picture.as_ref().map(|p|p.seq),"unity":v.unity.as_ref().map(|u|&u.note),
-                "scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
+                "ready":v.ready(cx),"scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
             });
             println!("MAGS_FORGE {trace}");
             targets.clear();

@@ -246,23 +246,38 @@ fn image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
-pub(super) fn build(root: &Path, source: PathBuf, pending: Option<&forge::Pending>) -> Result<Set> {
+pub(super) fn build(root: &Path, source: PathBuf, history: &forge::History) -> Result<Set> {
+    // A changed original may no longer reproduce the take currently used by
+    // the project. Preserve that exact snapshot as a read-only comparison.
+    let previous = history
+        .current_receipt
+        .as_ref()
+        .map(|receipt| -> Result<_> {
+            let data = forge::read_source(root, Path::new(&receipt.destination))?;
+            ensure!(
+                forge::digest(&data) == receipt.sha256,
+                "Project version changed. Reload to compare."
+            );
+            Ok(data)
+        })
+        .transpose()?;
+    let pending = history.pending.as_ref();
     let original = forge::read_source(root, &source);
     if let Some(p) = pending {
         if let Ok(bytes) = original.as_ref() {
             if forge::digest(bytes) == p.origin.sha256 {
-                if let Ok(set) = decode(source.clone(), bytes, false) {
+                if let Ok(set) = decode(source.clone(), bytes, false, previous.as_deref()) {
                     if set.takes.iter().any(|t| t.sha == p.item.sha256) {
                         return Ok(set);
                     }
                 }
             }
         }
-        return decode(source, &forge::staged_preview(root, p)?, true);
+        return decode(source, &forge::staged_preview(root, p)?, true, None);
     }
-    decode(source, &original?, false)
+    decode(source, &original?, false, previous.as_deref())
 }
-fn decode(source: PathBuf, bytes: &[u8], detached: bool) -> Result<Set> {
+fn decode(source: PathBuf, bytes: &[u8], detached: bool, previous: Option<&[u8]>) -> Result<Set> {
     let ext = source
         .extension()
         .and_then(|s| s.to_str())
@@ -275,15 +290,31 @@ fn decode(source: PathBuf, bytes: &[u8], detached: bool) -> Result<Set> {
         _ => bail!("Choose a GLB, PNG or WAV file"),
     };
     let temp = tempfile::tempdir()?;
-    let mut takes = vec![];
+    let mut takes: Vec<Take> = vec![];
     let mut audio_scale = None;
     let picture = if kind == AssetKind::Sprite {
         Some(png(&bytes)?)
     } else {
         None
     };
-    for i in 0..if detached { 1 } else { 4 } {
-        let (title, detail, body) = if i == 0 {
+    let count = if detached {
+        1
+    } else {
+        4 + usize::from(previous.is_some())
+    };
+    for i in 0..count {
+        let (title, detail, body) = if i == 4 {
+            let data = previous.context("Missing comparison file")?;
+            let hash = forge::digest(data);
+            if takes.iter().any(|take| take.sha == hash) {
+                break;
+            }
+            (
+                "In project",
+                "Previously imported · read only".to_string(),
+                std::borrow::Cow::Borrowed(data),
+            )
+        } else if i == 0 {
             (
                 if detached { "Staged copy" } else { "Original" },
                 if detached {
@@ -378,7 +409,12 @@ fn decode(source: PathBuf, bytes: &[u8], detached: bool) -> Result<Set> {
             AssetKind::Audio => {
                 let (tile, scale) = thumbnail::scaled_waveform(&body, audio_scale)?;
                 audio_scale = Some(scale);
-                info = "PCM16   ·   Same timing and channels   ·   Shared waveform scale".into();
+                info = if i == 4 {
+                    "PCM16   ·   Previous recording   ·   Shared waveform scale"
+                } else {
+                    "PCM16   ·   Same timing and channels   ·   Shared waveform scale"
+                }
+                .into();
                 tile
             }
             _ => unreachable!(),
