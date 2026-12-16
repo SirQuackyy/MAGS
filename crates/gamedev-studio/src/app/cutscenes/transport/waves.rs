@@ -11,7 +11,7 @@ use studio_media::audio::peaks::{pcm16, Peaks};
 const MAX_CLIP: u64 = 8 * 1024 * 1024;
 const MAX_PREVIEW: u64 = 32 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     bytes: u64,
     modified: SystemTime,
     #[cfg(unix)]
@@ -43,7 +43,7 @@ pub(super) struct Waves {
     pub(super) refresh: bool,
 }
 
-fn stamp(root: &Path, path: &str) -> Result<Stamp, &'static str> {
+pub(super) fn stamp(root: &Path, path: &str) -> Result<Stamp, &'static str> {
     if !path.starts_with("Assets/") || !path.to_ascii_lowercase().ends_with(".wav") {
         return Err("PCM16 WAV required");
     }
@@ -66,7 +66,7 @@ fn stamp(root: &Path, path: &str) -> Result<Stamp, &'static str> {
     Stamp::file(&meta)
 }
 
-fn read(root: &Path, path: &str, expected: Stamp) -> Status {
+pub(super) fn bytes(root: &Path, path: &str, expected: Stamp) -> Result<Vec<u8>, &'static str> {
     let file = File::open(root.join(path)).map_err(|_| "Missing clip")?;
     if Stamp::file(&file.metadata().map_err(|_| "Missing clip")?)? != expected {
         return Err("Clip changed");
@@ -81,7 +81,11 @@ fn read(root: &Path, path: &str, expected: Stamp) -> Status {
     if bytes.starts_with(b"version https://git-lfs.github.com/spec/v1") {
         return Err("LFS pointer");
     }
-    pcm16(&bytes, 384)
+    Ok(bytes)
+}
+
+fn read(root: &Path, path: &str, expected: Stamp) -> Status {
+    pcm16(&bytes(root, path, expected)?, 384)
         .map(Arc::new)
         .map_err(|_| "PCM16 WAV required")
 }

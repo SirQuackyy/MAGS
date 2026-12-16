@@ -4,6 +4,8 @@
 //! compile the same API but [`AudioPlayer::new`] returns an error, so the rest of the
 //! studio does not need `cfg` gates.
 
+pub mod timeline;
+
 use std::path::Path;
 
 use anyhow::Result;

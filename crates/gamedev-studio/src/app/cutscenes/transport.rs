@@ -1,4 +1,5 @@
-//! Silent timing preview of saved shot plans. No Unity, generation or audio device calls.
+//! Saved storyboard transport. Silent by default, with opt-in local voice playback.
+mod mix;
 mod tracks;
 mod trim;
 mod waves;
@@ -20,6 +21,7 @@ const RATE: f64 = 30.0;
 pub(super) struct Transport {
     source: Option<(PathBuf, String, Arc<CutscenePlan>)>,
     draft: Option<trim::Draft>,
+    mix: mix::Monitor,
     saved: Option<Arc<str>>,
     notice: Option<String>,
     #[cfg(debug_assertions)]
@@ -67,8 +69,12 @@ impl Transport {
             return;
         };
         if self.source.as_ref() != Some(&id) {
+            self.notice = self
+                .mix
+                .open
+                .then(|| "Script changed · Voice mix stopped".into());
+            self.mix = mix::Monitor::default();
             self.draft = None;
-            self.notice = None;
             self.frame = 0;
             self.dragging = false;
             self.ruler.set(None);
@@ -78,7 +84,12 @@ impl Transport {
             self.waves = waves::Waves::default();
             self.source = Some(id);
         }
+        let previous = self.saved.clone();
         self.remember();
+        if previous != self.saved && self.mix.open {
+            self.mix = mix::Monitor::default();
+            self.notice = Some("Script changed · Voice mix stopped".into());
+        }
         self.waves.refresh = true;
         self.boards = boards;
     }
@@ -90,6 +101,9 @@ impl Transport {
     }
 
     fn position(&self) -> f64 {
+        if let Some(p) = self.mix.cursor {
+            return p;
+        }
         self.selected_event()
             .map_or(self.frame as f64 / RATE, |m| m.time)
     }
@@ -103,6 +117,7 @@ impl Transport {
     }
 
     fn seek(&mut self, frame: u64) {
+        self.mix.cue();
         self.notice = None;
         self.started = None;
         self.dragging = false;
@@ -275,11 +290,18 @@ impl Transport {
     }
 
     fn drive(&mut self, action: Command, now: Instant) {
-        if self.source.is_none() {
+        if self.source.is_none() || self.draft.is_some() {
             return;
         }
         self.dragging = false;
         match action {
+            Command::PreviewPlayback if self.mix.open => {
+                if !self.mix.playing() && self.frame >= self.last() {
+                    self.seek(0);
+                }
+                self.mix.toggle();
+                self.sync_voice_frame();
+            }
             Command::PreviewPlayback => {
                 if self.started.take().is_none() {
                     if self.frame >= self.last() {
@@ -289,7 +311,7 @@ impl Transport {
                 }
             }
             Command::Branch(next) => self.seek(if next {
-                self.frame.saturating_add(1)
+                ((self.position() * RATE + 1e-8).floor() as u64).saturating_add(1)
             } else {
                 ((self.position() * RATE - 1e-8).ceil() as u64).saturating_sub(1)
             }),
@@ -299,6 +321,9 @@ impl Transport {
     }
 
     fn tick(&mut self, now: Instant) -> bool {
+        if self.mix.playing() {
+            return self.audio_tick(now);
+        }
         let Some((start, start_seconds)) = self.started else {
             return false;
         };
@@ -370,8 +395,13 @@ impl StudioApp {
         self.cutscene_ui.transport.drive(command, Instant::now());
     }
     pub(in crate::app) fn tick_storyboard(&mut self, active: bool, cx: &mut Context<Self>) {
+        let active = active && self.cutscene_ui.loaded_root == self.output_root();
         let state = &mut self.cutscene_ui.transport;
+        if active {
+            state.mix.tick(Instant::now(), cx);
+        }
         if !active {
+            state.pause_voice();
             state.dragging = false;
             if state.started.take().is_some() {
                 cx.notify();
@@ -399,7 +429,7 @@ impl StudioApp {
         t.waves.update(root, plan, cx);
         let index = t.shot();
         let shot = &plan.shots[index];
-        let running = t.started.is_some();
+        let running = t.started.is_some() || t.mix.playing();
         let mut details = div()
             .flex()
             .flex_col()
@@ -497,7 +527,15 @@ impl StudioApp {
             (
                 "play-story",
                 Command::PreviewPlayback,
-                if running { "Pause" } else { "Play" },
+                if running {
+                    "Pause"
+                } else if t.mix.checking() {
+                    "Checking"
+                } else if t.mix.open {
+                    "Play mix"
+                } else {
+                    "Play"
+                },
             ),
             ("next-story-frame", Command::Branch(true), "Next"),
         ] {
@@ -511,11 +549,20 @@ impl StudioApp {
                         MUTED
                     },
                 )
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.editor_command(cmd, cx);
-                    cx.notify()
-                })),
+                .when(
+                    cmd == Command::PreviewPlayback && t.mix.open && !t.mix.playable(),
+                    |d| d.opacity(0.45).cursor_default(),
+                )
+                .when(
+                    cmd != Command::PreviewPlayback || !t.mix.open || t.mix.playable(),
+                    |d| {
+                        d.on_click(cx.listener(move |s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.editor_command(cmd, cx);
+                            cx.notify()
+                        }))
+                    },
+                ),
             );
         }
         controls =
@@ -597,7 +644,11 @@ impl StudioApp {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(t.edit_cue(event_bar, cx))
+                .child(if t.mix.open {
+                    event_bar
+                } else {
+                    t.edit_cue(event_bar, cx)
+                })
                 .child(controls)
         };
         div()
@@ -616,8 +667,13 @@ impl StudioApp {
                     .child(section("STORYBOARD TIMELINE"))
                     .child(if t.draft.is_some() {
                         chip("Timing draft · Local only · 30 fps", ACCENT)
+                    } else if t.mix.open {
+                        chip(t.mix.label(), ACCENT)
                     } else {
                         chip("Saved script   ·   30 fps   ·   Silent", MUTED)
+                    })
+                    .when(t.draft.is_none() && !plan.audio.is_empty(), |d| {
+                        d.child(div().flex_1()).child(t.mix_button(cx))
                     }),
             )
             .child(
@@ -628,7 +684,9 @@ impl StudioApp {
                     .child(board)
                     .child(details),
             )
-            .child(
+            .child(if t.mix.open {
+                t.mix.status()
+            } else {
                 div()
                     .flex()
                     .items_center()
@@ -641,8 +699,8 @@ impl StudioApp {
                             .text_color(rgb(TEXT))
                             .child("Shots"),
                     )
-                    .child(strip),
-            )
+                    .child(strip)
+            })
             .child(
                 div()
                     .flex()

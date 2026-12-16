@@ -3,6 +3,9 @@
 #[cfg(debug_assertions)]
 mod check;
 mod source;
+pub(super) fn script_bytes(root: &Path, rel: &str) -> Option<Arc<str>> {
+    source::read(root, rel).ok()
+}
 #[cfg(test)]
 mod tests;
 use super::*;

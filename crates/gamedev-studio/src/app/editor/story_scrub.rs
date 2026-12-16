@@ -3,12 +3,18 @@ use super::*;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 impl StudioApp {
     pub(in crate::app) fn trim_lab_window(&self) -> Option<(gpui::AnyWindowHandle, bool)> {
+        self.story_lab_window(".mags-trim-test")
+    }
+    pub(in crate::app) fn story_lab_window(
+        &self,
+        marker: &str,
+    ) -> Option<(gpui::AnyWindowHandle, bool)> {
         let lab = self.editor.lab.as_ref()?;
         if self.backend.studio().is_some()
             || self.editor.connected
             || self.tab != Tab::Cutscenes
             || !lab.join(".mags-disposable").is_file()
-            || !lab.join(".mags-trim-test").is_file()
+            || !lab.join(marker).is_file()
             || lab.join("ProjectSettings").exists()
             || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
         {
@@ -17,6 +23,18 @@ impl StudioApp {
         Some((self.editor.windows.main?, self.editor.cached.is_some()))
     }
     pub(super) fn check_story_scrub(&mut self, cx: &mut Context<Self>) {
+        if std::env::var("MAGS_STORY_MIX").as_deref() == Ok("1") {
+            if self
+                .editor
+                .lab
+                .as_ref()
+                .is_some_and(|p| p.join(".mags-mix-test").is_file())
+                && self.backend.studio().is_none()
+            {
+                self.check_story_mix(cx);
+            }
+            return;
+        }
         if std::env::var("MAGS_STORY_TRIM").as_deref() == Ok("1") {
             if self
                 .editor

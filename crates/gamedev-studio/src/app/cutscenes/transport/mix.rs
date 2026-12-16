@@ -1,0 +1,443 @@
+//! Explicit, voice-only audition. The regular storyboard remains silent.
+//! The mix uses the saved cue clock and opens no device until Play mix.
+use super::*;
+use anyhow::{ensure, Context as _, Result};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, time::Duration};
+use studio_media::player::timeline::{Builder, Mix, Sink};
+
+#[cfg(debug_assertions)]
+mod check;
+struct Revision {
+    root: PathBuf,
+    script: String,
+    text: Arc<str>,
+    assets: BTreeMap<String, (waves::Stamp, [u8; 32])>,
+}
+impl Revision {
+    fn valid(&self) -> bool {
+        if trim::script_bytes(&self.root, &self.script).as_deref() != Some(self.text.as_ref()) {
+            return false;
+        }
+        self.assets.iter().all(|(path, (stamp, digest))| {
+            waves::stamp(&self.root, path).ok() == Some(*stamp)
+                && waves::bytes(&self.root, path, *stamp)
+                    .is_ok_and(|b| <[u8; 32]>::from(Sha256::digest(b)) == *digest)
+        })
+    }
+}
+
+fn prepare(
+    root: PathBuf,
+    script: String,
+    text: Arc<str>,
+    p: &CutscenePlan,
+) -> Result<(Mix, Arc<Revision>)> {
+    ensure!(
+        cutscene::plan(&cutscene::parse(&text)?, &p.name)? == *p,
+        "Script changed before preparation"
+    );
+    ensure!(p.audio.len() <= 128, "Mix supports up to 128 voice cues");
+    let mut builder = Builder::new(p.duration)?;
+    let mut remaining = 32 * 1024 * 1024;
+    let mut assets = BTreeMap::new();
+    let mut clips = BTreeMap::new();
+    for cue in &p.audio {
+        let bytes = match clips.entry(cue.path.clone()) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let check = |s: &'static str| anyhow::anyhow!("{} · {s}", cue.line);
+                let stamp = waves::stamp(&root, &cue.path).map_err(check)?;
+                let data = waves::bytes(&root, &cue.path, stamp).map_err(check)?;
+                ensure!(data.len() <= remaining, "Combined clips exceed 32 MiB");
+                remaining -= data.len();
+                assets.insert(cue.path.clone(), (stamp, Sha256::digest(&data).into()));
+                e.insert(data)
+            }
+        };
+        builder
+            .add(cue.time, bytes)
+            .with_context(|| format!("Voice cue {}", cue.line))?;
+    }
+    let receipt = Arc::new(Revision {
+        root,
+        script,
+        text,
+        assets,
+    });
+    ensure!(receipt.valid(), "Source changed during preparation");
+    Ok((builder.finish()?, receipt))
+}
+
+#[derive(Default)]
+pub(super) struct Monitor {
+    pub open: bool,
+    silent: bool,
+    mix: Option<Mix>,
+    receipt: Option<Arc<Revision>>,
+    pending: Option<Rc<()>>,
+    check_due: Option<Instant>,
+    sink: Option<Sink>,
+    pub cursor: Option<f64>,
+    start_requested: bool,
+    checking_start: bool,
+    activation: Option<gpui::Subscription>,
+    focus: Option<gpui::Subscription>,
+    error: Option<String>,
+    #[cfg(debug_assertions)]
+    pub button: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+impl Monitor {
+    pub(super) fn playing(&self) -> bool {
+        self.sink.is_some()
+    }
+    pub(super) fn cue(&mut self) {
+        self.pause();
+        self.cursor = None;
+    }
+    pub(super) fn pause(&mut self) {
+        if let Some(mut active) = self.sink.take() {
+            self.cursor = Some(active.position(Instant::now()).0);
+        }
+        if self.checking_start {
+            self.pending = None;
+            self.checking_start = false;
+        }
+        self.start_requested = false;
+    }
+    pub(super) fn toggle(&mut self) {
+        if self.playing() || self.start_requested || self.checking_start {
+            self.pause();
+        } else if self.mix.is_some() {
+            self.start_requested = true;
+            self.pending = None;
+        }
+    }
+    fn fail(&mut self, reason: String) {
+        self.pause();
+        self.pending = None;
+        self.receipt = None;
+        self.mix = None;
+        self.error = Some(reason);
+    }
+    pub(super) fn tick(&mut self, now: Instant, cx: &mut Context<StudioApp>) {
+        if !self.open || self.pending.is_some() {
+            return;
+        }
+        let play = std::mem::take(&mut self.start_requested);
+        if !play && self.check_due.is_none_or(|due| now < due) {
+            return;
+        }
+        let Some(receipt) = self.receipt.clone() else {
+            return;
+        };
+        let token = Rc::new(());
+        self.checking_start = play;
+        self.pending = Some(token.clone());
+        cx.spawn(async move |owner, cx| {
+            let good = cx
+                .background_executor()
+                .spawn(async move { receipt.valid() })
+                .await;
+            let _ = owner.update(cx, |s, cx| {
+                let visible = s.tab == crate::app::Tab::Cutscenes
+                    && !s.palette_open
+                    && s.editor_visible()
+                    && s.cutscene_ui.loaded_root == s.output_root();
+                let t = &mut s.cutscene_ui.transport;
+                let seconds = t.position();
+                let m = &mut t.mix;
+                if !m.pending.as_ref().is_some_and(|r| Rc::ptr_eq(r, &token)) {
+                    return;
+                }
+                m.pending = None;
+                m.checking_start = false;
+                m.check_due = Some(Instant::now() + Duration::from_secs(2));
+                if !good {
+                    m.fail("Source changed · Close mix and prepare again".into());
+                    t.sync_voice_frame();
+                    t.waves.refresh = true;
+                    cx.notify();
+                } else if play && visible {
+                    let Some(buffer) = &m.mix else {
+                        return;
+                    };
+                    match buffer.play(seconds, m.silent, Instant::now()) {
+                        Ok(sink) => {
+                            m.sink = Some(sink);
+                            m.error = None;
+                        }
+                        Err(e) => m.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn status(&self) -> Div {
+        let (colour, label) = if let Some(e) = &self.error {
+            (WARN, e.clone())
+        } else if let Some(m) = &self.mix {
+            let peak = if m.peak == 0. {
+                "−∞".to_string()
+            } else {
+                format!("{:+.1}", 20. * m.peak.log10())
+            };
+            let rates = m
+                .rates
+                .iter()
+                .map(|r| format!("{}", *r as f64 / 1000.))
+                .collect::<Vec<_>>()
+                .join("/");
+            let warning = if m.over > 0 {
+                format!(" · {} frames over 0 dBFS", m.over)
+            } else {
+                "".into()
+            };
+            let tail = if m.cropped > 0 {
+                format!(" · {} cut short", m.cropped)
+            } else {
+                "".into()
+            };
+            (
+                if m.over > 0 || m.cropped > 0 {
+                    WARN
+                } else {
+                    MUTED
+                },
+                format!(
+                    "{} voices · {rates} kHz · Peak {peak} dBFS{warning}{tail} · Monitor {:.1} dB",
+                    m.count,
+                    20. * m.gain.log10()
+                ),
+            )
+        } else {
+            (MUTED, "Preparing local voice clips…".into())
+        };
+        div().text_xs().text_color(rgb(colour)).child(label)
+    }
+    pub(super) fn label(&self) -> &'static str {
+        if self.silent {
+            "Voice mix · Silent lab"
+        } else {
+            "Voice mix · Local"
+        }
+    }
+    pub(super) fn checking(&self) -> bool {
+        self.start_requested || self.checking_start
+    }
+    pub(super) fn playable(&self) -> bool {
+        self.mix.is_some()
+    }
+}
+
+impl Transport {
+    pub(super) fn audio_tick(&mut self, now: Instant) -> bool {
+        let Some(active) = &mut self.mix.sink else {
+            return false;
+        };
+        let (seconds, done) = active.position(now);
+        self.mix.cursor = Some(seconds);
+        if done {
+            self.mix.sink = None;
+        }
+        self.sync_voice_frame() || done
+    }
+
+    // Pausing samples a more recent device clock than the preceding draw.
+    // Clamp and display that exact cursor, even while there are no ticks.
+    pub(super) fn sync_voice_frame(&mut self) -> bool {
+        let Some(seconds) = self.mix.cursor else {
+            return false;
+        };
+        let next = ((seconds * RATE + 1e-8).floor() as u64).min(self.last());
+        if self.frame == next {
+            return false;
+        }
+        self.frame = next;
+        self.selected = None;
+        true
+    }
+
+    pub(super) fn pause_voice(&mut self) {
+        self.mix.pause();
+        self.sync_voice_frame();
+    }
+
+    pub(super) fn mix_button(&self, cx: &mut Context<StudioApp>) -> impl IntoElement {
+        let button = button(
+            "story-audio",
+            if self.mix.open {
+                "Close mix"
+            } else {
+                "Mix voices"
+            },
+            ACCENT,
+        )
+        .relative();
+        #[cfg(debug_assertions)]
+        let button = {
+            let target = self.mix.button.clone();
+            button.child(
+                gpui::canvas(|_, _, _| {}, move |b, _, _, _| target.set(Some(b)))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        };
+        button.on_click(cx.listener(|s, _, w, cx| {
+            w.focus(&s.focus, cx);
+            s.open_story_mix(w, cx);
+        }))
+    }
+}
+
+impl StudioApp {
+    fn open_story_mix(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let silent = self.backend.studio().is_none() || crate::app::editor::lab().is_some();
+        if self.tab != crate::app::Tab::Cutscenes
+            || self.palette_open
+            || self.cutscene_ui.loaded_root != self.output_root()
+        {
+            return;
+        }
+        let t = &mut self.cutscene_ui.transport;
+        if t.draft.is_some() {
+            return;
+        }
+        t.started = None;
+        t.dragging = false;
+        t.notice = None;
+        if t.mix.open {
+            t.mix = Monitor::default();
+            cx.notify();
+            return;
+        }
+        let Some((root, rel, plan)) = t.source.clone() else {
+            return;
+        };
+        let Some(text) = t.saved.clone() else {
+            t.notice = Some("Local script required".into());
+            cx.notify();
+            return;
+        };
+        let token = Rc::new(());
+        t.mix = Monitor {
+            open: true,
+            silent,
+            pending: Some(token.clone()),
+            ..Monitor::default()
+        };
+        t.mix.activation = Some(cx.observe_window_activation(w, |s, w, cx| {
+            if !w.is_window_active() {
+                s.cutscene_ui.transport.pause_voice();
+                cx.notify();
+            }
+        }));
+        t.mix.focus = Some(cx.on_blur(&self.focus, w, |s, _, cx| {
+            s.cutscene_ui.transport.pause_voice();
+            cx.notify();
+        }));
+        cx.spawn(async move |owner, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { prepare(root, rel, text, &plan) })
+                .await;
+            let _ = owner.update(cx, |s, cx| {
+                let m = &mut s.cutscene_ui.transport.mix;
+                if !m.pending.as_ref().is_some_and(|r| Rc::ptr_eq(r, &token)) {
+                    return;
+                }
+                m.pending = None;
+                match result {
+                    Ok((buffer, receipt)) => {
+                        m.mix = Some(buffer);
+                        m.receipt = Some(receipt);
+                        m.check_due = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                    Err(e) => m.fail(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use studio_media::audio::{write_wav, PcmBuffer};
+    #[test]
+    fn a_pause_between_draws_keeps_the_frame_and_sample_clock_together() {
+        let plan = cutscene::plan(
+            &cutscene::parse(&TEMPLATE.replace("NAME", "voices")).unwrap(),
+            "voices",
+        )
+        .unwrap();
+        let mut t = Transport {
+            source: Some((".".into(), "test".into(), Arc::new(plan))),
+            frame: 103,
+            selected: Some(0),
+            ..Default::default()
+        };
+        t.mix.cursor = Some(3.4715833333333332);
+        t.pause_voice();
+        assert_eq!(t.frame, 104);
+        assert_eq!(t.selected, None);
+        assert_eq!(t.position(), 3.4715833333333332);
+    }
+
+    #[test]
+    fn voice_receipt_binds_plan_and_clip_bytes_and_refuses_partial_mixes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let rel = "Design/cutscenes/voices.toml";
+        let script = Arc::<str>::from(TEMPLATE.replace("NAME", "voices").replace(
+            "at = 0.5, speaker",
+            "at = 0.5, audio = \"Assets/Tone.wav\", speaker",
+        ));
+        fs::create_dir_all(root.join("Design/cutscenes")).unwrap();
+        fs::create_dir(root.join("Assets")).unwrap();
+        let file = root.join("Assets/Tone.wav");
+        fs::write(root.join(rel), script.as_bytes()).unwrap();
+        let p = cutscene::plan(&cutscene::parse(&script).unwrap(), "voices").unwrap();
+        let build = || prepare(root.clone(), rel.to_owned(), script.clone(), &p);
+        assert!(build().is_err());
+        fs::write(&file, "version https://git-lfs.github.com/spec/v1\n").unwrap();
+        assert!(build().is_err());
+        let pcm = PcmBuffer {
+            channels: 1,
+            sample_rate: 44_100,
+            samples: vec![0.25; 4410],
+        };
+        write_wav(&pcm, &file, 16).unwrap();
+        let (mix, r) = build().unwrap();
+        assert!(r.valid());
+        assert_eq!(mix.count, 1);
+        let partial = Arc::<str>::from(script.replace(
+            "dialogue = [",
+            r#"dialogue = [{line="missing", at=2.5, audio="Assets/Unknown.wav"}, "#,
+        ));
+        fs::write(root.join(rel), partial.as_bytes()).unwrap();
+        let partial_plan = cutscene::plan(&cutscene::parse(&partial).unwrap(), "voices").unwrap();
+        let error = prepare(root.clone(), rel.to_owned(), partial, &partial_plan)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("missing · Missing clip"));
+        fs::write(root.join(rel), script.replace("Hero", "Lead")).unwrap();
+        assert!(!r.valid());
+        assert!(build().is_err());
+        fs::write(root.join(rel), script.as_bytes()).unwrap();
+        let (_, r) = build().unwrap();
+        let mut swapped = fs::read(&file).unwrap();
+        *swapped.last_mut().unwrap() ^= 1;
+        fs::write(&file, swapped).unwrap();
+        assert!(!r.valid());
+    }
+}
