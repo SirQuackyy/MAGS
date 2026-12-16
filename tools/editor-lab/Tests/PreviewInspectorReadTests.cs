@@ -1,0 +1,236 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+// Reflection keeps the disposable EditMode suite independent of the internal
+// bridge assembly. None of these tests changes Selection or saves a scene.
+public sealed class PreviewInspectorReadTests
+{
+    const BindingFlags Internal = BindingFlags.Static | BindingFlags.NonPublic;
+    Type inspector;
+    Scene preview, active;
+    bool dirty;
+    UnityEngine.Object selection;
+    GameObject go;
+
+    [Serializable]
+    public class Settings
+    {
+        public int samples = 42;
+    }
+
+    public class Fields : ScriptableObject
+    {
+        public bool enabledForTest = true;
+        public int count = -3;
+        public long big = 1L << 40;
+        public float strength = 2.25f;
+        public string title = "Lantern";
+        public string longText = new string('x', 300);
+        public Vector2 uv = new Vector2(0.125f, 0.75f);
+        public Vector3 offset = new Vector3(0, -1, 4);
+        public Vector4 data = new Vector4(1, 2, 3, 4);
+        public Color tint = new Color(1, 0.5f, 0.25f, 0.125f);
+        public LightShadows shadows = LightShadows.Soft;
+        public GameObject link;
+        public Settings settings = new Settings();
+        public int[] entries = new int[4096];
+        [HideInInspector] public int hidden = 7;
+    }
+
+    [SetUp]
+    public void SetUp()
+    {
+        if (!File.Exists(".mags-disposable")) Assert.Ignore("Disposable projects only");
+        inspector = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(assembly => assembly.GetType("Studio.AgentBridge.EditorInspector"))
+            .FirstOrDefault(type => type != null);
+        Assert.That(inspector, Is.Not.Null, "Install the Inspector bridge in the lab");
+        active = SceneManager.GetActiveScene();
+        dirty = active.isDirty;
+        selection = Selection.activeObject;
+        preview = EditorSceneManager.NewPreviewScene();
+        go = new GameObject("Inspector read fixture");
+        SceneManager.MoveGameObjectToScene(go, preview);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (preview.IsValid() && preview.isLoaded) EditorSceneManager.ClosePreviewScene(preview);
+        if (!active.IsValid()) return;
+        Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(active));
+        Assert.That(active.isDirty, Is.EqualTo(dirty));
+        Assert.That(Selection.activeObject, Is.EqualTo(selection));
+    }
+
+    object Call(string name, params object[] args) => inspector.GetMethod(name, Internal).Invoke(null, args);
+    string Key(Component component) => (string)Call("Key", component);
+    string Signature(string key = "") => (string)Call("Signature", go, key);
+    JObject Read(string key = "", int page = 0, int fields = 0) =>
+        (JObject)Call("Read", go, new JObject { ["page"]=page, ["key"]=key, ["propertyPage"]=fields });
+
+    void Refused(Action action)
+    {
+        var exception = Assert.Throws<TargetInvocationException>(() => action());
+        Assert.That(exception.InnerException.GetType().Name, Is.EqualTo("CliException"));
+    }
+
+    [Test]
+    public void ComponentPagesKeepDuplicateTypesInOrderAndDoNotRunTheCustomInspector()
+    {
+        var boxes = Enumerable.Range(0, 9).Select(_ => go.AddComponent<BoxCollider>()).ToArray();
+        boxes[0].enabled = false;
+        boxes[7].hideFlags = HideFlags.HideInInspector;
+        var camera = go.AddComponent<Camera>();
+        var before = go.GetComponents<Component>();
+        var undo = Undo.GetCurrentGroup();
+        var wasDirty = preview.isDirty;
+        var first = Read();
+        var last = Read(page: 1);
+        Assert.That((int)first["count"], Is.EqualTo(before.Length));
+        Assert.That((int)first["pages"], Is.EqualTo(2));
+        Assert.That((int)last["page"], Is.EqualTo(1));
+        Assert.That((string)first["signature"], Is.EqualTo((string)last["signature"]));
+        Assert.That((string)first["signature"], Is.EqualTo(Signature()));
+        var rows = first["components"].Concat(last["components"]).ToArray();
+        Assert.That(first["components"].Count(), Is.EqualTo(8));
+        CollectionAssert.AreEqual(before.Select(Key).ToArray(), rows.Select(r => (string)r["key"]).ToArray());
+        Assert.That(rows.Select(r => (string)r["key"]).Distinct().Count(), Is.EqualTo(rows.Length));
+        Assert.That((bool)rows[0]["removable"], Is.False);
+        Assert.That(rows[0]["enabled"].Type, Is.EqualTo(JTokenType.Null));
+        Assert.That((bool)rows[1]["enabled"], Is.False);
+        Assert.That((bool)rows[8]["hidden"], Is.True);
+        Assert.That((bool)rows[8]["removable"], Is.False);
+        Assert.That((bool)rows[8]["toggleable"], Is.False);
+        Assert.That(first["detail"], Is.Null);
+        Refused(() => Read(Key(boxes[7])));
+        Refused(() => Read(page: -1));
+        Refused(() => Read(page: 2));
+        // URP may add data to a camera when Unity creates its native Inspector.
+        // Reading the serialized representation must never trigger that path.
+        var detail = Read(Key(camera), 1);
+        Assert.That((string)detail["detail"]["key"], Is.EqualTo(Key(camera)));
+        CollectionAssert.AreEqual(before, go.GetComponents<Component>());
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+    }
+
+    [Test]
+    public void AllPropertyPagesShareOneSignatureAndOffPageChangesInvalidateIt()
+    {
+        var camera = go.AddComponent<Camera>();
+        var key = Key(camera);
+        var first = Read(key);
+        var signature = (string)first["signature"];
+        Assert.That(signature, Is.EqualTo(Signature(key)));
+        Assert.That(signature.Length, Is.EqualTo(64));
+        int pages = (int)first["detail"]["pages"];
+        Assert.That(pages, Is.GreaterThan(1));
+        var seen = new HashSet<string>();
+        for (int i = 0; i < pages; ++i)
+        {
+            var response = Read(key, fields: i);
+            Assert.That((string)response["signature"], Is.EqualTo(signature));
+            var fields = (JArray)response["detail"]["properties"];
+            Assert.That(fields.Count, Is.InRange(1, 12));
+            foreach (var field in fields)
+                Assert.That(seen.Add((string)field["path"]), Is.True);
+        }
+        Refused(() => Read(key, fields: pages));
+        camera.nearClipPlane = 0.87f;
+        Assert.That((string)Read(key, fields: pages - 1)["signature"], Is.Not.EqualTo(signature));
+    }
+
+    [Test]
+    public void MembershipAndEnabledStateAreCheckedEvenForIdenticalComponentTypes()
+    {
+        var a = go.AddComponent<BoxCollider>();
+        var b = go.AddComponent<BoxCollider>();
+        var key = Key(b);
+        var membership = Signature();
+        var signature = Signature(key);
+        Assert.That(Call("Resolve", go, key), Is.EqualTo(b));
+        a.enabled = false;
+        Assert.That(Signature(), Is.Not.EqualTo(membership));
+        Assert.That(Signature(key), Is.Not.EqualTo(signature));
+        var changed = Signature(key);
+        b.size = Vector3.one * 1.000001f;
+        Assert.That(Signature(key), Is.Not.EqualTo(changed));
+        var before = Signature();
+        UnityEngine.Object.DestroyImmediate(b);
+        go.AddComponent<BoxCollider>();
+        Assert.That(Signature(), Is.Not.EqualTo(before));
+        Refused(() => Call("Resolve", go, key));
+        Refused(() => Read(key));
+    }
+
+    [Test]
+    public void MissingSlotCarriesNoEditIdentityOrToggle()
+    {
+        // Model the null slot returned by GetComponents for a missing script.
+        // Never create a broken script or write a scene file in the test lab.
+        var row = (JObject)Call("Row", null, 5, null);
+        Assert.That((bool)row["missing"], Is.True);
+        Assert.That((bool)row["removable"], Is.False);
+        Assert.That(row["enabled"].Type, Is.EqualTo(JTokenType.Null));
+        Assert.That((string)row["reason"], Is.Not.Empty);
+        Refused(() => Call("Resolve", go, (string)row["key"]));
+    }
+
+    [Test]
+    public void TypedValuesAreExactAndCollectionsAndHiddenChildrenStayReadOnly()
+    {
+        var sample = ScriptableObject.CreateInstance<Fields>();
+        try
+        {
+            sample.link = go;
+            using (var so = new SerializedObject(sample))
+            {
+                JObject Field(string path) => (JObject)Call("Property", so.FindProperty(path));
+                bool Visible(string path) => (bool)Call("Visible", so, path);
+                foreach (var entry in new Dictionary<string, string> {
+                    ["enabledForTest"]="bool", ["count"]="int", ["strength"]="float",
+                    ["title"]="string", ["shadows"]="enum", ["uv"]="vector2",
+                    ["offset"]="vector3", ["data"]="vector4", ["tint"]="color",
+                    ["settings.samples"]="int" })
+                {
+                    Assert.That(Visible(entry.Key), Is.True, entry.Key);
+                    var field = Field(entry.Key);
+                    Assert.That((string)field["kind"], Is.EqualTo(entry.Value), entry.Key);
+                    Assert.That((bool)field["editable"], Is.True, entry.Key);
+                    Assert.That((string)field["path"], Is.EqualTo(entry.Key));
+                }
+                Assert.That((int)Field("count")["value"], Is.EqualTo(-3));
+                Assert.That((double)Field("strength")["value"], Is.EqualTo(2.25));
+                Assert.That((double)Field("tint")["value"][3], Is.EqualTo(0.125));
+                Assert.That((int)Field("settings.samples")["depth"], Is.EqualTo(1));
+                var mode = Field("shadows");
+                int index = (int)mode["value"];
+                Assert.That((string)mode["options"][index], Is.EqualTo("Soft"));
+                foreach (var path in new[] { "big", "longText", "entries", "link", "m_Script" })
+                {
+                    var field = Field(path);
+                    Assert.That((bool)field["editable"], Is.False, path);
+                    Assert.That((string)field["reason"], Is.Not.Empty, path);
+                }
+                Assert.That((string)Field("entries")["kind"], Is.EqualTo("array"));
+                Assert.That((string)Field("link")["kind"], Is.EqualTo("reference"));
+                Assert.That(Visible("entries.Array.data[0]"), Is.False);
+                Assert.That(Visible("hidden"), Is.False);
+                Assert.That(Visible("offset.x"), Is.False);
+                Assert.That(Visible("settings.missing"), Is.False);
+                Assert.That(so.hasModifiedProperties, Is.False);
+            }
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+}
