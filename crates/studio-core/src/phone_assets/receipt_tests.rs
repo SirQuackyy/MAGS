@@ -78,14 +78,65 @@ fn lost_phone_receipt_preserves_sources_and_recovers_without_reimport() -> Resul
     assert_eq!(row.status, ReviewStatus::Pending);
     assert!(db.meta_get(&ImportReceipt::key(id))?.is_none());
     assert!(offer(dir.path(), &row).is_err());
+    // Even if a desktop action passed its preflight before the phone
+    // claimed the writer, the pending row must remain recoverable.
+    let resubmit = || {
+        db.insert_review_item(
+            &row.idea_id,
+            row.asset_id.as_deref(),
+            row.kind,
+            row.role,
+            &wt,
+            STAGED,
+            &serde_json::json!({}),
+            true,
+            "",
+            &[],
+            &row.sha256,
+        )
+    };
+    assert!(resubmit().is_err());
+    assert!(db
+        .decide_review(id, ReviewStatus::Rejected, Some("stale"), None)
+        .is_err());
+    assert!(db
+        .decide_review(id, ReviewStatus::SentBack, Some("stale"), None)
+        .is_err());
     db.with(|c| c.execute_batch("DROP TRIGGER interrupt_receipt"))?;
+    db.meta_set("unrelated", "uncertain")?;
+    let hidden = journal(&wt).with_file_name("parked-by-fixture");
+    fs::rename(journal(&wt), &hidden)?;
+    assert!(
+        review::accept(&db, id).is_err(),
+        "a missing journal must not permit a second import"
+    );
+    assert!(resubmit().is_err());
+    assert!(db
+        .decide_review(id, ReviewStatus::Rejected, Some("stale"), None)
+        .is_err());
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"])?, commit);
+    fs::rename(hidden, journal(&wt))?;
     assert!(accept("original")?.is_none());
     assert!(accept("another")?.is_none());
     assert_eq!(db.meta_get("another")?.as_deref(), Some("stale"));
     let Some(Recovery::Confirm(receipt)) = review::import_plan(&row)?.recovery else {
         anyhow::bail!("Expected a recoverable import");
     };
+    let mut wrong = receipt.clone();
+    wrong.recorded_ms += 1;
+    let marker = journal(&wt).join("commit.json");
+    fs::write(&marker, serde_json::to_vec(&wrong)?)?;
+    assert!(review::recover_receipt(&db, id, &wrong).is_err());
+    assert_eq!(db.meta_get("original")?.as_deref(), Some("uncertain"));
+    assert_eq!(db.review_item(id)?.unwrap().status, ReviewStatus::Pending);
+    fs::write(marker, serde_json::to_vec(&receipt)?)?;
     let recovered = review::recover_receipt(&db, id, &receipt)?;
+    assert_eq!(db.meta_get("original")?.as_deref(), Some("started"));
+    assert_eq!(db.meta_get("another")?.as_deref(), Some("stale"));
+    assert_eq!(db.meta_get("unrelated")?.as_deref(), Some("uncertain"));
+    assert!(accept("original")?.is_none());
+    assert!(accept("after")?.is_none());
+    assert!(review::recover_receipt(&db, id, &receipt).is_err());
     assert_eq!(ImportReceipt::read(&db, &recovered)?, Some(receipt));
     assert_eq!(git(&wt, &["rev-parse", "HEAD"])?, commit);
     assert!(!journal(&wt).exists() && !wt.join(STAGED).exists() && !wt.join(TEXTURE).exists());
@@ -116,6 +167,12 @@ fn rewritten_primary_and_sidecar_are_rejected_before_git_commit() -> Result<()> 
         assert!(db.meta_get(&ImportReceipt::key(id))?.is_none());
         assert!(wt.join(STAGED).exists() && wt.join(TEXTURE).exists());
         assert!(!journal(&wt).exists() && !wt.join(DEST).exists());
+        assert_eq!(db.meta_get("converted")?.as_deref(), Some("failed"));
+        fs::remove_file(wt.join(".gitattributes"))?;
+        assert!(db
+            .phone_asset_decision(dir.path(), id, &hash, "converted", &ReviewDecision::Accept)?
+            .is_none());
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"])?, before);
     }
     Ok(())
 }

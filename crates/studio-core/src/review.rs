@@ -6,7 +6,7 @@ mod import;
 pub use import::{ImportFailure, ImportReceipt};
 pub(crate) use import::{cleanup as cleanup_import, commit_new};
 pub use import::recovery::{recover_receipt, Recovery};
-pub(crate) use import::recovery::require_clear;
+pub(crate) use import::recovery::{require_clear, require_clear_root};
 mod plan;
 pub use plan::{import_plan, ImportChange, ImportPlan};
 
@@ -157,7 +157,7 @@ pub fn accept_compared(db: &Db, id: i64, expected: &ImportPlan) -> Result<(Revie
 fn accept_inner(db: &Db, id: i64, expected: Option<&ImportPlan>) -> Result<(ReviewItem, String)> {
     let (item, _, files) = verified_pending(db, id)?;
     let dest_rel = destination_for(item.kind, &item.idea_id, &item.path)?;
-    db.import_pending(&item, &dest_rel,
+    db.import_pending(&item, &dest_rel, None,
         || import::commit(&item, expected),
         |dir| import::cleanup(&item, &files, dir),
     )?;

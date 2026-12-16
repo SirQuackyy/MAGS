@@ -3,6 +3,7 @@
 //! Tier-2 review items, pitches and telemetry.
 
 mod pause;
+mod phone_receipt;
 mod resource_wait;
 mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
@@ -745,10 +746,11 @@ impl Db {
     #[allow(clippy::too_many_arguments)]
     pub fn insert_review_item(&self, idea: &str, asset_id: Option<&str>, kind: AssetKind, role: Role, worktree: &Path, rel_path: &str, auto_report: &serde_json::Value, auto_pass: bool, notes: &str, previews: &[PathBuf], sha256: &str) -> Result<i64> {
         let auto_report = crate::review::submission_report(worktree, rel_path, auto_report)?;
-        self.with(|conn| {
+        {
+            let conn = self.conn.lock();
             // Two parallel tasks may submit the same relative path. Reserve a
             // writer before reading the previous revision, even across MCP processes.
-            let c = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+            let c = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
             let series = params![idea, role.dir(), worktree.to_string_lossy(), rel_path];
             let prev_rev: i64 = c
                 .query_row(
@@ -757,6 +759,18 @@ impl Db {
                     series,
                     |r| r.get(0),
                 )?;
+            // A new submission must not orphan a committed import whose
+            // confirmation is still recoverable against the pending row.
+            if prev_rev > 0 {
+                crate::review::require_clear_root(worktree)?;
+                let previous: Option<i64> = c.query_row(
+                    "SELECT id FROM review_items WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4
+                     AND status IN ('pending','sent-back') ORDER BY revision DESC LIMIT 1",
+                    series, |r| r.get(0)).optional()?;
+                if let Some(id) = previous {
+                    phone_receipt::reconcile(&c, id, None)?;
+                }
+            }
             c.execute(
                 "UPDATE review_items SET status='superseded'
                  WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4 AND status IN ('pending','sent-back')",
@@ -784,7 +798,7 @@ impl Db {
             let id = c.last_insert_rowid();
             c.commit()?;
             Ok(id)
-        })
+        }
     }
 
     pub fn review_items(&self, status: Option<ReviewStatus>) -> Result<Vec<ReviewItem>> {
@@ -871,7 +885,8 @@ impl Db {
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT 1 FROM meta WHERE key=?1",[ticket],|_|Ok(())).optional()?.is_some(){return Ok(None)}
         let row=tx.query_row("SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",[id],row_to_review).optional()?;
-        let Some(mut item)=row.filter(|i|crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
+        let parked = phone_receipt::pending(&tx, id)?;
+        let Some(mut item)=row.filter(|i|!parked && crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
             tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
             tx.commit()?;
             return Ok(None)
@@ -883,12 +898,11 @@ impl Db {
             let (receipt, dir, included) = match crate::phone_assets::import(root, &item, expected) {
                 Ok(result) => result,
                 Err(e) => {
-                    if matches!(e.downcast_ref::<crate::review::ImportFailure>(),
+                    let outcome = if matches!(e.downcast_ref::<crate::review::ImportFailure>(),
                         Some(crate::review::ImportFailure::Inspect))
-                    {
-                        tx.execute("INSERT INTO meta(key,value) VALUES(?1,'uncertain')", [ticket])?;
-                        tx.commit()?;
-                    }
+                    { "uncertain" } else { "failed" };
+                    tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", params![ticket,outcome])?;
+                    tx.commit()?;
                     return Err(e);
                 }
             };
@@ -911,7 +925,7 @@ impl Db {
                 // A failed COMMIT can have an unknown outcome. Never overwrite
                 // a confirmed ticket. The worktree journal independently prevents
                 // replay if SQLite remains unavailable.
-                let _ = conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'uncertain')", [ticket]);
+                let _ = phone_receipt::park(&conn, ticket, &receipt);
                 return Err(crate::review::ImportFailure::Inspect.into());
             }
             crate::review::cleanup_import(&item, &included, &dir);
@@ -935,20 +949,28 @@ impl Db {
 
     pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
         let expected = if status == ReviewStatus::Pending { "sent-back" } else { "pending" };
-        let changed = self.with(|c| {
-            c.execute(
-                "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1 AND status=?6",
-                params![id, enum_str(&status), feedback, destination, now_ms(),expected],
-            )
-        })?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if expected == "pending" {
+            // A concurrent import may have parked a journal since the UI's preflight.
+            let root: String = tx.query_row("SELECT worktree FROM review_items WHERE id=?1",
+                [id], |r| r.get(0))?;
+            crate::review::require_clear_root(Path::new(&root))?;
+            phone_receipt::reconcile(&tx, id, None)?;
+        }
+        let changed = tx.execute(
+            "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1 AND status=?6",
+            params![id, enum_str(&status), feedback, destination, now_ms(),expected],
+        )?;
         anyhow::ensure!(changed == 1, "review changed, refresh before deciding");
+        tx.commit()?;
         Ok(())
     }
 
     // Reserve the exact pending revision before touching files. No competing decision or
     // resubmission can interleave with the move. A failed Git operation may still require
     // manual worktree recovery and must never be retried automatically.
-    pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, apply: impl FnOnce() -> Result<(crate::review::ImportReceipt, PathBuf)>, cleanup: impl FnOnce(&Path)) -> Result<()> {
+    pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, recovery: Option<&crate::review::ImportReceipt>, apply: impl FnOnce() -> Result<(crate::review::ImportReceipt, PathBuf)>, cleanup: impl FnOnce(&Path)) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let bound: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='plan-v1:'||?1)",
@@ -961,6 +983,9 @@ impl Db {
             params![item.id, dest, now_ms(), item.revision, item.sha256],
         )?;
         anyhow::ensure!(changed == 1, "review changed, refresh before importing");
+        // Consume only the exact parked receipt. An error below rolls back
+        // the ticket transition along with the rest of the review.
+        phone_receipt::reconcile(&tx, item.id, recovery)?;
         let (receipt, dir) = apply()?;
         // Once Git has committed, an unconfirmed SQLite receipt must never
         // turn into a replay. Keep the worktree journal for reconciliation.

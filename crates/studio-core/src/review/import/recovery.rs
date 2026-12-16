@@ -24,7 +24,11 @@ pub(crate) fn journal(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 pub(crate) fn require_clear(item: &ReviewItem) -> Result<()> {
-    if journal(&item.worktree)?.is_some() {
+    require_clear_root(&item.worktree)
+}
+
+pub(crate) fn require_clear_root(root: &Path) -> Result<()> {
+    if journal(root)?.is_some() {
         return Err(ImportFailure::Inspect.into());
     }
     Ok(())
@@ -148,6 +152,7 @@ pub fn recover_receipt(db: &Db, id: i64, expected: &ImportReceipt) -> Result<Rev
     db.import_pending(
         &item,
         &dest,
+        Some(expected),
         || {
             let plan = import_plan(&item)?;
             let Some(Recovery::Confirm(receipt)) = plan.recovery else {
