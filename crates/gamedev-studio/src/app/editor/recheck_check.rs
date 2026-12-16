@@ -107,6 +107,7 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         None,
     )?;
     studio.db.set_gate(&id, GateState::Approved)?;
+    let code = !scene_review() && !image_review();
     if quick {
         let blueprint = studio_core::blueprint::quick_edit_blueprint("Adjust the orchard limit");
         let mut tasks: Vec<_> = blueprint.to_dag()?.nodes().cloned().collect();
@@ -116,21 +117,40 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         studio.db.set_blueprint(&id, &blueprint)?;
         studio.db.upsert_tasks(&id, &tasks)?;
     } else {
-        studio.db.upsert_tasks(
-            &id,
-            &[TaskNode {
-                id: "review".into(),
-                title: "Fixture checks".into(),
+        let mut tasks = vec![];
+        if code {
+            tasks.push(TaskNode {
+                id: "scoring".into(),
+                title: "Update orchard scoring".into(),
                 detail: String::new(),
                 deps: vec![],
                 consumes_assets: vec![],
                 attempts: 1,
                 status: TaskStatus::Done,
-                role: Role::QaTelemetry,
-            }],
-        )?;
+                role: Role::UnitySystems,
+            });
+        }
+        tasks.push(TaskNode {
+            id: "review".into(),
+            title: "Fixture checks".into(),
+            detail: String::new(),
+            deps: tasks.iter().map(|n| n.id.clone()).collect(),
+            consumes_assets: vec![],
+            attempts: 1,
+            status: TaskStatus::Done,
+            role: Role::QaTelemetry,
+        });
+        studio.db.upsert_tasks(&id, &tasks)?;
+        studio.worktrees.ensure(Role::QaTelemetry, &id)?;
     }
-    let wt = studio.worktrees.ensure_integration(&id)?.path;
+    // The verifier audits each declared role and owns candidate publication.
+    // Code revisions must share an ancestry for the concurrent update below.
+    let integration = studio.worktrees.ensure_integration(&id)?.path;
+    let wt = if code {
+        studio.worktrees.ensure(Role::UnitySystems, &id)?.path
+    } else {
+        integration
+    };
     if scene_review() {
         fs::copy(pair.join("after.unity"), wt.join(SCENE))?;
     } else if image_review() {
@@ -191,13 +211,45 @@ impl StudioApp {
     }
 }
 
+fn checked(studio: &Studio, id: &str) -> Result<studio_core::engine::CheckedMerge> {
+    let target = studio.checked_merge_target(id)?;
+    let raw = studio
+        .db
+        .meta_get(&format!("verified-v1:{id}"))?
+        .ok_or_else(|| anyhow::anyhow!("native verification receipt missing"))?;
+    let proof: Value = serde_json::from_str(&raw)?;
+    let tree = git(
+        &studio.paths.root,
+        &["rev-parse", &format!("{}^{{tree}}", target.head)],
+    )?;
+    ensure!(
+        proof["inputs"]["branch"] == target.branch
+            && proof["inputs"]["base"] == target.base
+            && proof["inputs"]["green"] == target.head
+            && proof["head"] == target.head
+            && proof["tree"] == tree.trim()
+            && proof["checked"] == target.checked_ms
+            && proof["checks"]
+                .as_array()
+                .is_some_and(|checks| !checks.is_empty()),
+        "displayed target is not the verified candidate"
+    );
+    println!(
+        "MAGS_CHECK_PROOF {}",
+        json!({
+            "base":target.base, "head":target.head, "tree":tree.trim(), "checked":target.checked_ms,
+        })
+    );
+    Ok(target)
+}
+
 async fn replay(
     this: gpui::WeakEntity<StudioApp>,
     cx: &mut gpui::AsyncApp,
     studio: &Arc<Studio>,
     id: &str,
 ) -> Result<()> {
-    let base = studio.checked_merge_target(id)?.base;
+    let base = checked(studio, id)?.base;
     let quick = studio.is_quick_edit(id);
     let discard = std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("discard");
     this.update(cx, |app, cx| -> Result<()> {
@@ -230,6 +282,7 @@ async fn replay(
     };
     let mut candidate = String::new();
     let mut concurrent_change = false;
+    let mut rechecks = 0;
     let steps: &[&str] = if scene_review() {
         &[
             "rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish",
@@ -367,30 +420,40 @@ async fn replay(
         } else if step == "rv-revert-yes" && !concurrent_change {
             concurrent_change = true;
             ensure!(trace["confirm"] == LIMIT);
+            let role = studio.worktrees.ensure(Role::UnitySystems, id)?.path;
             fs::write(
-                wt.join(LIMIT),
+                role.join(LIMIT),
                 "class Limit { public const int Goal = 14; }\n",
             )?;
-            commit_all(&wt, "Concurrent change while confirmation is open")?;
+            commit_all(&role, "Concurrent change while confirmation is open")?;
+            ensure!(
+                studio.checked_merge_target(id).is_err(),
+                "role change left a stale proof usable"
+            );
         } else if step == "rv-recheck" {
             ensure!(trace["available"] == false && trace["retry"] == true);
-            let limit = fs::read_to_string(wt.join(LIMIT))?;
-            ensure!(limit.contains(
-                if trace["files"]
-                    .as_array()
-                    .is_some_and(|files| files.len() == 2)
-                {
-                    "Goal = 14"
-                } else {
-                    "Goal = 3"
-                }
-            ));
+            let private = studio.worktrees.path_for(&format!("candidate-{id}"));
+            let published = fs::read_to_string(wt.join(LIMIT))?;
+            let pending = fs::read_to_string(private.join(LIMIT))?;
+            match rechecks {
+                0 => ensure!(
+                    published.contains("Goal = 10") && pending == published,
+                    "stale action changed the candidate before checking the new input"
+                ),
+                1 => ensure!(
+                    published.contains("Goal = 14") && pending.contains("Goal = 3"),
+                    "revert must remain private until rechecked"
+                ),
+                _ => anyhow::bail!("unexpected recheck"),
+            }
+            ensure!(studio.checked_merge_target(id).is_err());
+            rechecks += 1;
         } else if step == "rv-merge" {
             if let Some(bytes) = original_image.as_ref() {
                 ensure!(trace["image"].as_str().is_some_and(|s| s.contains("9.4%")));
                 fs::write(wt.join(ICON), bytes)?;
             }
-            let target = studio.checked_merge_target(id)?;
+            let target = checked(studio, id)?;
             ensure!(
                 trace["head"] == target.head
                     && trace["files"]

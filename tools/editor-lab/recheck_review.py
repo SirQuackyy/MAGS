@@ -57,6 +57,13 @@ def run(args):
         return subprocess.check_output(["git", *args], cwd=root, env=env, text=True, timeout=10).strip()
 
     need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
+    proofs = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("MAGS_CHECK_PROOF ")]
+    need(len(proofs) == (1 if args.scenario == "discard" else 2), "Missing candidate proof")
+    for proof in proofs:
+        need(proof["checked"] > 0 and proof["base"] == result["base"] and
+             proof["tree"] == git("rev-parse", proof["head"] + "^{tree}"), "Wrong proof revision")
+    if args.scenario != "discard":
+        need(proofs[-1]["head"] == result["candidate"], "Applied an unchecked revision")
     if args.scenario == "scene":
         need([s["step"] for s in steps] == ["rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish"],
              "Incomplete scene review")
