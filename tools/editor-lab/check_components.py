@@ -1,6 +1,7 @@
 """One native GPUI Inspector replay on a clean, attached North Pier lab.
 
-Default mode only selects and reads. --write permits one Is Trigger change and
+Default mode only selects and reads. --keys exercises the keyboard picker
+without editing. --write separately permits one Is Trigger change and
 one verified Ctrl+Z. A rejected or lost receipt is terminal. No save or replay.
 """
 import argparse
@@ -42,7 +43,19 @@ def fingerprint(root):
     return {"files": count, "sha256": digest.hexdigest()}
 
 
-def check_trace(log, write):
+KEYS = [
+    ("key-down", "Row(0)", "down"), ("key-up", "Row(1)", "up"),
+    ("key-end", "Row(0)", "end"), ("key-next", "Row(7)", "down"),
+    ("key-prev", "Row(0)", "up"), ("key-home", "Row(7)", "home"),
+    ("key-search", "Row(0)", "/"), ("key-held", "Row(0)", "enter"),
+    ("key-ime", "Row(0)", "enter"), ("key-review", "Row(0)", "enter"),
+    ("key-repeat", "Review", "enter"), ("key-cancel", "Review", "escape"),
+    ("key-close", "Row(0)", "escape"),
+]
+
+
+def check_trace(log, write, keys=False):
+    need(not (write and keys), "Keyboard replay must be read only")
     lines = log.splitlines()
     need(not any(s.startswith(("MAGS_COMPONENT_FAILED", "MAGS_INPUT_TIMEOUT")) for s in lines),
          "Driver stopped. Check Unity before another run.")
@@ -61,19 +74,29 @@ def check_trace(log, write):
     if base["pages"] > 1:
         steps += ["property-next", "property-prev"]
     steps += ["component-fold", "component-search", "cancel-search", "component-search",
-              "search", "catalog-next", "catalog-prev", "component-search", "search",
-              "component-add-rigidbody", "component-cancel", "component-close", "component-read-box"]
-    steps += ["property-next"] * base["page"]
+              "search", "catalog-next", "catalog-prev"]
+    if keys:
+        steps += [step for step, _, _ in KEYS[:7]] + ["search"] + [step for step, _, _ in KEYS[7:]]
+    else:
+        steps += ["component-search", "search", "component-add-rigidbody", "component-cancel", "component-close"]
+    steps += ["component-read-box"] + ["property-next"] * base["page"]
+    expected_keys = [{"step": step, "from": owner, "key": key, "held": step == "key-held",
+                      "ime": step == "key-ime"} for step, owner, key in KEYS] if keys else []
+    need(rows("MAGS_COMPONENT_KEY ") == expected_keys, "Unexpected key, order or focused picker control")
     need([e["step"] for e in events] == steps, "Missing, duplicated or reordered panel input")
     for event in events:
         step = event["step"]
         need(event["revision"] == base["revision"]
-             and event["field"] is (step == "component-search")
-             and event["confirm"] is (step == "component-add-rigidbody"), "Read-only step changed data")
+             and event["field"] is (step in ("component-search", "key-search"))
+             and event["confirm"] is (step in ("component-add-rigidbody", "key-review", "key-repeat")),
+             "Read-only step changed data")
+        if step.startswith("key-"):
+            page = None if step == "key-close" else int(step == "key-next")
+            need(event["catalogPage"] == page, "Unexpected keyboard result page")
         if step in ("catalog-next", "catalog-prev"):
             need(event["catalogPage"] == int(step == "catalog-next"), "Catalog page did not change")
     clicks = [s.split(" ", 1)[1] for s in lines if s.startswith("MAGS_COMPONENT_CLICK ")]
-    expected = [s for s in steps if s not in ("ctrl-3", "cancel-search", "search")]
+    expected = [s for s in steps if not s.startswith("key-") and s not in ("ctrl-3", "cancel-search", "search")]
     need(clicks == expected + ["property-is-trigger"] * int(write), "Duplicate or unrelated click")
     receipts = []
     for line in lines:
@@ -82,7 +105,7 @@ def check_trace(log, write):
             need(match, "Unexpected or failed command")
             receipts.append(match[1])
     reads = {"component-read-box", "component-fold", "property-next", "property-prev",
-             "search", "catalog-next", "catalog-prev"}
+             "search", "catalog-next", "catalog-prev", "key-next", "key-prev"}
     expected = ["select"] + ["inspect" for s in steps if s in reads]
     if write:
         expected += ["inspect", "undo", "snapshot"]
@@ -136,6 +159,8 @@ def run(args):
                MAGS_COMPONENT_PID=str(args.pid), MAGS_COMPONENT_EPOCH=epoch)
     if args.write:
         env["MAGS_COMPONENT_WRITE"] = "1"
+    if args.keys:
+        env["MAGS_COMPONENT_KEYS"] = "1"
     log = out / "input.log"
     try:
         with log.open("x") as f:
@@ -145,7 +170,7 @@ def run(args):
         final = fingerprint(root)
         (out / "hashes.json").write_text(json.dumps({"before": original, "after": final}, indent=2))
         need(original == final, "Unexpected change to project source files")
-    base, steps, receipts = check_trace(log.read_text(), args.write)
+    base, steps, receipts = check_trace(log.read_text(), args.write, args.keys)
     after = read("snapshot")
     need(after["selection"]["id"] == identity and after["rows"] == before["rows"]
          and (args.write or after["dirty"] is False), "Selection, scene or hierarchy changed")
@@ -159,7 +184,7 @@ def run(args):
          "Serialized component bytes or Is Trigger changed")
     result = dict(verified="live local", steps=steps, receipts=receipts, edits=int(args.write),
                   undo=int(args.write), sameSignature=True, sourceUnchanged=True,
-                  trigger=True, dirty=state["dirty"], saved=False)
+                  trigger=True, dirty=state["dirty"], saved=False, pickerKeys=len(KEYS) if args.keys else 0)
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 
@@ -170,5 +195,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--write", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true")
+    mode.add_argument("--keys", action="store_true")
     run(parser.parse_args())

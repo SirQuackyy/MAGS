@@ -1,5 +1,6 @@
 //! Native window input for one marked and attached North Pier fixture only.
 //! No simulated operating-system input, retries of gestures, saves or fallback.
+use super::ui::catalog::Spot;
 use super::*;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
@@ -264,6 +265,10 @@ impl Replay {
 
     async fn search(&self, cx: &mut AsyncApp, query: Option<&str>) -> Result<()> {
         self.press(cx, "component-search").await?;
+        self.search_input(cx, query).await
+    }
+
+    async fn search_input(&self, cx: &mut AsyncApp, query: Option<&str>) -> Result<()> {
         let input = self.clean(cx, |c| {
             let field = c
                 .field
@@ -305,11 +310,107 @@ impl Replay {
     }
 }
 
+impl Replay {
+    /// Verify where focus landed naturally. Do not set focus or call the picker
+    /// commands here. Dispatch both events to catch key-up activation as well.
+    async fn picker_key(&self, cx: &mut AsyncApp, from: Spot, step: &str, key: &str) -> Result<()> {
+        let held = step == "key-held";
+        let ime = step == "key-ime";
+        for _ in 0..20 {
+            wait(cx, 75).await;
+            let Some(owner) = self.clean(cx, |c| {
+                ensure!(!c.pending && c.field.is_none() && !c.catalog.is_null());
+                ensure!(c.confirm.is_some() == (from == Spot::Review));
+                Ok(c.picker.mounted(from))
+            })?
+            else {
+                continue;
+            };
+            if cx.update_window(self.window, |_, w, cx| {
+                if !w.is_window_active() || !owner.is_focused(w) {
+                    return false;
+                }
+                let keystroke = Keystroke::parse(key).unwrap();
+                println!(
+                    "MAGS_COMPONENT_KEY {}",
+                    json!({"step":step,"from":format!("{from:?}"),
+                    "key":key,"held":held,"ime":ime})
+                );
+                w.dispatch_event(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: held,
+                        prefer_character_input: ime,
+                    }),
+                    cx,
+                );
+                w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                true
+            })? {
+                return self.idle(cx, step).await;
+            }
+        }
+        anyhow::bail!("wrong picker focus at {step}, expected {from:?}")
+    }
+
+    async fn navigate_picker(&self, cx: &mut AsyncApp) -> Result<()> {
+        use Spot::Row;
+        self.clean(cx, |c| {
+            ensure!(
+                c.catalog["page"] == 0
+                    && c.catalog["pages"].as_u64().is_some_and(|p| p >= 2)
+                    && c.catalog["items"]
+                        .as_array()
+                        .is_some_and(|items| items.len() == 8)
+            );
+            Ok(())
+        })?;
+        for (from, step, key, page) in [
+            (Row(0), "key-down", "down", 0),
+            (Row(1), "key-up", "up", 0),
+            (Row(0), "key-end", "end", 0),
+            (Row(7), "key-next", "down", 1),
+            (Row(0), "key-prev", "up", 0),
+            (Row(7), "key-home", "home", 0),
+            (Row(0), "key-search", "/", 0),
+        ] {
+            self.picker_key(cx, from, step, key).await?;
+            self.clean(cx, |c| {
+                ensure!(
+                    c.catalog["page"] == page
+                        && c.confirm.is_none()
+                        && c.field.is_some() == (step == "key-search"),
+                    "picker moved unexpectedly at {step}"
+                );
+                Ok(())
+            })?;
+        }
+        self.search_input(cx, Some("Rigidbody")).await?;
+        self.clean(cx, |c| {
+            let first = &c.catalog["items"][0];
+            ensure!(
+                first["type"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("UnityEngine.Rigidbody,"))
+                    && first["reason"] == "",
+                "no eligible Rigidbody in the first row"
+            );
+            Ok(())
+        })?;
+        for step in ["key-held", "key-ime", "key-review"] {
+            self.picker_key(cx, Row(0), step, "enter").await?;
+        }
+        Ok(())
+    }
+}
+
 async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> Result<()> {
     let id = std::env::var("MAGS_COMPONENT_ID")?;
     let epoch = std::env::var("MAGS_COMPONENT_EPOCH")?;
     let pid = std::env::var("MAGS_COMPONENT_PID")?.parse::<u32>()?;
     let write = std::env::var("MAGS_COMPONENT_WRITE").as_deref() == Ok("1");
+    let keys = std::env::var("MAGS_COMPONENT_KEYS").as_deref() == Ok("1");
+    ensure!(!(write && keys), "keep the keyboard replay read only");
     ensure!(id.starts_with("GlobalObjectId_") && !epoch.is_empty() && pid > 0);
     let lab = root.clone();
     let session = app
@@ -463,8 +564,12 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
             Ok(())
         })?;
     }
-    test.search(cx, Some("Rigidbody")).await?;
-    test.press(cx, "component-add-rigidbody").await?;
+    if keys {
+        test.navigate_picker(cx).await?;
+    } else {
+        test.search(cx, Some("Rigidbody")).await?;
+        test.press(cx, "component-add-rigidbody").await?;
+    }
     test.clean(cx, |c| {
         let Some(q) = &c.confirm else {
             anyhow::bail!("no Add prompt")
@@ -479,12 +584,36 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         );
         Ok(())
     })?;
-    test.press(cx, "component-cancel").await?;
+    if keys {
+        let ticket = test.clean(cx, |c| Ok(c.token.clone()))?;
+        test.picker_key(cx, Spot::Review, "key-repeat", "enter")
+            .await?;
+        test.clean(cx, |c| {
+            ensure!(
+                c.accepts(&ticket) && c.confirm.as_ref().is_some_and(|a| a["op"] == "add"),
+                "Enter escaped or changed the pending review"
+            );
+            Ok(())
+        })?;
+        test.picker_key(cx, Spot::Review, "key-cancel", "escape")
+            .await?;
+    } else {
+        test.press(cx, "component-cancel").await?;
+    }
     test.clean(cx, |c| {
         ensure!(c.confirm.is_none() && c.catalog["query"] == "Rigidbody");
         Ok(())
     })?;
-    test.press(cx, "component-close").await?;
+    if keys {
+        test.picker_key(cx, Spot::Row(0), "key-close", "escape")
+            .await?;
+        ensure!(
+            cx.update_window(window, |_, w, _| w.is_window_active() && pane.is_focused(w))?,
+            "closing the picker lost the owning pane"
+        );
+    } else {
+        test.press(cx, "component-close").await?;
+    }
     test.clean(cx, |c| {
         ensure!(c.catalog.is_null());
         Ok(())
