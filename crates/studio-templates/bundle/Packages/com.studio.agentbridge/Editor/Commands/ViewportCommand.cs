@@ -72,6 +72,14 @@ namespace Studio.AgentBridge
             return false;
         }
 
+        public bool Unlock(GameObject selected,string session,long stream)
+        {
+            if (session!=Session || stream<0 || Stream!=stream || target!=selected || !Matches(selected))
+                return false;
+            Clear();
+            return true;
+        }
+
         public bool Track(Transform camera,GameObject selected)
         {
             if (!Matches(selected)) return false;
@@ -182,7 +190,16 @@ namespace Studio.AgentBridge
             var follow=active.follow;
             bool locked=follow.Matches(selected);
             return new JObject { ["version"]=1, ["session"]=follow.Session,
-                ["target"]=locked ? id : "", ["stream"]=follow.Stream };
+                ["target"]=locked ? id : "", ["stream"]=follow.Stream,
+                ["ack"]=active.acknowledged, ["checkedMs"]=Bridge.UtcNowMs() };
+        }
+
+        internal static void Unlock(GameObject selected,JObject args)
+        {
+            if (active==null || !active.navigation || active.lost || !active.camera ||
+                active.owner!=(string)args["owner"] || args["stream"]?.Type!=JTokenType.Integer ||
+                !active.follow.Unlock(selected,(string)args["followSession"],(long)args["stream"]))
+                throw new CliException("Camera or selection changed. Refresh the preview.");
         }
 
         // Move only the hidden preview camera. Include every descendant
@@ -198,11 +215,7 @@ namespace Studio.AgentBridge
                     (string)args["followSession"]!=active.follow.Session ||
                     args["stream"]?.Type!=JTokenType.Integer || (long)args["stream"]<0)
                     throw new CliException("Camera changed. Check the preview before following.");
-                if (!(bool)enabled)
-                {
-                    active.follow.Clear();
-                    return; // Unlock in place without changing the current shot.
-                }
+                if (!(bool)enabled) throw new CliException("Invalid follow request");
             }
             var cam=active.camera;
             var parts=go.GetComponentsInChildren<Renderer>(true);

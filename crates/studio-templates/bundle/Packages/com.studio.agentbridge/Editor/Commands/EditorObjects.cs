@@ -230,6 +230,19 @@ namespace Studio.AgentBridge
             {
                 target=null; gesture=null; return state;
             }
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            // The followed object can move between status and key-up. Unlock
+            // only that exact camera and target, without framing or editing.
+            if (op=="frame" && args["follow"]?.Type==JTokenType.Boolean && !(bool)args["follow"])
+            {
+                var current=Selection.activeGameObject;
+                if (!current || Id(current)!=(string)args["id"] || EditorApplication.isPlayingOrWillChangePlaymode ||
+                    (target && EditorApplication.timeSinceStartup<expires) || PrefabStageUtility.GetCurrentPrefabStage()!=null)
+                    throw new CliException("Selection changed or busy");
+                ViewportCommand.Unlock(current,args);
+                return State();
+            }
+#endif
             if ((long?)args["revision"]!=revision) throw new CliException("Stale revision. Refresh selection.");
             if (target && EditorApplication.timeSinceStartup>=expires) target=null;
             if (target && op!="commit") throw new CliException("An edit is in progress");

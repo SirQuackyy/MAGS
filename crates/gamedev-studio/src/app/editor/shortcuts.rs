@@ -351,6 +351,15 @@ impl Editor {
         {
             return None;
         }
+        // Discard a queued pre-pan reply. If motion was dropped, a new
+        // status sampled after its 250 ms lifetime can confirm state again.
+        if let Some((stream, sent)) = self.follow_motion {
+            if picture.stream == stream && status["ack"].as_u64()? < sent
+                && status["checkedMs"].as_u64()? < sent.saturating_add(300)
+            {
+                return None;
+            }
+        }
         match status["target"].as_str()? {
             "" if status["stream"] == -1 => Some(false),
             selected if selected == id && status["stream"] == picture.stream => Some(true),
@@ -1354,6 +1363,29 @@ mod tests {
         e.toggle_follow();
         assert!(matches!(ops.try_recv().unwrap().0, Operation::Objects(v)
             if v["action"] == "frame" && v["follow"] == false && v["stream"] == 4));
+    }
+
+    #[test]
+    fn a_queued_follow_status_cannot_restore_the_lock_after_a_reset() {
+        let (mut e, _) = follow_editor();
+        e.state["cameraFollow"]["stream"] = json!(4);
+        e.state["cameraFollow"]["target"] = json!("A");
+        e.state["cameraFollow"]["ack"] = json!(1);
+        e.state["cameraFollow"]["checkedMs"] = json!(1);
+        let mut delayed = e.state.clone();
+        e.reset_camera();
+        let (_, sent) = e.follow_motion.unwrap();
+        e.received(Reply::Poll(delayed.clone()));
+        assert_eq!(e.follow_state(), None);
+        delayed["cameraFollow"]["checkedMs"] = json!(sent + 301);
+        e.received(Reply::Poll(delayed.clone()));
+        assert_eq!(e.follow_state(), Some(true));
+        delayed["cameraFollow"]["checkedMs"] = json!(sent);
+        delayed["cameraFollow"]["ack"] = json!(sent);
+        delayed["cameraFollow"]["stream"] = json!(-1);
+        delayed["cameraFollow"]["target"] = json!("");
+        e.received(Reply::Poll(delayed));
+        assert_eq!(e.follow_state(), Some(false));
     }
 
     #[test]

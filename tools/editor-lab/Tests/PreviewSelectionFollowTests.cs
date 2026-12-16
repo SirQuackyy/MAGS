@@ -92,6 +92,22 @@ public class PreviewSelectionFollowTests
         Assert.AreEqual(keep ? before+Vector3.right : before,view.transform.position);
     }
 
+    [Test]
+    public void UnlockIsBoundToTheOriginalTargetAndCameraEvenAfterParentMotion()
+    {
+        var session=(string)type.GetField("Session").GetValue(follow);
+        var before=view.transform.position;
+        root.transform.position+=Vector3.up;
+        Assert.IsFalse((bool)Call("Unlock",selected,"replaced",3L));
+        Assert.IsFalse((bool)Call("Unlock",selected,session,4L));
+        Assert.IsFalse((bool)Call("Unlock",root,session,3L));
+        Assert.AreEqual(3L,Stream);
+        Assert.IsTrue((bool)Call("Unlock",selected,session,3L));
+        Assert.IsFalse((bool)Call("Unlock",selected,session,3L));
+        Assert.AreEqual(-1L,Stream);
+        Assert.AreEqual(before,view.transform.position);
+    }
+
     [TestCase("changed")]
     [TestCase("lost")]
     [TestCase("destroyed")]

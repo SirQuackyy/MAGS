@@ -357,6 +357,9 @@ async fn work(
                 let Ok((op,start))=op else {break};
                 if rx.is_closed(){break}
                 if let Operation::Objects(args) = &op {
+                    if args["action"] == "frame" && args.get("follow").is_some() {
+                        ensure!(save_origin(&root), "Project changed. Reconnect before following.");
+                    }
                     if EditorSession::save_dialog(args) {
                         ensure!(save_origin(&root), "Project changed. Reconnect before saving.");
                         let action = if args["action"] == "save" { "save" } else { "saveAs" };
@@ -517,6 +520,7 @@ pub(super) struct Editor {
     tree: hierarchy::Hierarchy,
     rename: Option<Box<rename::Draft>>,
     tree_revision: Value,
+    follow_motion: Option<(u64, u64)>,
     reference: Option<Value>,
     state: Value,
     version: String,
