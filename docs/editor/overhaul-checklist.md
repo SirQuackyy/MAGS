@@ -88,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 61 have partial Mac input evidence. The other 13 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 62 have partial Mac input evidence. The other 12 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -405,6 +405,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
+- [x] Open the second Music layer from the Inspector, view its three-second source waveform paused beside a saved Scene, and return to the same cue and layer with Escape. The two decoded stems and project hashes were checked in the Mac fixture at `b2bfdc8`.
 - [x] Inspect the loudest sample, first overloaded frame and overlapping voice cues. Jump to a selected region, invalidate a changed recording and reopen the mix through a silent output.
 - [x] Compare built-in and saved lighting presets on the same local material study. Pin one side, lock exposure, adjust the sun and reset. The cached Scene and project files stayed unchanged.
 - [ ] Preview applied lighting presets through the same Unity camera at matched exposure. Verify linked instances, overrides, restore, application and separate baking.
@@ -507,6 +508,7 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 - [x] Check the exact main or registered integration WebGL destination in core tests. Refuse foreign or missing output. Clear obsolete Run results on build start and failure. Player launches are unverified.
 - [x] Open the chooser by Ctrl+Shift+B and Cmd+Shift+B. Browse six targets without saving, check Android and WebGL once each, follow a missing scene to page two, cancel and persist only via Use target. Mac input against a protocol fixture.
 - [x] Read installed player modules and ordered enabled scenes for six targets from an attached Editor. Exercise stale target results, old-peer fallback, scene paging and issue selection separately in a GPUI fixture.
+- [x] Dispatch F5 through the recorded macOS build even while WebGL is selected. Refuse missing, foreign, replaced, in-progress and failed results. The test intercepted the final launch.
 - [ ] Complete profile editing, runner and signing diagnostics, scene reordering, logs and release evidence. Test Build and Run separately from Publish.
 - [ ] Complete setup, update, keys, local trust, budgets, per-role execution, model, tools, gates and autopilot. Audit every destination.
 
@@ -518,7 +520,7 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-61 Mac rows have partial input evidence, including fallbacks and tool selection. The other 13 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+62 Mac rows have partial input evidence, including fallbacks and tool selection. The other 12 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
@@ -981,7 +983,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K66 | Build · Build and Run | Ctrl+B | Cmd+B | Preview target and prerequisites. Require valid build destination. Legacy profile uses BuildDev. | partial · scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys. |
 | K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial · panels-final.log · Ctrl and Cmd palette · combined64/keyboard/acceptance/input.log |
 | K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | guard only · scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested. |
-| K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | guard only · scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested. |
+| K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | partial · combined64/studio70d-f5/verified.json · Eleven GPUI F5 inputs against disposable SQLite records. Verified and restored macOS results reached the observer while WebGL was selected. Held input and composer focus were suppressed. Stale or invalid outputs were refused. OS launch intercepted. |
 | K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | partial · combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft |
 | K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial · text1.log · combined64/keyboard/acceptance/input.log |
 | K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | partial · combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each |

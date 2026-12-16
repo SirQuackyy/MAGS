@@ -67,7 +67,7 @@ K65,Build,Build Profiles,Ctrl+Shift+B,Cmd+Shift+B,partial,combined64/keyboard/bu
 K66,Build,Build and Run,Ctrl+B,Cmd+B,partial,scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys.
 K67,MAGS,Find tool / command palette,Ctrl+K,Cmd+K,partial,panels-final.log · Ctrl and Cmd palette · combined64/keyboard/acceptance/input.log
 K68,MAGS,Open in Unity,Ctrl+Shift+U,Cmd+Shift+U,guard only,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
-K69,MAGS,Run last build,F5,F5,guard only,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
+K69,MAGS,Run last build,F5,F5,partial,combined64/studio70d-f5/verified.json · Eleven GPUI F5 inputs against disposable SQLite records. Verified and restored macOS results reached the observer while WebGL was selected. Held input and composer focus were suppressed. Stale or invalid outputs were refused. OS launch intercepted.
 K70,Codex composer,Send prompt,Enter,Enter,partial,combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft
 K71,Codex composer,Insert line break,Shift+Enter,Shift+Enter,partial,text1.log · combined64/keyboard/acceptance/input.log
 K72,Codex composer,Quick Edit,Ctrl+Shift+Enter,Cmd+Shift+Enter,partial,combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each

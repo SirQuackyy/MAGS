@@ -451,3 +451,21 @@ cargo test --locked -p studio-mesh --test base_maps -- --include-ignored --nocap
 The tile case changes the displayed RGBA plane, compares three repairs and restarts before approval. Check both action bounds, the exact Git change, the original output dimensions and the reopened receipt. The catalog case requires two app processes sharing one new repository. It confirms four separate approvals and one replacement. The texture case creates two UV channels and a patterned embedded base color. The LFS case prepares a local bare repository, uses the installed client and leaves both the real Git environment and working files untouched. The GPU test requires a real adapter and fails on CPU fallback.
 
 For Unity validation, use only a new disposable North Pier lab with glTFast and the existing Forge tests. Run baseline EditMode first. From the texture case's final approval receipt, read the exact committed GLB, verify SHA-256 and place those bytes at the same relative approved model path in the lab. Preserve any previous Unity sidecar. Put the expected lowercase digest in `Library/MagsTexture.sha256`. Add `forge/ForgeTextureTests.cs` to its EditMode assembly and `forge/ForgeTexturePlayTests.cs` to its PlayMode assembly. Use the current `PlayMode/PierPlayTests.cs`. Run with graphics enabled. Inspect `Library/MagsTexture.png`, repeat both suites, then check the attached Editor Console, compile, import identity, EditMode and PlayMode separately. The batch keyboard test uses a temporary settings clone because there is no focused Game view. It cannot establish interactive keyboard behavior.
+
+## Inspect a Music layer, last build and delayed Unity dialog
+
+Run the following with a macOS desktop compiled with debug assertions. Set `APP` to its absolute executable path, `STILL` to a local PNG from your disposable project and `OUT` to a fresh evidence directory. The scripts create marked labs with separate preferences and refuse to reuse their output directory.
+
+```sh
+python3 -B tools/editor-lab/music_sources.py "$OUT/music" --binary "$APP" --still "$STILL"
+python3 -B tools/editor-lab/music_sources.py "$OUT/music-direct" --direct --binary "$APP" --still "$STILL"
+python3 -B tools/editor-lab/run_last.py --binary "$APP" --out "$OUT/last-build"
+for phase in delayed untitled identity camera
+do
+  python3 -B tools/editor-lab/save_as.py "$OUT/save-$phase" --binary "$APP" --case "$phase" || break
+done
+```
+
+Music uses two local clips with different lengths and original file hashes. Both the Inspector and the cue action should open Detail.wav in Review, show the three-second waveform without autoplay and return to the selected melody layer. The Scene is a saved capture. F5 uses a disposable Studio, a real SQLite build record and an empty macOS app directory. The launch observer stops before the OS receives any request. No player or WebGL server runs.
+
+The dialog fixtures use a simulated Unity peer. Check command identity, receipt count, readiness and heartbeat timestamps in the observations. The camera case also verifies a partially delivered frame on a local binary stream. For Timeline, add `--focus-cycle` to the existing `story_mix.py` replay to require pause on blur and explicit resume. A silent sink measures the decoder and transport only. Keep foreground tests separate from concurrent app launches and preserve the first failing receipt.
