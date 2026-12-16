@@ -99,7 +99,13 @@ fn swatch(p: &Value) -> Option<u32> {
 }
 
 impl Cards<'_> {
-    pub(super) fn properties(&self, detail: &Value, page: u64, cx: &mut Context<StudioApp>) -> Div {
+    pub(super) fn properties(
+        &self,
+        detail: &Value,
+        page: u64,
+        slot: Option<u64>,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
         let key = text(detail, "key");
         let mut rows = stack().p_1();
         if let Some(pager) = self.pages(
@@ -257,22 +263,20 @@ impl Cards<'_> {
                 } else {
                     format!("Edit {name}  ·  {caption}")
                 };
+                let mut action = request(key, p, true).unwrap_or_default();
+                if let Some(slot) = slot.filter(|_| action["op"] == "edit") {
+                    // Retain the visible slot when a modal covers the component list.
+                    action["label"] = json!(format!("#{slot}  ·  {}", compact_name(name)));
+                }
                 field = field.child(
-                    self.control(
-                        tag,
-                        index,
-                        caption,
-                        help,
-                        request(key, p, true).unwrap_or_default(),
-                        cx,
-                    )
-                    .flex_1()
-                    .bg(rgb(if toggle && p["value"] == true {
-                        0x2858c9
-                    } else {
-                        BG
-                    }))
-                    .when(!toggle, |d| d.justify_start()),
+                    self.control(tag, index, caption, help, action, cx)
+                        .flex_1()
+                        .bg(rgb(if toggle && p["value"] == true {
+                            0x2858c9
+                        } else {
+                            BG
+                        }))
+                        .when(!toggle, |d| d.justify_start()),
                 );
             }
             let layout = if wide { stack().gap_0() } else { row() };
@@ -362,5 +366,79 @@ mod tests {
         p["value"] = json!(0);
         p["options"] = json!(["Soft", null]);
         assert!(request("k", &p, true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn component_cards_identify_exact_duplicate_slot_across_pages() {
+        let collider = |key: &str| {
+            json!({"name":"Box Collider","type":"UnityEngine.BoxCollider",
+                "key":key,"missing":false,"hidden":false,"removable":true})
+        };
+        let mut data = json!({"page":1,"pages":2,"count":11,"signature":"read",
+            "components":[collider("a"),{"missing":true},collider("b")],
+            "detail":{"key":"b","properties":[]}});
+        let remove =
+            json!({"op":"remove","key":"b","page":1,"label":"Box Collider","signature":"read"});
+        assert_eq!(slot_number(&data, 0), Some(9));
+        assert_eq!(slot_number(&data, 1), Some(10));
+        assert_eq!(slot_number(&data, 3), None);
+        assert_eq!(
+            review_target(&remove, &data, &Value::Null),
+            Some((Some(11), "UnityEngine.BoxCollider"))
+        );
+        for (path, invalid) in [
+            ("signature", json!("stale")),
+            ("page", json!(0)),
+            ("key", json!("a")),
+            ("label", json!("Audio Source")),
+        ] {
+            let mut changed = remove.clone();
+            changed[path] = invalid;
+            assert!(review_target(&changed, &data, &Value::Null).is_none());
+        }
+        data["components"][0]["key"] = json!("b");
+        assert!(review_target(&remove, &data, &Value::Null).is_none());
+        data["components"][0]["key"] = json!("a");
+        data["count"] = json!(12);
+        assert!(review_target(&remove, &data, &Value::Null).is_none());
+        data["page"] = json!(u64::MAX);
+        assert!(slot_number(&data, 0).is_none());
+    }
+
+    #[test]
+    fn component_cards_confirm_the_reviewed_assembly_even_when_names_match() {
+        let first = "FX.Bell, Pier.Runtime, Version=0.0.0.0";
+        let second = "FX.Bell, Ship.Runtime, Version=0.0.0.0";
+        let item = |ty: &str| json!({"type":ty,"name":"Bell","reason":""});
+        let mut catalog = json!({"signature":"inventory","items":[item(first),item(second)]});
+        let add = json!({"op":"add","label":"Bell","type":second,"signature":"inventory"});
+        assert_ne!(catalog_identity(first), catalog_identity(second));
+        assert_eq!(
+            review_target(&add, &Value::Null, &catalog),
+            Some((None, second))
+        );
+        catalog["items"][1]["reason"] = json!("Already attached");
+        assert!(review_target(&add, &Value::Null, &catalog).is_none());
+        catalog["items"] = json!([item(first)]);
+        assert!(review_target(&add, &Value::Null, &catalog).is_none());
+        catalog["items"] = json!([item(second), item(second)]);
+        assert!(review_target(&add, &Value::Null, &catalog).is_none());
+    }
+
+    #[test]
+    fn component_cards_preserve_full_unicode_names_outside_compact_labels() {
+        let ty = format!("ゲーム.{}.PierLight", "長い名前".repeat(33));
+        let compact = compact_name(&ty);
+        assert_eq!(compact.chars().count(), 34);
+        assert!(compact.starts_with("ゲーム.") && compact.ends_with(".PierLight"));
+        assert_eq!(compact_name("Light"), "Light");
+        let hint = type_hint(&ty);
+        assert!(hint.lines().all(|line| line.chars().count() <= 44));
+        assert_eq!(hint.replace('\n', ""), ty);
     }
 }

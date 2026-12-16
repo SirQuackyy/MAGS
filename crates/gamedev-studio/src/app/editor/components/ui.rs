@@ -53,6 +53,122 @@ fn has_detail(item: &Value, detail: &Value) -> bool {
     can_expand(item) && text(detail, "key") == text(item, "key") && detail["properties"].is_array()
 }
 
+// Inspector protocol 1 sends eight ordered slots per page. Count hidden
+// components and missing scripts too. This ordinal is display-only. Every
+// read and write continues to use Unity's opaque component key.
+fn slot_number(data: &Value, index: usize) -> Option<u64> {
+    const SIZE: u64 = 8;
+    let rows = data["components"].as_array()?;
+    rows.get(index)?;
+    let page = data["page"].as_u64()?;
+    let count = data["count"].as_u64()?;
+    let offset = page.checked_mul(SIZE)?;
+    if count.div_ceil(SIZE).max(1) != data["pages"].as_u64()?
+        || count.checked_sub(offset)?.min(SIZE) != rows.len() as u64
+    {
+        return None;
+    }
+    offset.checked_add(index as u64 + 1)
+}
+
+// Keep the first and final namespace segments visible in narrow panes.
+// The original name is preserved in the action and in the full type line.
+fn compact_name(value: &str) -> String {
+    let n = value.chars().count();
+    if n <= 34 {
+        return value.to_owned();
+    }
+    let mut out = value.chars().take(14).collect::<String>();
+    out.push('…');
+    out.extend(value.chars().skip(n - 19));
+    out
+}
+
+fn type_hint(value: &str) -> String {
+    // GPUI cannot wrap an unbroken identifier at whitespace. Insert visual
+    // line breaks in the tooltip only. Do not split UTF-8 code units.
+    let mut out = String::new();
+    for (i, c) in value.chars().enumerate() {
+        if i > 0 && i % 44 == 0 {
+            out.push('\n');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn type_line(tag: &'static str, ty: &str) -> Stateful<Div> {
+    row()
+        .id(tag)
+        .min_w_0()
+        .overflow_x_scroll()
+        .text_color(rgb(MUTED))
+        .tooltip(tip(type_hint(ty)))
+        .child(div().flex_none().whitespace_nowrap().child(ty.to_owned()))
+}
+
+// Unity returns assembly-qualified catalog identifiers and ordinary full
+// type names on attached cards. Show the assembly before a long namespace
+// for scripts with the same name. Never edit or shorten the identifier sent.
+fn catalog_identity(ty: &str) -> String {
+    let mut parts = ty.split(',').map(str::trim);
+    let class = parts.next().unwrap_or_default();
+    match parts.next() {
+        Some(assembly) if !assembly.is_empty() => {
+            format!("{}  ·  {}", compact_name(assembly), compact_name(class))
+        }
+        _ => compact_name(class),
+    }
+}
+
+// Resolve confirmation text from the reviewed, exact identity. Do not fall
+// back to a same-named neighbor if a page is absent or ambiguous.
+fn review_target<'a>(
+    action: &Value,
+    data: &'a Value,
+    catalog: &'a Value,
+) -> Option<(Option<u64>, &'a str)> {
+    let remove = action["op"] == "remove";
+    let (source, rows, id) = if remove {
+        (data, "components", "key")
+    } else if action["op"] == "add" {
+        (catalog, "items", "type")
+    } else {
+        return None;
+    };
+    if text(action, id).is_empty()
+        || text(action, "signature").is_empty()
+        || action["signature"] != source["signature"]
+    {
+        return None;
+    }
+    let mut matches = source[rows]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item[id] == action[id]);
+    let (index, item) = matches.next()?;
+    if matches.next().is_some() || item["name"] != action["label"] || text(item, "type").is_empty()
+    {
+        return None;
+    }
+    let slot = if remove {
+        if action["page"] != data["page"]
+            || item["removable"] != true
+            || !has_detail(item, &data["detail"])
+        {
+            return None;
+        }
+        Some(slot_number(data, index)?)
+    } else {
+        if item["reason"] != "" {
+            return None;
+        }
+        None
+    };
+    Some((slot, text(item, "type")))
+}
+
 struct Cards<'a> {
     app: &'a StudioApp,
     blocked: Option<&'static str>,
@@ -262,6 +378,7 @@ impl Cards<'_> {
         cx: &mut Context<StudioApp>,
     ) -> Div {
         let key = text(item, "key");
+        let slot = slot_number(&self.app.editor.components.data, index);
         let missing = item["missing"] == true;
         let passive = !can_expand(item);
         let expanded = has_detail(item, detail);
@@ -281,8 +398,16 @@ impl Cards<'_> {
             .px_1()
             .h(px(29.))
             .bg(rgb(if expanded { SELECTED } else { PANEL2 }));
+        if let Some(slot) = slot {
+            head = head.child(
+                label(format!("#{slot}"))
+                    .id(("component-slot", index))
+                    .flex_none()
+                    .tooltip(tip(format!("Component slot {slot} on this object"))),
+            );
+        }
         if passive {
-            head = head.child(line(name.to_owned()).text_color(rgb(if missing {
+            head = head.child(line(compact_name(name)).text_color(rgb(if missing {
                 WARN
             } else {
                 MUTED
@@ -301,13 +426,20 @@ impl Cards<'_> {
                 "component-read"
             };
             let arrow = if expanded { "▾" } else { "▸" };
-            let help = format!("{}  ·  {}", name, text(item, "type"));
+            let help = type_hint(text(item, "type"));
             head = head.child(
-                self.control(tag, index, format!("{arrow}  {name}"), help, request, cx)
-                    .flex_1()
-                    .justify_start()
-                    .bg(gpui::transparent_black())
-                    .font_weight(FontWeight::SEMIBOLD),
+                self.control(
+                    tag,
+                    index,
+                    format!("{arrow}  {}", compact_name(name)),
+                    help,
+                    request,
+                    cx,
+                )
+                .flex_1()
+                .justify_start()
+                .bg(gpui::transparent_black())
+                .font_weight(FontWeight::SEMIBOLD),
             );
         }
         if item["override"] == true {
@@ -339,13 +471,13 @@ impl Cards<'_> {
                 head = head.child(label(caption).px_1());
             }
         }
-        if expanded && item["removable"] == true {
+        if expanded && item["removable"] == true && slot.is_some() {
             head = head.child(
                 self.control(
                     "component-remove",
                     index,
                     "Remove…",
-                    format!("Review removing {name}"),
+                    format!("Review removing {}", compact_name(name)),
                     json!({"op":"remove","key":key,"label":name}),
                     cx,
                 )
@@ -373,7 +505,13 @@ impl Cards<'_> {
         if !expanded {
             return card;
         }
-        card = card.child(self.properties(detail, page, cx));
+        card = card
+            .child(
+                type_line("expanded-component-type", text(item, "type"))
+                    .mx_1()
+                    .pt_1(),
+            )
+            .child(self.properties(detail, page, slot, cx));
         if !reason.is_empty() && (item["removable"] != true || item["toggleable"] != true) {
             card = card.child(label(reason.to_owned()).px_1().pb_1());
         }
@@ -433,19 +571,19 @@ impl Cards<'_> {
             let reason = text(item, "reason");
             let allowed = !ty.is_empty() && !name.is_empty() && reason.is_empty();
             let subtitle = if !reason.is_empty() {
-                reason
-            } else if !menu.is_empty() && menu != name {
-                menu
+                reason.to_owned()
+            } else if ty.starts_with("UnityEngine.") && !menu.is_empty() && menu != name {
+                compact_name(menu)
             } else {
-                ty
+                catalog_identity(ty)
             };
             let mut entry = row().p_1().rounded_sm().bg(rgb(PANEL)).child(
                 stack()
                     .flex_1()
                     .gap_0()
-                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                    .child(div().min_w_0().truncate().child(compact_name(name)))
                     .child(
-                        label(subtitle.to_owned())
+                        label(subtitle)
                             .min_w_0()
                             .truncate()
                             .when(!reason.is_empty(), |d| d.text_color(rgb(WARN))),
@@ -457,7 +595,7 @@ impl Cards<'_> {
                         "component-add",
                         index,
                         "Add…",
-                        format!("{name}  ·  {ty}"),
+                        type_hint(ty),
                         json!({"op":"add","type":ty,"label":name}),
                         cx,
                     )
@@ -468,7 +606,10 @@ impl Cards<'_> {
             out = out.child(
                 entry
                     .id(("catalog-item", index))
-                    .tooltip(tip(format!("{subtitle}  ·  {ty}"))),
+                    .tooltip(tip(type_hint(&format!(
+                        "{}\n{ty}",
+                        if reason.is_empty() { menu } else { reason }
+                    )))),
             );
         }
         out
@@ -478,19 +619,36 @@ impl Cards<'_> {
         let remove = action["op"] == "remove";
         let verb = if remove { "Remove" } else { "Add" };
         let name = text(action, "label");
-        let target = text(&self.app.editor.state["selection"], "name");
+        let e = &self.app.editor;
+        let target = text(&e.state["selection"], "name");
+        let reviewed = review_target(action, &e.components.data, &e.components.catalog);
+        let heading = match reviewed {
+            Some((Some(slot), _)) => format!("Remove component #{slot}?"),
+            Some((None, _)) => "Add component?".to_owned(),
+            None => "Component changed".to_owned(),
+        };
         stack()
             .p_2()
             .rounded_md()
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{verb} {name}?")),
-            )
-            .child(label(format!("On {target}  ·  Undo in Unity")))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+            .when_some(reviewed, |d, (_, ty)| {
+                d.child(div().min_w_0().truncate().child(compact_name(name)))
+                    .when(!remove, |d| {
+                        d.child(label(catalog_identity(ty)).min_w_0().truncate())
+                    })
+                    .child(type_line("confirm-component-type", ty))
+                    .child(type_line(
+                        "confirm-component-object",
+                        &format!("On {target}"),
+                    ))
+                    .child(label("Undo in Unity"))
+            })
+            .when(reviewed.is_none(), |d| {
+                d.child(label("Cancel and reopen this component.").text_color(rgb(WARN)))
+            })
             .child(
                 row()
                     .justify_end()
@@ -502,17 +660,23 @@ impl Cards<'_> {
                         json!({"op":"cancel"}),
                         cx,
                     ))
-                    .child(
-                        self.control(
-                            "component-confirm",
-                            0,
-                            verb,
-                            format!("{verb} {name}"),
-                            json!({"op":"confirm"}),
-                            cx,
+                    .when(reviewed.is_some(), |d| {
+                        d.child(
+                            self.control(
+                                "component-confirm",
+                                0,
+                                verb,
+                                format!("{verb} {}", compact_name(name)),
+                                json!({"op":"confirm"}),
+                                cx,
+                            )
+                            .text_color(rgb(if remove {
+                                ERR
+                            } else {
+                                ACCENT
+                            })),
                         )
-                        .text_color(rgb(if remove { ERR } else { ACCENT })),
-                    ),
+                    }),
             )
     }
 }
