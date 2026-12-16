@@ -2,6 +2,8 @@
 
 #[path = "shared_workflows.rs"]
 mod shared_workflows;
+#[path = "cloud_preferences.rs"]
+mod cloud_preferences;
 #[path = "cloud_submission.rs"]
 mod cloud_submission;
 use super::StudioApp;
@@ -25,9 +27,8 @@ struct Connection {
     tools: Vec<String>,
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
-    cloud_settings: Option<serde_json::Value>,
-    cloud_edit: Option<serde_json::Value>,
-    cloud_error: bool,
+    queue: cloud_preferences::Queue,
+    queue_owner: std::sync::Weak<studio_core::engine::Studio>,
     connected: bool,
     resume_checked: bool,
     watch_open: bool,
@@ -39,6 +40,15 @@ struct Connection {
     pending_pair: Option<(&'static str, String)>,
 }
 impl Connection {
+    fn queue_live(&self, studio: &std::sync::Arc<studio_core::engine::Studio>) -> bool {
+        self.connected && self.watch_open && !self.disconnected
+            && self.queue_owner.ptr_eq(&std::sync::Arc::downgrade(studio))
+    }
+    fn close_queue(&mut self) {
+        self.queue.close();
+        self.queue_owner = Default::default();
+    }
+
     // Use wall time for backoff so time asleep counts towards the deadline.
     fn claim_resume(&mut self, now: std::time::SystemTime) -> bool {
         if self.watch_open || self.disconnected || self.connected { return false; }
@@ -253,6 +263,7 @@ impl StudioApp {
             let mut map = state.lock().unwrap();
             let view = map.entry(root.to_owned()).or_default();
             view.disconnected = true;
+            view.close_queue();
             view.retry_at = None;
             if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
                 self.backend.log(Level::Warn,"sync",format!("Could not save the disconnect preference: {error}"));
@@ -315,6 +326,8 @@ impl StudioApp {
             let mut map = state.lock().unwrap();
             let view = map.entry(root.clone()).or_default();
             if view.watch_open || (automatic && view.disconnected) { return; }
+            view.queue.close();
+            view.queue_owner = std::sync::Arc::downgrade(&studio);
             view.watch_open = true;
             view.resume_checked = true;
             view.disconnected = false;
@@ -378,15 +391,11 @@ impl StudioApp {
                         }
                     }
                     if let Some(raw)=line.strip_prefix("MAGS_CLOUD_PREFS ") {
-                        if reviews && watching && raw.len()<4096 {
-                            if let Ok(doc)=serde_json::from_str::<serde_json::Value>(raw) {
-                                let mut map=state.lock().unwrap();
-                                let view=map.entry(root.clone()).or_default();
-                                if doc["fields"].is_object(){view.cloud_settings=Some(doc.clone());}
-                                if doc["reply"].is_string() && view.cloud_edit.as_ref().is_some_and(|e|e["ticket"]==doc["reply"]){
-                                    view.cloud_edit=None;
-                                }
-                                view.cloud_error=doc["error"]==true;
+                        if reviews && watching {
+                            let active = b.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &studio));
+                            let mut map = state.lock().unwrap();
+                            if let Some(view) = map.get_mut(&root).filter(|v| v.queue_live(&studio)) {
+                                if active { view.queue.receive(raw); } else { view.queue.suspend(); }
                             }
                         }
                         continue;
@@ -404,7 +413,7 @@ impl StudioApp {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
-                                    response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
+                                    response["cloudEdit"] = serde_json::Value::Null;
                                     response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
                                     response["settingsFailed"]=serde_json::json!(&sync_failures);
                                     if report_job.as_ref().is_some_and(|h|h.is_finished()) {
@@ -430,10 +439,28 @@ impl StudioApp {
                                         };
                                     }
                                 }
+                                // Revalidate after the asynchronous report reads, just before delivery.
+                                if reviews && watching {
+                                    let active = b.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &studio));
+                                    let mut map = state.lock().unwrap();
+                                    if let Some(view) = map.get_mut(&root).filter(|v| v.queue_live(&studio)) {
+                                        if active && response.get("cloudEdit").is_some() {
+                                            response["cloudEdit"] = view.queue.dispatch().unwrap_or_default();
+                                        } else {
+                                            view.queue.suspend();
+                                        }
+                                    }
+                                }
                                 let mut bytes = serde_json::to_vec(&response)?;
                                 bytes.push(b'\n');
                                 if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pipe.write_all(&bytes)).await, Ok(Ok(()))) {
                                     review_pipe = None;
+                                    if reviews && watching {
+                                        let mut map = state.lock().unwrap();
+                                        if let Some(view) = map.get_mut(&root).filter(|v| v.queue_live(&studio)) {
+                                            view.close_queue();
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -582,6 +609,7 @@ impl StudioApp {
             if watch {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
+                entry.close_queue();
                 entry.watch_open = false;
                 entry.connected = false;
                 entry.linked_paused = false;
@@ -650,36 +678,57 @@ impl StudioApp {
                 this.project_session(&path, verb, arg);
             }))
         };
-        let panel=if view.connected {
-            let mut row=div().flex().flex_wrap().gap_2().items_center().child("Cloud queue");
-            if let Some(doc)=&view.cloud_settings {
-                let field=|name:&str|doc["fields"][name]["value"].as_u64().unwrap_or_default();
-                let pause=field("pauseQueue");
-                let films=field("allowFilms");
-                let count=field("parallelJobs");
-                let change=|id:&'static str,label:&'static str,name:&'static str,value:u64,cx:&mut Context<Self>| {
-                    let path=root.clone();
-                    let data=serde_json::json!({"scope":doc["scope"],"name":name,"value":value,
-                        "version":doc["fields"][name]["version"],"ticket":format!("{:?}",std::time::SystemTime::now())});
-                    button(id,label,ACCENT).on_click(cx.listener(move|this,_,_,cx|{
-                        let mut map=this.settings.connections.lock().unwrap();
-                        let c=map.entry(path.clone()).or_default();
-                        if c.connected && c.cloud_edit.is_none(){c.cloud_edit=Some(data.clone());c.cloud_error=false;}
-                        cx.notify();
-                    }))
-                };
-                if view.cloud_edit.is_some() {row=row.child("Saving cloud settings…");}
-                else {
-                    row=row.child(change("cloud-freeze",if pause==1 {"Resume new jobs"} else {"Pause new jobs"},"pauseQueue",u64::from(pause==0),cx))
-                        .child(change("cloud-films",if films==1 {"Disable new videos"} else {"Allow new videos"},"allowFilms",u64::from(films==0),cx))
-                        .child(if count==0 {"Concurrency · service default".to_owned()}else{format!("Concurrency · {count}")});
-                    if count>0 {row=row.child(change("cloud-less","−","parallelJobs",count-1,cx))}
-                    if count<32 {row=row.child(change("cloud-more","+","parallelJobs",count+1,cx))}
+        let panel = if view.connected || view.queue.warning {
+            use cloud_preferences::Key::{self, Films, Parallel, Pause};
+            let mut row = div().flex().flex_wrap().gap_2().items_center().child("Cloud queue");
+            let live = view.queue_live(&studio);
+            let field = |key| view.queue.field(key).filter(|_| live);
+            let pause = field(Pause);
+            let films = field(Films);
+            let count = field(Parallel);
+            row = row
+                .child(match pause.map(|f| f.value) {
+                    Some(1) => "New jobs · paused", Some(0) => "New jobs · enabled", _ => "New jobs · unknown",
+                })
+                .child(match films.map(|f| f.value) {
+                    Some(1) => "New videos · allowed", Some(0) => "New videos · disabled", _ => "New videos · unknown",
+                })
+                .child(match count.map(|f| f.value) {
+                    Some(0) => "Concurrency · service default".to_owned(),
+                    Some(n) => format!("Concurrency · {n}"),
+                    None => "Concurrency · unknown".to_owned(),
+                });
+            let change = |id: &'static str, label: &'static str, key: Key, original: &std::sync::Arc<cloud_preferences::Field>, value: u64, cx: &mut Context<Self>| {
+                let owner = studio.clone();
+                let original = original.clone();
+                button(id, label, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.backend.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &owner)) { return; }
+                    let mut map = this.settings.connections.lock().unwrap();
+                    if let Some(c) = map.get_mut(&owner.paths.root).filter(|c| c.queue_live(&owner)) {
+                        c.queue.stage(key, &original, value);
+                    }
+                    cx.notify();
+                }))
+            };
+            if live && view.queue.waiting() {
+                row = row.child("Awaiting confirmation · reconnect if delayed");
+            } else {
+                if let Some(f) = pause {
+                    row = row.child(change("cloud-freeze", if f.value == 1 { "Resume new jobs" } else { "Pause new jobs" }, Pause, f, 1 - f.value, cx));
                 }
-            } else {row=row.child("Reading cloud settings…")}
-            if view.cloud_error {row=row.child(div().text_color(rgb(WARN)).child("Couldn’t confirm this change. Check the latest settings."));}
+                if let Some(f) = films {
+                    row = row.child(change("cloud-films", if f.value == 1 { "Disable new videos" } else { "Allow new videos" }, Films, f, 1 - f.value, cx));
+                }
+                if let Some(f) = count {
+                    if f.value > 0 { row = row.child(change("cloud-less", "−", Parallel, f, f.value - 1, cx)); }
+                    if f.value < 32 { row = row.child(change("cloud-more", "+", Parallel, f, f.value + 1, cx)); }
+                }
+            }
+            if view.queue.warning {
+                row = row.child(div().text_color(rgb(WARN)).child("Cloud settings unconfirmed. Check the latest values before editing again."));
+            }
             panel.child(row).child(div().text_xs().text_color(rgb(MUTED)).child("Shared with Companion for this workspace. Running jobs continue."))
-        } else {panel};
+        } else { panel };
         let import_root = root.clone();
         let export_root = root.clone();
         let repeat_root = root.clone();
