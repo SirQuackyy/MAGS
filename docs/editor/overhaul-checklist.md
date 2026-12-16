@@ -88,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 60 have partial Mac input evidence. The other 14 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 61 have partial Mac input evidence. The other 13 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -113,12 +113,13 @@ The Mac checkout, local Companion updates, remote heads and sibling worktrees we
 
 Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reached the marked project. GPUI received Console and live EditMode responses.
 
+- [x] Reproduce a stale heartbeat after a delayed native Save As. Verify a second 24-second dialog completes with one save and one refreshed snapshot. Confirm cancellation separately without another write.
 - [ ] Exercise wrong project, stale heartbeat, busy, unsupported command and reload through the actual window.
 - [ ] Keep partial request timelines and show the exact last confirmed step after a timeout.
 
 **Acceptance**  Show timestamps through UI receipt. Simulate stale heartbeat, busy and wrong project. No batch fallback on gestures.
 
-**Evidence**  input-c.log · legacy1.log
+**Evidence**  combined64/nav69/missing-beat/input.log · combined64/nav69/resumed-beat/input.log · combined64/nav69/chooser2.log · input-c.log · legacy1.log
 
 ### M02 · Live Scene frames
 
@@ -230,7 +231,7 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 - [x] Group loaded scenes, fold and unfold, filter by scene and ancestor, reveal parent and selection, and preserve identity across reordered results in a protocol fixture.
 - [ ] Verify handles under non-uniform parent transforms, clipping and mixed-DPI resizing. Add selection outline, multi-select and scene header controls.
 - [x] Rename one selected prefab instance through F2 and the attached Editor, cancel a draft, Undo, Redo, save and reopen. Check the same-name sibling, pose, overrides and scene identity.
-- [ ] Complete reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As and unsupported handoff.
+- [ ] Complete reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As across multiple loaded scenes and unsupported handoff.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
@@ -243,6 +244,7 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 
 Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session copy/paste and duplicate each have scoped evidence. Rect remains a fallback. All six fly directions and boost, alternate pan and dolly, focus loss, Esc and mouse-up were tested in the Mac window.
 
+- [x] In a live Unity lab, exercise Ctrl and Cmd Create Child, one Undo per operation, both Save As chords, cancel and reopening the original scene. Verify the same 47 stable IDs and original file hashes.
 - [x] Use F2 in Hierarchy and Project. Exercise draft cancellation and Unity Undo for a prefab, then use Return and Escape during a Project asset move review.
 - [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
 - [x] Invoke Unity’s Edit menu after one bridge transaction. Observe the selected angle and dirty flag in MAGS through Undo, Redo and save without reselection.
@@ -250,7 +252,7 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 
 **Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
 
-**Evidence**  combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
+**Evidence**  combined64/nav69/dev69g/child.log · combined64/nav69/confirmed.log · combined64/nav69/final-check.log · combined64/nav69/return.log · combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
 
 ### M09 · Playtest and QA
 
@@ -372,6 +374,7 @@ Local tests reached both scan limits and restored an image from a Git LFS object
 
 Project now shows the imported Unity thumbnail in the dock and on the selected tile. On a capable attached Editor, choose **Move…**, enter a destination, then check the thumbnail, original path, new path and Unity ID. Escape cancels. **Move in Unity** uses a single reviewed plan. Newly starred Unity assets follow the GUID across moves. A material rename and a referenced prefab move passed on Mac with the live Scene still visible.
 
+- [x] Run 285 native observations across six offline Forge suites. Check the enlarged image height, visible staging control, archived images and audio, four-entry history, competing approvals and stale replacement.
 - [x] Inspect separate red, green, blue and alpha planes, then compare tile repairs. Resume the staged mirror after restart. Confirm within a 740-point window and verify the commit, original resolution and receipt.
 - [x] Extend and toggle a Project selection in filtered order while keeping one primary preview. Refuse a grouped move. Compare red, green, blue and alpha in Forge, preserve the selected channel across A/B and keep the approved output in color.
 - [x] On a Mac with Unity offline, follow a uniquely identified moved model and ignore the replacement at its old path. Leave ambiguous IDs unresolved. Recheck after restoring the original, unpin a missing model and reopen older path-only bookmarks. The offline lookup requires a complete index of at most 4,096 files. It only reads identity headers.
@@ -394,7 +397,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  combined64/dev69c/forge.log · combined64/dev69c/forge/tile-resume.log · combined64/dev69a/project_selection.log · combined64/dev69a/forge.log · combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  impact54/dev69i-full.log · impact54/dev69i-catalog.log · combined64/dev69i-native.log · combined64/dev69c/forge.log · combined64/dev69c/forge/tile-resume.log · combined64/dev69a/project_selection.log · combined64/dev69a/forge.log · combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -501,6 +504,7 @@ Companion 62 passed an unsigned simulator build, 42 Swift checks and six JavaScr
 
 The dock keeps Scene visible while selecting a build destination. The six-target preview uses the engine’s output naming rules, labels examples in a disconnected workspace and distinguishes the active scene from inclusion in the build. The card labels the local or configured runner policy. All six target clicks passed in the Mac lab. Ctrl+B and Cmd+B opened the profile. Neither executed a build. The inventory still covers 66 destinations and eight roles.
 
+- [x] Check the exact main or registered integration WebGL destination in core tests. Refuse foreign or missing output. Clear obsolete Run results on build start and failure. Player launches are unverified.
 - [x] Open the chooser by Ctrl+Shift+B and Cmd+Shift+B. Browse six targets without saving, check Android and WebGL once each, follow a missing scene to page two, cancel and persist only via Use target. Mac input against a protocol fixture.
 - [x] Read installed player modules and ordered enabled scenes for six targets from an attached Editor. Exercise stale target results, old-peer fallback, scene paging and issue selection separately in a GPUI fixture.
 - [ ] Complete profile editing, runner and signing diagnostics, scene reordering, logs and release evidence. Test Build and Run separately from Publish.
@@ -508,16 +512,17 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
-**Evidence**  combined64/keyboard/build69-keys/input.log · combined64/keyboard/build69-pointer/input.log · combined64/unity/preflight.log · matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
+**Evidence**  impact54/studio69h-tests.log · combined64/keyboard/build69-keys/input.log · combined64/keyboard/build69-pointer/input.log · combined64/unity/preflight.log · matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
 
 ### M09K · Keyboard acceptance
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-60 Mac rows have partial input evidence, including fallbacks and tool selection. The other 14 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+61 Mac rows have partial input evidence, including fallbacks and tool selection. The other 13 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
+- [x] Keep flight active through R, T and Y while W is down. Verify all six movement keys, boost and release by button, Escape and text focus in a foreground desktop window.
 - [x] Select filtered Project items across 86 fixture files through Ctrl+A, Cmd+A, Edit and the palette. Verify paging, held keys, focus guards and a single primary preview in 38 steps.
 - [x] Check simulated IME composition, a private clipboard, editor focus, Tab traversal, disabled Save As, unbound Git and policy commands, and offline Send and Quick Edit routing with a retained draft.
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
@@ -525,7 +530,7 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Acceptance**  No wrong-context actions. Verify blur, repeats, profiles, IME, non-US keyboards, both Undo paths and all applicable desktop targets.
 
-**Evidence**  combined64/dev69e/keys/input.log · combined64/keyboard/shortcut-audit74.md · combined64/keyboard/acceptance/input.log · shortcut-evidence.csv · scene30/audiokeys37/input.log
+**Evidence**  combined64/nav69/dev69g-solo/fly.log · combined64/nav69/dev69g-solo/fly-check.log · combined64/dev69e/keys/input.log · combined64/keyboard/shortcut-audit74.md · combined64/keyboard/acceptance/input.log · shortcut-evidence.csv · scene30/audiokeys37/input.log
 
 ### M23 · End-to-end acceptance
 
@@ -918,12 +923,12 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial · text1.log field selection · combined64/keyboard/acceptance/input.log · combined64/dev69e/keys/input.log · Ctrl/Cmd+A and menu selection across 86 filtered Project files |
 | K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial · hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack. |
 | K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial · panels-final.log · scene Save only |
-| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | guard only · combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser |
+| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial · combined64/nav69/chooser.log · combined64/nav69/chooser2.log · Ctrl and Cmd opened the native chooser. Confirmed the new scene and Cancel against Unity. Stale receipt checks use a fixture. |
 | K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | partial · combined64/rename-unity/native1/input.log · Attached prefab rename, cancellation, native Undo and Redo. combined64/assetkey/dev69a.log · Project F2, Mac Return, draft and review Escape, extension and GUID preserved after path reuse. |
 | K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
-| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial · final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
+| K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial · combined64/nav69/dev69g/child.log · Each modifier created one child with one Unity Undo. Project and Inspector rejected creation. All 47 stable IDs returned. |
 | K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | partial · combined64/dev69a/project_selection/input.log · Project Shift-click range, filtered order, additive range and primary preview. Hierarchy group selection remains open. |
 | K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | partial · combined64/dev69a/project_selection/input.log · Project Ctrl/Cmd-click toggle, empty selection and multiple-file move guard. Hierarchy group selection remains open. |
 | K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial · hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. combined64/dev69e/keys/input.log covers arrows across Project pages. Right moved from the model to audio in project49/integrated/first.log. |
@@ -931,9 +936,9 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial · input-c.log tool state |
 | K22 | Scene · Move tool | W | W | Show translation handles. Suspend while flying. | partial · input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
 | K23 | Scene · Rotate tool | E | E | Show rotation handles. Suspend while flying. | partial · input-c.log tool state and Inspector drag · scene30/handles2/input.log · projected Unity handle and changed pixels |
-| K24 | Scene · Scale tool | R | R | Enable independent and uniform scale. | partial · input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels |
-| K25 | Scene · Rect tool | T | T | Operate on supported RectTransforms or supported 2D bounds. Show precise capability. | partial · input-c.log Unity fallback only |
-| K26 | Scene · Combined transform tool | Y | Y | Expose move, rotate and scale in one gizmo. | partial · input-c.log tool selection and Inspector guidance only |
+| K24 | Scene · Scale tool | R | R | Enable independent and uniform scale. | partial · input-c.log tool state · scene30/handles2/input.log · projected Unity handle and changed pixels · combined64/nav69/dev69g-solo/fly.log · Tool blocked during right-button flight |
+| K25 | Scene · Rect tool | T | T | Operate on supported RectTransforms or supported 2D bounds. Show precise capability. | partial · input-c.log Unity fallback only · combined64/nav69/dev69g-solo/fly.log · Tool blocked during right-button flight |
+| K26 | Scene · Combined transform tool | Y | Y | Expose move, rotate and scale in one gizmo. | partial · input-c.log tool selection and Inspector guidance only · combined64/nav69/dev69g-solo/fly.log · Tool blocked during right-button flight |
 | K27 | Scene · Frame selection | F | F | Frame selected bounds, including a nested prefab. | partial · panels-final.log and panels1-small.png |
 | K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |

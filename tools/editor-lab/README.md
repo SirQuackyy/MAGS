@@ -352,6 +352,7 @@ python3 -B tools/editor-lab/hierarchy_groups.py "$output/hierarchy" --binary "$d
 python3 -B tools/editor-lab/shortcut_profile.py "$output/profile" --binary "$desktop"
 python3 -B tools/editor-lab/keyboard_acceptance.py "$output/keys" --binary "$desktop"
 python3 -B tools/editor-lab/layout_library.py "$output/layouts" --binary "$desktop"
+python3 -B tools/editor-lab/save_as.py "$output/save-as" --binary "$desktop"
 python3 -B tools/editor-lab/project_selection.py "$output/project-keys" --binary "$desktop" --keys
 python3 -B tools/editor-lab/project_selection.py "$output/project-rows" --binary "$desktop"
 python3 -B tools/editor-lab/story_mix.py "$approach_png" "$beacon_png" "$output/mix" --binary "$desktop"
@@ -367,7 +368,7 @@ python3 -B tools/editor-lab/forge_variants.py "$sample" "$capture" "$output/cuto
 
 The Build Profiles and Hierarchy bridges are protocol fixtures. The keyboard fixture uses an in-memory clipboard and simulated composition. The shortcut importer reads the sample profile without rewriting it. None of the checks starts a player build, agent or paid job.
 
-Project checks range selection, toggle, filters and blocked edits. Timeline checks sample and cut boundaries with a silent sink. The recovery runs create private test repositories and verify both conflict files and metadata. The history case reads prior copies after the original conflict is gone. The build chooser accepts only protocol status and prerequisite checks. Target browsing must leave preferences unchanged until the explicit save.
+The Save As peer withholds heartbeat ticks during a delayed chooser response. MAGS must accept a valid result only in the original session, reject a duplicate keypress, honor cancellation and refresh the hierarchy once. Test the real dialog only in a separate marked, attached Unity project. Project checks range selection, toggle, filters and blocked edits. Timeline checks sample and cut boundaries with a silent sink. The recovery runs create private test repositories and verify both conflict files and metadata. The history case reads prior copies after the original conflict is gone. The build chooser accepts only protocol status and prerequisite checks. Target browsing must leave preferences unchanged until the explicit save.
 
 ### Direct references before a Forge replacement
 
