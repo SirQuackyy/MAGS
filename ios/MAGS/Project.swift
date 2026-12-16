@@ -1686,6 +1686,29 @@ struct StudioPanel:Identifiable {
                    "code-health":"Code Health","playtests":"Playtests","store-kit":"StoreKit"]
         return names[id] ?? id.replacingOccurrences(of:"-",with:" ").capitalized
     }
+    func suggests(_ path:String)->Bool {
+        let ext=(path as NSString).pathExtension.lowercased()
+        switch (id,group) {
+        case ("lighting",_):return ["unity","lighting","mat","hdr","exr","cubemap"].contains(ext)
+        case ("materials",_):return ["mat","shader","shadergraph","png","tga","exr"].contains(ext)
+        case ("cutscenes",_):return ["playable","signal","anim","mp4","mov","wav","unity"].contains(ext)
+        case (_,"Audio"):return ["wav","aif","aiff","ogg","mp3","flac","m4a","mixer"].contains(ext)
+        case (_,"Animation"):return ["anim","controller","fbx","glb","spriteatlas","png"].contains(ext)
+        case (_,"World"),(_,"Game"),(_,"Gameplay"):return ["unity","prefab","asset","cs","inputactions"].contains(ext)
+        case (_,"Engineering"),(_,"Build"):return ["cs","asmdef","asmref","json","uxml","uss"].contains(ext)
+        case (_,"Project"):return ["glb","gltf","fbx","png","jpg","mat","wav","mp4","prefab"].contains(ext)
+        default:return ["md","txt","csv","json"].contains(ext)
+        }
+    }
+    func brief(goal:String,tool:String?)->String? {
+        let text=goal.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty,!text.contains("\0"),!PreviousTask.decision(text),
+              tool.map({tools.contains($0)}) ?? true else{return nil}
+        let preferred=tool.map{" Consider "+$0+" only if available and authorized."} ?? ""
+        let result=title+" — "+text+"\n\nPlan for "+selection+"."+preferred +
+            "\nPreview before applying changes: "+canvas+". Review "+inspector+"."
+        return result.utf8.count<=8000 ? result:nil
+    }
     func matches(_ query:String)->Bool {
         let haystack=([id,title,group,selection,canvas,inspector]+tools).joined(separator:" ").replacingOccurrences(of:"_",with:" ")
         return query.replacingOccurrences(of:"_",with:" ").split(whereSeparator:{$0.isWhitespace})

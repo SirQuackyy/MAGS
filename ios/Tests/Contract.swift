@@ -18,6 +18,19 @@ func rejects(_ block:() throws -> Void) {
             check(index.first{$0.id=="review"}?.title=="Asset Review")
             rejects{_=try StudioPanel.read(text+"\n"+String(text.split(separator:"\n")[1]))}
             rejects{_=try StudioPanel.read(text.replacingOccurrences(of:"workspace backlog",with:"bad-link backlog"))}
+            for panel in index {
+                for tool in panel.tools {
+                    let request=panel.brief(goal:"Make the dock visible",tool:tool)
+                    check(request?.contains(tool)==true && request?.contains(panel.canvas)==true)
+                }
+                check(panel.brief(goal:"",tool:nil)==nil && panel.brief(goal:"approve feature a",tool:nil)==nil)
+                check(panel.brief(goal:"Test",tool:"unmapped_call")==nil)
+                check(panel.brief(goal:String(repeating:"🪐",count:2100),tool:nil)==nil)
+            }
+            let lighting=index.first{$0.id=="lighting"}!
+            check(lighting.suggests("Assets/Shore.UNITY") && !lighting.suggests("Assets/chime.wav"))
+            check(index.first{$0.id=="music"}?.suggests("Assets/chime.WAV")==true)
+            print("PASS • contextual file suggestions and all mapped tool plan drafts, size and decision guards")
             print("PASS • shared Studio panel inventory, discoverability, duplicates and broken links")
         }
         let commit=String(repeating:"c",count:40)

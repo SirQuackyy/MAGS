@@ -944,7 +944,8 @@ struct ReviewCenter:View {
                                 } else {
                                     Label("Open this plan on the Mac to see all of its details.",systemImage:"macbook")
                                 }
-                            }.navigationTitle(run.showsMergeChecks ? "Merge checks" : "Mac blueprint").navigationBarTitleDisplayMode(.inline)
+                            }.scrollContentBackground(.hidden).background(Color.ink)
+                            .navigationTitle(run.showsMergeChecks ? "Merge checks" : "Mac blueprint").navigationBarTitleDisplayMode(.inline)
                         } label: {
                             VStack(alignment:.leading,spacing:6) {
                                 Label(run.displayTitle,systemImage:run.mergeBlocked ? "exclamationmark.shield" : "list.bullet.rectangle").font(.headline)
@@ -1787,7 +1788,15 @@ private struct MacMergeReview: View {
                         Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
                         Label(d.branch+" · "+String(d.base.prefix(8)),systemImage:"arrow.turn.down.right").foregroundStyle(Color.signal)
                     }.font(.caption.monospaced()).textSelection(.enabled)
-                    LabeledContent("Files changed",value:String(d.files.count))
+                    NavigationLink {
+                        if let only=d.files.first,d.files.count==1 {
+                            MacMergeFile(change:only,plan:d,scope:scope)
+                        } else {
+                            List{files(d)}.navigationTitle("Changed files").navigationBarTitleDisplayMode(.inline)
+                        }
+                    } label:{
+                        LabeledContent("Review changed files",value:String(d.files.count)).foregroundStyle(Color.linkBlue)
+                    }
                     HStack {
                         Text("+\(d.files.reduce(0){$0+$1.insertions})").foregroundStyle(Color.signal)
                         Text("−\(d.files.reduce(0){$0+$1.deletions})").foregroundStyle(.red)
@@ -1821,6 +1830,7 @@ private struct MacMergeReview: View {
                 }
             } else if problem==nil && current {ProgressView("Checking the reviewed changes…")}
         }
+        .scrollContentBackground(.hidden).background(Color.ink)
         .navigationTitle("Review merge")
         .navigationBarTitleDisplayMode(.inline)
         .task(id:offer.digest+String(current)){

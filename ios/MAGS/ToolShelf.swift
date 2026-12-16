@@ -53,7 +53,7 @@ struct ToolShelf:View {
                     HStack {
                         Text("Tools").font(.title2.bold())
                         Spacer()
-                        StageLabel(title:"Cloud tools")
+                        StageLabel(title:"Studio & cloud")
                         Button {Task {await load()}} label:{Image(systemName:"arrow.clockwise").frame(width:40,height:40)}
                             .accessibilityLabel("Refresh available tools")
                     }
@@ -204,7 +204,7 @@ private struct StudioPanelBrowser:View {
                     }
                 }
             }
-        }.navigationTitle("Studio panels")
+        }.scrollContentBackground(.hidden).background(Color.ink).navigationTitle("Studio panels")
             .searchable(text:$search,prompt:"Panel, action or tool")
     }
 }
@@ -248,9 +248,12 @@ private struct StudioPanelDetail:View {
                     }
                 }
             }
-        }.id(current.id).navigationTitle(current.title).navigationBarTitleDisplayMode(.inline)
+        }.id(current.id).scrollContentBackground(.hidden).background(Color.ink).navigationTitle(current.title).navigationBarTitleDisplayMode(.inline)
     }
     @ViewBuilder private var shortcuts:some View {
+        NavigationLink {PanelFiles(panel:current,scope:scope)} label:{
+            Label("Preview project files",systemImage:"doc.text.magnifyingglass")
+        }
         switch current.id {
         case "workflows","blueprint","devlog":NavigationLink("Open workflows"){WorkflowBoard()}
         case "backlog","pitches":NavigationLink("Open backlog"){WorkflowBoard(initial:.backlog)}
@@ -267,15 +270,20 @@ private struct StudioPanelDetail:View {
         default:NavigationLink("View jobs and outputs"){Board()}
         }
         if current.id != "workflows" {
-            Button("Plan a workflow"){editor.compose(plan:true)}.disabled(editor.sending)
+            NavigationLink {PanelPlan(panel:current,scope:scope)} label:{
+                Label("Plan work in "+current.title,systemImage:"square.and.pencil")
+            }
         }
     }
     @ViewBuilder private func choices(_ key:String)->some View {
         let choices=rows.filter{$0.tool==key}
         if choices.isEmpty {
-            VStack(alignment:.leading,spacing:3) {
-                Text(ToolListing.titles[key] ?? key.replacingOccurrences(of:"_",with:" ").capitalized)
-                Text(directory==nil ? "Availability unknown" : "Not offered by this workspace").font(.caption).foregroundStyle(.secondary)
+            NavigationLink {PanelPlan(panel:current,scope:scope,tool:key)} label:{
+                VStack(alignment:.leading,spacing:4) {
+                    Text(ToolListing.titles[key] ?? key.replacingOccurrences(of:"_",with:" ").capitalized)
+                    Text(directory==nil ? "Availability unknown" : "Not offered by this workspace").font(.caption).foregroundStyle(Color.quiet)
+                    Text("Draft a plan").font(.caption).foregroundStyle(Color.linkBlue)
+                }
             }
         } else {
             ForEach(choices,id:\.role) { row in
@@ -288,5 +296,93 @@ private struct StudioPanelDetail:View {
                 }
             }
         }
+    }
+}
+
+// Reuse the checkpoint viewer, including its digest checks and per-file actions.
+// Match by extension for suggestions only. Search can include all visible files.
+private struct PanelFiles:View {
+    @EnvironmentObject private var studio:Studio
+    let panel:StudioPanel
+    let scope:String
+    @State private var search=""
+    @State private var all=false
+    var body:some View {
+        List {
+            if let base=studio.space,base.scope==scope {
+                let matches=base.visible.filter{search.isEmpty || $0.path.localizedCaseInsensitiveContains(search)}
+                let related=matches.filter{panel.suggests($0.path)}
+                let shown=all || related.isEmpty ? matches:related
+                Section {
+                    if !related.isEmpty {
+                        Toggle("All project files",isOn:$all)
+                    } else if !matches.isEmpty {
+                        Text("No related files found. Showing all matches.").font(.footnote).foregroundStyle(Color.quiet)
+                    }
+                } header:{Text("Checkpoint "+String(base.head.revision)+" · "+String(shown.count)+" files")}
+                if shown.isEmpty {
+                    ContentUnavailableView("No matching files",systemImage:"doc.text.magnifyingglass")
+                }
+                ForEach(shown) { entry in
+                    NavigationLink {
+                        if studio.space?.scope==scope && studio.space?.head==base.head {
+                            FileDetail(space:base,entry:entry).id(entry.blob?.h)
+                        } else { Text("The checkpoint changed. Reopen the file from the current list.") }
+                    } label:{
+                        VStack(alignment:.leading,spacing:5) {
+                            Text((entry.path as NSString).lastPathComponent).font(.headline)
+                            Text((entry.path as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(Color.quiet)
+                        }
+                    }.listRowBackground(Color.panel)
+                }
+            } else { Text("Reopen this panel in the current workspace.") }
+        }.navigationTitle(panel.title+" files").navigationBarTitleDisplayMode(.inline)
+            .searchable(text:$search,prompt:"Name or project path")
+            .scrollContentBackground(.hidden).background(Color.ink)
+    }
+}
+
+private struct PanelPlan:View {
+    @EnvironmentObject private var studio:Studio
+    @EnvironmentObject private var editor:EditorSession
+    let panel:StudioPanel
+    let scope:String
+    var tool:String?=nil
+    @State private var goal=""
+    @State private var initialHead:Pointer?
+    private var brief:String? {panel.brief(goal:goal,tool:tool)}
+    private var current:Bool {studio.space?.scope==scope && initialHead != nil && studio.space?.head==initialHead}
+    private var occupied:Bool {!editor.draft.isEmpty || editor.attachment != nil}
+    var body:some View {
+        Form {
+            Section {
+                TextField("What should change?",text:$goal,axis:.vertical).lineLimit(3...8)
+                if let tool {Text(tool).font(.caption.monospaced()).textSelection(.enabled)}
+            } header:{Text(panel.title)} footer:{
+                Text("Draft a blueprint for review. Tool access, budgets and approvals still apply. This does not run a tool.")
+            }
+            if let brief {
+                Section("Plan request") {Text(brief).textSelection(.enabled)}
+            } else if !goal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                Text("Use a short description of the work. Submit decisions from Review.").foregroundStyle(.orange)
+            }
+            Section {
+                if !current {
+                    Label("The checkpoint changed. Reopen the panel to start again.",systemImage:"clock").foregroundStyle(.orange)
+                } else if occupied {
+                    Text("Your composer already has a draft or attachment. Finish it before starting a new request.")
+                    Button("Return to existing draft"){editor.compose()}.disabled(editor.sending)
+                } else {
+                    Button {
+                        guard current,!occupied,!editor.sending,let brief else{return}
+                        editor.draft=brief
+                        editor.compose(plan:true)
+                    } label:{Label("Review in composer",systemImage:"arrow.right.circle")}
+                        .disabled(brief==nil || editor.sending)
+                }
+            } footer:{Text("Choose a paired Mac or a supported cloud worker in the composer. Nothing is sent until you confirm there.")}
+        }.navigationTitle("Plan work").navigationBarTitleDisplayMode(.inline)
+            .onAppear{if initialHead==nil,studio.space?.scope==scope{initialHead=studio.space?.head}}
+            .scrollContentBackground(.hidden).background(Color.ink)
     }
 }
