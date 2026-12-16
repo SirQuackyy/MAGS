@@ -58,6 +58,7 @@ mod sketch;
 mod ui_flow;
 pub mod palette;
 mod perf;
+pub(crate) use perf::tip as tooltip;
 mod playtest;
 mod plugins;
 mod narrative;

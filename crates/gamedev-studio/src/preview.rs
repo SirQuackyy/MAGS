@@ -47,6 +47,61 @@ pub struct AudioState {
     player_err: Option<String>,
 }
 
+impl AudioState {
+    // Open the current output on demand. A disconnected device at preview
+    // load time must not leave a perfectly good waveform with a dead Play button.
+    fn toggle(&mut self, path: &std::path::Path, connect: impl FnOnce() -> anyhow::Result<studio_media::player::AudioPlayer>) {
+        if let Some(player) = self.player.as_ref() {
+            if player.is_paused() || player.is_playing() {
+                player.set_paused(!player.is_paused());
+                return;
+            }
+        }
+        // A fresh play also picks up changes to the OS default after Stop.
+        self.player = None;
+        let result = connect().and_then(|mut player| {
+            player.play(path, self.looped)?;
+            Ok(player)
+        });
+        match result {
+            Ok(player) => {
+                self.player = Some(player);
+                self.player_err = None;
+            }
+            Err(e) => {
+                #[cfg(debug_assertions)]
+                if std::env::var_os("MAGS_EDITOR_LAB").is_some() {
+                    eprintln!("MAGS_AUDIO unavailable · {}", e.root_cause());
+                }
+                self.player_err = Some(format!("{e:#}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod audio_recovery_tests {
+    use super::*;
+    #[test]
+    fn output_failure_keeps_the_waveform_and_retries_only_on_explicit_input() {
+        let mut audio = AudioState {
+            stats: Value::Null, waveform: vec![(-0.2, 0.1)], duration: 1.0, looped: true,
+            player: None, player_err: None,
+        };
+        let mut tries = 0;
+        for expected in 1..=2 {
+            audio.toggle(std::path::Path::new("unopened.wav"), || {
+                tries += 1;
+                anyhow::bail!("output unavailable {tries}");
+            });
+            assert_eq!(tries, expected);
+            assert_eq!(audio.player_err, Some(format!("output unavailable {expected}")));
+            assert!(audio.player.is_none() && audio.looped);
+            assert_eq!(audio.waveform, [(-0.2, 0.1)]);
+        }
+    }
+}
+
 pub enum Content {
     Empty,
     Loading,
@@ -263,14 +318,8 @@ impl AssetPreview {
                 m.last_tick = None;
             }
             Content::Audio(a) => {
-                let (Some(player), Some(path)) = (&mut a.player, self.path.as_ref()) else { return };
-                if player.is_paused() {
-                    player.set_paused(false);
-                } else if player.is_playing() {
-                    player.set_paused(true);
-                } else {
-                    a.player_err = player.play(path, a.looped).err().map(|e| format!("{e:#}"));
-                }
+                let Some(path) = self.path.as_deref() else { return };
+                a.toggle(path, studio_media::player::AudioPlayer::new);
             }
             _ => return,
         }
@@ -336,11 +385,9 @@ impl AssetPreview {
                         }
                         this.content = match data {
                             Ok((stats, duration, waveform)) => {
-                                let (player, player_err) = match studio_media::player::AudioPlayer::new() {
-                                    Ok(p) => (Some(p), None),
-                                    Err(e) => (None, Some(format!("{e:#}"))),
-                                };
-                                Content::Audio(Box::new(AudioState { stats, waveform, duration, looped: false, player, player_err }))
+                                let player_err = (!cfg!(any(windows, target_os = "macos")))
+                                    .then(|| "Audio output is unavailable on this platform".to_owned());
+                                Content::Audio(Box::new(AudioState { stats, waveform, duration, looped: false, player: None, player_err }))
                             }
                             Err(e) => Content::Error(format!("{e:#}")),
                         };
@@ -652,10 +699,13 @@ impl Render for AssetPreview {
                     div().flex().flex_col().size_full().min_h_0().gap_1()
                         .child(Self::waveform(a, progress, true))
                         .child(div().flex().items_center().justify_between().gap_1().flex_none()
-                            .child(button("project-listen", if playing { "Ⅱ  Pause" } else if paused { "▶ Resume" } else { "▶ Play" }, ACCENT)
+                            .child(button("project-listen", if playing { "Ⅱ  Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else { "▶ Play" }, ACCENT)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
                             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{:.1} / {:.1} s", progress*a.duration, a.duration))))
-                        .when(a.player_err.is_some(), |d|d.child(div().text_xs().text_color(rgb(WARN)).child("Playback unavailable")))
+                        .when_some(a.player_err.clone(), |d, error| d.child(
+                            div().id("audio-unavailable").text_xs().text_color(rgb(WARN))
+                                .tooltip(crate::app::tooltip(error))
+                                .child("Playback unavailable · check file and output")))
                 } else {
                     let lufs = a.stats.get("integratedLufs").and_then(Value::as_f64);
                     let tp = a.stats.get("truePeakDbtp").and_then(Value::as_f64);
@@ -671,7 +721,7 @@ impl Render for AssetPreview {
                             div()
                                 .flex()
                                 .gap_1()
-                                .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else { "▶ Play" }, OK)
+                                .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else { "▶ Play" }, OK)
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))))
                                 .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(|this, _, _, cx| {
                                     if let Content::Audio(a) = &mut this.content {
