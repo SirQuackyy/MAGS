@@ -4,6 +4,8 @@ use super::*;
 mod save_as;
 mod follow;
 mod handles;
+#[cfg(target_os = "macos")]
+mod open_editor;
 mod music_sources;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
@@ -39,6 +41,11 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("handles") {
             self.check_handles(cx);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("open-unity") {
+            self.check_open_editor(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("follow") {
