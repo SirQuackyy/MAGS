@@ -69,6 +69,10 @@ impl StudioApp {
             self.check_asset_move(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("project-selection") {
+            self.check_project_selection(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("asset-dock") {
             self.check_asset_dock(cx);
             return;

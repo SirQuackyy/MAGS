@@ -6,6 +6,7 @@ mod clip;
 mod input;
 mod organize;
 mod peek;
+mod selection;
 mod settings;
 mod thumbnail;
 pub(super) mod variants;
@@ -123,6 +124,7 @@ pub(super) struct Browser {
     kind: usize,
     filters_open: bool,
     peek: Option<Peek>,
+    group: Option<selection::Group>,
     matches: RefCell<Option<(String, Vec<usize>)>>,
 }
 impl Browser {
@@ -174,6 +176,7 @@ impl Browser {
     }
     pub(super) fn close_preview(&mut self, cx: &mut Context<StudioApp>) {
         self.form = None;
+        self.keep_primary();
         if let Some(old) = self.peek.take() {
             old.retire(cx);
             cx.notify();
@@ -551,9 +554,11 @@ impl Browser {
                 .to_uppercase();
             let selected = self.selected() == Some(path.as_path());
             let pinned = self.settings.pinned(&path);
-            let active = selected || cursor == Some(first + j);
+            let member = self.group.as_ref().is_some_and(|g| g.contains(&path));
+            let active = selected || (self.peek.is_none() && cursor == Some(first + j));
             let category = outputs::category(&path);
-            let tip = path.to_string_lossy().into_owned();
+            let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+            let tip = format!("{}   ·   Shift-click for range   ·   {modifier}-click to toggle", path.display());
             grid = grid.child(
                 col()
                     .id(("open-output", i))
@@ -565,8 +570,8 @@ impl Browser {
                     .max_w_full()
                     .h(px(height))
                     .border_1()
-                    .border_color(rgb(if active { 0x659bff } else { 0x30343c }))
-                    .bg(rgb(if active { 0x254c98 } else { 0x292d34 }))
+                    .border_color(rgb(if active { 0x86baff } else if member { 0x5186ce } else { 0x30343c }))
+                    .bg(rgb(if active { 0x254c98 } else if member { 0x213a59 } else { 0x292d34 }))
                     .hover(|d| d.border_color(rgb(0x709bea)))
                     .child(self.picture(i, kind, category, selected))
                     .child(
@@ -576,27 +581,14 @@ impl Browser {
                             .h(px(20.))
                             .flex_none()
                             .justify_center()
+                            .when(member, |d| d.child(div().text_xs().text_color(rgb(0xb7d8ff)).child("✓")))
                             .when(pinned, |d| {
                                 d.child(div().text_color(rgb(0xf4c669)).child("★"))
                             })
                             .child(div().truncate().text_xs().child(name)),
                     )
                     .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
-                        if s.editor.files.get(i) != Some(&path) {
-                            return;
-                        }
-                        w.focus(&s.pane_focus(w), cx);
-                        s.editor.panel = Panel::Project;
-                        s.editor.search.select_asset(first + j);
-                        if ev.click_count() >= 2
-                            && s.editor.project.selected() == Some(path.as_path())
-                        {
-                            s.editor.search.to_review = true;
-                            s.show_outputs(Some(path.clone()), cx);
-                        } else if s.editor.project.selected() != Some(path.as_path()) {
-                            s.editor.inspect_asset(path.clone(), cx);
-                        }
-                        cx.notify();
+                        s.choose_project_tile(&path, first + j, ev, w, cx);
                     })),
             );
         }
@@ -671,7 +663,7 @@ impl Browser {
                     })),
             );
         }
-        let mut bar = row().flex_none().child(nav.flex_1().min_w_0());
+        let mut bar = self.selection_badge(row().flex_none().child(nav.flex_1().min_w_0()), cx);
         if self.children.len() > 20 && query.is_empty() && !self.favorites_only {
             let start = self.first_child;
             let end = (start + 20).min(self.children.len());

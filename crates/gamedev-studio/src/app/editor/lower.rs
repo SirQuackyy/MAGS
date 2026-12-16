@@ -122,6 +122,7 @@ impl Editor {
                 .count()
                 + 1
         });
+        self.project.keep_primary();
         let pos = asset_move(current, self.search.cursor, cmd, columns, visible.len());
         self.search.select_asset(pos);
         let path = self.files[visible[pos]].clone();
@@ -312,8 +313,10 @@ impl Editor {
                             d.cursor_pointer()
                                 .hover(|d| d.bg(rgb(0x374154)))
                                 .on_click(cx.listener(move |app, _, _, cx| {
+                                    // Keep the primary preview as the range anchor across pages.
+                                    // Browsing a new page must never leave an old move form open.
                                     if app.editor.lower == Panel::Project {
-                                        app.editor.project.close_preview(cx);
+                                        app.editor.project.page_changed(cx);
                                     }
                                     let search = &mut app.editor.search;
                                     search.cursor = to;

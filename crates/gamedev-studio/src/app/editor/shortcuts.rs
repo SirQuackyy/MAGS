@@ -382,7 +382,7 @@ impl StudioApp {
             if self.tab==Tab::Home && self.editor.can_rename_asset() && self.project_owns_window(w) {
                 self.start_asset_move(w,cx);
             } else {
-                self.editor.message="Select a supported Project asset with a GUID in a ready Unity Editor.".into();
+                self.editor.message="Select one supported Project asset with a GUID in a ready Unity Editor.".into();
                 cx.notify();
             }
             return;
@@ -629,6 +629,11 @@ impl StudioApp {
             println!("MAGS_BUILD_KEY_DISPATCH {cmd:?}");
         }
         if cmd==Command::Rename {
+            if e.panel == Panel::Project && !e.can_rename_asset() {
+                e.message = "Select one supported Project asset with a GUID in a ready Unity Editor.".into();
+                cx.notify();
+                return;
+            }
             if e.panel == Panel::Project && self.tab == Tab::Home && e.can_rename_asset() {
                 let window=if e.detached(Group::Assets) {
                     e.windows.panes[Group::Assets as usize].as_ref().map(|p|p.handle)

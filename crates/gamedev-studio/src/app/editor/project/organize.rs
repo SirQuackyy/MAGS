@@ -300,7 +300,8 @@ impl Editor {
             && self.project.form.is_none() && self.project.peek.as_ref().is_some_and(|p|p.can_rename())
     }
     pub(in crate::app::editor) fn project_move_available(&self) -> bool {
-        self.project.moving.is_none()
+        !self.project.multiple()
+            && self.project.moving.is_none()
             && self.project.refreshing.is_none()
             && self.drag.is_none()
             && !self.busy
