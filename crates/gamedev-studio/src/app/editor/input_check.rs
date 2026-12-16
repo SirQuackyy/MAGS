@@ -196,7 +196,8 @@ impl StudioApp {
             }else if dock {
                 &["ctrl-1","browse-tools","world","lighting","wait","pick-left","pick-right","e","f","wait","dock-tree","dock-tools","dock-resize","dock-below","wait","dock-beside","dock-expand","wait","dock-restore","ctrl-1","finish"]
             }else if child {
-                &["ctrl-1","select","ctrl-shift-n","undo-child","select","cmd-shift-n","undo-child","select","ctrl-5","cmd-shift-n","ctrl-1","finish"]
+                &["ctrl-1","select","ctrl-shift-n","undo-child","select","cmd-shift-n","undo-child",
+                  "select","ctrl-5","cmd-shift-n","ctrl-3","ctrl-shift-n","cmd-shift-n","ctrl-1","finish"]
             }else if timing {
                 &["ctrl-1","ctrl-6","left","right","right","left","space","wait","space","right","jump-shot","left","ctrl-k","space","escape","ctrl-1","space","finish"]
             }else if lower {

@@ -308,6 +308,14 @@ fn game_transport(k: &gpui::Keystroke, cmd: Option<Command>) -> bool {
     matches!(cmd, Some(Command::Play | Command::Pause | Command::Step))
 }
 
+fn object_command_panel(cmd: Command, panel: Panel) -> bool {
+    match panel {
+        Panel::Scene | Panel::Hierarchy => true,
+        Panel::Inspector => cmd != Command::CreateChild,
+        _ => false,
+    }
+}
+
 fn movement(key: &str) -> Option<u8> {
     match key {
         "w" => Some(1),
@@ -1015,7 +1023,7 @@ impl StudioApp {
             | Command::CreateChild
                 if !playing
                     && (self.tab == Tab::Home || e.dock.scene_focus)
-                    && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector)
+                    && object_command_panel(cmd, e.panel)
                     && e.state["selection"]["id"].is_string() =>
             {
                 if cmd == Command::Frame {
@@ -1130,6 +1138,19 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn create_child_requires_scene_or_hierarchy_even_with_an_inspected_object() {
+        for panel in [Panel::Scene, Panel::Hierarchy] {
+            assert!(object_command_panel(Command::CreateChild, panel));
+        }
+        for panel in [Panel::Inspector, Panel::Project, Panel::Game, Panel::Console] {
+            assert!(!object_command_panel(Command::CreateChild, panel));
+        }
+        for cmd in [Command::Frame, Command::Copy, Command::Paste, Command::Duplicate] {
+            assert!(object_command_panel(cmd, Panel::Inspector));
+        }
+    }
+
     #[test]
     fn captured_game_keeps_physical_movement_after_remapping() {
         for key in ["w", "a", "s", "d", "shift-w"] {

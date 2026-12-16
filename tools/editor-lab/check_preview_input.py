@@ -36,9 +36,12 @@ def music(log):
 
 def child(log):
     receipts = sequence(log, r'^MAGS_RECEIPT "(createChild|undo)" ok=(\w+)')
-    require(receipts == [('createChild','true'),('undo','true')]*2, "Child creation, Undo or Project guard")
+    require(receipts == [('createChild','true'),('undo','true')]*2, "Child creation, Undo or wrong-panel guard")
     require(len(re.findall(r'^MAGS_PANEL step=undo-child .*selected="GameObject" rows=48 dirty=true',log,re.M))==2, "Expected one new child each time")
-    require(re.search(r'^MAGS_PANEL step=cmd-shift-n .*panel=Project .*rows=47 dirty=false',log,re.M), "Wrong-focus case missing")
+    guards = sequence(log, r'^MAGS_PANEL step=(cmd-shift-n|ctrl-shift-n|ctrl-1) tab=Home panel=(Project|Inspector) .*selected="Pier Lantern" rows=47 dirty=false')
+    require(guards == [('cmd-shift-n', 'Project'), ('ctrl-shift-n', 'Inspector'),
+                       ('cmd-shift-n', 'Inspector'), ('ctrl-1', 'Inspector')],
+            "Expected clean Project and Inspector guards on the selected lantern")
     require(re.search(r'^MAGS_PANEL step=finish .*panel=Scene .*selected="Pier Lantern" rows=47 dirty=false',log,re.M), "Final Unity state")
 
 
