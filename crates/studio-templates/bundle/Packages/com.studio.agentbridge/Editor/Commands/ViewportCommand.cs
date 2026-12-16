@@ -43,6 +43,59 @@ namespace Studio.AgentBridge
         }
     }
 
+    // Only the main-thread preview pump uses this state. Follow committed
+    // world displacement (including parents), retaining orbit, zoom and roll.
+    internal sealed class PreviewSelectionFollow
+    {
+        // Public generation marker, unrelated to the private socket owner.
+        public readonly string Session=Guid.NewGuid().ToString("N");
+        public long Stream { get; private set; }=-1;
+        GameObject target;
+        Vector3 previous;
+
+        public void Start(GameObject selected,long stream)
+        {
+            target=selected;
+            previous=selected.transform.position;
+            Stream=stream;
+        }
+
+        public void Clear() { target=null; Stream=-1; }
+
+        public bool Matches(GameObject selected)
+        {
+            if (target && target==selected && target.scene.isLoaded &&
+                !EditorApplication.isPlayingOrWillChangePlaymode &&
+                UnityEditor.SceneManagement.PrefabStageUtility.GetCurrentPrefabStage()==null &&
+                ((target.hideFlags|target.transform.hideFlags)&HideFlags.NotEditable)==0) return true;
+            Clear();
+            return false;
+        }
+
+        public bool Track(Transform camera,GameObject selected)
+        {
+            if (!Matches(selected)) return false;
+            var current=target.transform.position;
+            if (current.Equals(previous)) return false;
+            var next=camera.position+(current-previous);
+            if (!float.IsFinite(next.x) || !float.IsFinite(next.y) || !float.IsFinite(next.z))
+            {
+                Clear();
+                return false;
+            }
+            camera.position=next;
+            previous=current;
+            return true;
+        }
+
+        public void Navigation(int kind)
+        {
+            // Orbit and dolly preserve the framed point. Pan, reset and fly
+            // explicitly take control of the camera away from the selection.
+            if (kind==2 || kind==4 || kind==5) Clear();
+        }
+    }
+
     // A socket client only. The desktop creates a private directory, listens
     // once, checks the handshake and destroys its endpoint after acceptance.
     internal sealed class ViewportCommand
@@ -52,6 +105,7 @@ namespace Studio.AgentBridge
         static ViewportCommand active;
         readonly string owner;
         readonly Camera camera;
+        readonly PreviewSelectionFollow follow=new PreviewSelectionFollow();
         readonly bool navigation, axes, pacedPlay;
         readonly int payloadOffset;
         readonly Vector3 homePosition;
@@ -121,12 +175,35 @@ namespace Studio.AgentBridge
             return new JObject { ["width"]=active.Width, ["height"]=active.Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
+        internal static JObject FollowState(GameObject selected,string id)
+        {
+            if (active==null || !active.navigation || active.lost || !active.camera ||
+                EditorApplication.isPlayingOrWillChangePlaymode) return null;
+            var follow=active.follow;
+            bool locked=follow.Matches(selected);
+            return new JObject { ["version"]=1, ["session"]=follow.Session,
+                ["target"]=locked ? id : "", ["stream"]=follow.Stream };
+        }
+
         // Move only the hidden preview camera. Include every descendant
         // renderer so framing also works without colliders and on prefab roots.
-        internal static void Frame(GameObject go,string owner)
+        internal static void Frame(GameObject go,string owner,JObject args)
         {
             if (active==null || active.owner!=owner || !active.camera)
                 throw new CliException("Connect the camera preview first");
+            bool change=args.TryGetValue("follow",out var enabled);
+            if (change)
+            {
+                if (!active.navigation || active.lost || enabled.Type!=JTokenType.Boolean ||
+                    (string)args["followSession"]!=active.follow.Session ||
+                    args["stream"]?.Type!=JTokenType.Integer || (long)args["stream"]<0)
+                    throw new CliException("Camera changed. Check the preview before following.");
+                if (!(bool)enabled)
+                {
+                    active.follow.Clear();
+                    return; // Unlock in place without changing the current shot.
+                }
+            }
             var cam=active.camera;
             var parts=go.GetComponentsInChildren<Renderer>(true);
             var bounds=parts.Length>0 ? parts[0].bounds : new Bounds(go.transform.position,Vector3.one);
@@ -136,6 +213,8 @@ namespace Studio.AgentBridge
             if (cam.orthographic) cam.orthographicSize=radius*1.2f;
             cam.transform.position=bounds.center-cam.transform.forward*(distance*1.2f+cam.nearClipPlane);
             active.distance=Vector3.Distance(bounds.center,cam.transform.position);
+            if (change) active.follow.Start(go,(long)args["stream"]);
+            else active.follow.Clear();
             active.ignoreBefore=Bridge.UtcNowMs();
             active.cameraMovedAt=active.sequence;
             active.next=0;
@@ -273,12 +352,17 @@ namespace Studio.AgentBridge
                 EditorApplication.quitting+=Dispose;
                 AssemblyReloadEvents.beforeAssemblyReload+=Dispose;
                 EditorApplication.playModeStateChanged+=OnPlayChange;
+                Selection.selectionChanged+=OnSelectionChange;
                 new Thread(Publish) { Name="MAGS frame writer", IsBackground=true }.Start();
             }
             catch { Dispose(); throw; }
         }
 
         void OnPlayChange(PlayModeStateChange _) => Dispose();
+        void OnSelectionChange()
+        {
+            if (follow.Stream>=0) follow.Matches(Selection.activeGameObject);
+        }
 
         void Publish()
         {
@@ -372,6 +456,7 @@ namespace Studio.AgentBridge
                 idle || wantGame || EditorApplication.isPlayingOrWillChangePlaymode) return;
             long age=Bridge.UtcNowMs()-move.stamp;
             if (age<0 || age>250) return;
+            follow.Navigation(move.kind);
             var tr=camera.transform;
             float x=move.x/16384f, y=move.y/16384f;
             Vector3 pivot=tr.position+tr.forward*distance;
@@ -530,6 +615,11 @@ namespace Studio.AgentBridge
                 if (navigation)
                 {
                     long previousAck=acknowledged;
+                    if (follow.Stream>=0 && follow.Track(camera.transform,Selection.activeGameObject))
+                    {
+                        cameraMovedAt=sequence;
+                        lastMotion=now;
+                    }
                     Navigate();
                     UpdatePreview();
                     if (previousAck!=acknowledged) lastMotion=now;
@@ -724,6 +814,8 @@ namespace Studio.AgentBridge
             EditorApplication.quitting-=Dispose;
             AssemblyReloadEvents.beforeAssemblyReload-=Dispose;
             EditorApplication.playModeStateChanged-=OnPlayChange;
+            Selection.selectionChanged-=OnSelectionChange;
+            follow.Clear();
             ClearPreview();
             EditorObjects.ReleasePreview(owner);
             keys.Release();

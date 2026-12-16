@@ -91,7 +91,7 @@ pub(super) fn control(
         .child(name.into())
         .on_click(cx.listener(move |app, _, w, cx| {
             w.focus(&app.pane_focus(w), cx);
-            if app.tab != Tab::Home && matches!(cmd, Command::Frame | Command::Tool(_)) {
+            if cmd == Command::Follow || app.tab != Tab::Home && matches!(cmd, Command::Frame | Command::Tool(_)) {
                 app.editor.dock.select_scene();
                 app.editor.panel = Panel::Scene;
             }
@@ -883,6 +883,15 @@ impl StudioApp {
         tools = tools
             .child(label(tool_name).min_w_0().truncate())
             .child(div().flex_1())
+            .when_some(e.follow_state(), |d, locked| {
+                d.child(control(
+                    cx,
+                    "scene-follow",
+                    if locked { "Following" } else { "Follow" },
+                    Command::Follow,
+                    locked,
+                ))
+            })
             .when(!docked && width > 1040., |d| {
                 d.child(control(
                     cx,

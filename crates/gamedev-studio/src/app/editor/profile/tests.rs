@@ -29,6 +29,23 @@ fn select_all_respects_previous_chord_owners_and_explicit_remaps() {
     assert!(parse(br#"{"w":"ctrl-a","ctrl-a":"ctrl-a"}"#).is_none());
 }
 
+#[test]
+fn follow_preserves_earlier_assignments_in_local_and_inherited_profiles() {
+    let mut map = parse(br#"{"w":"ctrl-a","e":"shift-f"}"#).unwrap();
+    assert_eq!(binding(&map, "ctrl-a"), "");
+    assert_eq!(binding(&map, "shift-f"), "");
+    assert_eq!(owner(&map, "shift-f"), Some("e"));
+    map.remove("e");
+    assert_eq!(owner(&map, "shift-f"), Some("shift-f"));
+    let inherited = input(vec![entry("Tools/Rotate", 102, 4)]);
+    assert_eq!(import::apply(&inherited, &mut map, true, "").unwrap().accepted.len(), 1);
+    assert_eq!(owner(&map, "shift-f"), Some("e"));
+    assert!(valid(&map));
+    assert!(parse(br#"{"e":"shift-f","w":"shift-f"}"#).is_none());
+    assert!(parse(br#"{"e":"shift-f","shift-f":"shift-f"}"#).is_none());
+    assert!(parse(br#"{"e":"shift-f","shift-f":"e"}"#).is_some());
+}
+
 use serde_json::{json, Value};
 fn entry(path: &str, code: u32, modifiers: u32) -> Value {
     json!({"identifier":{"path":path},"combinations":[{"m_KeyCode":code,"m_Modifiers":modifiers}]})

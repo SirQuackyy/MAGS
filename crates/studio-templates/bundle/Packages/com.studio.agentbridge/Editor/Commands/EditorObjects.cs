@@ -113,7 +113,7 @@ namespace Studio.AgentBridge
                 key+="|"+t.localToWorldMatrix.ToString("R");
             }
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
-            return new JObject {
+            var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
                 ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
@@ -121,6 +121,11 @@ namespace Studio.AgentBridge
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
             };
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            var follow=ViewportCommand.FollowState(Selection.activeGameObject,selected==null ? "" : (string)selected["id"]);
+            if (follow!=null) state["cameraFollow"]=follow;
+#endif
+            return state;
         }
 
         static void Walk(GameObject go,int depth,JArray rows)
@@ -346,7 +351,7 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             if (op=="frame")
             {
-                ViewportCommand.Frame(selected,(string)args["owner"]);
+                ViewportCommand.Frame(selected,(string)args["owner"],args);
                 return State();
             }
 #endif

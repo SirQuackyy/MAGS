@@ -40,7 +40,7 @@ const GROUPS: &[&str] = &["Scene", "Edit", "Windows", "Play & tools", "Navigatio
 fn group(cmd: Command) -> usize {
     use Command::*;
     match cmd {
-        Tool(_) | Frame => 0,
+        Tool(_) | Frame | Follow => 0,
         Undo | Redo | Save | SaveAs | Copy | Paste | Duplicate | CreateChild | Rename
         | SelectAllAssets => 1,
         Panel(_) | Page(_) | Console | Maximize | ToggleWindow => 2,

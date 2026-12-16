@@ -120,10 +120,9 @@ pub(super) fn apply(
         let attempted: BTreeSet<_> = pending.iter().map(|e| e.1).collect();
         pending.retain(|(label, _, to)| {
             if let Some(existing) = owner(draft, to).filter(|key| !attempted.contains(key)) {
-                // A configured startup profile could own Ctrl+A before Project Select All
-                // was added. Its implicit default may yield, never an explicit assignment.
+                // Preserve startup assignments that predate Select All or Follow.
                 // Interactive imports still report every conflict for review.
-                if keep_local && existing == "ctrl-a" && !draft.contains_key(existing) {
+                if keep_local && matches!(existing, "ctrl-a" | "shift-f") && !draft.contains_key(existing) {
                     return true;
                 }
                 report.skipped.push(format!(

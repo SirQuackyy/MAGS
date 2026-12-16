@@ -46,9 +46,11 @@ fn name(before: &str) -> Option<&'static str> {
 }
 
 fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
-    // Older profiles could assign Ctrl+A to another action. Keep those
-    // assignments intact and leave the new action unbound until released.
-    if before == "ctrl-a" && !map.contains_key(before) && map.values().any(|key| key == before) {
+    // A new default must yield to a pre-existing explicit assignment.
+    if matches!(before, "ctrl-a" | "shift-f")
+        && !map.contains_key(before)
+        && map.values().any(|key| key == before)
+    {
         return "";
     }
     map.get(before).map_or(before, String::as_str)
@@ -145,7 +147,9 @@ fn valid(map: &Remaps) -> bool {
     }) && REGISTRY
         .iter()
         .filter(|e| !e.2.is_empty())
-        .all(|e| seen.insert(binding(map, e.2)))
+        .map(|e| binding(map, e.2))
+        .filter(|key| !key.is_empty())
+        .all(|key| seen.insert(key))
 }
 
 fn parse(bytes: &[u8]) -> Option<Remaps> {

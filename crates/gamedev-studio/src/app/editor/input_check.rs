@@ -2,6 +2,7 @@
 //! window. The harness never injects a key into macOS or the user's Editor.
 use super::*;
 mod save_as;
+mod follow;
 mod music_sources;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
@@ -34,6 +35,10 @@ impl StudioApp {
                     }).is_err(){ break; }
                 }
             }));
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("follow") {
+            self.check_follow(cx);
+            return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("run-last") {
             self.check_run_last(cx);

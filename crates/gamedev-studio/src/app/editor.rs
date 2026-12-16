@@ -432,6 +432,14 @@ async fn work(
 }
 
 fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
+    // Follow also carries a bridge generation. Never deliver an old keypress
+    // to a new camera, even if the selection and its revision are unchanged.
+    if args["action"] == "frame" && args.get("follow").is_some() {
+        ensure!(
+            args["follow"].is_boolean() && args["stream"] == stream,
+            "Preview reconnected. Follow again on a fresh image."
+        );
+    }
     if args["action"] == "pick" || (args["action"] == "begin" && args.get("stream").is_some()) {
         ensure!(
             args["stream"] == stream,
@@ -452,6 +460,11 @@ fn a_reused_frame_number_after_reconnect_never_redirects_a_pick() {
     assert!(args.get("stream").is_none());
     assert!(validate_camera_target(&mut args, 0).is_err());
     assert!(validate_camera_target(&mut json!({"action":"frame"}), 2).is_ok());
+    let mut follow = json!({"action":"frame","follow":true,"stream":1});
+    assert!(validate_camera_target(&mut follow, 2).is_err());
+    assert!(validate_camera_target(&mut follow, 1).is_ok());
+    assert_eq!(follow["stream"], 1);
+    assert!(validate_camera_target(&mut json!({"action":"frame","follow":false}), 0).is_err());
 }
 
 fn legacy_rows(roots: &Value) -> Vec<Value> {

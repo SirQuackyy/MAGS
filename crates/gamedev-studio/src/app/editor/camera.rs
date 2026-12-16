@@ -111,6 +111,14 @@ impl Editor {
             self.cancel_camera();
             return;
         }
+        // A navigation override invalidates the last lock acknowledgement.
+        // Wait for normal Unity status before showing it again, including
+        // when a packet is dropped or another motion supersedes this one.
+        if matches!(gesture, CameraGesture::Pan | CameraGesture::Look | CameraGesture::Reset)
+            && self.state.get("cameraFollow").is_some()
+        {
+            self.state["cameraFollow"] = Value::Null;
+        }
         let sent_ms = now();
         #[cfg(target_os = "macos")]
         self.motion_lease.sample();

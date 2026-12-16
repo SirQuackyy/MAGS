@@ -27,6 +27,7 @@ pub enum Command {
     Locate(Tab, &'static str),
     Refresh,
     Frame,
+    Follow,
     Duplicate,
     Rename,
     Copy,
@@ -118,6 +119,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Tool(5), "Transform", "y"),
     (Command::Refresh, "Refresh hierarchy", ""),
     (Command::Frame, "Frame selection", "f"),
+    (Command::Follow, "Follow selection in Scene", "shift-f"),
     (Command::Copy, "Copy object reference", "ctrl-c"),
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
@@ -295,7 +297,7 @@ pub(super) fn format_key(command: Command, raw: &str) -> String {
 }
 
 // The active project can change between the last editor tick and this key.
-fn save_as_origin(
+fn attached_project(
     project: Option<&std::path::Path>,
     lab: Option<&std::path::Path>,
     attached: Option<&std::path::Path>,
@@ -322,6 +324,68 @@ fn object_command_panel(cmd: Command, panel: Panel) -> bool {
         Panel::Scene | Panel::Hierarchy => true,
         Panel::Inspector => cmd != Command::CreateChild,
         _ => false,
+    }
+}
+
+impl Editor {
+    // Only show a lock acknowledged on this exact stream and selection.
+    // A quick reconnect can reuse frame numbers, selection IDs and revisions.
+    pub(super) fn follow_state(&self) -> Option<bool> {
+        let picture = self.picture.as_ref()?;
+        let state = &self.state;
+        let id = state["selection"]["id"].as_str()?;
+        let status = &state["cameraFollow"];
+        let session = status["session"].as_str()?;
+        if !self.modern
+            || !self.connected
+            || self.still.is_some()
+            || self.capture
+            || picture.camera_ack.is_none()
+            || now().saturating_sub(picture.capture) >= 500
+            || state["playing"] != false
+            || state["revision"].as_u64()? == 0
+            || id.is_empty()
+            || status["version"] != 1
+            || session.len() != 32
+            || !session.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        match status["target"].as_str()? {
+            "" if status["stream"] == -1 => Some(false),
+            selected if selected == id && status["stream"] == picture.stream => Some(true),
+            _ => None,
+        }
+    }
+
+    fn follow_context(&self, tab: Tab) -> bool {
+        (tab == Tab::Home || self.dock.scene_focus)
+            && self.panel == Panel::Scene
+            && !self.capture
+            && !self.busy
+            && self.drag.is_none()
+            && self.camera_drag.is_none()
+    }
+
+    fn toggle_follow(&mut self) {
+        let Some((locked, stream)) = self
+            .follow_state()
+            .zip(self.picture.as_ref().map(|p| p.stream))
+        else {
+            self.message = if self.state["selection"]["id"].is_string() {
+                "Follow needs a fresh Scene preview and a compatible Unity bridge.".into()
+            } else {
+                "Select a scene object to follow it.".into()
+            };
+            return;
+        };
+        self.object(
+            "frame",
+            json!({
+                "follow": !locked, "stream": stream,
+                "followSession": self.state["cameraFollow"]["session"],
+            }),
+        );
     }
 }
 
@@ -407,6 +471,11 @@ impl StudioApp {
             if self.editor.windows.main == Some(w.window_handle()) && self.focus.is_focused(w) {
                 self.navigate_build_picker(action.0, cx);
             }
+            return;
+        }
+        if action.0 == Command::Follow
+            && (!self.focus.is_focused(w) || self.editor.windows.main != Some(w.window_handle()))
+        {
             return;
         }
         if action.0 == Command::SelectAllAssets && !self.project_owns_window(w) {
@@ -594,6 +663,13 @@ impl StudioApp {
             }
             return;
         }
+        if cmd == Command::Follow
+            && (!self.focus.is_focused(w)
+                || !self.editor.follow_context(self.tab)
+                || self.editor.windows.main != Some(w.window_handle()))
+        {
+            return;
+        }
         let music =
             self.tab == Tab::Music && self.editor_visible() && self.music_ui.focus.is_focused(w);
         if matches!(cmd, Command::MusicMute | Command::MusicSolo) && !music {
@@ -672,6 +748,29 @@ impl StudioApp {
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         if self.build_picker_command(cmd) {
             self.navigate_build_picker(cmd, cx);
+            return;
+        }
+        // The palette dispatches directly here. Do not turn a follow key into a
+        // frame request while another pane or an active gesture owns input.
+        if cmd == Command::Follow {
+            if !self.editor_visible()
+                || !self.editor_unobstructed()
+                || !self.editor.follow_context(self.tab)
+            {
+                return;
+            }
+            let project = self.backend.studio();
+            let e = &mut self.editor;
+            if attached_project(
+                project.as_ref().map(|s| s.paths.root.as_path()),
+                e.lab.as_deref(),
+                e.link.as_ref().map(|l| l.root.as_path()),
+            ) {
+                e.toggle_follow();
+            } else {
+                e.message = "Reconnect the Scene preview to this project before following.".into();
+            }
+            cx.notify();
             return;
         }
         // The palette also dispatches here. Never release captured Game input
@@ -1113,7 +1212,7 @@ impl StudioApp {
             {
                 let args = if cmd == Command::SaveAs {
                     let active = self.backend.studio();
-                    if !save_as_origin(
+                    if !attached_project(
                         active.as_ref().map(|s| s.paths.root.as_path()),
                         e.lab.as_deref(),
                         e.link.as_ref().map(|l| l.root.as_path()),
@@ -1182,6 +1281,118 @@ mod tests {
         }
     }
 
+    fn follow_editor() -> (Editor, async_channel::Receiver<(Operation, Instant)>) {
+        let (send, ops) = async_channel::bounded(1);
+        let e = Editor {
+            connected: true,
+            modern: true,
+            panel: Panel::Scene,
+            state: json!({"playing":false, "revision":5, "selection":{"id":"A"},
+                "cameraFollow":{"version":1,"session":"0123456789abcdef0123456789abcdef",
+                                "stream":-1,"target":""}}),
+            link: Some(Connection {
+                root: PathBuf::new(),
+                send,
+                updates: async_channel::bounded(1).1,
+                frames: async_channel::bounded(1).1,
+                game: async_channel::bounded(1).1,
+            }),
+            picture: Some(Picture {
+                size: PreviewSize::Compact,
+                image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(1, 1),
+                )])),
+                input: false,
+                camera_ack: Some(1),
+                transform_preview: false,
+                axes: None,
+                stream: 4,
+                seq: 65,
+                capture: now(),
+                drops: 0,
+            }),
+            ..Default::default()
+        };
+        (e, ops)
+    }
+
+    #[test]
+    fn follow_is_confirmed_by_unity_and_never_retargets_another_selection_or_stream() {
+        let (mut e, ops) = follow_editor();
+        assert!(e.follow_context(Tab::Home));
+        assert_eq!(e.follow_state(), Some(false));
+        e.toggle_follow();
+        let (op, start) = ops.try_recv().unwrap();
+        let Operation::Objects(args) = &op else {
+            panic!("unexpected operation")
+        };
+        assert_eq!(
+            args,
+            &json!({"action":"frame","id":"A","revision":5,"follow":true,
+            "stream":4,"followSession":"0123456789abcdef0123456789abcdef"})
+        );
+        assert_eq!(e.follow_state(), Some(false));
+        assert!(!e.follow_context(Tab::Home));
+        let mut response = e.state.clone();
+        response["cameraFollow"]["stream"] = json!(4);
+        response["cameraFollow"]["target"] = json!("A");
+        e.received(Reply::Result(op, Ok(response.clone()), start));
+        assert_eq!(e.follow_state(), Some(true));
+        for (key, value) in [
+            ("target", json!("B")),
+            ("stream", json!(5)),
+            ("version", json!(2)),
+            ("session", json!("invalid")),
+            ("target", Value::Null),
+        ] {
+            e.state = response.clone();
+            e.state["cameraFollow"][key] = value;
+            e.toggle_follow();
+            assert!(e.follow_state().is_none() && ops.is_empty());
+        }
+        e.state = response;
+        e.toggle_follow();
+        assert!(matches!(ops.try_recv().unwrap().0, Operation::Objects(v)
+            if v["action"] == "frame" && v["follow"] == false && v["stream"] == 4));
+    }
+
+    #[test]
+    fn follow_cannot_escape_scene_or_fall_back_to_an_ordinary_frame() {
+        let (mut e, ops) = follow_editor();
+        assert!(!e.follow_context(Tab::Lighting));
+        e.dock.select_scene();
+        assert!(e.follow_context(Tab::Lighting));
+        for panel in [
+            Panel::Project,
+            Panel::Console,
+            Panel::Game,
+            Panel::Inspector,
+            Panel::Hierarchy,
+        ] {
+            e.panel = panel;
+            assert!(!e.follow_context(Tab::Home));
+        }
+        e.panel = Panel::Scene;
+        e.state["cameraFollow"]["stream"] = json!(4);
+        e.state["cameraFollow"]["target"] = json!("A");
+        assert_eq!(e.follow_state(), Some(true));
+        e.reset_camera();
+        assert!(e.follow_state().is_none());
+        e.toggle_follow();
+        assert!(!e.busy && ops.is_empty());
+        e.state["cameraFollow"] = Value::Null;
+        e.toggle_follow();
+        assert!(!e.busy && ops.is_empty());
+        let (mut e, ops) = follow_editor();
+        e.picture.as_mut().unwrap().capture = now().saturating_sub(501);
+        e.toggle_follow();
+        assert!(!e.busy && ops.is_empty());
+        e.picture.as_mut().unwrap().capture = now();
+        e.state["playing"] = json!(true);
+        e.toggle_follow();
+        assert!(!e.busy && ops.is_empty());
+    }
+
     #[test]
     fn captured_game_keeps_physical_movement_after_remapping() {
         for key in ["w", "a", "s", "d", "shift-w"] {
@@ -1223,10 +1434,10 @@ mod tests {
 fn save_as_never_routes_to_another_project_or_ambiguous_lab() {
     let first = Some(std::path::Path::new("project-a"));
     let second = Some(std::path::Path::new("project-b"));
-    assert!(save_as_origin(first, None, first));
-    assert!(save_as_origin(None, first, first));
-    assert!(!save_as_origin(first, None, second));
-    assert!(!save_as_origin(first, second, first));
-    assert!(!save_as_origin(None, None, None));
-    assert!(!save_as_origin(first, None, None));
+    assert!(attached_project(first, None, first));
+    assert!(attached_project(None, first, first));
+    assert!(!attached_project(first, None, second));
+    assert!(!attached_project(first, second, first));
+    assert!(!attached_project(None, None, None));
+    assert!(!attached_project(first, None, None));
 }
