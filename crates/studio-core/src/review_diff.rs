@@ -380,6 +380,9 @@ fn trim_eol(b: &[u8]) -> String {
     s
 }
 
+mod media;
+pub use media::{revision_media, REVIEW_MEDIA_LIMIT};
+
 const LFS_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/";
 
 fn is_lfs_pointer(b: &[u8]) -> bool {
@@ -391,20 +394,7 @@ fn is_lfs_pointer(b: &[u8]) -> bool {
 /// downloaded.
 pub fn blob_bytes(root: &Path, oid: &str) -> Result<Option<Vec<u8>>> {
     let repo = Repository::open(root).with_context(|| format!("opening git repo {}", root.display()))?;
-    let blob = repo.find_blob(Oid::from_str(oid)?)?;
-    let content = blob.content();
-    if !is_lfs_pointer(content) {
-        return Ok(Some(content.to_vec()));
-    }
-    let text = String::from_utf8_lossy(content);
-    let Some(sha) = text.lines().find_map(|l| l.strip_prefix("oid sha256:")).map(str::trim) else {
-        return Ok(None);
-    };
-    if sha.len() < 5 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Ok(None);
-    }
-    let p = repo.commondir().join("lfs").join("objects").join(&sha[0..2]).join(&sha[2..4]).join(sha);
-    Ok(std::fs::read(p).ok())
+    media::read_blob(&repo, Oid::from_str(oid)?, REVIEW_MEDIA_LIMIT, None)
 }
 
 /// Text of a blob split into lines (lossy UTF-8).
@@ -1530,14 +1520,15 @@ mod tests {
     fn lfs_pointer_resolves_from_object_store() {
         let repo = init_repo();
         let root = repo.path();
-        let sha = "a".repeat(64);
+        use sha2::{Digest, Sha256};
+        let sha = Sha256::digest(b"PNG").iter().map(|b|format!("{b:02x}")).collect::<String>();
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{sha}\nsize 3\n");
         std::fs::write(root.join("Assets/hero.png"), &pointer).unwrap();
         commit_all(root, "lfs").unwrap();
         let r = Repository::open(root).unwrap();
         let oid = r.head().unwrap().peel_to_tree().unwrap().get_path(Path::new("Assets/hero.png")).unwrap().id().to_string();
         assert_eq!(blob_bytes(root, &oid).unwrap(), None);
-        let store = root.join(".git/lfs/objects/aa/aa");
+        let store = root.join(".git/lfs/objects").join(&sha[..2]).join(&sha[2..4]);
         std::fs::create_dir_all(&store).unwrap();
         std::fs::write(store.join(&sha), b"PNG").unwrap();
         assert_eq!(blob_bytes(root, &oid).unwrap().as_deref(), Some(&b"PNG"[..]));

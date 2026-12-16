@@ -70,6 +70,7 @@ pub struct ReviewUi {
     raw_yaml: HashSet<usize>,
     full: HashMap<usize, Load<Arc<Vec<String>>>>,
     assets: HashMap<usize, Load<AssetView>>,
+    image_mode: image_compare::Mode,
     confirm_revert: Option<String>,
     busy: bool,
     rechecking: bool,
@@ -85,7 +86,12 @@ pub struct ReviewUi {
 impl ReviewUi {
     pub(super) fn lab_state(&self) -> serde_json::Value {
         let diff = match &self.diff { Load::Ready(d) => Some(d), _ => None };
+        let image = self.assets.get(&self.sel).and_then(|a| match a {
+            Load::Ready(AssetView::Image{stats,..})=>Some(stats),
+            _=>None,
+        });
         serde_json::json!({
+            "image":image,"mode":format!("{:?}",self.image_mode),
             "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
             "available":matches!(self.target,Some(Ok(_))),
@@ -124,36 +130,18 @@ impl AssetData {
     }
 }
 
-/// Bytes of one side: the git blob (LFS-resolved), else — for the new side — the file
-/// in the integration worktree (LFS smudged on checkout).
-fn side_bytes(root: &Path, oid: Option<&str>, fallback: Option<&Path>) -> Option<Vec<u8>> {
-    let oid = oid?;
-    rd::blob_bytes(root, oid).ok().flatten().or_else(|| fallback.and_then(|p| std::fs::read(p).ok()))
-}
+mod snapshot;
 
-/// Write one side to a temp file (decoders and the mesh loader are path based).
-fn temp_file(oid: &str, path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("gamedev-studio-review");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("bin");
-    let p = dir.join(format!("{}.{ext}", &oid[..oid.len().min(16)]));
-    std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
-    Ok(p)
-}
-
-fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result<AssetData, String> {
-    let old = side_bytes(root, f.old_oid.as_deref(), None);
-    let new = side_bytes(root, f.new_oid.as_deref(), head_file.as_deref().filter(|p| p.is_file()));
-    if f.old_oid.is_some() && old.is_none() && f.new_oid.is_some() && new.is_none() {
-        return Err("Git LFS objects are not downloaded on this machine (git lfs pull)".into());
-    }
+fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f: &FileReview) -> Result<AssetData, String> {
+    let old = snapshot::load(root, base, f.old_path.as_deref().unwrap_or(&f.path), f.old_oid.as_deref(), None, f.kind)
+        .map_err(|e| format!("Before · {e:#}"))?;
+    let new = snapshot::load(root, head, &f.path, f.new_oid.as_deref(), checkout.as_deref(), f.kind)
+        .map_err(|e| format!("After · {e:#}"))?;
     match f.kind {
         FileKind::Texture => {
-            let dec = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| studio_media::image_diff::decode(b).ok());
-            let (o, n) = (dec(&old), dec(&new));
-            if o.is_none() && n.is_none() {
-                return Err(format!("cannot decode {} (PNG, JPEG, TGA and BMP are previewed)", f.path));
-            }
+            let dec = |b: &Option<snapshot::Snapshot>| b.as_ref().map(|s| studio_media::image_diff::decode(&s.bytes)).transpose();
+            let o = dec(&old).map_err(|e| format!("Cannot decode the previous image · {e}"))?;
+            let n = dec(&new).map_err(|e| format!("Cannot decode the proposed image · {e}"))?;
             let (heat, stats) = match (&o, &n) {
                 (Some(a), Some(b)) => {
                     let d = studio_media::image_diff::compare(a, b, 2);
@@ -167,17 +155,9 @@ fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result
         }
         FileKind::Model => {
             let mut previewer = studio_mesh::render::Previewer::new(true);
-            let mut side = |oid: Option<&str>, bytes: &Option<Vec<u8>>, direct: Option<&Path>| -> (Vec<image::RgbaImage>, String) {
-                let (Some(oid), Some(bytes)) = (oid, bytes) else { return (vec![], "—".into()) };
-                // glTF with external buffers only loads from its real folder.
-                let path = match direct {
-                    Some(p) => p.to_path_buf(),
-                    None => match temp_file(oid, &f.path, bytes) {
-                        Ok(p) => p,
-                        Err(e) => return (vec![], e),
-                    },
-                };
-                match studio_mesh::scene::load_scene(&path) {
+            let mut side = |snapshot: &Option<snapshot::Snapshot>| -> (Vec<image::RgbaImage>, String) {
+                let Some(snapshot) = snapshot else { return (vec![], "—".into()) };
+                match studio_mesh::scene::load_scene(&snapshot.path) {
                     Ok(scene) => {
                         let shots = YAW
                             .iter()
@@ -196,16 +176,14 @@ fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result
                     Err(e) => (vec![], format!("cannot load: {e:#}")),
                 }
             };
-            let (o, os) = side(f.old_oid.as_deref(), &old, None);
-            let direct = head_file.as_deref().filter(|p| p.is_file());
-            let (n, ns) = side(f.new_oid.as_deref(), &new, direct);
+            let (o, os) = side(&old);
+            let (n, ns) = side(&new);
             Ok(AssetData::Model { old: o, new: n, old_stats: os, new_stats: ns })
         }
         FileKind::Audio => {
-            let side = |oid: Option<&str>, bytes: &Option<Vec<u8>>| -> Option<(Vec<(f32, f32)>, String)> {
-                let (oid, bytes) = (oid?, bytes.as_ref()?);
-                let p = temp_file(oid, &f.path, bytes).ok()?;
-                let stats = match studio_media::audio::analyze(&p) {
+            let side = |snapshot: &Option<snapshot::Snapshot>| -> Option<(Vec<(f32, f32)>, String)> {
+                let p = &snapshot.as_ref()?.path;
+                let stats = match studio_media::audio::analyze(p) {
                     Ok(s) => {
                         let db = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.1} {unit}")).unwrap_or_else(|| format!("— {unit}"));
                         format!(
@@ -221,9 +199,9 @@ fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result
                     }
                     Err(e) => format!("cannot decode: {e:#}"),
                 };
-                Some((studio_media::audio::waveform(&p, 240).unwrap_or_default(), stats))
+                Some((studio_media::audio::waveform(p, 240).unwrap_or_default(), stats))
             };
-            Ok(AssetData::Audio { old: side(f.old_oid.as_deref(), &old), new: side(f.new_oid.as_deref(), &new) })
+            Ok(AssetData::Audio { old: side(&old), new: side(&new) })
         }
         _ => Err("no media preview for this file".into()),
     }
@@ -394,26 +372,11 @@ fn waveform(wf: Vec<(f32, f32)>, color: u32) -> impl IntoElement {
     .h(px(90.))
 }
 
-fn picture(label: &str, im: Option<Arc<RenderImage>>) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_xs().text_color(rgb(MUTED)).child(label.to_owned()))
-        .child(match im {
-            Some(im) => div().bg(rgb(0x3a3f4b)).rounded_md().p_1().child(img(im).max_w(px(320.)).max_h(px(320.))),
-            None => div().w(px(120.)).h(px(80.)).rounded_md().bg(rgb(PANEL)).flex().items_center().justify_center().text_xs().text_color(rgb(MUTED)).child("—"),
-        })
-}
+mod image_compare;
 
-fn asset_panel(v: &AssetView) -> gpui::Div {
+fn asset_panel(app: &StudioApp, rv: &ReviewUi, v: &AssetView, cx: &mut Context<StudioApp>) -> gpui::Div {
     match v {
-        AssetView::Image { old, new, heat, stats } => div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_xs().text_color(rgb(TEXT)).child(stats.clone()))
-            .child(div().flex().flex_wrap().gap_3().child(picture("Before", old.clone())).child(picture("After", new.clone())).when(heat.is_some(), |d| d.child(picture("Changed pixels", heat.clone())))),
+        AssetView::Image {..} => image_compare::render(app,rv,v,cx),
         AssetView::Model { old, new, old_stats, new_stats } => {
             let strip = |label: &str, shots: &[Arc<RenderImage>], stats: &str| {
                 div()
@@ -473,6 +436,7 @@ impl StudioApp {
             raw_yaml: HashSet::new(),
             full: HashMap::new(),
             assets: HashMap::new(),
+            image_mode: Default::default(),
             confirm_revert: None,
             busy: false,
             rechecking: false,
@@ -507,6 +471,7 @@ impl StudioApp {
             raw_yaml: HashSet::new(),
             full: HashMap::new(),
             assets: HashMap::new(),
+            image_mode: Default::default(),
             confirm_revert: None,
             busy: false,
             rechecking: false,
@@ -553,6 +518,7 @@ impl StudioApp {
         rv.diff = Load::Loading;
         rv.target = None;
         rv.full.clear();
+        rv.image_mode = Default::default();
         rv.assets.clear();
         rv.folded.clear();
         rv.expanded.clear();
@@ -636,6 +602,7 @@ impl StudioApp {
         let Some(rv) = self.diff_review.as_mut() else { return };
         if let Some(i) = i {
             rv.confirm_discard = false;
+            rv.image_mode = Default::default();
             rv.sel = i;
             rv.confirm_revert = None;
         }
@@ -646,8 +613,8 @@ impl StudioApp {
         }
         rv.assets.insert(i, Load::Loading);
         let root = s.paths.root.clone();
-        let head_file = s.worktrees.path_for(&format!("integration-{}", rv.idea)).join(&f.path);
-        self.review_task(cx, move || load_asset(&root, Some(head_file), &f), move |rv, r| {
+        let checkout = rv.range.is_none().then(|| s.worktrees.path_for(&format!("integration-{}", rv.idea)));
+        self.review_task(cx, move || load_asset(&root, checkout, &d.base, &d.head, &f), move |rv, r| {
             rv.assets.insert(i, match r {
                 Ok(a) => Load::Ready(a.into_view()),
                 Err(e) => Load::Failed(e),
@@ -906,7 +873,10 @@ impl StudioApp {
             }))
             .child(chip(f.kind.label(), MUTED))
             .when(f.lfs, |d| d.child(chip("LFS", WARN)))
-            .child(div().flex_1().min_w_0().text_sm().text_color(rgb(TEXT)).child(f.display_path()))
+            .child(div().id("rv-current-file").flex_1().min_w_0().truncate().text_sm().text_color(rgb(TEXT))
+                .tooltip(crate::app::perf::tip(f.display_path())).child(if f.kind.is_media() {
+                    f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
+                } else { f.display_path() }))
             .when(f.binary || f.kind.is_media(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} → {}", size(f.old_size), size(f.new_size)))))
             .when(f.status != "deleted", |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
@@ -956,7 +926,7 @@ impl StudioApp {
         }
         if f.kind.is_media() {
             body = body.child(section("PREVIEW")).child(match rv.assets.get(&fi) {
-                Some(Load::Ready(v)) => asset_panel(v),
+                Some(Load::Ready(v)) => asset_panel(self,rv,v,cx),
                 Some(Load::Failed(e)) => div().text_xs().text_color(rgb(WARN)).child(e.clone()),
                 _ => div().text_xs().text_color(rgb(MUTED)).child("rendering preview…"),
             });
@@ -1050,6 +1020,7 @@ impl StudioApp {
             Load::Failed(_) => "could not load the diff".into(),
         };
         let split = rv.split;
+        let code_selected = matches!(&rv.diff, Load::Ready(d) if d.files.get(rv.sel).is_some_and(|f| !f.kind.is_media() && !f.binary));
         let compact = docked && self.nav.window_width < 920.;
         let generation = rv.generation;
         let top = div()
@@ -1072,12 +1043,12 @@ impl StudioApp {
                     }
                     cx.notify();
                 }))))
-            .child(button("rv-split", if split { "Unified" } else { "Side-by-side" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .when(code_selected, |d| d.child(button("rv-split", if split { "Unified" } else { "Side-by-side" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = this.diff_review.as_mut() {
                     r.split = !r.split;
                 }
                 cx.notify();
-            })))
+            }))))
             .when(!rv.busy && !rv.rechecking, |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
                 this.reload_diff_review(cx);
                 cx.notify();
@@ -1173,7 +1144,7 @@ impl StudioApp {
                     .when_some(rv.discard_error.as_ref(), |d, err| d.child(div().text_xs().text_color(rgb(ERR)).child(err.clone())))
                     .when(!merged && !discarded && rv.confirm_discard && rv.quick && matches!(&rv.diff, Load::Ready(_)), |d|
                         d.child(div().flex().flex_wrap().items_center().gap_2().p_2().bg(rgb(BG)).rounded_md()
-                            .child(div().text_xs().text_color(rgb(TEXT)).child("Discard this Quick Edit? Its worktrees and branches will be removed. Your project stays unchanged."))
+                            .child(div().text_xs().text_color(rgb(TEXT)).child("Remove this edit’s worktrees and branches? Your project stays unchanged."))
                             .child(measure_review(self, "rv-discard-no", button("rv-discard-no", "Keep edit", MUTED))
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel_diff_review(cx))))
                             .child(measure_review(self, "rv-discard-yes", primary("rv-discard-yes", "Discard Quick Edit", ERR))

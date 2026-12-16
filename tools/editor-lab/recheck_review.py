@@ -43,6 +43,28 @@ def run(args):
         return subprocess.check_output(["git", *args], cwd=root, env=env, text=True, timeout=10).strip()
 
     need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
+    if args.scenario == "image":
+        need([s["step"] for s in steps] == ["rv-before", "rv-after", "rv-heat", "rv-pair",
+                                            "rv-reload", "rv-heat", "rv-merge", "finish"], "Incomplete image review")
+        rows = [s["review"] for s in steps[:-1]]
+        need([r["mode"] for r in rows] == ["Compare", "Before", "After", "Changed", "Compare", "Compare", "Changed"],
+             "Wrong comparison view")
+        need(rows[4]["generation"] != rows[5]["generation"] and
+             all("9.4%" in r["image"] and "48×72" in r["image"] for r in rows),
+             "Comparison does not match the committed 48 by 72 patch")
+        a, b, merged = [result[key] for key in ("base", "candidate", "merge")]
+        need(rows[-1]["head"] == b and git("show", "-s", "--format=%P", merged) == f"{a} {b}" and
+             git("rev-parse", b + "^{tree}") == git("rev-parse", merged + "^{tree}") and
+             git("diff", "--name-only", a, merged) == "Assets/Beacon.png" and
+             git("rev-parse", "HEAD:Assets/Beacon.png") == git("rev-parse", b + ":Assets/Beacon.png"),
+             "Wrong merged image")
+        if git("rev-parse", "HEAD") != merged:
+            need(git("show", "-s", "--format=%P", "HEAD") == merged
+                 and git("diff", "--name-only", merged, "HEAD") == "Docs/decisions/0001-light-the-beacon-icon.md",
+                 "Unexpected post-merge edits")
+            print("Separate decision record", git("rev-parse", "HEAD"))
+        print("PASS committed image pair, before, after, heat map, changed working file and merge", a, b, merged)
+        return
     if args.scenario != "merge":
         apply = args.scenario == "apply"
         sequence = (["rv-discard", "rv-discard-no", "rv-merge", "finish"] if apply else
@@ -103,7 +125,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--scenario", choices=("merge", "apply", "discard"), default="merge")
+    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image"), default="merge")
     parser.add_argument("--still", type=Path, help="Optional previously captured offline Scene PNG")
     parser.add_argument("--binary", type=Path, default=Path("target/release/gamedev-studio"))
     run(parser.parse_args())

@@ -17,6 +17,34 @@ use studio_core::{
 const LIMIT: &str = "Assets/_Project/Scripts/Limit.cs";
 const TALLY: &str = "Assets/_Project/Scripts/Tally.cs";
 
+const ICON: &str = "Assets/Beacon.png";
+
+fn image_review() -> bool {
+    std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("image")
+}
+
+fn save_icon(root: &std::path::Path, lit: bool) -> Result<()> {
+    // A small deterministic pixel-art fixture makes the changed area measurable.
+    image::RgbaImage::from_fn(192, 192, |x, y| {
+        let (x, y) = (x / 8, y / 8);
+        let c = match (x, y) {
+            (10..=13, 2)
+            | (9 | 14, 3..=5)
+            | (7..=16, 6)
+            | (6..=17, 7..=8)
+            | (7..=8 | 15..=16, 9..=17)
+            | (6..=17, 18..=19)
+            | (8..=15, 20) => [126, 157, 204, 255],
+            (9..=14, 9..=17) if lit => [255, 186, 65, 255],
+            (9..=14, 9..=17) => [59, 89, 128, 255],
+            _ => [23, 33, 52, 255],
+        };
+        image::Rgba(c)
+    })
+    .save(root.join(ICON))?;
+    Ok(())
+}
+
 async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     let dir = tempfile::Builder::new()
         .prefix("review-")
@@ -33,6 +61,9 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         root.join(LIMIT),
         "class Limit { public const int Goal = 3; }\n",
     )?;
+    if image_review() {
+        save_icon(root, false)?;
+    }
     commit_all(root, "Baseline")?;
     let (tx, _rx) = studio_core::events::channel();
     let studio = Studio::open(root, StudioConfig::default(), tx).await?;
@@ -41,7 +72,11 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         Ok("apply" | "discard")
     );
     let id = studio.db.create_idea(
-        "Update orchard scoring",
+        if image_review() {
+            "Light the beacon icon"
+        } else {
+            "Update orchard scoring"
+        },
         "Local review fixture",
         if quick {
             TaskKind::QuickEdit.label()
@@ -75,12 +110,16 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         )?;
     }
     let wt = studio.worktrees.ensure_integration(&id)?.path;
-    fs::write(
-        wt.join(LIMIT),
-        "class Limit { public const int Goal = 10; }\n",
-    )?;
-    if !quick {
-        fs::write(wt.join(TALLY), "class Tally { public int Apples; }\n")?;
+    if image_review() {
+        save_icon(&wt, true)?;
+    } else {
+        fs::write(
+            wt.join(LIMIT),
+            "class Limit { public const int Goal = 10; }\n",
+        )?;
+        if !quick {
+            fs::write(wt.join(TALLY), "class Tally { public int Apples; }\n")?;
+        }
     }
     commit_all(&wt, "Proposed scoring changes")?;
     studio.clone().check_finished_merge(&id).await?;
@@ -161,9 +200,25 @@ async fn replay(
         Ok(())
     })??;
     let wt = studio.worktrees.ensure_integration(id)?.path;
+    let original_image = if image_review() {
+        Some(fs::read(wt.join(ICON))?)
+    } else {
+        None
+    };
     let mut candidate = String::new();
     let mut concurrent_change = false;
-    let steps: &[&str] = if discard {
+    let steps: &[&str] = if image_review() {
+        &[
+            "rv-before",
+            "rv-after",
+            "rv-heat",
+            "rv-pair",
+            "rv-reload",
+            "rv-heat",
+            "rv-merge",
+            "finish",
+        ]
+    } else if discard {
         &[
             "rv-discard-no",
             "rv-discard",
@@ -267,7 +322,9 @@ async fn replay(
         }
         ensure!(git(&studio.paths.root, &["rev-parse", "HEAD"])?.trim() == base);
         ensure!(trace["quick"] == quick);
-        if step == "rv-discard-yes" && !concurrent_change {
+        if step == "rv-reload" && image_review() {
+            save_icon(&wt, false)?;
+        } else if step == "rv-discard-yes" && !concurrent_change {
             concurrent_change = true;
             fs::write(wt.join("Outside.cs"), "class Outside {}")?;
         } else if step == "rv-reload" {
@@ -302,10 +359,21 @@ async fn replay(
                 }
             ));
         } else if step == "rv-merge" {
+            if let Some(bytes) = original_image.as_ref() {
+                ensure!(trace["image"].as_str().is_some_and(|s| s.contains("9.4%")));
+                fs::write(wt.join(ICON), bytes)?;
+            }
             let target = studio.checked_merge_target(id)?;
             ensure!(
                 trace["head"] == target.head
-                    && trace["files"] == json!([if quick { LIMIT } else { TALLY }])
+                    && trace["files"]
+                        == json!([if quick {
+                            LIMIT
+                        } else if image_review() {
+                            ICON
+                        } else {
+                            TALLY
+                        }])
             );
             candidate = target.head;
         }

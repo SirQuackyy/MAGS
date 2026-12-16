@@ -116,6 +116,7 @@ Engine action rows total 292, including 37 added, 93 covered, 108 human-only and
 | Request or apply a reviewed repair | `repair_command` (merge_repair.rs) | — | human-only | Validate the revision and active request. Agents may advise. Applying a plan needs an explicit user decision and keeps final merge approval separate. |
 | engine plumbing (startup, config, sessions, reports) | `config` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
+| Discard a reviewed Quick Edit | `discard_reviewed_quick` (checked_discard.rs) | — | human-only | Confirm the visible revision and protect modified or unrelated worktrees. |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | prompt box / add to backlog | `enqueue` (engine.rs) | `backlog` | added | kind feature/quick/bug; runs through the normal gates |
 | Retry failed tasks | `retry_failed` (engine.rs) | — | human-only | Resume failed tasks and blocked descendants after repairs |
