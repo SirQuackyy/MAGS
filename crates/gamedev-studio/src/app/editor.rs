@@ -17,6 +17,8 @@ mod hierarchy;
 #[cfg(debug_assertions)]
 mod input_check;
 #[cfg(debug_assertions)]
+mod story_scrub;
+#[cfg(debug_assertions)]
 mod sweep_check;
 use floating::Group;
 mod layout;
@@ -1037,7 +1039,10 @@ impl StudioApp {
             });
             // Project browsing is local and remains available with Unity offline.
             #[cfg(debug_assertions)]
-            if e.patch_sample && e.cached.is_none() && e.cache_request.is_none() {
+            if (e.patch_sample || (self.tab == Tab::Cutscenes && e.lab.is_some()
+                && !root.join("ProjectSettings").exists()
+                && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")))
+                && e.cached.is_none() && e.cache_request.is_none() {
                 e.show_cached(cx);
             }
             e.project.configure(&root);

@@ -1,0 +1,78 @@
+"""Exercise continuous scrubbing inside a disconnected native storyboard panel."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import wave
+
+from review_inputs import need
+
+
+def verify(log):
+    trace = [json.loads(line[11:]) for line in log.read_text().splitlines()
+             if line.startswith("MAGS_SCRUB ")]
+    expected = ["space", "press", "blend", "cut", "missing", "release-out", "stray",
+                "left", "rewind", "release", "right", "palette", "escape", "finish"]
+    need([t["before"] for t in trace] == expected, "Incomplete ruler trace")
+    frames = [0, None, 24, 66, 72, 240, 281, 281, 280, 0, 0, 1, 1, 1]
+    for i, (t, frame) in enumerate(zip(trace, frames)):
+        need(t["scene"] and t["playing"] == (i == 1), "Unexpected playback or lost Scene")
+        need(t["palette"] == (i == 12), "Palette focus")
+        need(t["dragging"] == (i in (2, 3, 4, 5, 9)), f"Unexpected drag before {expected[i]}")
+        if frame is None:
+            need(t["frame"] > 0, "Clock did not advance")
+            continue
+        need(t["frame"] == frame, f"Wrong frame before {expected[i]}")
+        shot = 0 if frame < 72 else (1 if frame < 222 else 2)
+        need(t["shot"] == shot and t["board"] == (shot < 2), "Shot or missing board mismatch")
+        need(t["blend"] == (i == 3), "Incorrect overlap window")
+
+
+def snapshot(folder):
+    return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in folder.rglob("*") if p.is_file()}
+
+
+def run(args):
+    binary = args.binary.resolve(strict=True)
+    need(sys.platform == "darwin" and binary.is_file(), "Use a Mac development build")
+    out = args.output.resolve()
+    out.mkdir()
+    root = out / "Project"
+    photos = root / "Library/AgentBridge/shots"
+    photos.mkdir(parents=True)
+    (root / "Assets").mkdir()
+    (root / ".mags-disposable").touch()
+    install = Path(__file__).resolve().parent / "storyboard/install.py"
+    subprocess.run([sys.executable, "-B", install, root, args.approach, args.beacon], check=True)
+    shutil.copyfile(args.approach, photos / "saved.png")
+    script = root / "Design/cutscenes/pier-lights.toml"
+    with wave.open(str(root / "Assets/Cue.wav"), "wb") as clip:
+        clip.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+        clip.writeframes(bytes(8820))
+    cue = 'dialogue = [{ line = "beacon_lit", at = 0.0, audio = "Assets/Cue.wav" }]'
+    script.write_text(script.read_text().replace('id = "beacon"', 'id = "beacon"\nblend = 0.4\n' + cue))
+    before = snapshot(root)
+    env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(out), LANG="en_US.UTF-8",
+               XDG_CONFIG_HOME=str(out / "preferences"), GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM="1", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root),
+               MAGS_DISABLE_STREAM="1", MAGS_EDITOR_START="storyboard", MAGS_CHECK_INPUT="story-scrub")
+    log = out / "input.log"
+    with log.open("x") as stream:
+        subprocess.run([binary], env=env, cwd=out, check=True, stdout=stream,
+                       stderr=subprocess.STDOUT, timeout=35)
+    need(snapshot(root) == before, "Storyboard preview wrote to the fixture")
+    verify(log)
+    print("Passed 14 GPUI playback, drag, blend, cut, missing board, release and keyboard observations")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ["approach", "beacon", "output"]:
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--binary", type=Path, required=True)
+    run(parser.parse_args())

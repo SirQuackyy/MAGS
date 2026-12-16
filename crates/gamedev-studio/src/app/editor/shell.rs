@@ -221,6 +221,9 @@ impl StudioApp {
                     && !self.editor.detached(Group::Hierarchy)),
         );
         let tool_inspector = self.tool_inspector(cx);
+        if main && (self.palette_open || self.tab != Tab::Cutscenes) {
+            self.cancel_storyboard_drag();
+        }
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
         if main {
