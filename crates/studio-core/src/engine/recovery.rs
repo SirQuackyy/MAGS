@@ -74,7 +74,8 @@ impl Studio {
         let owner = bp.assets.iter().find(|a| a.id == *asset).map(|a| a.kind.owner());
         let candidates: Vec<_> = dag.nodes().filter(|n| Some(n.role) == owner && n.status == TaskStatus::Done
             && consumer.deps.contains(&n.id)).collect();
-        let producer = candidates.iter().copied().find(|n| n.id == *asset || n.detail.contains(asset))
+        let producer = candidates.iter().copied().find(|n|bp.tasks.iter().any(|t| t.id==n.id && t.produces_assets.contains(asset)))
+            .or_else(||candidates.iter().copied().find(|n| n.id == *asset || n.detail.contains(asset)))
             .or_else(|| candidates.last().copied());
         if let Some(task) = producer {
             if self.pending_reviews(idea, task.role,&self.task_checkout(idea,task)?.0)? > 0 {
@@ -82,7 +83,11 @@ impl Studio {
             } else {
                 let why = format!("Missing asset {asset} required by {}. Find the existing output and call submit_for_review with assetId={asset}. Do not repeat a paid request.", consumer.id);
                 self.db.set_task_summary(idea, &task.id, &why)?;
-                self.fail_or_retry(idea, &task.id, &why);
+                if self.can_automate().is_ok_and(|p| !p.stop_on_failure) {
+                    self.fail_or_retry(idea, &task.id, &why);
+                } else {
+                    self.fail_task(idea, &task.id, &why);
+                }
             }
         } else {
             // Re-running a consumer cannot create its own prerequisite. Give a precise
@@ -151,8 +156,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn diagnostics_require_consent_and_preserve_the_proposal_on_retry() {
+        let (_repo, s, id) = workflow().await;
+        s.cfg.write().autopilot.enabled = false;
+        s.db.set_task_status(&id, "wire", TaskStatus::Running).unwrap();
+        s.handle_failure(&id, "wire", "Unity batch queue busy", "compile pending").await.unwrap();
+        let tasks = s.db.tasks(&id).unwrap();
+        let (task, _, report) = tasks.iter().find(|(t,_,_)| t.id == "wire").unwrap();
+        assert_eq!(task.status, TaskStatus::Failed);
+        assert!(s.db.worker_resource(&id, "wire").unwrap().is_none());
+        let report = report.as_ref().unwrap();
+        for label in ["Proposed fix", "Verification", "Retry failed tasks", "compile pending"] {
+            assert!(report.contains(label), "{report}");
+        }
+        assert_eq!(s.db.retry_failed_tasks(&id).unwrap(), 2);
+        assert!(s.db.tasks(&id).unwrap().iter().any(|(t,_,v)| t.id == "wire" && v.as_ref() == Some(report)));
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn permission_blocks_override_autopilot_and_each_asset_needs_its_own_review() {
+        let (repo, s, id) = workflow().await;
+        s.cfg.write().autopilot.enabled = true;
+        s.cfg.write().autopilot.stop_on_failure = false;
+        s.db.set_task_status(&id,"wire",TaskStatus::Running).unwrap();
+        s.handle_failure(&id,"wire","Payment required for the requested file","").await.unwrap();
+        assert_eq!(s.load_dag(&id).unwrap().get("wire").unwrap().status, TaskStatus::Failed);
+        let role=Role::Modeling3d;
+        s.db.insert_review_item(&id, Some("hook-model"), crate::blueprint::AssetKind::Model,
+            role, repo.path(), "_Staging/game/hook.glb", &json!({}), true, "", &[], "h").unwrap();
+        let ids=["hook-model".into(), "extra".into()];
+        assert_eq!(s.missing_submissions(&id,role,repo.path(),&ids).unwrap(),vec!["extra"]);
+        assert_eq!(s.missing_submissions(&id,role,&repo.path().join("peer"),&ids).unwrap(),ids);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_busy_editor_survives_repeated_waits_without_cancelling_children(){
+        let (_repo,s,id)=workflow().await;
+        let reason="Agent blocked — Shared Unity queue remains occupied by the stalled claim-flow batch.";
+        for _ in 0..6 {
+            s.db.set_task_status(&id,"wire",TaskStatus::Running).unwrap();
+            s.fail_or_retry(&id,"wire",reason);
+            let dag=s.load_dag(&id).unwrap();
+            assert_eq!(dag.get("wire").unwrap().status,TaskStatus::Pending);
+            assert_eq!(dag.get("wire").unwrap().attempts,0);
+            assert_eq!(dag.get("qa").unwrap().status,TaskStatus::Pending);
+            assert!(!s.db.reserve_task(&id,"wire").unwrap());
+        }
+        s.db.set_task_status(&id,"wire",TaskStatus::Done).unwrap();
+        assert!(s.db.worker_resource(&id,"wire").unwrap().is_none());
+        assert!(resource_wait::resource("Unity batch queue busy, assertion failed").is_none());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn missing_asset_retries_producer_with_reason_and_terminates_at_limit() {
         let (_repo, s, id) = workflow().await;
+        s.cfg.write().autopilot.enabled = true;
+        s.cfg.write().autopilot.stop_on_failure = false;
         assert!(s.recover_wait(&id).unwrap());
         let tasks = s.db.tasks(&id).unwrap();
         assert_eq!(tasks[1].0.status, TaskStatus::Pending);
@@ -193,8 +255,14 @@ mod tests {
         let mut bp = crate::blueprint::tests::sample();
         bp.tasks.remove(1);
         bp.tasks[1].deps = vec!["core".into()];
-        let mut dag = bp.to_dag().unwrap();
-        dag.set_status("core", TaskStatus::Done);
+        assert!(bp.to_dag().is_err(),"new cards reject the orphan before launch");
+        // Legacy persisted nodes can still have orphaned inputs.
+        let mut nodes:Vec<_>=s.load_dag(&id).unwrap().nodes().filter(|t| t.id!="hook").cloned().collect();
+        for node in &mut nodes {
+            if node.id=="wire" {node.deps=vec!["core".into()];}
+            node.status=if node.id=="core" {TaskStatus::Done}else{TaskStatus::Pending};
+        }
+        let dag=Dag::from_nodes(nodes).unwrap();
         s.db.upsert_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>()).unwrap();
         assert!(s.recover_wait(&id).unwrap());
         let dag = s.load_dag(&id).unwrap();

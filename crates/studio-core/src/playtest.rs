@@ -464,6 +464,7 @@ pub fn regression_blueprint(p: &Playtest, shots: &[PathBuf]) -> FeatureBlueprint
             title: format!("Regression test from playtest {}", p.name),
             detail,
             deps: vec![],
+            produces_assets: vec![],
             consumes_assets: vec![],
             persona: None,
         }],

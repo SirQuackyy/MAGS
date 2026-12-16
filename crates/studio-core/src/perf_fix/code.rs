@@ -154,7 +154,7 @@ pub fn code_fix_blueprint(findings: &[&PerfFinding]) -> FeatureBlueprint {
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: Role::UnitySystems, title, detail, deps: vec![], consumes_assets: vec![], persona: None }],
+        tasks: vec![BlueprintTask { id: QUICK_EDIT_TASK.into(), role: Role::UnitySystems, title, detail, deps: vec![], produces_assets: vec![], consumes_assets: vec![], persona: None }],
         risks: vec![],
         scope: ScopeEstimate { scripts: n.min(50) as u32, models: 0, animations: 0, ui_screens: 0, sfx: 0 },
         critique: vec![],

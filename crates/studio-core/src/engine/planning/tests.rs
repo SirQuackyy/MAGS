@@ -253,7 +253,7 @@ async fn independent_reviews_revise_a_major_then_approve_and_release_on_completi
     let mut drafts = 0;
     let mut reviews = 0;
     let mut counter = 0;
-    while drafts < 2 || reviews < 4 {
+    while drafts < 2 || reviews < 6 {
         let req = tokio::time::timeout(Duration::from_secs(10), peer.recv())
             .await
             .expect("missing plan or critique turn");
@@ -278,6 +278,8 @@ async fn independent_reviews_revise_a_major_then_approve_and_release_on_completi
                 } else {
                     drafts += 1;
                     let mut bp = sample();
+                    bp.tasks[1].produces_assets=vec!["hook-model".into()];
+                    bp.tasks[2].consumes_assets=vec!["hook-model".into()];
                     if drafts == 2 {
                         assert!(prompt.contains("Missing isolation"));
                         bp.summary.push_str(" Use isolated save data.");

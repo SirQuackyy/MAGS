@@ -42,6 +42,8 @@ pub struct TaskNode {
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum DagError {
+    #[error("asset assignment: {0}")]
+    Asset(String),
     #[error("duplicate task id `{0}`")]
     Duplicate(String),
     #[error("task `{0}` depends on unknown task `{1}`")]

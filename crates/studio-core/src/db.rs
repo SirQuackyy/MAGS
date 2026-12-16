@@ -3,6 +3,7 @@
 //! Tier-2 review items, pitches and telemetry.
 
 mod pause;
+mod resource_wait;
 mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
 use crate::dag::{TaskNode, TaskStatus};
@@ -32,6 +33,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     thread_id TEXT, last_turn_id TEXT, summary TEXT, updated_ms INTEGER NOT NULL,
     PRIMARY KEY (idea_id, task_id)
 );
+CREATE TABLE IF NOT EXISTS resource_wait (
+    idea_id TEXT NOT NULL, task_id TEXT NOT NULL, resource TEXT NOT NULL,
+    failures INTEGER NOT NULL, ready_ms INTEGER NOT NULL, PRIMARY KEY (idea_id,task_id)
+);
+CREATE TRIGGER IF NOT EXISTS clear_worker_wait AFTER UPDATE OF status ON tasks
+WHEN NEW.status IN ('done','failed','cancelled','awaiting-review')
+BEGIN DELETE FROM resource_wait WHERE idea_id=NEW.idea_id AND task_id=NEW.task_id; END;
 CREATE TABLE IF NOT EXISTS threads (
     thread_id TEXT PRIMARY KEY, idea_id TEXT, task_id TEXT, role TEXT NOT NULL, cwd TEXT NOT NULL,
     started_ms INTEGER NOT NULL, last_activity_ms INTEGER NOT NULL, total_tokens INTEGER NOT NULL DEFAULT 0,
@@ -506,6 +514,9 @@ impl Db {
                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))",
             params![idea, now_ms(), enum_str(&GateState::Approved)],
         )?;
+        if changed > 0 {
+            tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Retrying unfinished tasks' WHERE idea_id=? AND status='failed'",[idea])?;
+        }
         if let Some((id, expected)) = request.filter(|_| changed > 0) {
             tx.execute("INSERT INTO meta(key,value) VALUES(?,?)",
                 params![format!("mags-desktop-retry:{id}"), format!("{idea}:{expected}")])?;

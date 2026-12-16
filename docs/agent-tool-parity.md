@@ -6,8 +6,6 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-The engine has 247 methods. The table lists 37 additions, 73 covered methods, 85 human-only actions and 52 internal methods. Tabs/surfaces: 56.
-
 ## Tabs and surfaces
 
 | Action | Backing function | Agent tool(s) | Status | Notes |
@@ -356,6 +354,10 @@ The engine has 247 methods. The table lists 37 additions, 73 covered methods, 85
 | 2D animation tab | `anim2d_specs` (anim2d.rs) | `sprite_frames_generate`, `spritesheet_pack` | covered |  |
 | 2D animation: pack & import | `anim2d_import` (anim2d.rs) | `spritesheet_import` | covered |  |
 | 2D animation: rig | `anim2d_rig` (anim2d.rs) | `rig2d_setup` | covered |  |
+| Inspect merge repair | `repair_view` (merge_repair.rs) | — | n/a | Local review state for the desktop. |
+| Publish merge repair reports to paired devices | `phone_repairs` (merge_repair.rs) | — | n/a | Restricted projections of local review state. |
+| Act on a verified merge repair | `repair_command` (merge_repair.rs) | — | human-only | Requires a current review and an authorized user action or a configured automatic policy. |
+| Queue selected blueprint proposals | `enqueue_proposals` (planning.rs) | — | human-only | The selected set must contain its required proposals. |
 
 ## Studio jobs (`studio_job`)
 

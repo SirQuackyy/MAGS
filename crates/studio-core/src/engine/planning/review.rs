@@ -118,7 +118,7 @@ impl Studio {
         bp: &FeatureBlueprint,
         context: &str,
     ) -> Result<Vec<CritiqueFinding>> {
-        let critics = [Role::UnitySystems, Role::QaTelemetry];
+        let critics = bp.review_roles();
         let results = futures::future::join_all(critics.into_iter().map(|role| async move {
             let _permit = self.parallel.acquire().await?;
             self.ensure_open_workflow(id)?;
@@ -262,7 +262,7 @@ impl Studio {
             self.set_gate(id, GateState::Critiquing)?;
             self.note(
                 queue,
-                &format!("Unity Systems and QA reviewing · pass {}", round + 1),
+                &format!("{} reviewing · pass {}", bp.review_roles().iter().map(|r| r.badge()).collect::<Vec<_>>().join(" + "), round + 1),
             )?;
             match self.critique_card(id, &bp, &context).await {
                 Ok(v) => bp.critique = v,

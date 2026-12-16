@@ -603,6 +603,7 @@ pub fn fracture_task(input: &str, chunks: u32, method: FractureMethod, seed: u64
             title: format!("Fracture {} into {chunks} chunks", asset_stem(input)),
             detail: prompt.clone(),
             deps: vec![],
+            produces_assets: vec![],
             consumes_assets: vec![],
             persona: None,
         }],

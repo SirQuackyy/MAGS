@@ -173,7 +173,7 @@ impl BacklogProposal {
     }
     pub fn labels(&self) -> Vec<String> {
         match self.kind.as_str() {
-            "code-only" => vec!["bug".into()],
+            "code-only" => vec!["code-only".into()],
             "asset-only" => vec!["asset".into()],
             "full-feature" => vec!["feature".into()],
             _ => vec![],
@@ -197,9 +197,14 @@ pub fn parse_proposals(v: &Value) -> Vec<BacklogProposal> {
 pub fn gdd_prompt(gdd: &str) -> String {
     format!(
         "Plan a development BACKLOG from the Game Design Document below. Call game_context_snapshot and \
-         gdd_and_symbol_indexer first and SKIP anything the project already has. Produce 5–15 items, each a \
+         gdd_and_symbol_indexer first and SKIP anything the project already has. Produce as many small, independently reviewable items as needed, each a \
          self-contained, implementable request a studio agent can execute (one feature, asset set or tweak each), \
          Give each item a unique short kebab-case key. dependsOn lists only direct prerequisite keys. \
+         Plan specialist deliverables alongside engineering from the start. Identify 2D concept and UI design, 3D production, \
+         animation and rigging, VFX, audio, systems wiring and QA where the design needs them. Name the owner in each prompt. \
+         Separate concepts from icons and key art, rigs and clips per character, audio design and cue groups from runtime wiring. \
+         Let specialist preproduction proceed before unrelated runtime, screens and bosses. Keep approved geometry, rig, timing, license, \
+         budget, provider and human signoff gates. Split oversized packages along real review boundaries. \
          Put shared contracts and foundations in small early workflows. Keep consumers independent wherever \
          their inputs allow it. No cycles, duplicate keys, implied queue-order dependencies or transitive \
          edges. Use key/task-id when a particular committed producer task and its ancestors are sufficient, \

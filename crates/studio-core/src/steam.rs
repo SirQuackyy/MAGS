@@ -808,6 +808,7 @@ pub fn icon_blueprint(prompt: &str, count: usize) -> crate::blueprint::FeatureBl
             title: format!("Draw {count} Steam achievement icon(s)"),
             detail: prompt.to_owned(),
             deps: vec![],
+            produces_assets: vec![],
             consumes_assets: vec![],
             persona: None,
         }],

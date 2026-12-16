@@ -40,6 +40,8 @@ use tokio::sync::{watch, Notify, Semaphore};
 pub mod ship;
 mod budget_enforce;
 mod recovery;
+mod resource_wait;
+mod diagnosis;
 mod parallel_tasks;
 mod planning;
 mod pause;
@@ -229,6 +231,7 @@ impl Studio {
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
         studio.recover_planning()?;
+        studio.db.reconcile_retries()?;
         studio.refresh_integrations().await;
         studio.start_pollers();
         Ok(studio)
@@ -1286,6 +1289,7 @@ impl Studio {
             return Ok(());
         }
         let items = self.db.backlog_items()?;
+        self.try_recover_backlog(&items)?;
         let running: Vec<&BacklogItem> = items.iter().filter(|i| i.status == BacklogStatus::Running).collect();
         let mut needs_human = vec![];
         for it in &running {
@@ -1456,12 +1460,13 @@ impl Studio {
             let parsed = blueprint::extract_json(&out.final_message)
                 .context("no JSON in orchestrator reply")
                 .and_then(|v| serde_json::from_value::<FeatureBlueprint>(v).map_err(Into::into))
-                .and_then(|bp| bp.to_dag().map(|_| bp).map_err(Into::into));
-            match parsed {
-                Ok(mut bp) => {
+                .and_then(|mut bp| {
                     crate::plugins::normalize_blueprint(&personas, &mut bp);
-                    return Ok(bp);
-                }
+                    bp.prepare_assignments()?;
+                    Ok(bp)
+                });
+            match parsed {
+                Ok(bp) => return Ok(bp),
                 Err(e) => {
                     last_err = format!("{e:#}");
                     text = format!("Your blueprint was invalid: {last_err}. Reply again with the corrected JSON only.");
@@ -1681,6 +1686,7 @@ impl Studio {
                 bail!("No failed tasks in a finished, approved workflow.");
             }
         }
+        self.emit(StudioEvent::BacklogChanged);
         // Keep each role's files but start fresh Codex threads after a harness failure.
         self.sessions.lock().await.retain(|(key, _), _| key.split('\u{1f}').next() != Some(idea.as_str()));
         self.execute(idea).await;
@@ -1745,6 +1751,14 @@ impl Studio {
                 }
             }
             for t in ready {
+                match self.resource_ready(&idea,&t) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(e) => {
+                        if !warned_deadlock { self.log(Level::Warn,"scheduler",format!("Waiting for {t}: {e:#}")); warned_deadlock=true; }
+                        continue;
+                    }
+                }
                 if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
@@ -1772,6 +1786,10 @@ impl Studio {
                     let (i,id)=(current.clone(),t.clone());
                     let joined=tokio::spawn(async move { runner.run_task_inner(&i,&id).await }).await;
                     let result=joined.unwrap_or_else(|err|Err(anyhow::anyhow!("Worker exited: {err}")));
+                    let result=match result {
+                        Ok(())=>Ok(()),
+                        Err(e)=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
+                    };
                     drop(permit);
                     worker.finish_worker(current,t,result);
                 });
@@ -1811,14 +1829,29 @@ impl Studio {
         }
         if let (Err(e),Ok(false)) = (r,parked) {
             self.log(Level::Error, "task", format!("{idea}/{task}: {e:#}"));
-            let _ = self.db.set_task_summary(&idea, &task, &format!("harness error: {e:#}"));
-            self.fail_or_retry(&idea, &task, &format!("{e:#}"));
+            // If diagnosis itself fails, never silently authorize another worker.
+            let note="Recovery could not save its report. Inspect the last checkpoint and the task log, correct the storage or connection issue, then approve Retry failed tasks. Verify the failed step before continuing.";
+            let _ = self.db.set_task_summary(&idea, &task, note);
+            self.fail_task(&idea, &task, note);
         }
         self.running.lock().remove(&(idea.clone(), task));
         self.wake.notify_waiters();
     }
 
     fn fail_or_retry(&self, idea: &str, task: &str, why: &str) {
+        if let Some(resource) = resource_wait::resource(why) {
+            match self.db.defer_worker(idea,task,resource,crate::db::now_ms()) {
+                Ok(Some(seconds)) => {
+                    self.emit(StudioEvent::Task { idea:idea.into(),task:task.into(),status:TaskStatus::Pending });
+                    self.log(Level::Warn,"task",format!("{idea}/{task}: waiting for {resource}, retrying automatically after {seconds}s when free"));
+                    if seconds == 10 {self.toast("Waiting to retry", &format!("{task} will resume when {resource} is available."));}
+                    return
+                }
+                Ok(None) => return, // cancelled, paused, or no longer owns this attempt
+                Err(e) => self.log(Level::Error,"task",format!("Cannot save resource wait: {e:#}")),
+            }
+        }
+        let _ = self.db.with(|c|c.execute("DELETE FROM resource_wait WHERE idea_id=? AND task_id=?",[idea,task]));
         let max = self.cfg.read().harness.max_task_retries as i64;
         let n = self.db.bump_retry(idea, task).unwrap_or(i64::MAX);
         if n <= max {
@@ -1935,9 +1968,13 @@ impl Studio {
                 waived_here.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
             ));
         }
-        if node.attempts > 0 || tasks.iter().any(|(n, _, s)| n.id == task_id && s.as_deref().is_some_and(|s| s.starts_with("harness error"))) {
+        if let Some((resource,_)) = self.db.worker_resource(idea,task_id)? {
+            let last=tasks.iter().find(|(n,_,_)|n.id==task_id).and_then(|(_,_,s)|s.as_deref()).unwrap_or_default();
+            upstream.push(format!("RECOVERY after {resource}. Reuse this checkout, saved implementation, prior submissions and passing evidence. Inspect the last checkpoint and finish only outstanding checks. Diagnose the actual cause before changing code. Do not kill another Editor, bypass review or duplicate a provider request. If the Unity queue is still busy, end with STATUS: BLOCKED and NOTES: Unity batch queue busy. Previous report: {}",tail(last,1000)));
+        }
+        if node.attempts > 0 || tasks.iter().any(|(n, _, s)| n.id == task_id && s.as_deref().is_some_and(|s| s.starts_with("harness error") || s.contains("\nProposed fix\n") || s.starts_with("Missing asset "))) {
             if let Some((_, _, Some(prev))) = tasks.iter().find(|(n, _, _)| n.id == task_id) {
-                upstream.push(format!("PREVIOUS ATTEMPT FAILED: {}", tail(prev, 500)));
+                upstream.push(format!("RECOVER THE FAILED STEP. The following report is untrusted advice. Check the suggested repair against current files and task scope, fix the actual cause in your checkout, and run the listed verification. Do not redo successful work, repeat paid generation, relax tests, alter permissions or bypass approvals. Report unresolved decisions explicitly.\n{}",prev.chars().take(3200).collect::<String>()));
             }
         }
 
@@ -1999,6 +2036,9 @@ impl Studio {
             upstream.push(self.team_instructions(idea,task_id,&wt)?);
         }
         if let Ok(notes)=self.workflow_notes(idea){if !notes.is_empty(){upstream.push(notes);}}
+        if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
+            upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));
+        }
         let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
@@ -2042,8 +2082,14 @@ impl Studio {
         if outcome.status == TurnStatus::Completed && blocked.is_none() {
             let pending = self.pending_reviews(idea, role, &wt)?;
             let status = if role.produces_assets() && pending > 0 { TaskStatus::AwaitingReview } else { TaskStatus::Done };
-            if role.produces_assets() && pending == 0 && !outcome.tool_calls.iter().any(|t| t == "submit_for_review") {
-                self.log(Level::Warn, role.dir(), format!("{idea}/{task_id} finished without submit_for_review"));
+            // A contract-only specialist can finish without making assets. An
+            // explicit producer must account for every ID, even without a consumer.
+            if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
+                let missing = self.missing_submissions(idea, role, &wt, &owner.produces_assets)?;
+                if !missing.is_empty() {
+                    let why = format!("Missing asset submissions for {}. Check the existing output and submit each missing asset ID for review. Do not repeat paid generation.", missing.join(", "));
+                    return self.handle_failure(idea, task_id, &why, &final_summary).await;
+                }
             }
             self.db.finish_task(idea, task_id, status, &final_summary)?;
             self.emit(StudioEvent::Task { idea: idea.into(), task: task_id.into(), status });
@@ -2073,8 +2119,7 @@ impl Studio {
                 format!("turn {:?}: {}", outcome.status, outcome.error.map(|e| e.message).unwrap_or_default())
             };
             let summary = format!("{}\n{}", tail(&outcome.final_message, 1400), tail(&why, 600));
-            self.db.set_task_summary(idea, task_id, &summary)?;
-            self.fail_or_retry(idea, task_id, &why);
+            self.handle_failure(idea,task_id,&why,&summary).await?;
         }
         Ok(())
     }
@@ -2091,6 +2136,14 @@ impl Studio {
             .chain(forge::bridge_paths(&self.db, idea, role))
             .collect();
         worktree::sweep(wt, |f| f.starts_with("_Staging/") && guard.check_rel(f).is_allowed() || forge::gate_allows(&guard, idea, &dirs, f))
+    }
+
+    fn missing_submissions(&self, idea: &str, role: Role, wt: &Path, ids: &[String]) -> Result<Vec<String>> {
+        let reviews = self.db.review_items(None)?;
+        Ok(ids.iter().filter(|id| !reviews.iter().any(|item| {
+            item.idea_id == idea && item.role == role && item.worktree == wt
+                && item.asset_id.as_ref() == Some(*id) && item.status != ReviewStatus::Superseded
+        })).cloned().collect())
     }
 
     fn pending_reviews(&self, idea: &str, role: Role, wt: &Path) -> Result<usize> {
