@@ -68,8 +68,8 @@ def mapped_lantern(original):
             + doc + struct.pack("<I4s", len(payload), b"BIN\0") + payload)
 
 
-def textured_lantern(original):
-    """An embedded opaque weave on the disposable lantern's second UV set."""
+def textured_lantern(original, cutout=False):
+    """An embedded opaque or cutout weave on the disposable lantern's second UV set."""
     data = mapped_lantern(original)
     body = glb_payload(data)
     header = json.loads(data[20:len(data) - len(body)])
@@ -77,6 +77,8 @@ def textured_lantern(original):
     primitive["material"] = 0
     header["materials"] = [{"name": "Ceramic", "pbrMetallicRoughness":
                            {"baseColorTexture": {"index": 0, "texCoord": 1}}}]
+    if cutout:
+        header["materials"][0].update(alphaMode="MASK", alphaCutoff=0.5)
     header["textures"] = [{"source": 0, "sampler": 0}]
     header["samplers"] = [{"magFilter": 9728}]
 
@@ -89,7 +91,9 @@ def textured_lantern(original):
         raw.append(0)
         for x in range(256):
             raw.extend((255, 231, 174) if ((x // 4) ^ (y // 4)) & 1 else (46, 127, 201))
-    png = (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 224, 8, 2, 0, 0, 0))
+            if cutout:
+                raw.append(0 if 2 <= x % 16 <= 8 and 2 <= y % 16 <= 8 else 255)
+    png = (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 224, 8, 6 if cutout else 2, 0, 0, 0))
            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
     header["images"] = [{"mimeType": "image/png", "bufferView": len(header["bufferViews"])}]
     header["bufferViews"].append(dict(buffer=0, byteLength=len(png), byteOffset=len(body) - 8))
@@ -122,9 +126,9 @@ def run(args):
              "04  Pier chime.wav", "05  Lantern notes.md", "06  Pier playtest.mp4")
     for name in names:
         shutil.copyfile(sample_file(sample / "Assets", name), assets / name)
-    if args.texture_only:
+    if args.texture_only or args.cutout_only:
         model = assets / names[2]
-        model.write_bytes(textured_lantern(model.read_bytes()))
+        model.write_bytes(textured_lantern(model.read_bytes(), args.cutout_only))
     originals = {name: sha((assets / name).read_bytes()) for name in names}
     sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
                "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
@@ -215,8 +219,10 @@ def run(args):
         need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
         return root / target
 
-    if args.texture_only:
+    if args.texture_only or args.cutout_only:
         rows = replay("mesh-texture", 12)
+        need(all((r["cutouts"] > 0) == args.cutout_only for r in rows[1:]),
+             "Cutout state did not follow the selected variant")
         need([r["maps"] for r in rows[1:]] == [True, False, False, False, True, False, True,
                                                True, True, True, True], "Map state across orbit and wireframe")
         need(rows[2]["view"] != rows[3]["view"] == rows[4]["view"] == rows[8]["view"],
@@ -515,4 +521,5 @@ if __name__ == "__main__":
     mode.add_argument("--geometry-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
     mode.add_argument("--texture-only", action="store_true")
+    mode.add_argument("--cutout-only", action="store_true")
     run(parser.parse_args())

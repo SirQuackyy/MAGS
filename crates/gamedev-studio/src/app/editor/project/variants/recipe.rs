@@ -13,6 +13,7 @@ pub(super) struct ModelReport {
     pub materials: Vec<String>,
     pub textures: Vec<(u32, u32)>,
     pub maps: (usize, usize),
+    pub cutouts: usize,
     pub uv_meshes: usize,
     pub base: [f32; 3],
     pub longest_side: f32,
@@ -406,6 +407,7 @@ pub(super) fn decode(
                     meshes: scene.meshes.len(),
                     materials,
                     maps: scene.preview_maps(),
+                    cutouts: scene.preview_cutouts(),
                     textures: scene.textures.iter().map(|t| (t.width, t.height)).collect(),
                     uv_meshes: scene
                         .meshes

@@ -150,6 +150,7 @@ impl StudioApp {
                         (n, m) if n < m => {
                             format!("{n}/{m} base maps · Some materials use solid colors")
                         }
+                        _ if r.cutouts > 0 => "Base color + cutouts · Check lighting in Unity".into(),
                         _ => "Base color only · Check lighting and other maps in Unity".into(),
                     })
                     .text_color(rgb(if r.maps.0 == 0 || r.maps.0 < r.maps.1 {
