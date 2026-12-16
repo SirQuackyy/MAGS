@@ -112,6 +112,24 @@ pub fn record(db: &Db, thread_id: &str, idea: Option<&str>, task: Option<&str>, 
     })
 }
 
+/// Total cumulative tokens across the threads attributed to an idea.
+pub fn idea_total(db: &Db, idea: &str) -> Result<i64> {
+    db.with(|c| {
+        c.execute(crate::local_models::LOCAL_USAGE_SCHEMA, [])?;
+        c.query_row(
+            "SELECT COALESCE(SUM(thread_total),0) FROM (
+               SELECT MAX(total) AS thread_total FROM (
+                 SELECT thread_id,total FROM token_usage WHERE idea_id=?1
+                 UNION ALL
+                 SELECT thread_id,total FROM local_usage WHERE idea_id=?1
+               ) GROUP BY thread_id
+             )",
+            [idea],
+            |r| r.get(0),
+        )
+    })
+}
+
 /// All thread rows updated at or after `since_ms` (all when `None`), with idea/task titles.
 pub fn threads(db: &Db, since_ms: Option<i64>) -> Result<Vec<ThreadUsage>> {
     db.with(|c| {
