@@ -227,9 +227,9 @@ impl Model {
             }
             StudioEvent::PullRequest { idea, url } => self.ideas.entry(idea).or_default().pr = Some(url),
             StudioEvent::Build { ok, message, output } => {
-                if output.is_some() {
-                    self.build_output = output;
-                }
+                // A build can overwrite the same folder in place. Do not run
+                // a previous result while building or after an interrupted build.
+                self.build_output = if ok { output } else { None };
                 self.build = Some((ok, message.clone()));
                 self.push(StreamRow { ts: studio_core::db::now_ms(), kind: RowKind::Log(if ok { Level::Info } else { Level::Error }), source: "build".into(), text: message });
             }
@@ -278,6 +278,21 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_last_build_invalidates_on_start_and_failure() {
+        let mut model = Model::default();
+        let event = |ok, out: Option<&str>| StudioEvent::Build {
+            ok, message: String::new(), output: out.map(str::to_owned),
+        };
+        model.apply(event(true, Some("Builds/WebGL")));
+        assert_eq!(model.build_output.as_deref(), Some("Builds/WebGL"));
+        model.apply(event(true, None));
+        assert!(model.build_output.is_none());
+        model.apply(event(true, Some("Builds/WebGL")));
+        model.apply(event(false, Some("Builds/WebGL")));
+        assert!(model.build_output.is_none());
+    }
 
     #[test]
     fn background_plans_keep_the_open_workflow_selected() {

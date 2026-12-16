@@ -699,12 +699,7 @@ impl StudioApp {
 
     fn run_game(&mut self) {
         match self.model.build_output.clone() {
-            Some(exe) if self.ship_run_output(&exe) => {}
-            Some(exe) => {
-                if let Err(e) = studio_core::unity_meta::launch_player(std::path::Path::new(&exe)) {
-                    self.backend.log(Level::Error, "run", format!("{e:#}"));
-                }
-            }
+            Some(output) => self.ship_run_output(&output),
             None => self.backend.log(Level::Warn, "run", format!("no build yet — {} first ({}+B)", crate::app::BUILD_LABEL, palette::MOD_LABEL)),
         }
     }
@@ -1800,6 +1795,7 @@ impl Render for StudioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.nav.window_width = f32::from(window.viewport_size().width);
         self.nav.window_height = f32::from(window.viewport_size().height);
+        self.stop_stale_preview();
         self.track_tab_change();
         if self.palette_pending_blur {
             self.palette_pending_blur = false;

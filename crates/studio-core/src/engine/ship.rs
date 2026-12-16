@@ -1,6 +1,8 @@
 //! Ship: multi-target player builds (desktop / Android / iOS / WebGL), publishing to itch.io
 //! and Steam, and GitHub Issues/Projects sync — the [`Studio`] side of the app's Ship tab.
 
+mod run;
+
 use super::Studio;
 use crate::build_targets::BuildTarget;
 use crate::events::{Level, StudioEvent};

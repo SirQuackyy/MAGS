@@ -11,7 +11,9 @@ use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::build_targets::{self, BuildTarget, ModuleStatus};
 use studio_core::events::Level;
 use studio_core::project_settings::ShipSettings;
@@ -24,6 +26,7 @@ pub struct ShipUi {
     pub modules: Vec<ModuleStatus>,
     /// The running WebGL preview server (dropped = stopped).
     pub preview: Option<PreviewServer>,
+    preview_owner: Weak<Studio>,
     pub confirm_tool: Option<&'static str>,
     // publish
     pub itch: bool,
@@ -64,6 +67,7 @@ impl ShipUi {
             target: None,
             modules: vec![],
             preview: None,
+            preview_owner: Weak::new(),
             confirm_tool: None,
             itch: true,
             steam: false,
@@ -201,33 +205,60 @@ impl StudioApp {
         format!("Build {} (Dev)", self.ship.target.unwrap_or_else(BuildTarget::host).label())
     }
 
-    /// Start (or restart) the loopback WebGL preview and open the browser.
+    /// The Ship page has an explicit preview action for the main project.
     pub(super) fn ship_preview(&mut self) {
         let Some(s) = self.backend.studio() else { return };
-        self.ship.preview = None; // stop any previous server first
-        match PreviewServer::start(&s.webgl_build_dir()) {
-            Ok(srv) => {
+        let dir = s.webgl_build_dir();
+        self.preview_directory(&s, &dir.canonicalize().unwrap_or(dir));
+    }
+
+    pub(super) fn stop_stale_preview(&mut self) {
+        if self.ship.preview.is_some() && !self.backend.studio()
+            .is_some_and(|s| self.ship.preview_owner.ptr_eq(&Arc::downgrade(&s)))
+        {
+            self.ship.preview = None;
+        }
+    }
+
+    fn preview_directory(&mut self, owner: &Arc<Studio>, dir: &Path) {
+        self.ship.preview = None;
+        match PreviewServer::start(dir) {
+            Ok(srv) if srv.root() == dir && self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, owner)) => {
                 let url = srv.url();
-                self.backend.log(Level::Info, "preview", format!("WebGL preview at {url} (127.0.0.1 only; stops when you click Stop preview or quit)"));
+                self.backend.log(Level::Info, "preview", format!("WebGL preview at {url} (127.0.0.1 only; stops when you switch projects, click Stop preview or quit)"));
                 let _ = self.backend.tx.try_send(studio_core::events::StudioEvent::OpenUrl { url });
+                self.ship.preview_owner = Arc::downgrade(owner);
                 self.ship.preview = Some(srv);
             }
+            Ok(_) => self.backend.log(Level::Warn, "preview", "The project or build folder changed. Preview stopped."),
             Err(e) => self.backend.log(Level::Error, "preview", format!("{e:#}")),
         }
     }
 
-    /// "Run" for builds that are not a desktop executable.
-    pub(super) fn ship_run_output(&mut self, out: &str) -> bool {
-        let p = std::path::Path::new(out);
-        if p.join("index.html").is_file() {
-            self.ship_preview();
-            return true;
+    /// Run only the existing result. A failed validation is terminal, including
+    /// when a WebGL folder has lost its index or belongs to another project.
+    pub(super) fn ship_run_output(&mut self, out: &str) {
+        let Some(owner) = self.backend.studio() else { return };
+        let (target, path) = match owner.checked_run_output(Path::new(out)) {
+            Ok(result) => result,
+            Err(e) => {
+                self.backend.log(Level::Warn, "run", format!("Cannot run the last build. {e}"));
+                return;
+            }
+        };
+        if !self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, &owner)) {
+            return;
         }
-        if p.extension().is_some_and(|e| e == "apk" || e == "aab") || p.join("Unity-iPhone.xcodeproj").exists() {
-            self.backend.log(Level::Info, "run", format!("{} — install it on a device (adb install -r for .apk) or open the Xcode project", p.display()));
-            return true;
+        match target {
+            BuildTarget::Webgl => self.preview_directory(&owner, &path),
+            BuildTarget::Android => self.backend.log(Level::Info, "run", "Install the Android build on a device. Use adb install -r for an APK."),
+            BuildTarget::Ios => self.backend.log(Level::Info, "run", "Open the iOS build in Xcode on a Mac to sign and run it."),
+            _ => {
+                if let Err(e) = studio_core::unity_meta::launch_player(&path) {
+                    self.backend.log(Level::Error, "run", format!("{e:#}"));
+                }
+            }
         }
-        false
     }
 
     fn ship_tools(&self) -> (PathBuf, PathBuf, PathBuf) {
