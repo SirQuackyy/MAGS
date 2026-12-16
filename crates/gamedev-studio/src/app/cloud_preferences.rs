@@ -64,6 +64,7 @@ struct Edit {
 #[derive(Default, Clone)]
 pub(super) struct Queue {
     scope: Option<String>,
+    revision: Option<u64>,
     fields: [Option<Arc<Field>>; 3],
     // Keep the last accepted version even when a partial report hides a field.
     seen: [Option<Field>; 3],
@@ -88,6 +89,7 @@ impl Queue {
     pub fn close(&mut self) {
         self.suspend();
         self.scope = None;
+        self.revision = None;
         self.seen = Default::default();
     }
 
@@ -125,7 +127,24 @@ impl Queue {
             self.warning = true;
             return;
         }
+        // Allow adapters with only per-field versions. Once the watch supplies
+        // a page revision, an older or unversioned page must never restore a
+        // field omitted by a newer page, even if we have no prior field version.
+        let revision = doc["revision"].as_i64().and_then(|n| u64::try_from(n).ok());
+        if revision.is_none() && (!doc["revision"].is_null() || self.revision.is_some()) {
+            self.suspend();
+            self.warning = true;
+            return;
+        }
+        if revision < self.revision {
+            if reply.is_some() {
+                self.suspend();
+                self.warning = true;
+            }
+            return;
+        }
         self.scope = Some(scope.to_owned());
+        self.revision = revision;
         for key in [Key::Pause, Key::Films, Key::Parallel] {
             let i = key as usize;
             let next = Field::parse(&doc, key)
@@ -296,6 +315,28 @@ mod tests {
         assert!(q.field(Films).is_none());
         q.receive(&report().to_string());
         assert!(q.field(Films).is_none());
+    }
+
+    #[test]
+    fn older_page_cannot_restore_a_field_missing_from_a_newer_snapshot() {
+        let mut current = report();
+        current["revision"] = json!(9);
+        current["fields"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parallelJobs");
+        let mut q = Queue::default();
+        q.receive(&current.to_string());
+        q.receive(&report().to_string());
+        assert!(q.field(Parallel).is_none());
+        assert_eq!(q.field(Films).unwrap().value, 1);
+        let mut legacy = report();
+        legacy.as_object_mut().unwrap().remove("revision");
+        q.receive(&legacy.to_string());
+        assert!(q.field(Parallel).is_none());
+        q.close();
+        q.receive(&legacy.to_string());
+        assert_eq!(q.field(Parallel).unwrap().value, 0);
     }
 
     #[test]
