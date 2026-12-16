@@ -42,6 +42,13 @@ pub enum AssetView {
     Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
 }
 
+// Reopening the same idea must never reuse a worker's generation.
+fn next_review_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct ReviewUi {
     pub idea: String,
     title: String,
@@ -60,6 +67,8 @@ pub struct ReviewUi {
     assets: HashMap<usize, Load<AssetView>>,
     confirm_revert: Option<String>,
     busy: bool,
+    rechecking: bool,
+    retryable: bool,
     /// Files can be reverted until the feature is merged into your project.
     can_revert: bool,
     /// Read-only review of an arbitrary `(base, head)` commit pair (an agent turn from the
@@ -430,6 +439,8 @@ impl StudioApp {
             assets: HashMap::new(),
             confirm_revert: None,
             busy: false,
+            rechecking: false,
+            retryable: false,
             can_revert,
             range: None,
         });
@@ -457,6 +468,8 @@ impl StudioApp {
             assets: HashMap::new(),
             confirm_revert: None,
             busy: false,
+            rechecking: false,
+            retryable: false,
             can_revert: false,
             range: Some((base, head)),
         });
@@ -489,7 +502,11 @@ impl StudioApp {
 
     fn reload_diff_review(&mut self, cx: &mut Context<Self>) {
         let (Some(s), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
-        rv.generation += 1;
+        if rv.busy || rv.rechecking { return; }
+        rv.generation = next_review_generation();
+        rv.retryable = false;
+        rv.confirm_revert = None;
+        rv.raw_yaml.clear();
         rv.diff = Load::Loading;
         rv.target = None;
         rv.full.clear();
@@ -507,7 +524,8 @@ impl StudioApp {
                         let before = s.checked_merge_target(&idea).ok();
                         let diff = s.review_diff(&idea);
                         let target = s.checked_merge_target(&idea).map_err(|e| e.to_string()).and_then(|target| {
-                            if before.as_ref() == Some(&target) && diff.as_ref().is_ok_and(|d| d.head == target.head) {
+                            if before.as_ref() == Some(&target)
+                                && diff.as_ref().is_ok_and(|d| d.head == target.head && d.base == target.base) {
                                 Ok(target)
                             } else {
                                 Err("The project changed while loading. Refresh the review.".to_owned())
@@ -516,12 +534,14 @@ impl StudioApp {
                         (diff, Some(target))
                     }
                 };
-                diff.map(|diff| (Arc::new(diff), target)).map_err(|e| format!("{e:#}"))
+                let retryable = matches!(&target, Some(Err(_))) && s.can_recheck_finished_merge(&idea).is_ok();
+                diff.map(|diff| (Arc::new(diff), target, retryable)).map_err(|e| format!("{e:#}"))
             },
             |rv, r| {
                 rv.diff = match r {
-                    Ok((d, target)) => {
+                    Ok((d, target, retryable)) => {
                         rv.target = target;
+                        rv.retryable = retryable;
                         rv.sel = rv.sel.min(d.files.len().saturating_sub(1));
                         Load::Ready(d)
                     }
@@ -529,6 +549,35 @@ impl StudioApp {
                 }
             },
         );
+    }
+
+    fn recheck_review(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let (Some(studio), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
+        if rv.generation != generation || !rv.retryable || rv.busy || rv.rechecking
+            || rv.range.is_some() || !matches!(rv.target, Some(Err(_))) {
+            return;
+        }
+        rv.rechecking = true;
+        rv.confirm_revert = None;
+        let idea = rv.idea.clone();
+        let bound = Arc::downgrade(&studio);
+        let task = self.backend.rt.spawn(async move {
+            studio.check_finished_merge(&idea).await.map_err(|e| format!("{e:#}"))
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await.unwrap_or_else(|e| Err(format!("Checks interrupted · {e}")));
+            let _ = this.update(cx, |app, cx| {
+                let Some(rv) = app.diff_review.as_mut().filter(|rv| rv.generation == generation) else { return };
+                if !app.backend.studio().is_some_and(|s| bound.ptr_eq(&Arc::downgrade(&s))) { return; }
+                rv.rechecking = false;
+                match outcome {
+                    Ok(()) => app.reload_diff_review(cx),
+                    Err(reason) => rv.target = Some(Err(reason)),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     fn review_ready(&self) -> Option<Arc<ReviewDiff>> {
@@ -586,25 +635,30 @@ impl StudioApp {
     fn revert_review_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         let Some(rv) = self.diff_review.as_mut() else { return };
+        if !rv.can_revert || rv.busy || rv.rechecking || rv.range.is_some()
+            || rv.confirm_revert.as_deref() != Some(path.as_str()) { return; }
+        let Some(Ok(target)) = rv.target.clone() else { return };
+        let generation = rv.generation;
         rv.busy = true;
         rv.confirm_revert = None;
         let (idea, quick) = (rv.idea.clone(), rv.quick);
         let tx = self.backend.tx.clone();
         let entity = cx.entity().downgrade();
-        let h = self.backend.rt.spawn_blocking(move || s.review_revert_file(&idea, &path).map(|r| (idea, path, r)));
+        let h = self.backend.rt.spawn_blocking(move || s.review_revert_checked_file(&idea, &path, &target).map(|r| (idea, path, r)));
         cx.spawn(async move |_, cx| {
             let r = h.await;
             let _ = entity.update(cx, |app, cx| {
-                if let Some(rv) = app.diff_review.as_mut() {
-                    rv.busy = false;
-                }
+                let current = app.diff_review.as_mut().filter(|rv| rv.generation == generation);
+                let still_open = current.is_some();
+                if let Some(rv) = current { rv.busy = false; }
                 match r {
                     Ok(Ok((idea, path, (commit, diff)))) => {
                         let _ = tx.try_send(StudioEvent::log(Level::Info, "review", format!("reverted {path} on {idea} ({}) — it will not be merged", &commit[..8.min(commit.len())])));
                         let _ = tx.try_send(StudioEvent::DiffReady { idea, quick, diff });
-                        app.reload_diff_review(cx);
+                        if still_open { app.reload_diff_review(cx); }
                     }
                     Ok(Err(e)) => {
+                        if still_open { app.reload_diff_review(cx); }
                         let _ = tx.try_send(StudioEvent::log(Level::Error, "review", format!("{e:#}")));
                     }
                     Err(e) => {
@@ -812,7 +866,7 @@ impl StudioApp {
             .when(f.status != "deleted", |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
-            .when(rv.can_revert && !confirm && !rv.busy, |d| {
+            .when(rv.can_revert && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
                 let p = path.clone();
                 d.child(button("rv-revert", "↶ Revert file", WARN).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(r) = this.diff_review.as_mut() {
@@ -905,6 +959,7 @@ impl StudioApp {
             Load::Failed(_) => "could not load the diff".into(),
         };
         let split = rv.split;
+        let generation = rv.generation;
         let top = div()
             .flex()
             .flex_wrap()
@@ -920,15 +975,16 @@ impl StudioApp {
                 }
                 cx.notify();
             })))
-            .child(button("rv-reload", "⟳ Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .when(!rv.busy && !rv.rechecking, |d| d.child(button("rv-reload", "⟳ Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.reload_diff_review(cx);
                 cx.notify();
-            })))
+            }))))
             .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
-            .when(!merged && !discarded && !rv.busy && matches!(&rv.target, Some(Ok(_))) &&
+            .when(!merged && !discarded && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))) &&
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
-                d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(|this, _, _, cx| {
+                d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(move |this, _, _, cx| {
                     let Some(rv) = this.diff_review.as_ref() else { return };
+                    if rv.generation != generation || rv.busy || rv.rechecking { return; }
                     let Some(Ok(target)) = rv.target.clone() else { return };
                     let idea = rv.idea.clone();
                     if let Some(studio) = this.backend.studio() {
@@ -1004,8 +1060,14 @@ impl StudioApp {
                                 .child(div().text_color(rgb(TEXT)).child(format!("{}  ·  {}", t.branch, t.base)))
                                 .child(div().text_color(rgb(MUTED)).child("←"))
                                 .child(div().text_color(rgb(TEXT)).child(t.head.clone())),
+                            Err(_) if rv.rechecking => row.child(chip("Checking integration…", ACCENT))
+                                .child(div().text_color(rgb(MUTED)).child("The updated diff will open for review. Your project stays unchanged.")),
                             Err(reason) => row.child(chip("Merge unavailable", WARN))
-                                .child(div().text_color(rgb(TEXT)).child(reason.clone())),
+                                .child(div().min_w_0().flex_1().text_color(rgb(TEXT)).child(reason.clone()))
+                                .when(rv.retryable && !rv.busy && rv.range.is_none(), |d| d.child(
+                                    button("rv-recheck", "Recheck merge", ACCENT)
+                                        .tooltip(crate::app::perf::tip("Run integration checks and refresh the diff. Applying changes is a separate step."))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.recheck_review(generation, cx))))),
                         })
                     }))
                     .child(body),
@@ -1017,6 +1079,15 @@ impl StudioApp {
 mod tests {
     use super::*;
     use studio_core::review_diff::Span;
+
+    #[test]
+    fn closed_and_reopened_reviews_cannot_accept_each_others_workers() {
+        let before = next_review_generation();
+        let refreshed = next_review_generation();
+        let reopened = next_review_generation();
+        assert_ne!(before, reopened);
+        assert_ne!(refreshed, reopened);
+    }
 
     #[test]
     fn highlights_merge_syntax_and_word_changes() {

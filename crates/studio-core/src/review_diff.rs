@@ -1299,20 +1299,36 @@ pub fn revert_paths(worktree: &Path, base: &str, files: &[&FileReview], message:
     if !dirty.trim().is_empty() {
         bail!("the integration worktree has uncommitted changes ({}) — commit or discard them first", dirty.lines().next().unwrap_or("").trim());
     }
+    // A deleted or renamed path could now be occupied by untracked local
+    // work. Preflight every partner before touching the first file.
+    for f in files {
+        let restore = match f.status.as_str() {
+            "deleted" => Some(f.path.as_str()),
+            "renamed" => f.old_path.as_deref(),
+            _ => None,
+        };
+        if let Some(path) = restore {
+            match worktree.join(path).symlink_metadata() {
+                Ok(_) => bail!("A local file already exists at {path}. Move it before reverting."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
     let mut touched = vec![];
     for f in files {
         match f.status.as_str() {
             "added" => {
-                git(worktree, &["rm", "-q", "--", &f.path])?;
+                git(worktree, &["--literal-pathspecs", "rm", "-q", "--", &f.path])?;
             }
             "renamed" => {
-                git(worktree, &["rm", "-q", "--", &f.path])?;
+                git(worktree, &["--literal-pathspecs", "rm", "-q", "--", &f.path])?;
                 if let Some(o) = &f.old_path {
-                    git(worktree, &["checkout", base, "--", o])?;
+                    git(worktree, &["--literal-pathspecs", "checkout", base, "--", o])?;
                 }
             }
             _ => {
-                git(worktree, &["checkout", base, "--", &f.path])?;
+                git(worktree, &["--literal-pathspecs", "checkout", base, "--", &f.path])?;
             }
         }
         touched.push(f.path.clone());
@@ -1351,18 +1367,34 @@ impl crate::engine::Studio {
     /// Revert one file (and its `.meta` partner) on the idea's integration branch so
     /// "Merge into my project" leaves it out. Returns the new commit and diff summary.
     pub fn review_revert_file(&self, idea: &str, path: &str) -> Result<(String, DiffSummary)> {
-        if self.db.meta_get(&format!("main-merge:{idea}"))?.is_some() {
-            bail!("{idea} is already merged into your project — use Undo merge first");
-        }
-        if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
-            bail!("{idea} is still running — revert files after its merge queue finishes");
+        let target = self.checked_merge_target(idea)?;
+        self.review_revert_checked_file(idea, path, &target)
+    }
+
+    /// Confirm exactly the file and asset metadata from the reviewed revision.
+    pub fn review_revert_checked_file(
+        &self,
+        idea: &str,
+        path: &str,
+        shown: &crate::engine::CheckedMerge,
+    ) -> Result<(String, DiffSummary)> {
+        if &self.checked_merge_target(idea)? != shown {
+            bail!("This review changed. Refresh before reverting a file.");
         }
         let review = self.review_diff(idea)?;
+        if review.head != shown.head || review.base != shown.base {
+            bail!("The integration no longer matches the displayed project. Recheck before reverting.");
+        }
         let set = revert_set(&review, path);
         if set.is_empty() {
             bail!("{path} is not part of {idea}'s changes");
         }
         let wt = self.worktrees.ensure_integration(idea)?;
+        if git(&wt.path, &["symbolic-ref", "--short", "HEAD"])?.trim() != worktree::integration_branch(idea)
+            || git(&wt.path, &["rev-parse", "HEAD"])?.trim() != shown.head
+            || &self.checked_merge_target(idea)? != shown {
+            bail!("The integration branch changed. Refresh before reverting.");
+        }
         let names: Vec<&str> = set.iter().map(|f| f.path.as_str()).collect();
         let commit = revert_paths(&wt.path, &review.base, &set, &format!("Review: revert {}", names.join(", ")))?;
         Ok((commit, self.feature_diff(idea)?))
@@ -1483,6 +1515,11 @@ mod tests {
         assert_eq!(set.len(), 1);
         revert_paths(&wt.path, &r.base, &set, "Review: revert New.cs").unwrap();
         let set = revert_set(&r, "Assets/_Project/Scripts/Gone.cs");
+        let occupied = wt.path.join("Assets/_Project/Scripts/Gone.cs");
+        std::fs::write(&occupied, "local unsaved work").unwrap();
+        assert!(revert_paths(&wt.path, &r.base, &set, "Review: revert Gone.cs").is_err());
+        assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "local unsaved work");
+        std::fs::remove_file(occupied).unwrap();
         revert_paths(&wt.path, &r.base, &set, "Review: revert Gone.cs").unwrap();
         let after = review_diff(root, "HEAD", "studio/idea-1/integration", &GuidIndex::default()).unwrap();
         assert_eq!(after.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["Assets/_Project/Scripts/Long.cs"]);

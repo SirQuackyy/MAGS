@@ -692,6 +692,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revert_recheck_and_apply_bind_the_displayed_file_and_surviving_diff() {
+        let (dir, s, id) = fixture().await;
+        let shown = s.checked_merge_target(&id).unwrap();
+        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        fs::write(wt.path.join(EXTRA), "class RevisedOrchard {}").unwrap();
+        commit_all(&wt.path, "revised while confirmation was open").unwrap();
+        s.clone().check_finished_merge(&id).await.unwrap();
+        assert!(s.review_revert_checked_file(&id, EXTRA, &shown).is_err());
+        assert_eq!(fs::read_to_string(wt.path.join(EXTRA)).unwrap(), "class RevisedOrchard {}");
+        let current = s.checked_merge_target(&id).unwrap();
+        let (after_revert, _) = s.review_revert_checked_file(&id, EXTRA, &current).unwrap();
+        assert!(!wt.path.join(EXTRA).exists());
+        assert!(s.checked_merge_target(&id).is_err());
+        assert!(s.merge_reviewed_target(&id, &current).is_err());
+        s.clone().check_finished_merge(&id).await.unwrap();
+        let checked = s.checked_merge_target(&id).unwrap();
+        assert_eq!(checked.head, after_revert);
+        let diff = s.review_diff(&id).unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, SCRIPT);
+        assert_eq!(diff.head, checked.head);
+        assert!(s.main_merge_commit(&id).is_none());
+        assert!(!fs::read_to_string(dir.path().join(SCRIPT)).unwrap().contains("Goal = 10"));
+        s.merge_reviewed_target(&id, &checked).unwrap();
+        assert!(!dir.path().join(EXTRA).exists());
+        assert!(fs::read_to_string(dir.path().join(SCRIPT)).unwrap().contains("Goal = 10"));
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_recheck_preserves_the_existing_receipt() {
+        let (_dir, s, id) = fixture().await;
+        let shown = s.checked_merge_target(&id).unwrap();
+        let key = format!("mags-cancelled:{id}");
+        s.db.meta_set(&key, "1").unwrap();
+        assert!(s.can_recheck_finished_merge(&id).is_err());
+        assert!(s.clone().check_finished_merge(&id).await.is_err());
+        s.db.meta_delete(&key).unwrap();
+        assert_eq!(s.checked_merge_target(&id).unwrap(), shown);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn desktop_review_applies_the_displayed_commit_and_can_revert() {
         let (dir, s, id) = fixture().await;
         let target = s.checked_merge_target(&id).unwrap();

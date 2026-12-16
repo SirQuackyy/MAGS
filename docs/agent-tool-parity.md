@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 290, including 37 added, 93 covered, 107 human-only and 53 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+Engine action rows total 292, including 37 added, 93 covered, 108 human-only and 54 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -107,6 +107,8 @@ Engine action rows total 290, including 37 added, 93 covered, 107 human-only and
 | commit studio bundle / update bridge | `commit_bundle` (engine.rs) | — | human-only | setup commits |
 | Paired project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Individual reports follow role grants. The paired desktop report reflects the last sync. |
 | Paired requests and decisions | `companion_request` (engine.rs) | — | human-only | A signed-in owner targets a paired desktop. Each request uses a durable ticket and decisions require the reviewed revision. |
+| Check availability of merge verification | `can_recheck_finished_merge` (engine.rs) | — | n/a | Read-only UI check for completed, approved, unmerged workflows without unresolved reviews or holds. |
+| Revert the displayed file | `review_revert_checked_file` (review_diff.rs) | — | human-only | Revalidate the displayed receipt, project, integration and file before committing on the integration branch. |
 | Recheck finished merge | `check_finished_merge` (engine.rs), `rerun_merge_queue` (plugins.rs) | — | human-only | Rerun integration checks on an approved, completed, unmerged workflow. Preserve task attempts, skip automations and pin both revisions before reporting success. |
 | Paired merge preview | `phone_merges` (phone_merge.rs) | — | human-only | Check the target, reviewed commit and current gate before offering a local merge. |
 | Companion recovery offers | `phone_repairs` (merge_repair.rs) | — | human-only | Send bounded recovery summaries to the paired client. An offer cannot approve a change. |

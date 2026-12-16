@@ -2335,9 +2335,8 @@ impl Studio {
 
     // ------------------------------------------------------- merge & ship
 
-    /// Retry integration checks without entering the task scheduler or resetting
-    /// attempts. Only allow finished, approved, unmerged workflows.
-    pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
+    /// UI availability is only a hint. Check again before invalidating any receipt.
+    pub fn can_recheck_finished_merge(&self, idea: &str) -> Result<()> {
         let row = self.db.idea(idea)?.context("unknown workflow")?;
         let (done, total) = self.load_dag(idea)?.progress();
         if row.gate != GateState::Approved || total == 0 || done != total
@@ -2345,6 +2344,22 @@ impl Studio {
             || self.db.meta_get(&format!("discarded:{idea}"))?.is_some() {
             bail!("Merge checks require an approved, completed, unmerged workflow");
         }
+        if self.db.manually_paused(idea, None)?
+            || self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_some()
+            || self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_some() {
+            bail!("Resume the workflow before checking it. Cancelled or deleted work cannot be checked.");
+        }
+        if self.db.review_items(None)?.iter().any(|r| r.idea_id == idea
+            && matches!(r.status, ReviewStatus::Pending | ReviewStatus::SentBack)) {
+            bail!("Resolve outstanding asset reviews before checking this workflow.");
+        }
+        Ok(())
+    }
+
+    /// Retry integration checks without entering the task scheduler, running
+    /// autopilot or publishing. Only finished, approved workflows are eligible.
+    pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
+        self.can_recheck_finished_merge(idea)?;
         if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
         let result = async {
             self.db.meta_delete(&format!("merge-done:{idea}"))?;
