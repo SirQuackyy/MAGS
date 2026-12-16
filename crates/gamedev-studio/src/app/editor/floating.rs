@@ -158,6 +158,7 @@ impl Editor {
                     continue;
                 }
                 let handle = p.handle;
+                self.components.retire_window(handle);
                 self.windows.panes[i] = None;
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, w, _| w.remove_window());
@@ -193,6 +194,13 @@ impl Editor {
                     let handle = w.window_handle();
                     w.focus(&focus, cx);
                     let _ = owner.update(cx, |s, cx| {
+                        // A late window-open callback can race an edit that began
+                        // in the dock while the new Inspector was being created.
+                        if group == Inspector {
+                            if let Some(main) = s.editor.windows.main {
+                                s.editor.components.retire_window(main);
+                            }
+                        }
                         s.editor.windows.panes[i] = Some(Pane {
                             handle,
                             focus: focus.clone(),
@@ -252,6 +260,7 @@ impl Editor {
                                     .as_ref()
                                     .is_some_and(|p| p.handle == handle)
                                 {
+                                    e.components.retire_window(handle);
                                     e.windows.panes[i] = None;
                                     e.layouts.windows[mode as usize][i] = None;
                                     if group == Inspector {

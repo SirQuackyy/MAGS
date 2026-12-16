@@ -9,6 +9,33 @@ pub(super) struct Draft {
     error: Option<String>,
 }
 
+// A detached Inspector owns its own focus tree. Never accept the main
+// window or another floating panel as a substitute while it is detached.
+fn field_owner<H: Copy + Eq>(
+    main: Option<H>,
+    inspector: Option<H>,
+    active: Option<H>,
+) -> Option<H> {
+    inspector.or(main).filter(|window| Some(*window) == active)
+}
+
+fn retire_draft<D, H: Eq>(draft: &mut Option<D>, closed: H, owner: impl FnOnce(&D) -> H) -> bool {
+    if draft.as_ref().map(owner) != Some(closed) {
+        return false;
+    }
+    *draft = None;
+    true
+}
+
+impl Components {
+    pub(in crate::app::editor) fn retire_window(&mut self, window: gpui::AnyWindowHandle) {
+        if retire_draft(&mut self.field, window, |d| d.window) {
+            // Previously painted Apply/Cancel listeners may still be queued.
+            self.renew();
+        }
+    }
+}
+
 fn text_for(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -60,8 +87,17 @@ fn parse(kind: &str, text: &str) -> Result<Value> {
 }
 
 impl StudioApp {
+    fn active_inspector_window(&self, cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {
+        let e = &self.editor;
+        let detached = e.windows.panes[Group::Inspector as usize]
+            .as_ref()
+            .filter(|p| p.mode == e.mode)
+            .map(|p| p.handle);
+        field_owner(e.windows.main, detached, cx.active_window())
+    }
+
     pub(super) fn edit_component_field(&mut self, command: Value, cx: &mut Context<Self>) {
-        let Some(window) = cx.active_window() else {
+        let Some(window) = self.active_inspector_window(cx) else {
             return;
         };
         let c = &mut self.editor.components;
@@ -84,21 +120,10 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
-        cx.subscribe(&input, |s, field, ev: &InputEvent, cx| {
-            if !s
-                .editor
-                .components
-                .field
-                .as_ref()
-                .is_some_and(|d| d.input == field)
-            {
-                return;
-            }
-            match ev {
-                InputEvent::Cancel => s.finish_component_field(false, cx),
-                InputEvent::Submit(_) => s.finish_component_field(true, cx),
-                _ => {}
-            }
+        cx.subscribe(&input, |s, field, ev: &InputEvent, cx| match ev {
+            InputEvent::Cancel => s.finish_component_field(&field, false, cx),
+            InputEvent::Submit(_) => s.finish_component_field(&field, true, cx),
+            _ => {}
         })
         .detach();
         c.field = Some(Draft {
@@ -112,9 +137,19 @@ impl StudioApp {
         cx.notify();
     }
 
-    fn finish_component_field(&mut self, apply: bool, cx: &mut Context<Self>) {
+    fn finish_component_field(
+        &mut self,
+        field: &Entity<TextInput>,
+        apply: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.active_inspector_window(cx);
         let c = &mut self.editor.components;
         let Some(d) = c.field.as_ref() else { return };
+        // A queued event from a previous draft must never submit its replacement.
+        if &d.input != field || active != Some(d.window) {
+            return;
+        }
         let mut request = d.command.clone();
         if apply {
             let input = d.input.read(cx);
@@ -156,9 +191,22 @@ impl StudioApp {
         if apply {
             self.component_action(&d.ticket, request, cx);
         }
-        let focus = self.focus.clone();
+        let owner = cx.weak_entity();
         cx.defer(move |cx| {
-            let _ = d.window.update(cx, |_, w, cx| w.focus(&focus, cx));
+            let _ = d.window.update(cx, |_, w, cx| {
+                let Some(owner) = owner.upgrade() else { return };
+                let app = owner.read(cx);
+                if w.is_window_active()
+                    && app.active_inspector_window(cx) == Some(d.window)
+                    && app.editor_visible()
+                    && app.editor_unobstructed()
+                    && !app.editor.components.field_open()
+                    && (d.input.read(cx).focus_handle().is_focused(w) || w.focused(cx).is_none())
+                {
+                    let focus = app.pane_focus(w);
+                    w.focus(&focus, cx);
+                }
+            });
         });
         cx.notify();
     }
@@ -167,7 +215,7 @@ impl StudioApp {
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         let draft = self.editor.components.field.as_mut()?;
         if draft.window != w.window_handle() {
             return None;
@@ -192,8 +240,11 @@ impl StudioApp {
                 _ => "Enter applies the edit · Esc cancels",
             }
         };
+        let cancel = draft.input.clone();
+        let apply = draft.input.clone();
         let panel = div()
             .flex()
+            .flex_none()
             .flex_col()
             .w(px(386.))
             .max_w_full()
@@ -212,18 +263,20 @@ impl StudioApp {
             .child(
                 shell::row()
                     .child(div().flex_1())
-                    .child(
-                        button("component-field-cancel", "Cancel", MUTED).on_click(
-                            cx.listener(|s, _, _, cx| s.finish_component_field(false, cx)),
-                        ),
-                    )
+                    .child(button("component-field-cancel", "Cancel", MUTED).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.finish_component_field(&cancel, false, cx)
+                        }),
+                    ))
                     .child(
                         button(
                             "component-field-apply",
                             if search { "Search" } else { "Apply" },
                             ACCENT,
                         )
-                        .on_click(cx.listener(|s, _, _, cx| s.finish_component_field(true, cx))),
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.finish_component_field(&apply, true, cx)
+                        })),
                     ),
             );
         Some(
@@ -231,7 +284,13 @@ impl StudioApp {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .pt(px(70.))
+                .id("component-field-scroll")
+                .overflow_y_scroll()
+                .pt(px(if w.viewport_size().height < px(320.) {
+                    6.
+                } else {
+                    70.
+                }))
                 .px_2()
                 .flex()
                 .justify_center()
@@ -260,4 +319,28 @@ fn property_values_use_typed_checked_inputs() {
     ] {
         assert!(parse(kind, v).is_err());
     }
+}
+
+#[test]
+fn inspector_field_focus_belongs_only_to_the_active_inspector_window() {
+    let main = Some(1);
+    let floating = Some(2);
+    assert_eq!(field_owner(main, None, main), main);
+    assert_eq!(field_owner(main, floating, floating), floating);
+    for elsewhere in [None, main, Some(3)] {
+        assert_eq!(field_owner(main, floating, elsewhere), None);
+    }
+    assert_eq!(field_owner(main, None, floating), None);
+}
+
+#[test]
+fn inspector_field_close_ignores_other_panes_and_late_release() {
+    let mut field = Some((2, "unsubmitted"));
+    assert!(!retire_draft(&mut field, 3, |d| d.0));
+    assert_eq!(field, Some((2, "unsubmitted")));
+    assert!(retire_draft(&mut field, 2, |d| d.0));
+    assert!(field.is_none());
+    field = Some((4, "new draft"));
+    assert!(!retire_draft(&mut field, 2, |d| d.0));
+    assert_eq!(field, Some((4, "new draft")));
 }
