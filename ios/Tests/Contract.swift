@@ -460,6 +460,22 @@ func rejects(_ block:() throws -> Void) {
                 return try DesktopReport.decode(Data(prefix.utf8)+raw+Data("}\n".utf8),feed:screen)
             }
             try check(decode([snapshot]).reports.project?.mergeChecks?.first?.rows.first?.count==2)
+            let privateReview:[String:Any]=["feed":screen,"label":"Desktop","session":session,"online":true,"age":3,"reviewVersion":2,
+                "merges":["items":[],"local":1] as [String:Any]]
+            let restricted=try JSONDecoder().decode(DesktopDevice.self,from:JSONSerialization.data(withJSONObject:privateReview))
+            let localIndex=ReviewIndex(scope:space.scope,entries:[],cloud:[],desktop:[
+                DesktopActivity(v:1,feed:screen,items:[ready,try checkpoint("old","merged")]),
+                DesktopActivity(v:1,feed:session,items:[try checkpoint("other","ready to merge")])])
+            check(restricted.unofferedMerges(in:localIndex).map{$0.id}==[merge.id])
+            check(restricted.unofferedMerges(in:nil).isEmpty && devices[0].unofferedMerges(in:localIndex).isEmpty)
+            check(ReviewSummary(jobs:[],devices:[restricted],index:localIndex).mac==1)
+            check(ready.mergeOffer(on:restricted,feed:screen)==nil)
+            var restrictedRow=snapshot
+            restrictedRow["restriction"]="overlap"
+            try check(decode([restrictedRow]).reports.project?.mergeChecks?.first?.reviewIssue?.contains("overlap")==true)
+            restrictedRow["restriction"]="arbitrary untrusted diagnostic"
+            try check(decode([restrictedRow]).reports.project?.mergeChecks?.first?.reviewIssue?.contains("arbitrary")==false)
+            print("PASS restricted review stays open on the correct feed without approval authority")
             rejects{_=try decode([snapshot,snapshot])}
             var invalid=snapshot;invalid["state"]="ready"
             rejects{_=try decode([invalid])}

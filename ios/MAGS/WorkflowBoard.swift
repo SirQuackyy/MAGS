@@ -954,7 +954,7 @@ struct ReviewCenter:View {
                                     HStack{ProgressView();Text(pending.progress)}
                                 } else if run.mergeBlocked {
                                     Label(repair?.inboxLabel ?? "View merge checks",systemImage:repair?.busy==true ? "clock":"doc.text.magnifyingglass").foregroundStyle(Color.linkBlue)
-                                }else if run.showsMergeChecks {Text("Waiting for merge checks").foregroundStyle(Color.quiet)}
+                                }else if run.showsMergeChecks {Label("View merge checks",systemImage:"checklist").foregroundStyle(Color.linkBlue)}
                                 else if run.plan==nil {Text("Review on desktop").foregroundStyle(.orange)}
                                 else {Text("Review plan").foregroundStyle(Color.signal)}
                             }.font(.subheadline).padding(.vertical,5)
@@ -1117,8 +1117,24 @@ struct DesktopControlSection: View {
                             }
                         }
                         if merges.local>0 && (inboxPage==nil || inboxPage==2) {
-                            Label("Review on Mac · \(merges.local) pending. Check local edits, team approval and branch changes. Older or restricted reviews stay on the Mac.",systemImage:"lock.shield")
-                                .font(.callout).foregroundStyle(.orange)
+                            let runs=device.unofferedMerges(in:studio.verifiedReviews)
+                            ForEach(runs){run in
+                                NavigationLink {
+                                    List { WorkflowMergeChecks(run:run,feed:device.feed,scope:scope) }
+                                        .scrollContentBackground(.hidden).background(Color.ink)
+                                        .navigationTitle("Merge review").navigationBarTitleDisplayMode(.inline)
+                                } label:{
+                                    VStack(alignment:.leading,spacing:6){
+                                        Text(run.displayTitle).font(.headline)
+                                        Label("View checks and next steps",systemImage:"checklist").foregroundStyle(Color.linkBlue)
+                                    }.padding(.vertical,4)
+                                }
+                            }
+                            if runs.count<merges.local {
+                                Button {
+                                    Task {await studio.sync();await studio.refreshReviewIndex();await studio.pollDesktops()}
+                                } label:{Label("Refresh missing merge details (\(merges.local-runs.count))",systemImage:"arrow.clockwise")}
+                            }
                         }
                     }
                     if let assets=device.assets {
@@ -2087,8 +2103,12 @@ struct WorkflowMergeChecks:View {
                 Label("Last synced results. Reconnect the owning desktop to approve.",systemImage:"clock")
             } else if current?.manualPause==true {
                 Label("Resume this workflow before merging.",systemImage:"pause.circle")
-            } else {
-                Label("Waiting for the desktop to verify the merge.",systemImage:"clock")
+            } else if let issue=evidence?.reviewIssue {
+                Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            } else if loaded==version && active.mergeState=="ready to merge" {
+                Label("The desktop completed checks but hasn’t shared an approvable diff. Refresh to fetch the latest review. Private or oversized changes need desktop review.",systemImage:"lock.shield").foregroundStyle(.orange)
+            } else if loaded==version {
+                Label("All tasks finished. The desktop hasn’t reported a merge result yet.",systemImage:"clock")
             }
             if let record=evidence {
                 DisclosureGroup {
@@ -2197,6 +2217,9 @@ private struct MacMergeReview: View {
                         Spacer()
                         Text("\(d.tasks) tasks complete").foregroundStyle(.secondary)
                     }.font(.callout.monospacedDigit())
+                    if let first=d.qa.first,first.hasPrefix("Private desktop notes ·") || first.hasPrefix("Private assignments hidden") {
+                        Label(first.components(separatedBy:"\n\n")[0],systemImage:"lock.shield").font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
+                    }
                     DisclosureGroup("Checks, QA and revisions") {
                         if let rows=d.checks {MergeCheckRows(rows:rows)}
                         else {Text("This desktop supplied a combined check result.").foregroundStyle(.secondary)}

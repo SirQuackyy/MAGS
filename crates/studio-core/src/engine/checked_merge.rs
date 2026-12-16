@@ -27,6 +27,10 @@ impl Studio {
         let row = self.db.idea(idea)?.context("Unknown workflow")?;
         anyhow::ensure!(
             row.gate == GateState::Approved
+                && !self.db.manually_paused(idea, None)?
+                && self.db.meta_get(&format!("merge-blocked:{idea}"))?.is_none()
+                && self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_none()
+                && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none()
                 && self.db.meta_get(&format!("discarded:{idea}"))?.is_none()
                 && self.db.meta_get(&main_merge_key(idea))?.is_none(),
             "This workflow is no longer available for merge."

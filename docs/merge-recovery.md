@@ -24,6 +24,16 @@ After collecting each role’s tasks, MAGS merges the role branches into the wor
 
 Build 55 checks for saved empty conflict inspections at startup and restores the file list when it can reproduce the conflict from the current branches. Companion 54 can use the restored list. Companion 55 also labels the incoming role and distinguishes an incomplete response from a clean comparison. A previous QA verdict stays visible until fresh validation is available.
 
+## When the project changed during a workflow
+
+Build 56 checks the selected project branch after integrating the completed roles. If the branches diverged, MAGS brings the current project commit into the managed integration checkout before running the final checks. Your project checkout stays on its existing commit until you approve the merge. A conflict with the project is labelled `project-base`. For supported text files you can use **Fix with agent**, inspect the patch and request revisions. Project approval remains separate.
+
+If the desktop reopens after the integration branch advanced, MAGS rechecks a clean, fast-forwarded integration that contains the previously reviewed work and the same project commit. This recovery leaves task attempts alone and never automatically merges the result or opens a pull request.
+
+In Companion, open **Review** and select your workflow. **View checks and next steps** opens the report for that desktop. If the review is restricted, check the reason there. **Review changes and merge** appears when the owning desktop offers a verified diff. A changed branch, expired session or altered review invalidates approval.
+
+Unrelated unstaged edits can stay in place when the integration already includes the target. Staged changes, overlapping edits and local files in the path of new files still prevent phone approval. Additions to recognized private role notes are disclosed by role, added lines and Git blob ID. Their contents stay on the desktop. Credential-like assignments are masked in the preview. An approval includes the entire identified commit, including the disclosed notes and masked lines. Inspect those on the desktop before approving if needed.
+
 ## Synced settings
 
 On iPhone, tap the cloud icon and open **Desktop & cloud settings**. Use the selector at the top to choose a computer or **Cloud**. On desktop, save changes in Settings. Each computer publishes its supported settings to its paired workspaces. Machine settings apply across its projects. Changes on one computer do not set the same values on a different computer.

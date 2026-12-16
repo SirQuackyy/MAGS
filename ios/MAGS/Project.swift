@@ -1064,6 +1064,25 @@ struct MergeSnapshot:Decodable,Identifiable {
     let checked:Int64?
     let base,head:String?
     let rows:[MergeCheck]
+    let restriction:String?
+    var reviewIssue:String? {
+        if state == .stale {return "The project or integration changed after these checks. Recheck the merge on the owning desktop."}
+        guard let restriction else{return nil}
+        switch restriction {
+        case "diverged":return "The project changed while tasks were running. Integrate the current project branch and run checks again. Completed tasks stay done."
+        case "changed":return "Branch revisions changed. Recheck the merge before approval."
+        case "staged":return "The desktop has staged changes. Commit or unstage those edits, then refresh."
+        case "overlap":return "Local edits overlap this merge. Save those files separately on the desktop, then refresh."
+        case "untracked":return "A local file would be overwritten. Move it to a safe location on the desktop, then refresh."
+        case "team":return "A team reviewer must approve these changes before you can merge."
+        case "reviews":return "Finish the remaining task reviews before merging."
+        case "hooks":return "This project requires Git hooks. Complete the merge on the owning desktop."
+        case "operation":return "Finish the current Git operation on the desktop, then refresh."
+        case "size":return "The change set exceeds the mobile review limit or has no changes. Inspect the project diff on the desktop."
+        case "paused":return "Resume the workflow or clear the blocking check to continue."
+        default:return "This change includes restricted content or an unsupported Git operation. Review the files on the owning desktop."
+        }
+    }
     func valid(at captured:Int64)->Bool {
         guard id.matches("[a-zA-Z0-9_-]{1,128}"),MergeCheck.valid(rows,ready:state == .ready),
               (base==nil && head==nil) || (base?.isRef==true && head?.isRef==true),
@@ -1071,6 +1090,17 @@ struct MergeSnapshot:Decodable,Identifiable {
         switch state {
         case .ready,.stale:return checked != nil && base != nil
         case .blocked:return rows.contains{$0.state == .blocked}
+        }
+    }
+}
+
+extension DesktopDevice {
+    func unofferedMerges(in index:ReviewIndex?)->[DesktopActivity.Run] {
+        guard let offers=merges,offers.valid,offers.local>0,let feedRuns=index?.desktop.first(where:{$0.feed==feed}) else{return []}
+        // The aggregate alone never authorizes a merge. Link only to the
+        // owning feed's completed runs without a matching signed offer.
+        return feedRuns.items.filter { run in
+            run.showsMergeChecks && run.mergeState=="ready to merge" && !offers.items.contains(where:{$0.id==run.id})
         }
     }
 }

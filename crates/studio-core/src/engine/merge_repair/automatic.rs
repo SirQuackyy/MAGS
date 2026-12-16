@@ -284,6 +284,25 @@ impl Studio {
                     .arg(&result);
             }
             let status = cmd.status().await?;
+            if stage != "Compile" {
+                if let Ok(text) = std::fs::read_to_string(&result) {
+                    if test_summary(&text).is_err() {
+                        if let Ok(doc) = roxmltree::Document::parse(&text) {
+                            let root = doc.root_element();
+                            let count = |k: &str| root.attribute(k)?.parse::<usize>().ok();
+                            if let (true, Some(p), Some(f), Some(s), Some(i)) = (
+                                root.has_tag_name("test-run"),
+                                count("passed"),
+                                count("failed"),
+                                count("skipped"),
+                                count("inconclusive"),
+                            ) {
+                                v.validation.push(format!("{stage} · {p} passed · {f} failed · {s} skipped · {i} inconclusive"));
+                            }
+                        }
+                    }
+                }
+            }
             ensure!(status.success(), "{stage} failed. See {}", logs.display());
             let message = if stage == "Compile" {
                 "passed".to_owned()

@@ -60,6 +60,7 @@ impl RepairView {
     pub fn explanation(&self) -> &'static str {
         match self.reason.as_str(){
             "edits"=>"The role checkout has unsaved edits. Review them before setting them aside.",
+            "conflict" if self.role == "integration" && self.task == "project-base" => "The project and the completed workflow changed the same files. Review the combined changes before merging.",
             "conflict" if self.role == "integration" => "The completed roles have overlapping changes. Review the combined result on the integration branch.",
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",

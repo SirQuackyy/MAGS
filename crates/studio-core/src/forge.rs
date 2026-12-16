@@ -157,11 +157,63 @@ pub(crate) fn run_reviewed_queue(
             MergeOutcome::Conflict(files) => report.conflicts.push((branch, files)),
         }
     }
+    // Role branches can agree while the project has advanced. Integrate
+    // that exact commit in the managed checkout before checking the result.
+    if report.conflicts.is_empty() && report.gate_violations.is_empty() {
+        integrate_project(mgr.repo_root(), &integ.path, &mut report)?;
+    }
     // shipped save formats need a migration + fixture when the save type changes
     if let Ok(changed) = worktree::changed_files(&integ.path, base) {
         report.gate_violations.extend(crate::save_schema::merge_gate_check(&integ.path, &changed));
     }
     Ok(report)
+}
+
+fn integrate_project(root: &Path, checkout: &Path, report: &mut MergeReport) -> Result<()> {
+    use anyhow::ensure;
+    let project = git2::Repository::open(root)?;
+    let branch = project.head()?;
+    ensure!(branch.is_branch() && !branch.shorthand()?.starts_with("studio/"), "Select a project branch for integration");
+    let target = branch.peel_to_commit()?.id();
+    let repo = git2::Repository::open(checkout)?;
+    let current = repo.head()?;
+    ensure!(current.shorthand()? == report.integration_branch, "Integration branch changed");
+    let parent = current.peel_to_commit()?;
+    if parent.id() == target || repo.graph_descendant_of(parent.id(), target)? {
+        return Ok(());
+    }
+    ensure!(repo.state() == git2::RepositoryState::Clean &&
+        worktree::git(checkout, &["status","--porcelain=v1","--untracked-files=all"])?.is_empty(),
+        "Save changes in the integration checkout before updating the project base");
+    let incoming = repo.find_commit(target)?;
+    let index = repo.merge_commits(&parent, &incoming, None)?;
+    if index.has_conflicts() {
+        let mut paths = vec![];
+        for entry in index.conflicts()? {
+            let entry = entry?;
+            for part in [entry.our, entry.their, entry.ancestor].into_iter().flatten() {
+                paths.push(String::from_utf8(part.path)?);
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        report.conflicts.push(("project-base".into(), paths));
+        return Ok(());
+    }
+    // Use Git's merge drivers, including Unity's, and never auto-stash.
+    // A clean in-memory merge is only a preflight, never a review decision.
+    ensure!(project.head()?.name()==branch.name() && project.head()?.peel_to_commit()?.id()==target
+        && repo.head()?.peel_to_commit()?.id()==parent.id(), "Branches moved during integration");
+    worktree::git(checkout, &["-c","user.name=MAGS","-c","user.email=studio@localhost",
+        "-c","merge.unityyamlmerge.driver=false","merge","--no-ff","--no-edit","--no-autostash","--no-overwrite-ignore",
+        "-m","Update workflow with the current project base",&target.to_string()]).or_else(|err| {
+        if repo.state()==git2::RepositoryState::Merge {worktree::git(checkout,&["merge","--abort"])?;}
+        Err(err)
+    })?;
+    ensure!(project.head()?.peel_to_commit()?.id()==target && repo.graph_descendant_of(repo.head()?.peel_to_commit()?.id(),target)?,
+        "Project changed while preparing integration. Recheck the merge.");
+    report.merged.push("project-base".into());
+    Ok(())
 }
 
 /// Files changed by the branch's own (first-parent, non-merge) commits since

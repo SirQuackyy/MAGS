@@ -54,7 +54,7 @@ fn branch_head(repo: &Repository, idea: &str) -> Result<String> {
         .to_string())
 }
 
-fn clean(root: &Path, repo: &Repository) -> Result<()> {
+fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Result<()> {
     ensure!(
         repo.state() == RepositoryState::Clean && !repo.is_bare() && !repo.is_worktree(),
         "Finish the current Git operation on Mac"
@@ -67,21 +67,15 @@ fn clean(root: &Path, repo: &Repository) -> Result<()> {
             "Run configured Git hooks on Mac"
         );
     }
-    // CLI applies the repo's actual LFS clean filter. Inspect both the index and worktree.
-    ensure!(
-        git(
-            root,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=no"
-            ]
-        )?
-        .is_empty(),
-        "Save local edits on Mac first"
-    );
-    Ok(())
+    gitops::preserve_worktree(root, base, head)
+}
+
+// Mirror the relay's conservative assignment filter. Withhold values even
+// when a source identifier looks like a credential. Never change Git content.
+fn preview_text(text: &str) -> std::borrow::Cow<'_, str> {
+    static FILTER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    FILTER.get_or_init(|| regex::Regex::new(r#"(?i)\b(?:secret|token|credentials?|authorization|private[-_ ]key|signature)["']?\s*[:=]\s*["']?[a-z0-9._~-]{8}[^\r\n]*"#).unwrap())
+        .replace_all(text, "[private assignment hidden]")
 }
 
 fn changes(
@@ -89,7 +83,7 @@ fn changes(
     repo: &Repository,
     base: git2::Oid,
     head: git2::Oid,
-) -> Result<Vec<FileChange>> {
+) -> Result<(Vec<FileChange>, Vec<String>)> {
     let old = repo.find_commit(base)?.tree()?;
     let new = repo.find_commit(head)?.tree()?;
     let mut options = git2::DiffOptions::new();
@@ -101,6 +95,8 @@ fn changes(
     );
     let mut files = Vec::new();
     let mut budget = LIMIT;
+    let mut notices = Vec::new();
+    let mut masked = 0;
     let mut paths = std::collections::HashSet::new();
     for (i, d) in diff.deltas().enumerate() {
         let status = match d.status() {
@@ -118,13 +114,17 @@ fn changes(
             .path()
             .and_then(Path::to_str)
             .context("Invalid Git path")?;
+        let note = crate::roles::ALL_ROLES
+            .into_iter()
+            .find(|r| path == format!(".gamedev-agent/{}/MEMORY.md", r.dir()));
         ensure!(
             path.len() <= 500
                 && !path.contains('\\')
                 && !path.chars().any(char::is_control)
-                && path
-                    .split('/')
-                    .all(|p| !p.is_empty() && !p.starts_with('.'))
+                && (note.is_some()
+                    || path
+                        .split('/')
+                        .all(|p| !p.is_empty() && !p.starts_with('.')))
                 && paths.insert(path.to_lowercase()),
             "Unsafe paths"
         );
@@ -156,6 +156,31 @@ fn changes(
         let before = (!d.old_file().id().is_zero()).then(|| d.old_file().id().to_string());
         let after = (!d.new_file().id().is_zero()).then(|| d.new_file().id().to_string());
         let bytes = repo.odb()?.read_header(file.id())?.0 as u64;
+        if let Some(role) = note {
+            // Only additive, regular, UTF-8 notes in a known role directory.
+            // The exact blobs are bound to the same approval as the public diff.
+            ensure!(
+                status != "deleted" && bytes <= 1024 * 1024,
+                "Restricted role notes"
+            );
+            let blob = repo.find_blob(file.id())?;
+            ensure!(
+                !blob.is_binary() && std::str::from_utf8(blob.content()).is_ok(),
+                "Restricted role notes"
+            );
+            let patch = git2::Patch::from_diff(&diff, i)?.context("Restricted role notes")?;
+            let (_, plus, minus) = patch.line_stats()?;
+            ensure!(
+                plus > 0 && minus == 0 && plus <= 500,
+                "Restricted role notes"
+            );
+            notices.push(format!(
+                "Private desktop notes · {} · +{plus} lines · blob {}",
+                role.dir(),
+                file.id()
+            ));
+            continue;
+        }
         let (patch, insertions, deletions, binary) = match git2::Patch::from_diff(&diff, i)? {
             Some(mut patch) if !patch.delta().flags().is_binary() => {
                 let (_, plus, minus) = patch.line_stats()?;
@@ -163,7 +188,14 @@ fn changes(
                 ensure!(bytes.len() <= budget, "Review large changes on Mac");
                 budget -= bytes.len();
                 (
-                    Some(std::str::from_utf8(&bytes)?.to_owned()),
+                    Some({
+                        let raw = std::str::from_utf8(&bytes)?;
+                        let safe = preview_text(raw);
+                        if safe != raw {
+                            masked += 1;
+                        }
+                        safe.into_owned()
+                    }),
                     plus,
                     minus,
                     false,
@@ -183,10 +215,77 @@ fn changes(
             deletions,
         });
     }
-    Ok(files)
+    ensure!(!files.is_empty(), "No public project changes");
+    if masked > 0 {
+        notices.push(format!(
+            "Private assignments hidden in {masked} file(s). Approval includes the full changes."
+        ));
+    }
+    Ok((files, notices))
 }
 
 impl Studio {
+    // A verified integration can advance while the app is closed. Recheck
+    // a strict fast-forward of both recorded histories under the project lease.
+    // Never call the task scheduler, auto-merge or publish a PR from recovery.
+    pub(super) async fn refresh_integrations(self: &Arc<Self>) {
+        let ids=self.db.with(|c|{
+            let mut q=c.prepare("SELECT i.id FROM ideas i WHERE i.gate='approved'
+                AND EXISTS(SELECT 1 FROM meta WHERE key='merge-done:'||i.id)
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'main-merge-undone:'||i.id,'merge-blocked:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'discarded:'||i.id))
+                ORDER BY i.seq DESC LIMIT 40")?;
+            let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids)
+        }).unwrap_or_default();
+        for id in ids {
+            if self.advanced_integration(&id).unwrap_or(false) {
+                if let Err(err) = self.clone().check_finished_merge(&id).await {
+                    self.log(
+                        Level::Warn,
+                        "merge",
+                        format!("Updated integration for {id} requires review: {err}"),
+                    );
+                }
+            }
+        }
+    }
+    fn advanced_integration(&self, id: &str) -> Result<bool> {
+        if self.db.manually_paused(id, None)? {
+            return Ok(false);
+        }
+        let checked = self
+            .db
+            .meta_get(&format!("merge-done:{id}"))?
+            .context("No checks")?;
+        let old = self
+            .db
+            .meta_get(&format!("phone-merge-pin:{id}"))?
+            .context("No pin")?;
+        let (branch, base, old_head): (String, String, String) = serde_json::from_str(
+            old.strip_prefix(&format!("{checked}:"))
+                .context("No matching pin")?,
+        )?;
+        let (current, target, head): (String, String, String) =
+            serde_json::from_str(&self.phone_pin(id)?)?;
+        if current != branch || target != base || head == old_head || branch.starts_with("studio/")
+        {
+            return Ok(false);
+        }
+        let root = self.worktrees.path_for(&format!("integration-{id}"));
+        let repo = Repository::open(&root)?;
+        let h = head.parse()?;
+        Ok(repo.is_worktree()
+            && repo.state() == RepositoryState::Clean
+            && repo.head()?.shorthand()? == integration_branch(id)
+            && repo.graph_descendant_of(h, old_head.parse()?)?
+            && repo.graph_descendant_of(h, target.parse()?)?
+            && git(
+                &root,
+                &["status", "--porcelain=v1", "--untracked-files=all"],
+            )?
+            .is_empty())
+    }
+
     pub(super) fn phone_pin(&self, idea: &str) -> Result<String> {
         let repo = Repository::open(&self.paths.root)?;
         let branch = repo.head()?;
@@ -213,10 +312,18 @@ impl Studio {
             .db
             .meta_get(&format!("merge-done:{idea}"))?
             .context("Checks still running")?;
-        ensure!(self.db.meta_get(&format!("merge-blocked:{idea}"))?.is_none()
-                && !self.db.manually_paused(idea,None)?
-                && self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_none()
-                && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(), "Workflow blocked or paused");
+        ensure!(
+            self.db
+                .meta_get(&format!("merge-blocked:{idea}"))?
+                .is_none()
+                && !self.db.manually_paused(idea, None)?
+                && self
+                    .db
+                    .meta_get(&format!("mags-cancelled:{idea}"))?
+                    .is_none()
+                && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(),
+            "Workflow blocked or paused"
+        );
         let pin = self.phone_pin(idea)?;
         ensure!(
             self.db.meta_get(&format!("phone-merge-pin:{idea}"))?
@@ -251,7 +358,7 @@ impl Studio {
                 && matches!(r.status, ReviewStatus::Pending | ReviewStatus::SentBack)),
             "Resolve pending reviews first"
         );
-        let qa = tasks
+        let mut qa: Vec<String> = tasks
             .iter()
             .filter(|(n, _, _)| n.role == Role::QaTelemetry)
             .map(|(n, _, s)| {
@@ -272,8 +379,18 @@ impl Studio {
             repo.graph_descendant_of(h, b)?,
             "Resolve diverged branches on Mac"
         );
-        clean(root, &repo)?;
-        let files = changes(root, &repo, b, h)?;
+        clean(root, &repo, b, h)?;
+        let (files, notices) = changes(root, &repo, b, h)?;
+        if !notices.is_empty() {
+            let mut notice = notices.join("\n");
+            if let Some(first) = qa.first_mut() {
+                notice.push_str("\n\n");
+                notice.push_str(first);
+                *first = notice;
+            } else {
+                qa.push(notice);
+            }
+        }
         let title = row.blueprint.map(|b| b.title).unwrap_or(row.title);
         ensure!(
             !title.trim().is_empty() && title.len() <= 400 && !title.chars().any(char::is_control),
@@ -286,11 +403,32 @@ impl Studio {
             base,
             head,
             source: integration_branch(idea),
-            checks: self.checks_for_offer(idea,&checked,&pin),
+            checks: self.checks_for_offer(idea, &checked, &pin),
             checked: checked.parse()?,
             tasks: tasks.len(),
             qa,
             files,
+        })
+    }
+
+    // Expose stable codes only. Git errors can contain absolute paths or private text.
+    pub(super) fn merge_restriction(&self, idea: &str) -> Option<&'static str> {
+        let err = self.merge_offer(idea).and_then(|p| encode(&p)).err()?;
+        Some(match err.to_string().as_str() {
+            "Resolve diverged branches on Mac" => "diverged",
+            "Branches changed since the checks" => "changed",
+            "Staged changes" => "staged",
+            "Overlapping local edits" => "overlap",
+            "An untracked or ignored file is in the way" => "untracked",
+            "Team approval required" => "team",
+            "Resolve pending reviews first" => "reviews",
+            "Run configured Git hooks on Mac" => "hooks",
+            "Finish the current Git operation on Mac" => "operation",
+            "Review large changes on Mac"
+            | "Review a large change on the Mac"
+            | "No changes or too many files" => "size",
+            "Workflow blocked or paused" => "paused",
+            _ => "restricted",
         })
     }
 
@@ -379,7 +517,12 @@ impl Studio {
                         && commit.parent_id(1)?.to_string() == plan.head,
                     "Unexpected merge commit"
                 );
-                clean(root, &repo)?;
+                clean(
+                    root,
+                    &repo,
+                    git2::Oid::from_str(&plan.base)?,
+                    git2::Oid::from_str(&plan.head)?,
+                )?;
                 let branch = repo.head()?;
                 ensure!(
                     branch.is_branch()
@@ -519,6 +662,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_rechecks_restrictions_and_staged_edits_before_merging() {
+        let (dir, s, id) = fixture().await;
+        let root = dir.path();
+        let shown = s.checked_merge_target(&id).unwrap();
+        for key in ["mags-cancelled", "merge-blocked", "mags-deleted"] {
+            let flag = format!("{key}:{id}");
+            s.db.meta_set(&flag, "1").unwrap();
+            assert!(s.merge_reviewed_target(&id, &shown).is_err());
+            s.db.meta_delete(&flag).unwrap();
+        }
+        let ignore = root.join(".gitignore");
+        let change = fs::read_to_string(&ignore).unwrap() + "# unsaved local choice\n";
+        fs::write(&ignore, &change).unwrap();
+        git(root, &["add", ".gitignore"]).unwrap();
+        assert!(s.merge_reviewed_target(&id, &shown).is_err());
+        assert_eq!(git(root, &["show", ":.gitignore"]).unwrap(), change);
+        assert!(!root.join(EXTRA).exists());
+        git(root, &["restore", "--staged", ".gitignore"]).unwrap();
+        s.merge_reviewed_target(&id, &shown).unwrap();
+        assert_eq!(fs::read_to_string(ignore).unwrap(), change);
+        assert!(!git(root, &["show", "HEAD:.gitignore"]).unwrap().contains("unsaved local choice"));
+        let repo = Repository::open(root).unwrap();
+        let sha = s.main_merge_commit(&id).unwrap().parse().unwrap();
+        let merge = repo.find_commit(sha).unwrap();
+        assert_eq!(merge.parent_id(0).unwrap().to_string(), shown.base);
+        assert_eq!(merge.parent_id(1).unwrap().to_string(), shown.head);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn desktop_review_applies_the_displayed_commit_and_can_revert() {
         let (dir, s, id) = fixture().await;
         let target = s.checked_merge_target(&id).unwrap();
@@ -592,6 +765,54 @@ mod tests {
         );
         assert!(!dir.path().join(EXTRA).exists());
         assert!(s.merge_offer(&id).is_err());
+    }
+
+    #[tokio::test]
+    async fn unrelated_edits_survive_and_staged_edits_block_approval() {
+        let (dir, s, id) = fixture().await;
+        let root = dir.path();
+        let ignore = root.join(".gitignore");
+        let change = fs::read_to_string(&ignore).unwrap() + "# local preference\n";
+        fs::write(&ignore, &change).unwrap();
+        let plan = s.merge_offer(&id).unwrap();
+        let hash = crate::phone_assets::digest(&encode(&plan).unwrap());
+        git(root, &["add", ".gitignore"]).unwrap();
+        assert_eq!(s.merge_restriction(&id), Some("staged"));
+        git(root, &["restore", "--staged", ".gitignore"]).unwrap();
+        s.approve_phone_merge(&id, &hash, "test-unrelated").unwrap();
+        assert!(root.join(EXTRA).exists());
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), change);
+        assert!(!git(root, &["show", "HEAD:.gitignore"])
+            .unwrap()
+            .contains("local preference"));
+    }
+
+    #[tokio::test]
+    async fn project_updates_are_checked_before_the_phone_can_approve() {
+        let (dir, s, id) = fixture().await;
+        let root = dir.path();
+        let stale = s.merge_offer(&id).unwrap();
+        fs::write(root.join("project.txt"), "new project work").unwrap();
+        commit_all(root, "advance project").unwrap();
+        let base = git(root, &["rev-parse", "HEAD"]).unwrap();
+        s.clone().check_finished_merge(&id).await.unwrap();
+        let fresh = s.merge_offer(&id).unwrap();
+        assert_ne!(fresh.head, stale.head);
+        assert_eq!(fresh.base, base.trim());
+        assert_eq!(fresh.files.len(), 2);
+        assert!(!root.join(EXTRA).exists());
+        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        let note = wt.path.join(".gamedev-agent/qa-telemetry/MEMORY.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "Local details stay private.\n").unwrap();
+        commit_all(&wt.path, "append private notes").unwrap();
+        assert!(s.merge_offer(&id).is_err());
+        s.refresh_integrations().await;
+        let body = encode(&s.merge_offer(&id).unwrap()).unwrap();
+        assert!(body.contains("Private desktop notes") && !body.contains("Local details"));
+        assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap(), base);
+        fs::write(&note, "replace private notes.\n").unwrap();
+        assert!(preview_text("token = some.long.variable;").contains("hidden"));
     }
 
     #[tokio::test]

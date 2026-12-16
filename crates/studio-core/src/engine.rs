@@ -227,6 +227,7 @@ impl Studio {
         });
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
+        studio.refresh_integrations().await;
         studio.start_pollers();
         Ok(studio)
     }
