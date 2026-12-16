@@ -1,6 +1,12 @@
 # Companion and desktop parity
 
-**16 December 2026 · engine-redesign · Companion 0.4.0 build 57**
+**16 December 2026 · engine-redesign · Companion 0.4.0 build 59**
+
+Local merge `f3d943fea64a84416d897730e7bd3528e3d32d7c` includes the mobile branch through `b2c36d49ee9fcaf38548dbff2c517b9115515490`. The workflow board incorporates specialist output assignments, diagnostics and recovery for failed work. The combined source passed an unsigned simulator build for Apple Silicon. Its 66-destination map matched the desktop byte for byte. The Swift contract runners produced 42 pass reports and the six JavaScript cases passed. See `pages62/swift.log` and `pages62/phone/simulator.log`.
+
+No new device build was signed or distributed. Physical device, cloud, paired review and the newer desktop catalog, texture and LFS controls still need independent phone evidence.
+
+## Previous build 57 coverage
 
 The integrated phone code matches `8b4e2dca13d7e077a6eced0c3f18fcfec8e64a9b`. Build 57 refreshes a review after a save point. An interrupted recheck resumes without replaying a task or approving a merge. Automatic conflict resolution remains off by default. Build 56 identifies why a review is restricted. It includes the current project commit in integration checks. Refreshing a changed candidate produces a new review. The earlier approval cannot authorize the replacement. The owning checkout protects staged work and overlapping edits. Unrelated unstaged changes survived the tested local merge.
 

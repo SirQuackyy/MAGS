@@ -401,3 +401,19 @@ python3 -B tools/editor-lab/recheck_review.py "$proof/merge" --scenario scene --
 The first command needs an active desktop window for its native drag and save shortcut. If testing synchronization with the window inactive, use a separate fresh run with `--observe`. This explicitly uses a bridge transaction and bridge save while GPUI observes the results. Record the two paths separately. The test helper invokes Undo and Redo via Unity’s menu on the Editor thread, then reopens the saved scene. An unknown result requires reconciliation before another operation.
 
 The second command accepts a verified pair of files saved by Unity. It refuses changed inputs, checks the exact selected instance and the other sibling’s identity in the fixture evidence, and exercises the raw diff, width toggle and local Git merge in a new repository. Check the resulting tree, scene and metadata. A subsequent interactive Unity import of the merged files is a separate verification step. Never put the helper into a production project or the distributed package.
+
+## Forge catalog, texture review and Workspace object retrieval
+
+Use the same disposable pier sample and saved capture as the existing Forge replay. Each output directory must be new. Use the Mac development build with assertions and keep the Git LFS executable on PATH.
+
+```sh
+MAGS_CHECK_DRAW=1 python3 -B tools/editor-lab/forge_variants.py "$SAMPLE" "$STILL" "$E/catalog" --binary "$MAGS" --catalog-only
+MAGS_CHECK_DRAW=1 python3 -B tools/editor-lab/forge_variants.py "$SAMPLE" "$STILL" "$E/weave" --binary "$MAGS" --texture-only
+python3 -B tools/editor-lab/lfs_transfer.py "$E/transfer" --binary "$MAGS"
+cargo test --locked -p studio-core --lib gitops::lfs_fetch -- --include-ignored
+cargo test --locked -p studio-mesh --test base_maps -- --include-ignored --nocapture
+```
+
+The catalog case requires two app processes sharing one new repository. It confirms four separate approvals and one replacement. The texture case creates two UV channels and a patterned embedded base color. The LFS case prepares a local bare repository, uses the installed client and leaves both the real Git environment and working files untouched. The GPU test requires a real adapter and fails on CPU fallback.
+
+For Unity validation, use only a new disposable North Pier lab with glTFast and the existing Forge tests. Run baseline EditMode first. From the texture case's final approval receipt, read the exact committed GLB, verify SHA-256 and place those bytes at the same relative approved model path in the lab. Preserve any previous Unity sidecar. Put the expected lowercase digest in `Library/MagsTexture.sha256`. Add `forge/ForgeTextureTests.cs` to its EditMode assembly and `forge/ForgeTexturePlayTests.cs` to its PlayMode assembly. Use the current `PlayMode/PierPlayTests.cs`. Run with graphics enabled. Inspect `Library/MagsTexture.png`, repeat both suites, then check the attached Editor Console, compile, import identity, EditMode and PlayMode separately. The batch keyboard test uses a temporary settings clone because there is no focused Game view. It cannot establish interactive keyboard behavior.
