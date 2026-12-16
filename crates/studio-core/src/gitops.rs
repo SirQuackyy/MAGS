@@ -15,6 +15,7 @@ use std::path::Path;
 
 pub mod inspection;
 pub mod lfs_fetch;
+pub(crate) mod merge_hooks;
 pub mod save_review;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

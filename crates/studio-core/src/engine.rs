@@ -1126,6 +1126,7 @@ impl Studio {
         let root=&self.paths.root;
         let r:Result<MainMerge>=(||{
             if proof.head==proof.inputs.base {return Ok(MainMerge::UpToDate);}
+            gitops::merge_hooks::check(root)?;
             let mut args=gitops::identity_args(root);
             args.extend(["commit-tree",&proof.tree,"-p",&proof.inputs.base,"-p",&proof.head,"-m",&msg]);
             let commit=worktree::git(root,&args)?.trim().to_owned();
@@ -1133,6 +1134,8 @@ impl Studio {
             anyhow::ensure!(check.head==proof.head && check.inputs==proof.inputs && check.checked==proof.checked,"Merge verification changed");
             anyhow::ensure!(self.checked_merge_target(idea)? == *shown,
                 "The displayed merge is no longer current.");
+            // Configuration or local hooks can change while we revalidate.
+            gitops::merge_hooks::check(root)?;
             evidence::advance(root,&proof.inputs.branch,&proof.inputs.base,&commit)?;
             Ok(MainMerge::Merged{commit})
         })();

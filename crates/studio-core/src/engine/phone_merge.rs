@@ -63,14 +63,7 @@ fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Re
         repo.state() == RepositoryState::Clean && !repo.is_bare() && !repo.is_worktree(),
         "Finish the current Git operation on Mac"
     );
-    // Users who configured merge checks must keep their normal local hook flow.
-    for name in ["pre-merge-commit", "prepare-commit-msg", "commit-msg"] {
-        let hook = git(root, &["rev-parse", "--git-path", &format!("hooks/{name}")])?;
-        ensure!(
-            !root.join(hook.trim()).exists(),
-            "Run configured Git hooks on Mac"
-        );
-    }
+    gitops::merge_hooks::check(root)?;
     gitops::preserve_worktree(root, base, head)
 }
 
@@ -460,7 +453,7 @@ impl Studio {
             "An untracked or ignored file is in the way" => "untracked",
             "Team approval required" => "team",
             "Resolve pending reviews first" => "reviews",
-            "Run configured Git hooks on Mac" => "hooks",
+            gitops::merge_hooks::REQUIRED => "hooks",
             "Finish the current Git operation on Mac" => "operation",
             "Review large changes on Mac"
             | "Review a large change on the Mac"
@@ -739,6 +732,41 @@ mod tests {
         assert!(s.merge_reviewed_target(&id, &current).is_err());
         assert!(!dir.path().join(EXTRA).exists());
         s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn hooks_installed_after_review_block_desktop_and_phone_before_publication() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let root = dir.path();
+        let shown = s.checked_merge_target(&id)?;
+        let body = encode(&s.merge_offer(&id)?)?;
+        let digest = crate::phone_assets::digest(&body);
+        let hooks = root.join("Library/local merge checks");
+        fs::create_dir_all(&hooks)?;
+        git(root, &["config", "core.hooksPath", "Library/local merge checks"])?;
+        for name in ["pre-merge-commit", "prepare-commit-msg", "commit-msg", "reference-transaction"] {
+            let hook = hooks.join(name);
+            fs::write(&hook, "#!/bin/sh\necho unexpected > Library/hook-ran\nexit 1\n")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+            }
+            assert_eq!(s.merge_restriction(&id), Some("hooks"));
+            let ticket = format!("test:hook:{name}");
+            s.approve_phone_merge(&id, &digest, &ticket)?;
+            assert_eq!(s.db.meta_get(&ticket)?.as_deref(), Some("stale"));
+            let err = s.merge_reviewed_target(&id, &shown).unwrap_err();
+            assert_eq!(err.to_string(), gitops::merge_hooks::REQUIRED);
+            assert_eq!(git(root, &["rev-parse", "HEAD"])?.trim(), shown.base);
+            assert!(!root.join(EXTRA).exists() && !root.join("Library/hook-ran").exists());
+            assert!(s.main_merge_commit(&id).is_none());
+            fs::remove_file(hook)?;
+        }
+        s.merge_reviewed_target(&id, &shown)?;
+        assert!(root.join(EXTRA).is_file());
+        s.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
