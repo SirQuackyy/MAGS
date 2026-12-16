@@ -2,7 +2,33 @@
 use super::*;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 impl StudioApp {
+    pub(in crate::app) fn trim_lab_window(&self) -> Option<(gpui::AnyWindowHandle, bool)> {
+        let lab = self.editor.lab.as_ref()?;
+        if self.backend.studio().is_some()
+            || self.editor.connected
+            || self.tab != Tab::Cutscenes
+            || !lab.join(".mags-disposable").is_file()
+            || !lab.join(".mags-trim-test").is_file()
+            || lab.join("ProjectSettings").exists()
+            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+        {
+            return None;
+        }
+        Some((self.editor.windows.main?, self.editor.cached.is_some()))
+    }
     pub(super) fn check_story_scrub(&mut self, cx: &mut Context<Self>) {
+        if std::env::var("MAGS_STORY_TRIM").as_deref() == Ok("1") {
+            if self
+                .editor
+                .lab
+                .as_ref()
+                .is_some_and(|l| l.join(".mags-trim-test").is_file())
+                && self.backend.studio().is_none()
+            {
+                self.check_story_trim(cx);
+            }
+            return;
+        }
         self._tasks.push(cx.spawn(async move |this, cx| {
             for (step, at) in [
                 ("space", 0.),

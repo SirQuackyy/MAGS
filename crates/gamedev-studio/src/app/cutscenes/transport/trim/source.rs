@@ -1,0 +1,271 @@
+//! Patch only the source number tokens. Re-serializing the script loses TOML
+//! comments, Markdown prose, original precision and the user's clip notation.
+use super::*;
+use anyhow::{bail, ensure, Context as _, Result};
+use serde::Deserialize;
+use std::{
+    fs,
+    io::{Read, Write},
+    ops::Range,
+};
+use toml::Spanned;
+
+const LIMIT: u64 = 2 * 1024 * 1024;
+pub(super) const STALE: &str = "Script changed on disk. Cancel to reload before editing.";
+const MISSING: &str = "This cue needs an explicit at value in the script.";
+const AMBIGUOUS: &str = "Repeated cue identity. Edit in the script.";
+
+fn path(root: &Path, rel: &str) -> Result<PathBuf> {
+    let file = root.join(rel);
+    ensure!(
+        file.parent()
+            .is_some_and(|d| d == root.join("Design/cutscenes"))
+            && file.extension().is_some_and(|e| e == "toml" || e == "md")
+            && file.canonicalize()? == file
+            && file.is_file(),
+        "Only local, unlinked storyboard scripts can be edited."
+    );
+    Ok(file)
+}
+
+pub(super) fn read(root: &Path, rel: &str) -> Result<Arc<str>> {
+    let mut text = String::new();
+    fs::File::open(path(root, rel)?)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)?;
+    ensure!(
+        text.len() as u64 <= LIMIT,
+        "Open scripts over 2 MiB in the text editor."
+    );
+    Ok(text.into())
+}
+
+pub(super) fn save(root: &Path, rel: &str, base: &str, text: &str) -> Result<()> {
+    ensure!(
+        text.len() as u64 <= LIMIT && !base.is_empty(),
+        "Script exceeds the editing limit."
+    );
+    let dest = path(root, rel)?;
+    let lock = fs::File::open(&dest)?;
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("Script busy. Retry after the other save."))?;
+    let metadata = lock.metadata()?;
+    ensure!(!metadata.permissions().readonly(), "Read-only script.");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(metadata.nlink() == 1, "Linked scripts are read-only.");
+    }
+    ensure!(read(root, rel)?.as_ref() == base, STALE);
+    let mut staged = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
+    staged.write_all(text.as_bytes())?;
+    staged.as_file().set_permissions(metadata.permissions())?;
+    staged.as_file().sync_all()?;
+    // Readers see one complete version. Check bytes again just before rename
+    // to catch a writer that didn't participate in the advisory lock.
+    ensure!(read(root, rel)?.as_ref() == base, STALE);
+    staged.persist(&dest)?;
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Script {
+    shot: Vec<Shot>,
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Shot {
+    dialogue: Vec<Cue>,
+    signals: Vec<Cue>,
+    triggers: Vec<Cue>,
+    animations: Vec<Cue>,
+}
+#[derive(Deserialize)]
+struct Cue {
+    at: Option<Spanned<f64>>,
+    duration: Option<Spanned<f64>>,
+}
+
+// Source identity never contains a sorted track index or a mutable time.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    Line(String),
+    Motion(String, String),
+    Signal(String),
+    Trigger(String, String),
+}
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Key {
+    shot: String,
+    kind: Kind,
+    lane: Lane,
+}
+impl Key {
+    pub fn for_event(p: &CutscenePlan, m: &tracks::Marker) -> Option<Self> {
+        let (shot, kind) = match m.lane {
+            Lane::Camera => return None,
+            Lane::Voice => {
+                let a = p.audio.get(m.index)?;
+                (&a.shot, Kind::Line(a.line.clone()))
+            }
+            Lane::Animation => {
+                let a = p.animations.get(m.index)?;
+                (&a.shot, Kind::Motion(a.target.clone(), a.clip.clone()))
+            }
+            Lane::Dialogue | Lane::Signal => {
+                let s = p.signals.get(m.index)?;
+                (
+                    &s.shot,
+                    match s.kind.as_str() {
+                        "line" => Kind::Line(s.name.strip_prefix("Line.")?.into()),
+                        "trigger" => Kind::Trigger(s.target.clone()?, s.trigger.clone()?),
+                        "signal" => Kind::Signal(s.name.clone()),
+                        _ => return None,
+                    },
+                )
+            }
+        };
+        Some(Self {
+            shot: shot.clone(),
+            kind,
+            lane: m.lane,
+        })
+    }
+
+    pub fn select(&self, p: &CutscenePlan, tracks: &Tracks) -> Result<usize> {
+        unique(&tracks.events, |m| {
+            Self::for_event(p, m).as_ref() == Some(self)
+        })
+    }
+}
+
+fn unique<T>(v: &[T], f: impl Fn(&T) -> bool) -> Result<usize> {
+    let mut found = v.iter().enumerate().filter(|(_, x)| f(x));
+    let (index, _) = found.next().context("Cue missing from the script.")?;
+    ensure!(found.next().is_none(), AMBIGUOUS);
+    Ok(index)
+}
+
+struct Token {
+    range: Range<usize>,
+    value: f64,
+}
+pub(super) struct Source {
+    pub base: Arc<str>,
+    pub key: Key,
+    name: String,
+    start: Token,
+    duration: Option<Token>,
+    shot_length: f64,
+}
+
+impl Source {
+    pub fn open(base: Arc<str>, p: &CutscenePlan, m: &tracks::Marker) -> Result<Self> {
+        let key = Key::for_event(p, m).context("Select an event marker to edit a cue.")?;
+        let sc = cutscene::parse(&base)?;
+        ensure!(&cutscene::plan(&sc, &p.name)? == p, STALE);
+        let i = unique(&sc.shots, |s| s.id == key.shot)?;
+        let shot = &sc.shots[i];
+        let mut body = &*base;
+        let mut skip = 0;
+        if let Some((_, tail)) = base.split_once("```toml") {
+            let tail = tail
+                .strip_prefix("\r\n")
+                .or_else(|| tail.strip_prefix('\n'))
+                .unwrap_or(tail);
+            skip = base.len() - tail.len();
+            body = tail.split_once("```").context("Unclosed TOML block.")?.0;
+        }
+        let doc: Script =
+            toml::from_str(body).context("Use the text editor for this TOML form.")?;
+        let spans = doc.shot.get(i).context(STALE)?;
+        let (cue, start, length) = match &key.kind {
+            Kind::Line(line) => {
+                let j = unique(&shot.dialogue, |d| &d.line == line)?;
+                (spans.dialogue.get(j), shot.dialogue[j].at, None)
+            }
+            Kind::Motion(target, clip) => {
+                let j = unique(&shot.animations, |a| &a.target == target && &a.clip == clip)?;
+                let a = &shot.animations[j];
+                (spans.animations.get(j), a.at, a.duration)
+            }
+            Kind::Signal(name) => {
+                let j = unique(&shot.signals, |s| &s.name == name)?;
+                (spans.signals.get(j), shot.signals[j].at, None)
+            }
+            Kind::Trigger(target, name) => {
+                let j = unique(&shot.triggers, |s| {
+                    &s.target == target && &s.trigger == name
+                })?;
+                (spans.triggers.get(j), shot.triggers[j].at, None)
+            }
+        };
+        let token = |number: &Spanned<f64>, value: f64| -> Result<Token> {
+            let r = number.span();
+            let range = skip + r.start..skip + r.end;
+            ensure!(
+                number.get_ref() == &value && base.get(range.clone()).is_some(),
+                STALE
+            );
+            Ok(Token { range, value })
+        };
+        let cue = cue.context(STALE)?;
+        let start = token(cue.at.as_ref().context(MISSING)?, start)?;
+        let duration = length
+            .map(|d| token(cue.duration.as_ref().context(STALE)?, d))
+            .transpose()?;
+        Ok(Self {
+            base,
+            key,
+            start,
+            duration,
+            name: p.name.clone(),
+            shot_length: shot.duration,
+        })
+    }
+    pub fn times(&self, delta: [i32; 2]) -> (f64, Option<f64>) {
+        (
+            self.start.value + f64::from(delta[0]) / RATE,
+            self.duration
+                .as_ref()
+                .map(|d| d.value + f64::from(delta[1]) / RATE),
+        )
+    }
+
+    pub fn render(&self, delta: [i32; 2]) -> Result<(String, CutscenePlan)> {
+        let (at, length) = self.times(delta);
+        ensure!(
+            at >= -1e-10 && at <= self.shot_length + 1e-10,
+            "Cue must stay inside this shot."
+        );
+        let mut edits = vec![];
+        if delta[0] != 0 {
+            edits.push((&self.start, at.clamp(0., self.shot_length)));
+        }
+        if delta[1] != 0 {
+            let Some(d) = &self.duration else {
+                bail!("Clip length comes from the asset.");
+            };
+            let seconds = length.context("Missing duration.")?;
+            ensure!(seconds > 1e-9, "Duration must stay positive.");
+            ensure!(
+                seconds + at <= self.shot_length.max(d.value + self.start.value) + 1e-9,
+                "Trim would run past the shot."
+            );
+            edits.push((d, seconds));
+        }
+        edits.sort_by_key(|(t, _)| std::cmp::Reverse(t.range.start));
+        let mut text = self.base.to_string();
+        for (t, seconds) in edits {
+            // Recalculate from the original offset, never a rounded preview.
+            let value = format!("{seconds:.9}");
+            text.replace_range(
+                t.range.clone(),
+                value.trim_end_matches('0').trim_end_matches('.'),
+            );
+        }
+        let plan = cutscene::plan(&cutscene::parse(&text)?, &self.name)?;
+        Ok((text, plan))
+    }
+}

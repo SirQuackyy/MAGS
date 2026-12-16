@@ -55,7 +55,7 @@ def snapshot(folder):
             for p in folder.rglob("*") if p.is_file()}
 
 
-def run(args):
+def prepare(args):
     binary = args.binary.resolve(strict=True)
     need(sys.platform == "darwin" and binary.is_file(), "Use a Mac development build")
     out = args.output.resolve()
@@ -83,11 +83,16 @@ animations = [{ target = "Lamp", at = 0.9, clip = "Assets/Pulse.anim", duration 
 signals = [{ name = "Light", at = 0.117 }]
 triggers = [{ target = "Lamp", trigger = "Dim", at = 2.4 }]"""
     script.write_text(script.read_text().replace('id = "beacon"', 'id = "beacon"\nblend = 0.4\n' + cue))
-    before = snapshot(root)
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(out), LANG="en_US.UTF-8",
                XDG_CONFIG_HOME=str(out / "preferences"), GIT_CONFIG_GLOBAL=os.devnull,
                GIT_CONFIG_NOSYSTEM="1", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root),
                MAGS_DISABLE_STREAM="1", MAGS_EDITOR_START="storyboard", MAGS_CHECK_INPUT="story-scrub")
+    return binary, out, root, script, env
+
+
+def run(args):
+    binary, out, root, _, env = prepare(args)
+    before = snapshot(root)
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], env=env, cwd=out, check=True, stdout=stream,

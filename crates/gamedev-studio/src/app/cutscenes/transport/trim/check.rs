@@ -1,0 +1,109 @@
+//! Replay actual GPUI input against a designated, disconnected write lab.
+use super::*;
+use gpui::{AppContext, Keystroke, PlatformInput};
+use std::time::Duration;
+
+impl StudioApp {
+    pub(in crate::app) fn check_story_trim(&mut self, cx: &mut Context<Self>) {
+        self._tasks.push(cx.spawn(replay));
+    }
+}
+
+async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    for (step, key, hit) in [
+        ("voice", "", 8),
+        ("arm", "", 0),
+        ("right", "right", 0),
+        ("undo", "ctrl-z", 0),
+        ("redo", "ctrl-shift-z", 0),
+        ("stay", "down", 0),
+        ("palette", "ctrl-k", 0),
+        ("palette-right", "right", 0),
+        ("dismiss", "escape", 0),
+        ("discard", "escape", 0),
+        ("edit-again", "", 0),
+        ("left", "left", 0),
+        ("save", "", 7),
+        ("motion", "", 9),
+        ("edit-motion", "", 0),
+        ("length", "", 1),
+        ("shorten", "left", 0),
+        ("race", "-", 0),
+        ("stale-save", "ctrl-s", 0),
+        ("cancel", "", 6),
+        ("finish", "-", 0),
+    ] {
+        cx.background_executor()
+            .timer(Duration::from_millis(match step {
+                "voice" => 2450,
+                "stale-save" => 1600,
+                "undo" | "race" => 1100,
+                _ => 580,
+            }))
+            .await;
+        let Ok(Some((handle,where_)))=this.update(cx,|app,_|{
+            let (window, scene)=app.trim_lab_window()?;
+            let t=&app.cutscene_ui.transport;
+            let (_,_,p)=t.source.as_ref()?;
+            let d=t.draft.as_ref();
+            let target=if key!=""{point(px(0.),px(0.))}
+                else if hit<8 {t.targets[hit].get()?.center()}
+                else{
+                    let lane=if hit==8{Lane::Voice}else{Lane::Animation};
+                    let b=t.ruler.get()?;
+                    let m=t.tracks.events.iter().find(|m|m.lane==lane)?;
+                    point(b.origin.x+b.size.width*(m.time / p.duration) as f32,
+                        b.origin.y+px(t.tracks.row(lane)+8.))
+                };
+            println!("MAGS_TRIM {}",serde_json::json!({
+                "before":step,"cue":t.selected_event().map(|m|m.title(p)),
+                "voice":p.audio.first()?.time, "line":p.signals.iter().find(|s|s.name=="Line.beacon_lit")?.time,
+                "light":p.signals.iter().find(|s|s.name=="Light")?.time,
+                "motion":p.animations.first()?.time,"duration":p.animations.first()?.duration,
+                "active":d.is_some(),"length":d.is_some_and(|d|d.length),
+                "stale":d.is_some_and(|d|d.stale),"palette":app.palette_open,
+                "scene":scene,"busy":app.cutscene_ui.busy.is_some(),"notice":t.notice
+            }));
+            Some((window,target))
+        })else{break;};
+        if key == "-" {
+            continue;
+        }
+        let _ = cx.update_window(handle, |_, w, cx| {
+            if !key.is_empty() {
+                w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                return;
+            }
+            let position = where_;
+            let button = MouseButton::Left;
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button,
+                    first_mouse: false,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        });
+    }
+    cx.update(|app| app.quit());
+}

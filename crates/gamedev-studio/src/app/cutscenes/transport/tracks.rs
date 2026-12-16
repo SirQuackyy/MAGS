@@ -31,7 +31,7 @@ impl Lane {
 pub(super) struct Marker {
     pub time: f64,
     pub lane: Lane,
-    index: usize,
+    pub(super) index: usize,
 }
 
 #[derive(Default)]

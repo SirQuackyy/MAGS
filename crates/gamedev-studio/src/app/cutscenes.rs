@@ -29,6 +29,10 @@ pub struct CutsceneUi {
     sheet: Option<PathBuf>,
 }
 
+impl CutsceneUi {
+    pub(in crate::app) fn transport_trim_armed(&self)->bool { self.transport.trim_active() }
+}
+
 const TEMPLATE: &str = r#"# Cutscene script — camera presets: wide | medium | close | over-shoulder | dolly-in | orbit | tracking
 name = "NAME"
 title = "New cutscene"
@@ -228,6 +232,11 @@ impl StudioApp {
         self.refresh_cutscenes(false);
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let entry = self.cutscene_ui.selected.as_ref().and_then(|n| self.cutscene_ui.list.iter().find(|e| &e.name == n)).cloned();
+        if self.storyboard_trim_armed() {
+            return div().flex().flex_col().gap_1().child(self.storyboard_transport(cx))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                    "Save timing updates only the script. Cancel discards this draft. Build in Unity stays separate."));
+        }
         let editor = entry.as_ref().filter(|_| root.is_some()).map(|e| self.cutscene_editor(e, cx));
         let timing = self.editor_visible().then(|| self.storyboard_transport(cx));
         let ui = &self.cutscene_ui;

@@ -1,5 +1,6 @@
 //! Silent timing preview of saved shot plans. No Unity, generation or audio device calls.
 mod tracks;
+mod trim;
 mod waves;
 use super::*;
 use crate::app::editor::shortcuts::{key, Command};
@@ -18,6 +19,11 @@ const RATE: f64 = 30.0;
 #[derive(Default)]
 pub(super) struct Transport {
     source: Option<(PathBuf, String, Arc<CutscenePlan>)>,
+    draft: Option<trim::Draft>,
+    saved: Option<Arc<str>>,
+    notice: Option<String>,
+    #[cfg(debug_assertions)]
+    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 8],
     boards: Vec<Option<PathBuf>>,
     frame: u64,
     selected: Option<usize>,
@@ -35,7 +41,13 @@ fn local_board(root: &Path, p: PathBuf) -> Option<PathBuf> {
 }
 
 impl Transport {
+    pub(super) fn trim_active(&self) -> bool {
+        self.draft.is_some()
+    }
     pub(super) fn load(&mut self, root: &Path, entry: Option<&ScriptEntry>) {
+        if self.editing(root) {
+            return;
+        }
         let source = entry.filter(|e| e.problems.is_empty()).and_then(|e| {
             let sc = e.script.as_ref()?;
             let plan = cutscene::plan(sc, &e.name).ok()?;
@@ -55,6 +67,8 @@ impl Transport {
             return;
         };
         if self.source.as_ref() != Some(&id) {
+            self.draft = None;
+            self.notice = None;
             self.frame = 0;
             self.dragging = false;
             self.ruler.set(None);
@@ -64,6 +78,7 @@ impl Transport {
             self.waves = waves::Waves::default();
             self.source = Some(id);
         }
+        self.remember();
         self.waves.refresh = true;
         self.boards = boards;
     }
@@ -88,6 +103,7 @@ impl Transport {
     }
 
     fn seek(&mut self, frame: u64) {
+        self.notice = None;
         self.started = None;
         self.dragging = false;
         self.selected = None;
@@ -212,7 +228,10 @@ impl Transport {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseDownEvent, w, cx| {
-                    if s.palette_open || s.tab != crate::app::Tab::Cutscenes {
+                    if s.storyboard_trim_armed()
+                        || s.palette_open
+                        || s.tab != crate::app::Tab::Cutscenes
+                    {
                         return;
                     }
                     w.focus(&s.focus, cx);
@@ -465,7 +484,9 @@ impl StudioApp {
                     .child(format!("{:02}    {}", i + 1, shot.id))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        s.cutscene_ui.transport.seek(start);
+                        if !s.storyboard_trim_armed() {
+                            s.cutscene_ui.transport.seek(start);
+                        }
                         cx.notify()
                     })),
             );
@@ -569,6 +590,16 @@ impl StudioApp {
                 "Drag to scrub · Select a marker for details".to_owned()
             });
         }
+        let commands = if t.draft.is_some() {
+            t.trim_controls(cx)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(t.edit_cue(event_bar, cx))
+                .child(controls)
+        };
         div()
             .flex()
             .flex_col()
@@ -583,7 +614,11 @@ impl StudioApp {
                     .items_center()
                     .gap_2()
                     .child(section("STORYBOARD TIMELINE"))
-                    .child(chip("Saved script   ·   30 fps   ·   Silent", MUTED)),
+                    .child(if t.draft.is_some() {
+                        chip("Timing draft · Local only · 30 fps", ACCENT)
+                    } else {
+                        chip("Saved script   ·   30 fps   ·   Silent", MUTED)
+                    }),
             )
             .child(
                 div()
@@ -616,8 +651,15 @@ impl StudioApp {
                     .child(t.tracks.labels())
                     .child(t.seek_bar(cx)),
             )
-            .child(event_bar)
-            .child(controls)
+            .child(commands)
+            .when_some(t.notice.clone(), |d, text| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if text.starts_with("Saved") { OK } else { WARN }))
+                        .child(text),
+                )
+            })
     }
 }
 

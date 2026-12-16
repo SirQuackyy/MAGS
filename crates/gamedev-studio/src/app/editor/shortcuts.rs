@@ -536,6 +536,8 @@ impl StudioApp {
         if self.tab != Tab::Home
             && !self.editor.dock.scene_focus
             && !(repository && matches!(cmd, Command::Branch(_) | Command::Row(_)))
+            && !(preview && self.tab == Tab::Cutscenes && self.storyboard_trim_armed()
+                 && matches!(cmd, Command::Undo | Command::Redo | Command::Save))
             && !(preview && matches!(cmd, Command::Branch(_)))
             && !(preview && self.tab == Tab::Cutscenes && matches!(cmd, Command::Row(_)))
             && !(music && matches!(cmd, Command::Branch(_) | Command::Row(_)))
@@ -595,6 +597,15 @@ impl StudioApp {
             e.cancel_camera();
         }
         if e.drag.is_some() && cmd != Command::Cancel {
+            return;
+        }
+        if self.tab == Tab::Cutscenes && !e.legacy && !e.dock.scene_focus
+            && !self.palette_open && !e.capture && e.drag.is_none()
+            && self.cutscene_ui.transport_trim_armed()
+            && matches!(cmd, Command::Branch(_) | Command::Row(_) | Command::PreviewPlayback
+                | Command::Undo | Command::Redo | Command::Save | Command::Cancel)
+        {
+            self.storyboard_trim_command(cmd, cx);
             return;
         }
         e.release();
