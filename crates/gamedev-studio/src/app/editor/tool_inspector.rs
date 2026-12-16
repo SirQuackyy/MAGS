@@ -211,6 +211,30 @@ impl StudioApp {
             }
         }
         if let Some(spec) = detail {
+            if spec.id == "texture_tileable" {
+                let path = self
+                    .editor
+                    .project
+                    .selected()
+                    .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+                    .map(std::path::Path::to_owned);
+                let root = self.output_root();
+                if let Some(path) = path.filter(|_| root.is_some()) {
+                    contents = contents.child(
+                        crate::widgets::button("inspect-tile", "Inspect 2 × 2 repeat", 0x3769d7)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if app.tab == tab
+                                    && app.editor.tool_detail == Some((tab, "texture_tileable"))
+                                    && root == app.output_root()
+                                    && app.editor.project.selected() == Some(path.as_path())
+                                {
+                                    app.open_variant_family(path.clone(), Some(true), None, cx);
+                                }
+                            })),
+                    );
+                }
+                contents=contents.child(label("Select an opaque PNG in Project, 8–2048 px per side. Compare seam repairs locally before staging."));
+            }
             if spec.id == "mesh_budget_and_rig_auditor" {
                 contents = contents.child(self.audit_link(cx));
             }

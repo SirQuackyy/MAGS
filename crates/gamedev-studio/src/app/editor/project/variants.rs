@@ -187,6 +187,16 @@ impl StudioApp {
     }
 
     pub(in crate::app::editor) fn open_variants(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_variant_family(path, None, None, cx);
+    }
+
+    pub(in crate::app::editor) fn open_variant_family(
+        &mut self,
+        path: PathBuf,
+        mode: Option<bool>,
+        expected: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.output_root() else {
             return;
         };
@@ -211,7 +221,7 @@ impl StudioApp {
                     } else {
                         forge::History::default()
                     };
-                    let set = recipe::build(&root, path, &history)?;
+                    let set = recipe::build(&root, path, &history, mode, expected.as_deref())?;
                     anyhow::Ok((set, history))
                 })
                 .await;
@@ -615,6 +625,45 @@ impl StudioApp {
             }
         }
         if set.kind == AssetKind::Sprite {
+            if !v.archived() && !set.detached && v.history.pending.is_none() && v.busy.is_none() {
+                if set.tile_ready {
+                    let shown = Arc::downgrade(set);
+                    caption = caption.child(
+                        measure(
+                            self,
+                            "tile-mode",
+                            button(
+                                "variant-tiling",
+                                if set.tiling { "Tints" } else { "Tile seams" },
+                                ACCENT,
+                            ),
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let Some(current) = shown.upgrade() else {
+                                return;
+                            };
+                            let state = &app.editor.variants;
+                            if app.tab == Tab::Forge
+                                && state.root == app.output_root()
+                                && state.busy.is_none()
+                                && state.history.pending.is_none()
+                                && state.set.as_ref().is_some_and(|s| Arc::ptr_eq(s, &current))
+                            {
+                                app.open_variant_family(
+                                    current.source.clone(),
+                                    Some(!current.tiling),
+                                    Some(current.takes[0].sha.clone()),
+                                    cx,
+                                );
+                            }
+                        })),
+                    );
+                } else {
+                    caption = caption.child(label("Tile unavailable").id("tile-reason").tooltip(
+                        crate::app::perf::tip("Requires an opaque PNG, 8–2048 px per side."),
+                    ));
+                }
+            }
             caption = caption.child(
                 measure(
                     self,

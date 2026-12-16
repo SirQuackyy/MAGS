@@ -134,6 +134,20 @@ def run(args):
     if args.texture_only or args.cutout_only or args.blend_only:
         model = assets / names[2]
         model.write_bytes(textured_lantern(model.read_bytes(), args.cutout_only, args.blend_only))
+    if args.tile_only:
+        # Opaque asymmetric gradient. A doubled preview must never be committed.
+        def chunk(kind, body):
+            return (struct.pack(">I", len(body)) + kind + body
+                    + struct.pack(">I", zlib.crc32(kind + body)))
+        pixels = bytearray()
+        for y in range(128):
+            pixels.append(0)
+            for x in range(192):
+                panel = (x // 24 + y // 16) % 2
+                pixels.extend((36 + x, 65 + y, 114 + 80 * panel))
+        (assets / names[0]).write_bytes(bytes.fromhex("89504e470d0a1a0a")
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 128, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
     originals = {name: sha((assets / name).read_bytes()) for name in names}
     sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
                "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
@@ -223,6 +237,29 @@ def run(args):
         need(sha(data) == item["sha"] and git("show", "HEAD:" + target) == data, "Changed bytes")
         need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
         return root / target
+
+    if args.tile_only:
+        stage = replay("tile-preview", 11)
+        need([t["take"] for t in stage[2:]] == [
+             "Copper", "Blend 8%", "Original", "Blend 20%", "Mirror", "Copper",
+             "Blend 8%", "Mirror", "Mirror"], "Recipe switch or comparison lost its place")
+        need("Inspect seams" in stage[4]["caption"] and "RGB edges pass" in stage[6]["caption"]
+             and stage[6]["tile"] and not stage[7]["tile"], "Wrap checks or mode stale")
+        need(stage[10]["pending"] == stage[9]["sha"] and not stage[10]["tile_toggle"]
+             and head() == base, "Staging changed project history or allowed recipe changes")
+        decision = replay("tile-resume", 7)
+        need(decision[2]["take"] == "Mirror" and decision[2]["tile"]
+             and decision[2]["sha"] == stage[-1]["sha"] and decision[3]["take"] == "Original"
+             and decision[4]["take"] == "Mirror", "Staged repeat lost on restart")
+        applied = verify_commit(decision, base, ".png")
+        need(struct.unpack(">II", applied.read_bytes()[16:24]) == (192, 128),
+             "A tiled contact sheet leaked into the game")
+        receipt = replay("tile-receipt", 4)
+        need(receipt[2]["take"] == "Mirror" and receipt[2]["current"] == sha(applied.read_bytes())
+             and not receipt[3]["tile"] and receipt[3]["current"] == receipt[2]["current"],
+             "Saved approval or tint comparison lost")
+        print("PASS seam inspection, three repairs, staged restart, approval and original resolution")
+        return
 
     def expanded(row):
         height = min(304, max(206, row["window_height"] - 494))
@@ -551,6 +588,7 @@ if __name__ == "__main__":
     mode.add_argument("--geometry-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
     mode.add_argument("--texture-only", action="store_true")
+    mode.add_argument("--tile-only", action="store_true")
     mode.add_argument("--blend-only", action="store_true")
     mode.add_argument("--cutout-only", action="store_true")
     run(parser.parse_args())

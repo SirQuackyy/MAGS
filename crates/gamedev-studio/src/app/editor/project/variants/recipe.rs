@@ -32,6 +32,8 @@ pub(super) struct Take {
 }
 pub(super) struct Set {
     pub detached: bool,
+    pub tiling: bool,
+    pub tile_ready: bool,
     pub source: PathBuf,
     pub kind: AssetKind,
     pub takes: Vec<Take>,
@@ -251,7 +253,58 @@ pub(super) fn image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
-pub(super) fn build(root: &Path, source: PathBuf, history: &forge::History) -> Result<Set> {
+const TILE_NAMES: [&str; 3] = ["Blend 8%", "Blend 20%", "Mirror"];
+
+fn tile_ready(img: &image::RgbaImage) -> bool {
+    let (w, h) = img.dimensions();
+    // Bound the 2x mirror intermediate. Straight-alpha filtering is unsafe for
+    // transparent sprites, and the seam score measures RGB only.
+    (8..=2048).contains(&w) && (8..=2048).contains(&h) && img.pixels().all(|p| p[3] == 255)
+}
+
+fn tile_variant(pixels: &image::RgbaImage, i: usize) -> Result<(&'static str, String, Vec<u8>)> {
+    use studio_media::tile::{make_tileable, TileMethod};
+    ensure!(
+        tile_ready(pixels),
+        "Tile repair requires an opaque PNG, 8–2048 px per side."
+    );
+    let (method, width, detail) = [
+        (TileMethod::Blend, 0.08, "Crossfade narrow borders"),
+        (TileMethod::Blend, 0.20, "Crossfade wide borders"),
+        (TileMethod::Mirror, 0.0, "Mirrored motif · Half scale"),
+    ][i];
+    let result = make_tileable(pixels, method, width);
+    let mut bytes = Cursor::new(vec![]);
+    result.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok((TILE_NAMES[i], detail.to_owned(), bytes.into_inner()))
+}
+
+fn repeat_view(pixels: image::RgbaImage) -> Result<(String, image::RgbaImage)> {
+    let report = studio_media::tile::check_image(&pixels)?;
+    let status = if report.tileable {
+        "RGB edges pass"
+    } else {
+        "Inspect seams"
+    };
+    let info = format!(
+        "2 × 2 · {status} · X {:.1}×  Y {:.1}× · {} × {} px",
+        report.horizontal.ratio, report.vertical.ratio, report.width, report.height
+    );
+    let single = image::DynamicImage::ImageRgba8(pixels)
+        .thumbnail(512, 384)
+        .into_rgba8();
+    let (w, h) = single.dimensions();
+    let preview = image::RgbaImage::from_fn(w * 2, h * 2, |x, y| *single.get_pixel(x % w, y % h));
+    Ok((info, preview))
+}
+
+pub(super) fn build(
+    root: &Path,
+    source: PathBuf,
+    history: &forge::History,
+    mode: Option<bool>,
+    expected: Option<&str>,
+) -> Result<Set> {
     // A changed original may no longer reproduce the take currently used by
     // the project. Preserve that exact snapshot as a read-only comparison.
     let previous = history
@@ -268,10 +321,34 @@ pub(super) fn build(root: &Path, source: PathBuf, history: &forge::History) -> R
         .transpose()?;
     let pending = history.pending.as_ref();
     let original = forge::read_source(root, &source);
+    if let Some(sha) = expected {
+        ensure!(
+            original
+                .as_ref()
+                .is_ok_and(|bytes| forge::digest(bytes) == sha),
+            "Source changed. Reopen the PNG before switching recipes."
+        );
+    }
+    let uses_tiles = |origin: &forge::Origin| TILE_NAMES.contains(&origin.recipe.as_str());
+    // A staged decision always reopens its own recipe, even through a different tool.
+    let tiling = pending
+        .map(|p| uses_tiles(&p.origin))
+        .or(mode)
+        .unwrap_or_else(|| {
+            history.receipts.iter().any(|(o, r)| {
+                history.current_receipt.as_ref() == Some(r)
+                    && uses_tiles(o)
+                    && original
+                        .as_ref()
+                        .is_ok_and(|bytes| forge::digest(bytes) == o.sha256)
+            })
+        });
     if let Some(p) = pending {
         if let Ok(bytes) = original.as_ref() {
             if forge::digest(bytes) == p.origin.sha256 {
-                if let Ok(set) = decode(source.clone(), bytes, false, previous.as_deref()) {
+                if let Ok(set) =
+                    decode_family(source.clone(), bytes, false, previous.as_deref(), tiling)
+                {
                     if set.takes.iter().any(|t| t.sha == p.item.sha256) {
                         return Ok(set);
                     }
@@ -280,13 +357,23 @@ pub(super) fn build(root: &Path, source: PathBuf, history: &forge::History) -> R
         }
         return decode(source, &forge::staged_preview(root, p)?, true, None);
     }
-    decode(source, &original?, false, previous.as_deref())
+    decode_family(source, &original?, false, previous.as_deref(), tiling)
 }
 pub(super) fn decode(
     source: PathBuf,
     bytes: &[u8],
     detached: bool,
     previous: Option<&[u8]>,
+) -> Result<Set> {
+    decode_family(source, bytes, detached, previous, false)
+}
+
+fn decode_family(
+    source: PathBuf,
+    bytes: &[u8],
+    detached: bool,
+    previous: Option<&[u8]>,
+    tiling: bool,
 ) -> Result<Set> {
     let ext = source
         .extension()
@@ -307,6 +394,11 @@ pub(super) fn decode(
     } else {
         None
     };
+    let tile_ready = picture.as_ref().is_some_and(tile_ready);
+    ensure!(
+        !tiling || tile_ready,
+        "Tile repair requires an opaque PNG, 8–2048 px per side."
+    );
     let count = if detached {
         1
     } else {
@@ -335,6 +427,10 @@ pub(super) fn decode(
                 .to_owned(),
                 std::borrow::Cow::Borrowed(bytes),
             )
+        } else if tiling {
+            let (name, detail, data) =
+                tile_variant(picture.as_ref().context("Missing PNG")?, i - 1)?;
+            (name, detail, std::borrow::Cow::Owned(data))
         } else if kind == AssetKind::Audio {
             let (label, db) = [("Soft", -3.), ("Quiet", -6.), ("Distant", -12.)][i - 1];
             (
@@ -365,14 +461,20 @@ pub(super) fn decode(
         let preview = match kind {
             AssetKind::Sprite => {
                 let pixels = png(&body)?;
-                info = format!(
-                    "{} × {} px   ·   RGBA   ·   Alpha preserved",
-                    pixels.width(),
-                    pixels.height()
-                );
-                image::DynamicImage::ImageRgba8(pixels)
-                    .thumbnail(1024, 768)
-                    .into_rgba8()
+                if tiling && (i != 4 || self::tile_ready(&pixels)) {
+                    let (caption, preview) = repeat_view(pixels)?;
+                    info = caption;
+                    preview
+                } else {
+                    info = format!(
+                        "{} × {} px   ·   RGBA   ·   Alpha preserved",
+                        pixels.width(),
+                        pixels.height()
+                    );
+                    image::DynamicImage::ImageRgba8(pixels)
+                        .thumbnail(1024, 768)
+                        .into_rgba8()
+                }
             }
             AssetKind::Model => {
                 let tile = thumbnail::model(&body)?;
@@ -464,6 +566,8 @@ pub(super) fn decode(
         });
     }
     Ok(Set {
+        tiling,
+        tile_ready,
         detached,
         source,
         kind,
@@ -525,6 +629,37 @@ mod tests {
         let valid = glb(json!({"meshes":[{"primitives":[{}]}]}));
         for n in 0..valid.len() {
             assert!(tint_glb(&valid[..n], [1.; 3]).is_err());
+        }
+    }
+
+    #[test]
+    fn tile_repair_preserves_single_texture_and_only_previews_the_repeat() {
+        let img = image::RgbaImage::from_fn(48, 24, |x, y| {
+            image::Rgba([(x * 5) as u8, (y * 10) as u8, 48, 255])
+        });
+        let (info, preview) = repeat_view(img.clone()).unwrap();
+        assert!(info.contains("Inspect seams"));
+        assert_eq!(
+            preview.get_pixel(0, 0),
+            preview.get_pixel(preview.width() / 2, preview.height() / 2)
+        );
+        for i in 0..3 {
+            let (_, _, data) = tile_variant(&img, i).unwrap();
+            let variant = png(&data).unwrap();
+            assert_eq!(variant.dimensions(), img.dimensions());
+            if i == 2 {
+                assert!(studio_media::tile::check_image(&variant).unwrap().tileable);
+            }
+        }
+        let mut transparent = img;
+        transparent.get_pixel_mut(0, 0)[3] = 254;
+        assert!(tile_variant(&transparent, 1).is_err());
+        for (w, h) in [(1, 1), (7, 8), (2049, 8)] {
+            assert!(!tile_ready(&image::RgbaImage::from_pixel(
+                w,
+                h,
+                image::Rgba([1, 2, 3, 255])
+            )));
         }
     }
 

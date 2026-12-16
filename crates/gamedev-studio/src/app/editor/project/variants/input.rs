@@ -340,6 +340,14 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
+        "tile-preview" => &[
+            "image", "open", "tile-mode", "compare", "second", "third",
+            "tile-mode", "tile-mode", "third", "variant-stage", "finish",
+        ],
+        "tile-resume" => &[
+            "image", "open", "compare", "compare", "variant-approve", "variant-confirm","finish",
+        ],
+        "tile-receipt" => &["image","open","tile-mode","finish"],
         "approve-image" => &[
             "image",
             "open",
@@ -486,7 +494,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let expected = match task.as_str() {
                 "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace" => Path::new(live_source()).file_name()?.to_str()?,
                 "audio" | "archive-audio" => "04  Pier chime.wav",
-                "archive-image" | "approve-image" | "image" => "01  Pier before.png",
+                "archive-image" | "approve-image" | "image" | "tile-preview" | "tile-resume" | "tile-receipt" => "01  Pier before.png",
                 _ => "03  Lantern.glb",
             };
             let geometry=t.and_then(|t| t.report.as_ref()).map(|r|{
@@ -517,6 +525,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "maps":view.is_some_and(|v|v.variant_maps()),"grid":view.is_some_and(|v|v.variant_grid()),"live":e.connected,"seq":e.picture.as_ref().map(|p|p.seq),"unity":v.unity.as_ref().map(|u|&u.note),
                 "ready":v.ready(cx),"scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
             });
+            trace["tile"] = json!(v.set.as_ref().is_some_and(|s|s.tiling));
+            trace["tile_toggle"] = json!(targets.contains_key("tile-mode"));
+            trace["caption"] = json!(t.map(|t|&t.info));
             trace["window_height"] = json!(app.nav.window_height);
             trace["stage_bottom"] = json!(targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)));
             println!("MAGS_FORGE {trace}");
