@@ -50,6 +50,7 @@ pub enum Command {
     Float(Group),
     ToggleWindow,
     Cycle(bool),
+    Traverse(bool),
     Legacy,
     Cancel,
 }
@@ -145,6 +146,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
         "Maximize or restore panel",
         "shift-space",
     ),
+    (Command::Traverse(false), "Focus next control", "tab"),
+    (Command::Traverse(true), "Focus previous control", "shift-tab"),
     (Command::Cycle(false), "Next panel", "ctrl-tab"),
     (Command::Cycle(true), "Previous panel", "ctrl-shift-tab"),
     (
@@ -219,6 +222,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::ToggleWindow
             | Command::Maximize
             | Command::Cycle(_)
+            | Command::Traverse(_)
             | Command::Console
             | Command::VerifyLocalLfs
             | Command::ReviewLfs
@@ -265,6 +269,8 @@ pub(super) fn format_key(command: Command, raw: &str) -> String {
                 .to_owned()
             } else if k == "alt" {
                 if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_owned()
+            } else if k == "tab" {
+                "Tab".to_owned()
             } else if k == "shift" {
                 "Shift".to_owned()
             } else if k.len() == 1 || k.starts_with('f') {
@@ -327,10 +333,14 @@ impl StudioApp {
     }
 
     fn editor_focus(&self, w: &Window) -> bool {
-        self.editor.enabled
-            && !self.keyboard_open()
+        self.editor_unobstructed()
             && (self.pane_focus(w).is_focused(w)
                 || (self.tab == Tab::Music && self.music_ui.focus.is_focused(w)))
+    }
+
+    fn editor_unobstructed(&self) -> bool {
+        self.editor.enabled
+            && !self.keyboard_open()
             && !self.layout_picker_open()
             && !self.palette_open
             && !self.onboarding.open
@@ -346,6 +356,10 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Command::Traverse(reverse) = action.0 {
+            self.traverse_controls(reverse, w, cx);
+            return;
+        }
         if !self.editor_focus(w) {
             return;
         }
@@ -389,12 +403,41 @@ impl StudioApp {
         }
     }
 
+    fn traverse_controls(&self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor_visible()
+            || !self.editor_unobstructed()
+            || self.editor.capture
+            || self.editor.camera_drag.is_some()
+            || self.editor.drag.is_some()
+        {
+            return;
+        }
+        if reverse {
+            w.focus_prev(cx);
+        } else {
+            w.focus_next(cx);
+        }
+        cx.notify();
+    }
+
     pub(in crate::app) fn editor_key(
         &mut self,
         ev: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Plain Tab bubbles from focused text fields. GPUI only traverses
+        // stops painted in this window, including a detached Inspector.
+        if ev.keystroke.key == "tab" && self.editor_visible() {
+            if let Some(Command::Traverse(reverse)) = resolve(&ev.keystroke) {
+                if !ev.is_held && !ev.prefer_character_input && self.editor_unobstructed() {
+                    self.traverse_controls(reverse, w, cx);
+                }
+                // A modal, IME or held Tab cannot insert a stray tab character.
+                cx.stop_propagation();
+                return;
+            }
+        }
         if !self.editor_focus(w)
             || ev.prefer_character_input
                 && (ev.keystroke.modifiers.alt || ev.keystroke.modifiers.control)
@@ -527,6 +570,10 @@ impl StudioApp {
             return;
         }
         #[cfg(debug_assertions)]
+        if e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("keyboard-acceptance") {
+            println!("MAGS_CONTROL_ROUTE {cmd:?}");
+        }
+        #[cfg(debug_assertions)]
         if e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-keys")
             && matches!(cmd, Command::OpenUnity | Command::RunBuild | Command::BuildPreview)
         {
@@ -628,6 +675,20 @@ impl StudioApp {
                 }
                 e.lower = Panel::Console;
                 e.send(Operation::Console);
+            }
+            Command::Traverse(reverse) => {
+                // Palette submission first returns focus to the root. Wait
+                // until its text field has left the window's tab order.
+                if let Some(main) = e.windows.main {
+                    let owner = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = main.update(cx, |_, w, _| {
+                            w.on_next_frame(move |w, cx| {
+                                let _ = owner.update(cx, |s, cx| s.traverse_controls(reverse, w, cx));
+                            });
+                        });
+                    });
+                }
             }
             Command::Cycle(reverse) => {
                 let panels = [

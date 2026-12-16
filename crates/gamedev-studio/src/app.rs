@@ -563,7 +563,7 @@ impl StudioApp {
             devlog: Default::default(),
             scene_merge: Default::default(),
             setup_steps: vec![],
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(editor::enabled()),
             palette_open: false,
             diff_review: None,
             models_ui,

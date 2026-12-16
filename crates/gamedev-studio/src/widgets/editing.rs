@@ -101,13 +101,41 @@ impl TextInput {
             self.edit.fingerprint = Some(fingerprint(&self.text));
         }
     }
-    fn edit_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        self.sync();
-        if self.edit.marked.is_some() {
+    fn copy_selection(&mut self, value: String, cx: &mut Context<Self>) {
+        // A marked offline replay must leave the system clipboard untouched.
+        #[cfg(debug_assertions)]
+        if let Some(clipboard) = &mut self.lab_clipboard {
+            *clipboard = value;
             return;
         }
+        cx.write_to_clipboard(ClipboardItem::new_string(value));
+    }
+    fn clipboard_text(&self, cx: &Context<Self>) -> Option<String> {
+        #[cfg(debug_assertions)]
+        if let Some(clipboard) = &self.lab_clipboard {
+            return Some(clipboard.clone());
+        }
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+    fn edit_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.sync();
         let k = &ev.keystroke;
         let m = k.modifiers;
+        if self.edit.marked.is_some() {
+            if k.key == "tab" {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // The platform owns AltGr and composition. Do not turn them into
+        // clipboard, history or submission shortcuts.
+        if (ev.prefer_character_input && (m.alt || m.control))
+            || (m.control && m.platform)
+            || (m.platform && !cfg!(target_os = "macos"))
+            || m.function && (m.control || m.platform)
+        {
+            return;
+        }
         let primary = (m.control || m.platform) && !m.alt;
         let range = self.edit.caret.range();
         let head = self.edit.caret.head;
@@ -136,18 +164,16 @@ impl TextInput {
                     head: self.text.len(),
                 }
             }
-            "c" | "x" if primary => {
+            "c" | "x" if primary && !m.shift => {
                 if !self.masked && !range.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.text[range.clone()].to_owned(),
-                    ));
+                    self.copy_selection(self.text[range.clone()].to_owned(), cx);
                     if k.key == "x" {
                         self.replace(range, "", false)
                     }
                 }
             }
             "v" if primary => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                if let Some(t) = self.clipboard_text(cx) {
                     self.replace(range, &t, false)
                 }
             }
@@ -184,6 +210,8 @@ impl TextInput {
                     self.replace(r, "", false)
                 }
             }
+            "enter" if m.alt || m.function => return,
+            "enter" if ev.is_held && (primary || !m.shift) => {}
             "enter" if m.shift && !primary && self.multiline => self.replace(range, "\n", false),
             "enter" if !ev.is_held => {
                 let t = self.text.trim().to_owned();
@@ -320,7 +348,16 @@ impl EntityInputHandler for TextInput {
         Some(self.text.encode_utf16().count())
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.edit.marked.clone().map(|r| units(&self.text, r))
+        // A programmatic replacement can arrive before the next draw.
+        // Never expose byte ranges from the previous document to an IME.
+        self.edit
+            .marked
+            .clone()
+            .filter(|r| {
+                self.edit.fingerprint == Some(fingerprint(&self.text))
+                    && self.text.get(r.clone()).is_some()
+            })
+            .map(|r| units(&self.text, r))
     }
     fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit.marked = None;

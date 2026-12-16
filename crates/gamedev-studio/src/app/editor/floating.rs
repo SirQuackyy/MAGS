@@ -187,7 +187,7 @@ impl Editor {
                     ..Default::default()
                 },
                 move |w, cx| {
-                    let focus = cx.focus_handle();
+                    let focus = cx.focus_handle().tab_stop(true);
                     let handle = w.window_handle();
                     w.focus(&focus, cx);
                     let _ = owner.update(cx, |s, cx| {

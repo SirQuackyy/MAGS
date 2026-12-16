@@ -101,6 +101,8 @@ mod editing;
 /// Legacy and editor-profile text fields share the document and focus handle.
 pub struct TextInput {
     edit: editing::Editing,
+    #[cfg(debug_assertions)]
+    pub(crate) lab_clipboard: Option<String>,
     focus: FocusHandle,
     pub text: String,
     placeholder: SharedString,
@@ -112,7 +114,16 @@ impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: &str, multiline: bool) -> Self {
-        Self { edit: Default::default(), focus: cx.focus_handle(), text: String::new(), placeholder: placeholder.to_owned().into(), masked: false, multiline }
+        Self {
+            edit: Default::default(),
+            #[cfg(debug_assertions)]
+            lab_clipboard: None,
+            focus: cx.focus_handle().tab_stop(crate::app::editor::enabled()),
+            text: String::new(),
+            placeholder: placeholder.to_owned().into(),
+            masked: false,
+            multiline,
+        }
     }
 
     pub fn masked(mut self) -> Self {

@@ -178,12 +178,19 @@ fn persisted_draft_rejects_changed_files_and_competing_editors() {
         .write(true)
         .open(dir.path().join("editor-shortcuts.lock"))
         .unwrap();
-    lock.try_lock().unwrap();
-    assert!(loaded.persist(&path, &Remaps::new()).is_err());
+    lock.lock().unwrap();
+    assert_eq!(
+        loaded.persist(&path, &Remaps::new()),
+        Err("Another editor is saving shortcuts. Try again.")
+    );
     assert_eq!(fs::read(&path).unwrap(), bytes);
+    lock.unlock().unwrap();
     drop(lock);
     fs::write(&path, b"{corrupt").unwrap();
-    assert!(loaded.persist(&path, &Remaps::new()).is_err());
+    assert_eq!(
+        loaded.persist(&path, &Remaps::new()),
+        Err("Shortcuts changed in another editor. Restart MAGS before saving.")
+    );
     assert_eq!(fs::read(&path).unwrap(), b"{corrupt");
     assert!(original
         .persist(&path, &Remaps::from([("w".into(), "e".into())]))

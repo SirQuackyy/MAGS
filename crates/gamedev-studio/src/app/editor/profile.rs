@@ -13,6 +13,8 @@ mod import;
 mod panel;
 pub(super) use panel::Panel;
 #[cfg(debug_assertions)]
+mod acceptance;
+#[cfg(debug_assertions)]
 mod replay;
 
 type Remaps = BTreeMap<String, String>;
@@ -23,6 +25,8 @@ const FIXED: &[&str] = &[
     "ctrl-z",
     "ctrl-shift-z",
     "ctrl-y",
+    "tab",
+    "shift-tab",
     "ctrl-tab",
     "ctrl-shift-tab",
     "escape",
@@ -179,6 +183,15 @@ fn path() -> Result<PathBuf> {
         .ok_or("Local preferences are unavailable")
 }
 
+// Unlock on every return path. On Unix a concurrently forking process
+// can briefly hold a duplicate descriptor past the original file's drop.
+struct PreferenceLock(fs::File);
+impl Drop for PreferenceLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Profile {
     fn read() -> Self {
         if cfg!(test) {
@@ -228,6 +241,7 @@ impl Profile {
             .map_err(|_| "Unable to open preferences lock")?;
         lock.try_lock()
             .map_err(|_| "Another editor is saving shortcuts. Try again.")?;
+        let _guard = PreferenceLock(lock);
         if read_file(path, MAX_LOCAL)? != self.raw {
             return Err("Shortcuts changed in another editor. Restart MAGS before saving.");
         }

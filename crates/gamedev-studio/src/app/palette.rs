@@ -281,6 +281,15 @@ impl StudioApp {
         let prompt_text = self.prompt.read(cx).text.trim().to_owned();
         match cmd {
             Cmd::Editor(cmd) => self.editor_command(cmd, cx),
+            Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() && self.editor_visible() => {
+                // A disconnected editor lab has no scheduler. Setup would start
+                // app-server discovery and discard the user's editing context.
+                #[cfg(debug_assertions)]
+                if std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("keyboard-acceptance") {
+                    println!("MAGS_COMPOSER_ROUTE {cmd:?}");
+                }
+                self.backend.log(Level::Warn, "request", "Codex is offline in this lab. Your draft is unchanged.");
+            }
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() => {
                 self.go_tab(Tab::Setup);
                 self.backend.log(Level::Warn, "request", "Open a project first. Your request is saved on Home.");
