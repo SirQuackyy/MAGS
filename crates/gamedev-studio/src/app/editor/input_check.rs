@@ -4,6 +4,16 @@ use super::*;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
+    pub(in crate::app) fn lighting_lab_window(&self) -> Option<(gpui::AnyWindowHandle, bool)> {
+        let lab = self.editor.lab.as_ref()?;
+        if self.backend.studio().is_some() || self.editor.connected
+            || !lab.join(".mags-disposable").is_file() || lab.join("ProjectSettings").exists()
+            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1") {
+            return None;
+        }
+        Some((self.editor.windows.main?, self.editor.cached.is_some()))
+    }
+
     pub(super) fn check_inputs(&mut self, cx: &mut Context<Self>) {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
@@ -29,6 +39,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("favorite-tools") {
             self.check_tool_favorites(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-trial") {
+            self.check_light_trial(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-scrub") {

@@ -1,8 +1,10 @@
 //! Lighting tab: mood presets (built-in + `Design/lighting/*.toml`) shown as colour cards,
 //! sliders for the key values, "Apply to scene" with before/after renders, an exposure verdict and
 //! a change heat-map, light probes, a bake with live progress, and a realtime-light audit.
-//! Every Unity change happens on an explicit click; nothing runs in the background otherwise.
+//! The fixed-camera material study runs locally. Every Unity change requires an explicit click.
 
+mod rig;
+mod trial;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Result};
@@ -37,6 +39,8 @@ pub struct ApplyOutcome {
 }
 
 pub struct LightingUi {
+    trial: trial::Trial,
+    owner: Arc<()>,
     pub presets: Vec<(LightingPreset, Option<PathBuf>)>,
     pub errors: Vec<String>,
     pub loaded_for: Option<PathBuf>,
@@ -59,6 +63,8 @@ pub struct LightingUi {
 impl LightingUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
+            trial: trial::Trial::default(),
+            owner: Arc::new(()),
             presets: vec![],
             errors: vec![],
             loaded_for: None,
@@ -203,13 +209,16 @@ impl StudioApp {
         self.backend.studio().map(|s| s.paths.root.clone())
     }
 
-    fn lighting_reload(&mut self) {
-        let Some(root) = self.lighting_root() else { return };
-        let (presets, errors) = lighting::load_presets(&root);
+    fn lighting_reload(&mut self, cx: &mut Context<Self>) {
+        let root = self.output_root();
+        let (presets, errors) = root.as_deref().map(lighting::load_presets).unwrap_or_else(|| {
+            (lighting::builtin_presets().into_iter().map(|preset| (preset, None)).collect(), vec![])
+        });
         let keep = self.lighting.presets.get(self.lighting.selected).map(|(p, _)| p.stem());
         self.lighting.presets = presets;
         self.lighting.errors = errors;
-        self.lighting.loaded_for = Some(root);
+        self.lighting.loaded_for = root;
+        self.lighting.trial.discard(cx);
         self.lighting.selected = keep.and_then(|k| self.lighting.presets.iter().position(|(p, _)| p.stem() == k)).unwrap_or(0);
         if let Some((p, _)) = self.lighting.presets.get(self.lighting.selected) {
             self.lighting.edit = p.clone();
@@ -219,8 +228,15 @@ impl StudioApp {
     fn lighting_select(&mut self, i: usize) {
         if let Some((p, _)) = self.lighting.presets.get(i) {
             self.lighting.selected = i;
+            self.lighting.trial.reset_input();
             self.lighting.edit = p.clone();
         }
+    }
+
+    fn owns_lighting(&self, owner: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.lighting.owner, owner)
+            && self.lighting.loaded_for.is_some()
+            && self.lighting.loaded_for == self.lighting_root()
     }
 
     fn lighting_apply(&mut self, cx: &mut Context<Self>) {
@@ -228,6 +244,8 @@ impl StudioApp {
             self.lighting.status = Some((false, "open a project first".into()));
             return;
         };
+        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking { return; }
+        if self.lighting.trial.invalid { return; }
         if let Err(e) = self.lighting.edit.validate() {
             self.lighting.status = Some((false, format!("{e:#}")));
             return;
@@ -235,7 +253,9 @@ impl StudioApp {
         let preset = self.lighting.edit.clone();
         self.lighting.busy = Some(format!("Applying {}…", preset.name));
         let editor = self.backend.config().unity.editor_path.clone();
-        self.env_bg(apply_with_compare(root, editor, preset), cx, |app, r, _| {
+        let owner = self.lighting.owner.clone();
+        self.env_bg(apply_with_compare(root, editor, preset), cx, move |app, r, _| {
+            if !app.owns_lighting(&owner) { return; }
             app.lighting.busy = None;
             match r {
                 Ok(o) => {
@@ -251,6 +271,8 @@ impl StudioApp {
 
     fn lighting_restore(&mut self, cx: &mut Context<Self>) {
         let (Some(root), Some(prev)) = (self.lighting_root(), self.lighting.outcome.as_ref().and_then(|o| o.previous.clone())) else { return };
+        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking { return; }
+        let owner = self.lighting.owner.clone();
         let editor = self.backend.config().unity.editor_path.clone();
         self.lighting.busy = Some("Restoring the previous render settings…".into());
         self.env_bg(
@@ -259,7 +281,8 @@ impl StudioApp {
                 b.call("lighting_apply", json!({"restore": prev, "save": true}), &opts(120)).await?.into_result()
             },
             cx,
-            |app, r, _| {
+            move |app, r, _| {
+                if !app.owns_lighting(&owner) { return; }
                 app.lighting.busy = None;
                 app.lighting.status = Some(match r {
                     Ok(_) => (true, "Ambient, fog and reflections restored. Use Undo in Unity (Ctrl/Cmd+Z) for the sun and volume.".into()),
@@ -271,6 +294,7 @@ impl StudioApp {
 
     fn lighting_save(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.lighting_root() else { return };
+        if !self.owns_lighting(&self.lighting.owner) || self.lighting.trial.invalid { return; }
         let name = self.lighting.save_name.read(cx).text.trim().to_string();
         let mut p = self.lighting.edit.clone();
         if !name.is_empty() {
@@ -288,7 +312,7 @@ impl StudioApp {
             Ok(rel) => {
                 self.lighting.status = Some((true, format!("saved {rel}")));
                 let stem = p.stem();
-                self.lighting_reload();
+                self.lighting_reload(cx);
                 if let Some(i) = self.lighting.presets.iter().position(|(q, _)| q.stem() == stem) {
                     self.lighting_select(i);
                 }
@@ -300,6 +324,8 @@ impl StudioApp {
     fn lighting_probes(&mut self, clear: bool, cx: &mut Context<Self>) {
         let Some(root) = self.lighting_root() else { return };
         let editor = self.backend.config().unity.editor_path.clone();
+        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking { return; }
+        let owner = self.lighting.owner.clone();
         let spacing = self.lighting.probe_spacing;
         self.lighting.busy = Some(if clear { "Removing probes…".into() } else { format!("Placing probes every {spacing} m…") });
         self.env_bg(
@@ -314,7 +340,8 @@ impl StudioApp {
                 Ok(format!("{} light probes on up to {} floor(s), {} reflection probes (spacing {} m){}", r["lightProbes"], r["maxFloors"], r["reflectionProbes"], r["spacing"], if warn.is_empty() { String::new() } else { format!(" — {}", warn.join("; ")) }))
             },
             cx,
-            |app, r, _| {
+            move |app, r, _| {
+                if !app.owns_lighting(&owner) { return; }
                 app.lighting.busy = None;
                 app.lighting.status = Some(match r {
                     Ok(s) => (true, s),
@@ -326,9 +353,9 @@ impl StudioApp {
 
     fn lighting_bake(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.lighting_root() else { return };
-        if self.lighting.baking {
-            return;
-        }
+        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking { return; }
+        let owner = self.lighting.owner.clone();
+        let poll_owner = owner.clone();
         let editor = self.backend.config().unity.editor_path.clone();
         let mut args = lighting::bake_settings(self.lighting.bake_mode, self.lighting.bake_quality);
         args["save"] = json!(true);
@@ -342,7 +369,8 @@ impl StudioApp {
                 b.call("lighting_bake", args, &opts(3600)).await?.into_result()
             },
             cx,
-            |app, r, _| {
+            move |app, r, _| {
+                if !app.owns_lighting(&owner) { return; }
                 app.lighting.baking = false;
                 app.lighting.status = Some(match r {
                     Ok(v) => (true, format!("baked in {} s — {} lightmap(s){}", v["seconds"], v["lightmaps"], v["warnings"].as_array().filter(|w| !w.is_empty()).map(|w| format!(" — {}", w.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "))).unwrap_or_default())),
@@ -354,7 +382,7 @@ impl StudioApp {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let running = this.update(cx, |app, _| app.lighting.baking).unwrap_or(false);
+            let running = this.update(cx, |app, _| app.owns_lighting(&poll_owner) && app.lighting.baking).unwrap_or(false);
             if !running {
                 break;
             }
@@ -362,6 +390,7 @@ impl StudioApp {
             let h = backend.rt.spawn(async move { UnityBridge::new(&r, e).call("lighting_bake_status", json!({}), &opts(10)).await.ok()?.into_result().ok() });
             let progress = h.await.ok().flatten();
             let _ = this.update(cx, |app, cx| {
+                if !app.owns_lighting(&poll_owner) || !app.lighting.baking { return; }
                 if let Some(p) = progress.and_then(|v| v["progress"].as_f64()) {
                     app.lighting.bake_progress = p as f32;
                     cx.notify();
@@ -375,9 +404,14 @@ impl StudioApp {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         let root = self.lighting_root();
-        if root.is_some() && self.lighting.loaded_for != root {
-            self.lighting_reload();
+        if self.lighting.loaded_for != self.output_root() {
+            // A previous project's rendered shots and restore payload may never
+            // be offered against a different scene or another worktree.
+            self.lighting.trial.discard(cx);
+            self.lighting = LightingUi::new(cx);
         }
+        if self.lighting.presets.is_empty() { self.lighting_reload(cx); }
+        let trial = self.editor_visible().then(|| self.lighting_trial(cx));
         let ui = &self.lighting;
         // ---- preset cards
         let mut cards = div().flex().flex_wrap().gap_2();
@@ -441,6 +475,7 @@ impl StudioApp {
                         .bg(rgb(if lit { ACCENT } else { BORDER }))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if key == "sun.pitch" { this.lighting.trial.reset_input(); }
                             let _ = this.lighting.edit.set(key, target);
                             cx.notify();
                         })),
@@ -449,6 +484,7 @@ impl StudioApp {
             let nudge = |id: &str, d: f32| {
                 button(SharedString::from(format!("lt-{id}-{key}")), if d < 0.0 { "−" } else { "+" }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
                     let cur = this.lighting.edit.get(key).unwrap_or(0.0);
+                    if key == "sun.pitch" { this.lighting.trial.reset_input(); }
                     let _ = this.lighting.edit.set(key, cur + d);
                     cx.notify();
                 }))
@@ -486,12 +522,12 @@ impl StudioApp {
             })));
 
         let busy = ui.busy.clone();
-        let can = busy.is_none() && root.is_some();
+        let can = busy.is_none() && root.is_some() && !ui.baking && self.owns_lighting(&ui.owner);
         let actions = div()
             .flex()
             .flex_wrap()
             .gap_1()
-            .when(can, |d| {
+            .when(can && !ui.trial.invalid, |d| {
                 d.child(primary("lt-apply", format!("Apply \"{}\" to the open scene", e.name), OK).on_click(cx.listener(|this, _, _, cx| this.lighting_apply(cx))))
             })
             .when(can && ui.outcome.as_ref().is_some_and(|o| o.previous.is_some()), |d| {
@@ -595,8 +631,10 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_3()
+            .when_some(trial, |d, panel| d.child(panel))
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Apply a preset to the open Unity scene to compare exposure and lighting.",
+                if root.is_none() { "Preview only. Open a project to save a preset or apply it in Unity." }
+                else { "Apply updates and saves the open Unity scene. Baking is separate." },
             ))
             .child(sections.panel("Presets")
                 .child(cards)
@@ -607,7 +645,7 @@ impl StudioApp {
                 .child(sliders)
                 .child(toggles)
                 .child(actions)
-                .child(save_row)
+                .when(root.is_some() && !ui.trial.invalid, |d| d.child(save_row))
                 .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(ACCENT)).child(b)))
                 .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s))))
             .child(crate::app::desk::pair(wide,
