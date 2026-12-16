@@ -66,6 +66,7 @@ pub struct AssetPreview {
     generation: u64,
     review_view: Option<RenderParams>,
     compact: bool,
+    review_panel: bool,
 }
 
 fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
@@ -78,7 +79,7 @@ fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
 
 impl AssetPreview {
     pub fn new() -> Self {
-        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false }
+        Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false, review_panel: false }
     }
 
     fn model_content(&self, scene: Arc<Scene>, rest_size_m: Option<[f32; 3]>) -> Content {
@@ -141,6 +142,15 @@ impl AssetPreview {
         m.dirty = true;
         m.drag_from = None;
         cx.notify();
+    }
+
+    pub(crate) fn in_review() -> Self {
+        Self { review_panel: true, ..Self::new() }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn wireframe(&self) -> bool {
+        matches!(&self.content, Content::Mesh(m) if m.params.wireframe)
     }
 
     pub(crate) fn compact() -> Self {
@@ -344,10 +354,18 @@ impl AssetPreview {
         let dur = p.clip.and_then(|c| m.scene.clips.get(c)).map(|c| c.duration_s).unwrap_or(0.0);
         let mut toggles = vec![
             Self::toggle(cx, "wire", "Wireframe", p.wireframe, |p| p.wireframe = !p.wireframe),
-            Self::toggle(cx, "skel", "Skeleton", p.show_skeleton, |p| p.show_skeleton = !p.show_skeleton),
             Self::toggle(cx, "grid", "1 m grid", p.show_grid, |p| p.show_grid = !p.show_grid),
-            Self::toggle(cx, "rootm", "Root motion", p.root_motion, |p| p.root_motion = !p.root_motion),
         ];
+        if m.scene.nodes.iter().any(|n| n.is_joint) {
+            toggles.push(Self::toggle(cx, "skel", "Skeleton", p.show_skeleton, |p| {
+                p.show_skeleton = !p.show_skeleton
+            }));
+        }
+        if p.clip.and_then(|i| m.scene.root_motion_node(i)).is_some() {
+            toggles.push(Self::toggle(cx, "rootm", "Root motion", p.root_motion, |p| {
+                p.root_motion = !p.root_motion
+            }));
+        }
         toggles.push(button("front", "Front", MUTED).on_click(cx.listener(|this, _, _, cx| {
             if let Content::Mesh(m) = &mut this.content {
                 m.params.yaw_deg = 0.0;
@@ -404,7 +422,7 @@ impl AssetPreview {
                     .child(scrub)
             })
             .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
-                "{} triangles   ·   {} meshes   ·   {} materials",
+                "Triangles {}   ·   Meshes {}   ·   Materials {}",
                 m.scene.triangle_count(), m.scene.meshes.len(), m.scene.materials.len()
             )))
             .when(!m.scene.textures.is_empty(), |d| {
@@ -414,7 +432,7 @@ impl AssetPreview {
                     .map(|t| format!("   ·   Largest known {} × {}", t.width, t.height))
                     .unwrap_or_default();
                 d.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "{} source textures{largest}   ·   Solid preview", m.scene.textures.len()
+                    "Source textures {}{largest}   ·   Solid preview", m.scene.textures.len()
                 )))
             })
             .when_some(m.rest_size_m, |d,[x,y,z]| d.child(
@@ -423,7 +441,7 @@ impl AssetPreview {
                 ))
             ))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{} · {:.1} ms/frame · drag to orbit, wheel to zoom",
+                "{} · {:.1} ms per render",
                 m.previewer.backend_name(),
                 m.render_ms
             )))
@@ -502,7 +520,7 @@ impl AssetPreview {
 impl Render for AssetPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = self.compact;
-        let header = self.path.as_ref().filter(|_| !compact).map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let header = self.path.as_ref().filter(|_| !compact && !(self.review_panel && self.kind == Some(AssetKind::Model))).map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let body = match &mut self.content {
             Content::Empty => div().text_xs().text_color(rgb(MUTED)).child("Select an item in the review queue."),
             Content::Loading => div().text_xs().text_color(rgb(MUTED)).child("Loading…"),

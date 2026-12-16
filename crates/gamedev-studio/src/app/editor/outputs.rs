@@ -577,6 +577,10 @@ impl Browser {
         }
     }
     #[cfg(debug_assertions)]
+    pub(super) fn model_wireframe(&self, cx: &gpui::App) -> bool {
+        self.viewer.as_ref().is_some_and(|v| v.read(cx).wireframe())
+    }
+    #[cfg(debug_assertions)]
     pub(super) fn model_sample(&self, cx: &gpui::App) -> (f32, f32) {
         match self.viewer.as_ref().map(|v| v.read(cx).review_sample()) {
             Some(("mesh", yaw, zoom)) => (yaw, zoom),
@@ -884,7 +888,7 @@ impl StudioApp {
                         if let Some(kind) =
                             kind.filter(|k| data.photo.is_none() && *k != AssetKind::Sprite)
                         {
-                            let viewer = cx.new(|_| AssetPreview::new());
+                            let viewer = cx.new(|_| AssetPreview::in_review());
                             let previews = review.map(|r| r.previews.clone()).unwrap_or_default();
                             let report = review.map(|r| r.auto_report.clone()).unwrap_or_default();
                             let path = data.comparison.as_ref().and_then(|c| c.pair.as_ref())
