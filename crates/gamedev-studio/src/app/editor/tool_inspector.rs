@@ -90,7 +90,9 @@ fn reference(tab: Tab, spec: &'static Schema, pinned: bool, cx: &mut Context<Stu
                         })),
                 ),
         )
-        .child(
+        .child(routes::measure_tool(
+            "pin",
+            true,
             row()
                 .id("favorite-tool")
                 .h(px(24.))
@@ -111,7 +113,8 @@ fn reference(tab: Tab, spec: &'static Schema, pinned: bool, cx: &mut Context<Stu
                         cx.notify();
                     }
                 })),
-        )
+            cx,
+        ))
         .child(field("Required", spec.required))
         .when(spec.optional != "-", |d| {
             d.child(field("Optional", spec.optional))
@@ -202,8 +205,10 @@ impl StudioApp {
                     .child(div().flex_1())
                     .child(label(route.group)),
             );
-        if tab==Tab::Forge && detail.is_none() {
-            if let Some(report)=self.variant_report(cx) {contents=contents.child(report);}
+        if tab == Tab::Forge && detail.is_none() {
+            if let Some(report) = self.variant_report(cx) {
+                contents = contents.child(report);
+            }
         }
         if let Some(spec) = detail {
             contents = contents.child(reference(

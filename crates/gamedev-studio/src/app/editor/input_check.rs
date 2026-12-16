@@ -23,6 +23,10 @@ impl StudioApp {
                 }
             }));
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("favorite-tools") {
+            self.check_tool_favorites(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-scrub") {
             self.check_story_scrub(cx);
             return;

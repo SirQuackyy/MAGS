@@ -236,7 +236,7 @@ impl StudioApp {
             }
         }
         if self.editor_visible() {
-            items.extend(super::editor::routes::locations(&query));
+            items.extend(self.editor.palette_tools(&query));
         }
         items.extend(search::tab_items());
         if !query.trim().is_empty() {

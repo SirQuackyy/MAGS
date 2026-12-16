@@ -1,0 +1,110 @@
+//! Optional native replay. Restrict all persisted preferences to the fresh
+//! offline lab, including when a process is restarted between clicks.
+use super::*;
+use gpui::{
+    AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput,
+};
+impl StudioApp {
+    pub(super) fn check_tool_favorites(&mut self, cx: &mut Context<Self>) {
+        let Some(lab) = self.editor.lab.as_ref() else {
+            return;
+        };
+        if self.backend.studio().is_some()
+            || !lab.join(".mags-disposable").is_file()
+            || lab.join("ProjectSettings").exists()
+            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+            || studio_core::config::studio_config_dir()
+                != Some(lab.join("Library/Preferences/gamedev-studio"))
+        {
+            return;
+        }
+        self._tasks.push(cx.spawn(replay));
+    }
+}
+async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    cx.background_executor()
+        .timer(Duration::from_millis(950))
+        .await;
+    let _ = this.update(cx, |app, cx| {
+        if !app.editor.connected
+            && app.editor.cached.is_none()
+            && app.editor.cache_request.is_none()
+            && app.backend.studio().is_none()
+        {
+            app.editor_command(Command::Still, cx);
+        }
+    });
+    let steps: &[&str] = match std::env::var("MAGS_PIN_PHASE").as_deref() {
+        Ok("pin") => &[
+            "ctrl-k", "type", "enter", "pin", "ctrl-1", "cmd-k", "enter", "finish",
+        ],
+        Ok("reopen") => &["Favorites", "pin", "ctrl-1", "ctrl-k", "escape", "finish"],
+        Ok("recent") => &["Recent", "finish"],
+        _ => return,
+    };
+    for (i, &step) in steps.iter().enumerate() {
+        cx.background_executor()
+            .timer(Duration::from_millis(if i == 0 { 1900 } else { 740 }))
+            .await;
+        let Ok(Some((handle,hit,input)))=this.update(cx,|s,cx|{
+                    let e=&s.editor;
+                    if s.backend.studio().is_some() || e.connected {return None}
+                    let first=s.palette_open.then(||s.palette_matches(cx).first().map(|item|item.item.label.clone())).flatten();
+                    let state=json!({"step":step,"tab":format!("{:?}",s.tab),"detail":e.tool_detail.map(|p|p.1),
+                        "pinned":e.tool_list.favorites,"recent":e.tool_list.recent,"palette":s.palette_open,"first":first,
+                        "still":e.cached.is_some()});
+                    println!("MAGS_FAVORITE {state}");
+                    let hit=e.lab_targets.borrow_mut().remove(step);
+                    Some((e.windows.main?,hit,s.palette_input.clone()))
+                })else{break};
+        if step == "finish" {
+            break;
+        }
+        if matches!(step, "pin" | "Favorites" | "Recent") && hit.is_none() {
+            break;
+        }
+        let _ = cx.update_window(handle, |_, w, cx| {
+            if step == "type" {
+                if input.read(cx).focus_handle().is_focused(w) {
+                    input.update(cx, |v, cx| {
+                        v.replace_text_in_range(None, "material_generate", w, cx)
+                    });
+                }
+            } else if let Some(b) = hit {
+                let position = b.center();
+                let button = MouseButton::Left;
+                w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        button,
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        button,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            } else {
+                w.dispatch_keystroke(Keystroke::parse(step).unwrap(), cx);
+            }
+        });
+    }
+    cx.update(|app| app.quit());
+}

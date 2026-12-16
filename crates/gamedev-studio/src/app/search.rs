@@ -8,7 +8,9 @@ use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    FavoriteTool,
     Action,
+    RecentTool,
     Tab,
     Idea,
     Backlog,
@@ -19,7 +21,9 @@ pub enum Kind {
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
+            Kind::FavoriteTool => "Favorite tools",
             Kind::Action => "Actions",
+            Kind::RecentTool => "Recent tools",
             Kind::Tab => "Tabs",
             Kind::Idea => "Features",
             Kind::Backlog => "Backlog",
@@ -139,7 +143,7 @@ pub fn rank(items: &[Item], query: &str, per_kind: usize, total: usize) -> Vec<H
         }
     }
     if query.trim().is_empty() {
-        // no query: actions and tabs first, in their natural order
+        // Empty query keeps the declared group order and stable order within each group.
         order.sort();
     }
     let mut out = vec![];

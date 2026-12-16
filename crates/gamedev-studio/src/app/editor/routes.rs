@@ -126,6 +126,76 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
         .collect()
 }
 
+impl Editor {
+    pub(in crate::app) fn palette_tools(&self, query: &str) -> Vec<search::Item> {
+        tool_matches(&self.tool_list, query)
+    }
+}
+
+fn tool_matches(tools: &tool_list::Tools, query: &str) -> Vec<search::Item> {
+    if !query.trim().is_empty() {
+        let mut hits = locations(query);
+        for hit in &mut hits {
+            if tools.pinned(&hit.label) {
+                hit.detail.insert_str(0, "★  ");
+            }
+        }
+        return hits;
+    }
+    let mut found = Vec::new();
+    for (kind, ids, limit) in [
+        (search::Kind::FavoriteTool, &tools.favorites, 4),
+        (search::Kind::RecentTool, &tools.recent, 3),
+    ] {
+        for (tab, id) in ids
+            .iter()
+            .filter(|id| kind != search::Kind::RecentTool || !tools.pinned(id))
+            .filter_map(|id| lookup(id))
+            .take(limit)
+        {
+            found.push(search::Item {
+                kind,
+                label: id.replace('_', " "),
+                detail: format!("Open {}", title(tab)),
+                keywords: String::new(),
+                keys: String::new(),
+                cmd: palette::Cmd::Editor(Command::Locate(tab, id)),
+            });
+        }
+    }
+    found
+}
+
+pub(super) fn measure_tool(
+    _name: &'static str,
+    _first: bool,
+    row: gpui::Stateful<gpui::Div>,
+    _cx: &mut Context<StudioApp>,
+) -> gpui::Stateful<gpui::Div> {
+    #[cfg(debug_assertions)]
+    if _first && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("favorite-tools") {
+        let app = _cx.entity().downgrade();
+        return row.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _, cx| {
+                    if let Some(app) = app.upgrade() {
+                        let studio = app.read(cx);
+                        if studio.editor.lab.is_some() && studio.backend.studio().is_none() {
+                            studio.editor.lab_targets.borrow_mut().insert(_name, bounds);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+    }
+    row
+}
+
 pub(super) fn rail(
     tab: Tab,
     open: Option<(Tab, &'static str)>,
@@ -157,7 +227,9 @@ pub(super) fn rail(
                 list = list.child(label(group).px_2().pt_1());
                 header = true;
             }
-            list = list.child(
+            list = list.child(measure_tool(
+                group,
+                i == 0,
                 row()
                     .id((group, i))
                     .h(px(26.))
@@ -175,7 +247,8 @@ pub(super) fn rail(
                         w.focus(&app.pane_focus(w), cx);
                         app.editor_command(Command::Locate(target, name), cx);
                     })),
-            );
+                cx,
+            ));
         }
     }
     let mut prior = "";
@@ -313,5 +386,38 @@ mod tests {
             locations("lighting bake")[0].cmd,
             palette::Cmd::Editor(Command::Locate(Tab::Lighting, "lighting_bake"))
         );
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    #[test]
+    fn empty_palette_is_bounded_deduplicated_and_only_navigates() {
+        let tools = tool_list::Tools {
+            favorites: [
+                "lighting_apply",
+                "sfx_generate",
+                "material_generate",
+                "unity_console",
+                "unity_screenshot",
+            ]
+            .map(String::from)
+            .to_vec(),
+            recent: ["invalid", "sfx_generate", "vfx_preview", "lighting_bake"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let hits = tool_matches(&tools, " ");
+        assert_eq!(hits.len(), 6);
+        assert!(hits
+            .iter()
+            .all(|h| matches!(h.cmd, palette::Cmd::Editor(Command::Locate(..)))));
+        assert_eq!(hits[0].kind, search::Kind::FavoriteTool);
+        assert_eq!(hits[4].kind, search::Kind::RecentTool);
+        assert_eq!(hits[4].label, "vfx preview");
+        let matched = tool_matches(&tools, "material_generate");
+        assert_eq!(matched.len(), 1);
+        assert!(matched[0].detail.starts_with('★'));
     }
 }

@@ -17,6 +17,8 @@ mod hierarchy;
 #[cfg(debug_assertions)]
 mod input_check;
 #[cfg(debug_assertions)]
+mod favorite_check;
+#[cfg(debug_assertions)]
 mod story_scrub;
 #[cfg(debug_assertions)]
 mod sweep_check;
