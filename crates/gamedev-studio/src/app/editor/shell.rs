@@ -933,8 +933,12 @@ impl StudioApp {
                     .object_fit(gpui::ObjectFit::Contain),
             );
             "Camera still".to_owned()
-        } else if let Some(shot) = e.cached.as_ref().filter(|_|!e.connected) {
-            viewport=viewport.child(img(shot.image.clone()).size_full().object_fit(gpui::ObjectFit::Contain));
+        } else if let Some(shot) = e.cached.as_ref().filter(|_| !e.connected) {
+            viewport = viewport.child(
+                img(shot.image.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
             shot.label()
         } else if let Some(frame) = &e.picture {
             let age = now().saturating_sub(frame.capture);
@@ -1087,8 +1091,40 @@ impl StudioApp {
                 };
                 format!("{kind}{quality}{fps}   #{seq}   {age} ms   {dropped} dropped{help}")
             }
+        } else if e.connected {
+            "No frames · choose Still or Retry".into()
         } else {
-            if e.connected {"No frames · choose Still or Retry"}else{"Unity offline · open a saved still or retry"}.into()
+            let looking = e.cache_request.is_some();
+            let message = if looking {
+                "Looking for a saved capture…"
+            } else if e.missing_capture {
+                "No readable capture for this project"
+            } else {
+                "Connect Unity for a live Scene"
+            };
+            let actions = row()
+                .flex_wrap()
+                .justify_center()
+                .child(control(cx, "scene-reconnect", "Retry", Command::Retry, false))
+                .when(e.lab.is_none(), |d| {
+                    d.child(control(cx, "scene-open-unity", "Open in Unity", Command::OpenUnity, true))
+                })
+                .child(control(
+                    cx, "scene-open-still",
+                    if looking { "Cancel" } else { "Show saved still" },
+                    Command::Still, e.lab.is_some(),
+                ));
+            viewport = viewport.child(
+                col()
+                    .items_center()
+                    .bg(rgb(0x14171c))
+                    .gap_2()
+                    .p_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(message))
+                    .child(label("You can browse Project assets offline."))
+                    .child(actions),
+            );
+            "Unity offline · Scene editing unavailable".into()
         };
         let mut bar = Some(bar);
         let scene = if split {

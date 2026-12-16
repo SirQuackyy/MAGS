@@ -93,6 +93,7 @@ impl Editor {
     }
     pub(super) fn dismiss_cached(&mut self, cx: &mut Context<StudioApp>) {
         self.cache_request = None;
+        self.missing_capture = false;
         if let Some(capture) = self.cached.take() {
             cx.drop_image(capture.image, None);
         }
@@ -105,6 +106,7 @@ impl Editor {
         let key = Arc::new(());
         let token = Arc::downgrade(&key);
         self.cache_request = Some(key);
+        self.missing_capture = false;
         self.message = "Looking for a saved capture…".into();
         cx.spawn(async move |app, cx| {
             let result = cx
@@ -122,6 +124,7 @@ impl Editor {
                     return;
                 }
                 e.cache_request = None;
+                e.missing_capture = result.is_none();
                 e.cached = result;
                 e.message = if e.cached.is_some() {
                     "Unity offline · displaying a saved capture"

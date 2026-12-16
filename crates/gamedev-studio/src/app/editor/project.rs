@@ -102,6 +102,8 @@ fn to_tile(mut rgba: image::RgbaImage) -> Tile {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    #[cfg(debug_assertions)]
+    pub(super) start_sample: bool,
     folder: Option<PathBuf>,
     page: Vec<usize>,
     task: Option<Arc<()>>,
@@ -852,6 +854,25 @@ impl Editor {
                 e.files_limited = limited;
                 if e.lower == Panel::Project {
                     e.search.refresh_assets();
+                    #[cfg(debug_assertions)]
+                    let selected = if std::mem::take(&mut e.project.start_sample)
+                        && !e.connected
+                        && !e.legacy
+                        && s.tab == Tab::Home
+                        && selected.is_none()
+                    {
+                        e.show_cached(cx);
+                        e.panel = Panel::Project;
+                        e.files
+                            .iter()
+                            .find(|p| {
+                                p.extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
+                            })
+                            .cloned()
+                    } else {
+                        selected
+                    };
                     if let Some(path) = selected {
                         if let Some(pos) =
                             e.lower_matches().iter().position(|&i| e.files[i] == path)

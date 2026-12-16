@@ -451,6 +451,7 @@ pub(super) struct Editor {
     files_limited: bool,
     project: project::Browser,
     cached: Option<cached_still::Capture>,
+    missing_capture: bool,
     cache_request: Option<Arc<()>>,
     search: lower::Search,
     message: String,
@@ -840,6 +841,13 @@ impl StudioApp {
         self.check_inputs(cx);
         if self.editor.lab.is_some() {
             match std::env::var("MAGS_EDITOR_START").as_deref() {
+                #[cfg(debug_assertions)]
+                Ok("project") if self.backend.studio().is_none()
+                    && self.editor.lab.as_ref().is_some_and(|path| !path.join("ProjectSettings").exists())
+                    && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1") =>
+                {
+                    self.editor.project.start_sample = true;
+                }
                 Ok("lighting") => self.tab = Tab::Lighting,
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
@@ -947,7 +955,10 @@ impl StudioApp {
             *e = next;
             cx.notify();
         }
-        if e.connected && (e.cached.is_some() || e.cache_request.is_some()) { e.dismiss_cached(cx);cx.notify(); }
+        if e.connected && (e.cached.is_some() || e.cache_request.is_some() || e.missing_capture) {
+            e.dismiss_cached(cx);
+            cx.notify();
+        }
         if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
             e.project.suspend(cx);
         } else if visible {
