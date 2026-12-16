@@ -170,7 +170,14 @@ impl StudioApp {
                 let inspect = crate::app::editor::routes::measure_tool("inspect-stem", true,
                     button("mu-source", "Inspect audio", ACCENT)
                         .tooltip(tip("Open the source file in Review. Escape returns to this cue."))
-                        .on_click(on(cx, move |app, _, cx| app.inspect_music_source(&sources, cx))), cx);
+                        .on_click(on(cx, move |app, window, cx| {
+                            app.inspect_music_source(&sources, cx);
+                            // Mouse-down focused the cue. Review needs the editor's
+                            // command context after its source pane is removed.
+                            if app.tab == crate::app::Tab::Review {
+                                window.focus(&app.focus, cx);
+                            }
+                        })), cx);
                 root = root.child(div().flex().items_center().gap_2().child(inspect)
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(rgb(MUTED)).child(file)));
             }
