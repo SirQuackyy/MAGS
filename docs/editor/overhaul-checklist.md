@@ -360,13 +360,14 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 - [x] Preview local image tints and quieter audio, then verify the approved PNG and WAV in the disposable Editor. Detect a missing GLB importer and recheck after the lab gains support.
 - [x] Compare the saved text and attached Unity dependency lists for an approved model. Page through four results, replace it through explicit approval and verify the actual saved references after reimport and reopening.
 - [x] Inspect GLB sets UV 0 through UV 3 when authored. Switch between two independently encoded sets in a native fixture, isolate out-of-tile and collapsed faces, enlarge the map and retain orbit and variant controls. Show missing data separately. Report open index edges, edges on more than two faces and collapsed geometry.
-- [ ] Add drag and drop, pivot editing, texture rendering, LOD, older history, wider dependency coverage and further move checks across supported types.
+- [x] Open local Forge approvals beyond the recent list. Check commit, parent, digest and source mismatch. Compare the model at a matched orbit, zoom an earlier image, play and leave an earlier recording. Require a new decision when pending and historical bytes match.
+- [ ] Add drag and drop, pivot editing, texture rendering, LOD, wider dependency coverage and further move checks across supported types. Cover unavailable originals and unavailable historical objects in the panel.
 
 **Manual Forge**  The flagged editor keeps the Scene beside the tool. The local review queue is separate from agent approvals. A confirmation commits the exact asset and necessary metadata on the named project branch. The attached Editor can then reimport and report the actual object. A receipt alone cannot verify rendering. See [how to repeat the run](../../tools/editor-lab/README.md#stage-and-approve-a-local-variant).
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -484,14 +485,14 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-At `8e34473` the locked offline workspace run passed 1,629 tests with 17 ignored and zero failures. The integrated Mac build painted 140 states per shell. Native input separately exercised Forge, file, scene and image review, Quick Edit, merge, palette, playback and return to Scene. The [evidence ledger](ledger.md#scene58) separates these checks from Unity, device and service acceptance.
+At `40eb73c` the locked offline workspace run passed 1,630 tests with 17 ignored and zero failures. The integrated Mac build painted 140 states per shell. Native input separately exercised Forge, file, scene and image review, Quick Edit, merge, palette, playback and return to Scene. The [evidence ledger](ledger.md#forge59) separates these checks from Unity, device and service acceptance.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
+**Evidence**  impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 

@@ -317,6 +317,10 @@ The runner drives the native window through GPUI input. It checks orbit, grid, w
 
 For interactive use, choose **Project → Variants**, select a take and use **Send to staging**. Compare the saved copy, then choose **Approve & import** and confirm the local commit. Open **Asset Forge → Staged** to resume. Agent review and the manual queue are separate. A local commit does not establish that Unity can load the file.
 
+After two approvals, choose **History** to inspect an earlier file. **Older** and **Newer** move between recorded approvals for that source. Compare **In project**, inspect **Mesh & UVs**, and use **Back to variants** to restore the previous take. The details card reports the saved source digest and commit. Opening a historical file clears any unconfirmed operation. Select the staged variant again to act on it.
+
+The full replay changes the fixture source after approval. Verify the older models still have their own geometry, approvals remain read only when their hashes match a pending file, image fit controls remain interactive and audio stops on leaving History. Each archived file is read locally from its recorded Git commit. A missing, corrupted or oversized file must never fall back to a newly generated take.
+
 The optional Unity checks in `forge/ForgeImportTests.cs` and `forge/ForgePlayTests.cs` are specific to the marked North Pier fixture. Put them only in its existing EditMode and PlayMode test assemblies. They expect approved lantern GLBs with 224 triangles, a 1280 × 720 sprite, a 3-second mono 44.1 kHz clip and an installed GLB importer. Use **Reimport & check** in attached Edit Mode. Record compiler output, retained Console entries, interactive tests and batch XML separately. Keep these tests out of game projects and the distributed bridge package.
 
 ## Scrub a saved storyboard beside a saved Scene
