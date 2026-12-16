@@ -191,6 +191,10 @@ impl Editor {
                             e.search.detail = (e.search.detail != Some(i)).then_some(i);
                         } else {
                             let path = e.files[i].clone();
+                            if e.project.selected() == Some(path.as_path()) && e.project.has_pointer() {
+                                app.open_project_pointer(cx);
+                                return;
+                            }
                             e.search.focus = Some(true);
                             e.search.to_review = true;
                             app.show_outputs(Some(path), cx);

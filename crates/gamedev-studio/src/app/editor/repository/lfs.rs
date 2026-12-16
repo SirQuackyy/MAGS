@@ -24,6 +24,7 @@ impl Download {
 impl Browser {
     fn missing(&self, pointer: &Pointer) -> bool {
         self.view == 3
+            && !self.lost_pointer
             && self.checking.is_none()
             && self
                 .checked
@@ -197,8 +198,10 @@ impl StudioApp {
             );
             #[cfg(debug_assertions)]
             let action = if self.editor.lab.is_some()
-                && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lfs-fetch")
-            {
+                && matches!(
+                    std::env::var("MAGS_CHECK_INPUT").as_deref(),
+                    Ok("lfs-fetch" | "project-lfs")
+                ) {
                 let targets = self.editor.lab_targets.clone();
                 action.relative().child(
                     gpui::canvas(
@@ -248,29 +251,57 @@ impl StudioApp {
         };
         self._tasks.push(cx.spawn(async move |this, cx| {
             let handle = cx.update(|cx| cx.windows()[0]);
-            for (i, key) in [
-                "ctrl-0",
-                "right",
-                "right",
-                "right",
-                "ctrl-shift-alt-l",
-                "ctrl-alt-l",
-                "ctrl-shift-alt-l",
-                "down",
-                "up",
-                "ctrl-shift-alt-l",
-                "fetch-object",
-                "ctrl-alt-l",
-                "finish",
-            ]
-            .iter()
-            .copied()
-            .enumerate()
-            {
+            let project = std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("project-lfs");
+            let steps: &[&str] = if !project {
+                &[
+                    "ctrl-0",
+                    "right",
+                    "right",
+                    "right",
+                    "ctrl-shift-alt-l",
+                    "ctrl-alt-l",
+                    "ctrl-shift-alt-l",
+                    "down",
+                    "up",
+                    "ctrl-shift-alt-l",
+                    "fetch-object",
+                    "ctrl-alt-l",
+                    "finish",
+                ]
+            } else if std::env::var_os("MAGS_POINTER_REJECT").is_some() {
+                &[
+                    "ctrl-5",
+                    "right",
+                    "right",
+                    "project-open-pointer",
+                    "enter",
+                    "finish",
+                ]
+            } else {
+                &[
+                    "ctrl-5",
+                    "right",
+                    "right",
+                    "project-open-pointer",
+                    "ctrl-shift-alt-l",
+                    "ctrl-alt-l",
+                    "ctrl-shift-alt-l",
+                    "ctrl-1",
+                    "ctrl-5",
+                    "enter",
+                    "ctrl-alt-l",
+                    "ctrl-shift-alt-l",
+                    "fetch-object",
+                    "ctrl-alt-l",
+                    "finish",
+                ]
+            };
+            for (i, key) in steps.iter().copied().enumerate() {
                 cx.background_executor()
                     .timer(Duration::from_millis(if i == 0 { 1200 } else { 420 }))
                     .await;
                 let mut click = None;
+                let mut observed = false;
                 for _ in 0..80 {
                     let ready = this
                         .update(cx, |app, _| {
@@ -278,13 +309,23 @@ impl StudioApp {
                             let lab = e.lab.as_ref()?;
                             if e.connected
                                 || app.backend.studio().is_some()
+                                || !lab.join(".mags-disposable").is_file()
                                 || !lab.join(".git/mags-lfs-fixture").is_file()
                                 || lab.join("ProjectSettings").exists()
                             {
                                 return None;
                             }
                             let b = &e.repo_browser;
-                            if i > 0
+                            if project
+                                && (e.repo_pending
+                                    || !b.ready_for_pointer()
+                                    || e.files.len() != 2
+                                    || key == "project-open-pointer" && !e.project.has_pointer())
+                            {
+                                return None;
+                            }
+                            if !project
+                                && i > 0
                                 && (app.tab != Tab::Workspace
                                     || e.repo_pending
                                     || b.checking.is_some()
@@ -293,7 +334,7 @@ impl StudioApp {
                             {
                                 return None;
                             }
-                            if key == "fetch-object" {
+                            if matches!(key, "fetch-object" | "project-open-pointer") {
                                 click = Some(e.lab_targets.borrow().get(key)?.center());
                             }
                             let status = match &b.download {
@@ -303,6 +344,26 @@ impl StudioApp {
                                 Download::Saved => "saved",
                                 Download::Working(..) => "busy",
                             };
+                            if project {
+                                let linked = b.from_project.as_ref();
+                                let shown = e
+                                    .repo
+                                    .as_ref()
+                                    .and_then(|r| r.details.as_ref())
+                                    .and_then(|d| d.pointers.get(b.index));
+                                println!(
+                                    "MAGS_POINTER {}",
+                                    json!({
+                                        "step": key, "tab": format!("{:?}", app.tab),
+                                        "selected": e.project.selected(),
+                                        "linked": linked.map(|p| &p.path),
+                                        "exact": linked.is_some() && shown == linked,
+                                        "view": b.view, "index": b.index, "status": status,
+                                        "check": b.checked.as_ref().map(|v| format!("{:?}", v.1)),
+                                        "state": e.project.pointer_state()
+                                    })
+                                );
+                            }
                             println!(
                                 "MAGS_LFS_STEP {i} {key} {} {} {status} {:?}",
                                 b.view,
@@ -316,13 +377,14 @@ impl StudioApp {
                         .flatten()
                         .is_some();
                     if ready {
+                        observed = true;
                         break;
                     }
                     cx.background_executor()
                         .timer(Duration::from_millis(50))
                         .await;
                 }
-                if key == "finish" || key == "fetch-object" && click.is_none() {
+                if !observed || key == "finish" {
                     break;
                 }
                 let _ = cx.update_window(handle, |_, w, cx| {

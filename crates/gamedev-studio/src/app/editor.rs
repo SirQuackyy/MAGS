@@ -1104,7 +1104,7 @@ impl StudioApp {
                     };
                     e.repo_browsed = browse;
                     if e.repo != status {
-                        e.repo_browser.invalidate();
+                        e.repo_browser.refresh(status.as_ref());
                     }
                     e.repo = status;
                     cx.notify();

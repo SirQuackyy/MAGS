@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::sync::Weak;
 use studio_core::blueprint::AssetKind;
+use studio_core::gitops::inspection::{self, Pointer};
+mod pointer;
 
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub(super) struct Stamp {
@@ -38,6 +40,7 @@ enum Preview {
     Clip(Clip),
     Excerpt(String),
     Media(tempfile::NamedTempFile, AssetKind, String),
+    Pointer(Pointer),
     Note(String),
 }
 fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
@@ -50,8 +53,19 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
         let mut head = Vec::new();
         (&mut f).take(4097).read_to_end(&mut head)?;
         ensure!(head.len() as u64 == size, "Asset changed");
-        if let Some((_, bytes)) = studio_core::gitops::inspection::lfs_pointer(&head) {
-            return Ok(Preview::Note(format!("Git LFS pointer · {bytes} bytes missing. Restore the object in Workspace, then refresh.")));
+        if let Some((sha256, bytes)) = inspection::lfs_pointer(&head) {
+            let Some(relative) = rel.to_str() else {
+                return Ok(Preview::Note(
+                    "Git LFS pointer · Check this path directly in Git.".into(),
+                ));
+            };
+            #[cfg(windows)]
+            let relative = relative.replace('\\', "/");
+            return Ok(Preview::Pointer(Pointer {
+                path: relative.to_owned(),
+                sha256: sha256.to_owned(),
+                bytes,
+            }));
         }
         f.rewind()?;
     }
@@ -151,6 +165,7 @@ pub(super) struct Peek {
     pub(super) path: PathBuf,
     request: Arc<()>,
     preview: Option<Preview>,
+    handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
     pub(super) stamp: Option<Stamp>,
     pub(super) guid: Option<String>,
@@ -231,6 +246,7 @@ impl Peek {
         let tip = self.path.to_string_lossy().into_owned();
         let path = self.path.clone();
         let pin = path.clone();
+        let is_pointer = matches!(self.preview, Some(Preview::Pointer(_)));
         let mut note = self
             .stamp
             .as_ref()
@@ -270,6 +286,14 @@ impl Peek {
                 if let Some(v) = &self.viewer {
                     body = body.child(v.clone());
                 }
+            }
+            Some(Preview::Pointer(target)) => {
+                let folder = target
+                    .path
+                    .rsplit_once('/')
+                    .map_or("", |(folder, _)| folder);
+                note = format!("{}   ·   {folder}", super::byte_label(target.bytes));
+                body = self.pointer_body(body, target, cx);
             }
             Some(Preview::Note(t)) => body = body.child(label(t.clone()).px_1().text_xs()),
             None => body = body.items_center().child(label("Loading preview…")),
@@ -312,7 +336,10 @@ impl Peek {
                             .child(filename),
                     )
                     .when(
-                        can_move && self.guid.is_some() && organize::supported(&self.path),
+                        !is_pointer
+                            && can_move
+                            && self.guid.is_some()
+                            && organize::supported(&self.path),
                         |d| {
                             d.child(
                                 div()
@@ -349,29 +376,40 @@ impl Peek {
                     .px_1()
                     .h(px(24.))
                     .child(label(note).flex_1().min_w_0().truncate().text_xs())
-                    .when(variants::supported(&self.path), |d| {
+                    .when(!is_pointer && variants::supported(&self.path), |d| {
                         let src = self.path.clone();
-                        d.child(div().id("forge-variants").px_1().cursor_pointer().text_color(rgb(0x9bc1ff))
-                            .child("Variants").on_click(cx.listener(move |s, _, _, cx| {
-                                if s.editor.project.selected() == Some(&src) { s.open_variants(src.clone(), cx); }
-                            })))
+                        d.child(
+                            div()
+                                .id("forge-variants")
+                                .px_1()
+                                .cursor_pointer()
+                                .text_color(rgb(0x9bc1ff))
+                                .child("Variants")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.editor.project.selected() == Some(&src) {
+                                        s.open_variants(src.clone(), cx);
+                                    }
+                                })),
+                        )
                     })
-                    .child(
-                        div()
-                            .id("asset-review")
-                            .cursor_pointer()
-                            .px_1()
-                            .rounded_sm()
-                            .bg(rgb(0x294b87))
-                            .hover(|d| d.bg(rgb(0x345fc1)))
-                            .child("Review ↗")
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if s.editor.project.selected() == Some(&path) {
-                                    s.editor.search.to_review = true;
-                                    s.show_outputs(Some(path.clone()), cx);
-                                }
-                            })),
-                    ),
+                    .when(!is_pointer, |d| {
+                        d.child(
+                            div()
+                                .id("asset-review")
+                                .cursor_pointer()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(rgb(0x294b87))
+                                .hover(|d| d.bg(rgb(0x345fc1)))
+                                .child("Review ↗")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.editor.project.selected() == Some(&path) {
+                                        s.editor.search.to_review = true;
+                                        s.show_outputs(Some(path.clone()), cx);
+                                    }
+                                })),
+                        )
+                    }),
             )
     }
     #[cfg(debug_assertions)]
@@ -384,6 +422,7 @@ impl Peek {
             Some(Preview::Photo(_, w, h)) => ("image", *w as f32, *h as f32),
             Some(Preview::Clip(clip)) => clip.sample(),
             Some(Preview::Excerpt(_)) => ("text", 0., 0.),
+            Some(Preview::Pointer(_)) => ("lfs", 0., 0.),
             Some(Preview::Note(_)) => ("note", 0., 0.),
             _ => ("loading", 0., 0.),
         }
@@ -420,6 +459,7 @@ impl Editor {
             path: path.clone(),
             request,
             preview: None,
+            handoff: Default::default(),
             viewer: None,
             stamp: None,
             guid: None,
@@ -454,9 +494,11 @@ impl Editor {
                     )
                 })
                 .await;
-            let thumb = thumb
-                .zip(guid.clone())
-                .filter(|_| token.strong_count() != 0 && stamp_value.is_some());
+            let thumb = thumb.zip(guid.clone()).filter(|_| {
+                token.strong_count() != 0
+                    && stamp_value.is_some()
+                    && !matches!(preview, Preview::Pointer(_))
+            });
             let _ = app.update(cx, |s, cx| {
                 let Some(p) = s.editor.project.peek.as_mut().filter(|p| p.current(&token)) else {
                     return;
@@ -547,7 +589,9 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(matches!(read(root,path,||true).unwrap(),Preview::Note(s) if s.contains("8765")));
+        assert!(
+            matches!(read(root,path,||true).unwrap(),Preview::Pointer(p) if p.bytes==8765 && p.path=="Assets/test.glb")
+        );
         let json = br#"{"buffers":[{"uri":"../unrelated.bin"}]}"#;
         let mut glb = b"glTF\x02\0\0\0\0\0\0\0".to_vec();
         glb.extend((json.len() as u32).to_le_bytes());

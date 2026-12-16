@@ -65,7 +65,7 @@ impl StudioApp {
             self.check_asset_dock(cx);
             return;
         }
-        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lfs-fetch") {
+        if matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("lfs-fetch" | "project-lfs")) {
             self.check_lfs_transfer(cx);
             return;
         }

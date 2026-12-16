@@ -789,6 +789,10 @@ impl StudioApp {
                 e.find_object(cx);
             }
             Command::OpenAsset if self.tab==Tab::Home && e.project_focused()=>{
+                if e.project.has_pointer() {
+                    self.open_project_pointer(cx);
+                    return;
+                }
                 if let Some(path)=e.project.selected().map(|p|p.to_owned()){
                     e.search.to_review=true;
                     self.show_outputs(Some(path),cx);

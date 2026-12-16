@@ -49,6 +49,16 @@ pub fn lfs_pointer(content: &[u8]) -> Option<(&str, u64)> {
     Some((oid?, size?))
 }
 
+// A visible LFS row can be selected from Project. Never let a lossy
+// label impersonate a different path, or a conflict stage act as stage zero.
+fn selectable_pointer_path(raw: &[u8], flags: u16) -> Option<String> {
+    if (flags & 0x3000) != 0 {
+        return None;
+    }
+    let label = details::label(raw);
+    (label.as_bytes() == raw).then_some(label)
+}
+
 pub fn inspect(root: &Path) -> Option<RepositoryStatus> {
     inspect_root(root, false)
 }
@@ -117,11 +127,15 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
                             count += 1;
                             if let Some(data) = &mut result.details {
                                 if data.pointers.len() < details::ROW_LIMIT {
-                                    data.pointers.push(Pointer {
-                                        path: details::label(&entry.path),
-                                        sha256: sha256.into(),
-                                        bytes,
-                                    });
+                                    if let Some(path) =
+                                        selectable_pointer_path(&entry.path, entry.flags)
+                                    {
+                                        data.pointers.push(Pointer {
+                                            path,
+                                            sha256: sha256.into(),
+                                            bytes,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -138,6 +152,22 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn actionable_pointer_rows_require_stage_zero_and_an_exact_label() {
+        let raw = b"Assets/Art/Main Lantern.glb";
+        assert_eq!(selectable_pointer_path(raw, 32).unwrap().as_bytes(), raw);
+        for flags in [0x1000, 0x2000, 0x3000] {
+            assert!(selectable_pointer_path(raw, flags).is_none());
+        }
+        for bytes in [
+            b"Assets/Art/Main\tLantern.glb".as_slice(),
+            b"Assets/invalid\xff.glb",
+            &[b'x'; 241],
+        ] {
+            assert!(selectable_pointer_path(bytes, 0).is_none());
+        }
+    }
+
     #[test]
     fn no_parent_or_remote_inference() {
         let dir = tempfile::tempdir().unwrap();

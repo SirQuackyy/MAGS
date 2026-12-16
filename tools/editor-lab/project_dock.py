@@ -55,7 +55,7 @@ def check(out, local_lfs=False):
         need(trace[k]['preview'] == 'audio' and float(trace[k]['b']) == state, f'Audio failed at {k}')
     need(trace['finish']['panel'] == 'Scene', 'Wrong-focus test was outside Scene')
     if local_lfs:
-        need(trace['replace']['preview'] == 'note' and trace['changed']['media_tiles'] == '4',
+        need(trace['replace']['preview'] == 'lfs' and trace['changed']['media_tiles'] == '4',
              'Missing LFS notice or restored thumbnail')
     else:
         need(float(trace['replace']['a']) == 1280, 'Source image missing')

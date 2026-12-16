@@ -19,6 +19,9 @@ pub(super) struct Browser {
     download: lfs::Download,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
+    // A Project handoff is tied to content, never to a list offset.
+    from_project: Option<Pointer>,
+    lost_pointer: bool,
 }
 
 fn count(d: &Details, view: usize) -> usize {
@@ -38,6 +41,44 @@ impl Browser {
         self.download = Default::default();
         self.checked = None;
         self.checking = None;
+    }
+
+    pub(super) fn ready_for_pointer(&self) -> bool {
+        self.checking.is_none() && !self.download.busy()
+    }
+    pub(super) fn begin_pointer_handoff(&mut self) -> bool {
+        if !self.ready_for_pointer() {
+            return false;
+        }
+        // Returning to Workspace after a declined handoff must not expose a
+        // confirmation for the previously reviewed file.
+        self.checked = None;
+        self.download = Default::default();
+        true
+    }
+
+    pub(super) fn point_to(&mut self, target: Pointer, index: usize) {
+        self.invalidate();
+        self.view = 3;
+        self.index = index;
+        self.from_project = Some(target);
+        self.lost_pointer = false;
+    }
+    pub(super) fn refresh(&mut self, status: Option<&RepositoryStatus>) {
+        self.invalidate();
+        // A Scene-only refresh omits the pointer list. Defer selection until
+        // Workspace has a fresh full inspection, keeping every action disarmed.
+        if status.is_some_and(|repo| repo.details.is_none()) {
+            return;
+        }
+        if let Some(target) = &self.from_project {
+            if let Some(index) = status.and_then(|r| pointer_index(r, target)) {
+                self.index = index;
+            } else {
+                self.lost_pointer = true;
+                self.from_project = None;
+            }
+        }
     }
 
     fn receipt(&self, target: &Pointer) -> String {
@@ -60,6 +101,8 @@ impl Browser {
     }
 
     fn select(&mut self, view: usize, index: usize) {
+        self.from_project = None;
+        self.lost_pointer = false;
         if (view, index) != (self.view, self.index) {
             self.compare = Default::default();
             self.download = Default::default();
@@ -94,6 +137,18 @@ impl Editor {
             self.repo_browser.navigate(cmd, data);
         }
     }
+}
+
+pub(super) fn pointer_index(repo: &RepositoryStatus, target: &Pointer) -> Option<usize> {
+    let mut entries = repo
+        .details
+        .as_ref()?
+        .pointers
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.path == target.path);
+    let (index, pointer) = entries.next()?;
+    (pointer == target && entries.next().is_none()).then_some(index)
 }
 
 fn short(id: &str) -> &str {
@@ -304,6 +359,7 @@ impl StudioApp {
         let e = &mut self.editor;
         let browser = &mut e.repo_browser;
         if browser.view != 3
+            || browser.lost_pointer
             || browser.checking.is_some()
             || browser.download.busy()
             || e.repo_pending
@@ -419,6 +475,7 @@ impl StudioApp {
             return panel.child(label("Loading local history…"));
         };
         let view = e.repo_browser.view;
+        let lost = view == 3 && e.repo_browser.lost_pointer;
         let n = count(data, view);
         let index = e.repo_browser.index.min(n.saturating_sub(1));
         let first = index / PAGE * PAGE;
@@ -427,6 +484,38 @@ impl StudioApp {
             tabs = tabs.child(choice(cx, "repo-view", i, 0, *name, None, i == view));
         }
         panel = panel.child(tabs).child(label(summary(repo, data, view)));
+        if lost {
+            panel = panel.child(label("Project pointer changed or disappeared. Choose a row or reopen the asset in Project.").text_color(rgb(0xffbe75)));
+        } else if view == 3 && e.repo_browser.from_project.is_some() {
+            panel = panel.child(label("Selected from Project").text_color(rgb(0x9bc1ff)));
+        }
+        // Keep the exact path, digest, receipt and confirmation together.
+        // A second page of results must not push consent below the viewport.
+        if view == 3 && !lost {
+            panel = panel.children(details(data, view, index));
+            if let Some(pointer) = data.pointers.get(index) {
+                let cmd = Command::VerifyLocalLfs;
+                panel = panel.child(label(e.repo_browser.receipt(pointer)));
+                panel = self.lfs_panel(panel, pointer, cx);
+                if e.repo_browser.checking.is_none()
+                    && !e.repo_pending
+                    && !e.repo_browser.download.busy()
+                {
+                    panel = panel.child(
+                        div()
+                            .id("verify-cache")
+                            .cursor_pointer()
+                            .text_color(rgb(ACCENT))
+                            .child(shortcuts::label(cmd))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                w.focus(&s.pane_focus(w), cx);
+                                s.editor.dock.scene_focus = false;
+                                s.editor_command(cmd, cx);
+                            })),
+                    );
+                }
+            }
+        }
         if view == 4 {
             panel = panel.child(label(
                 "Cached Git commits only   ·   No fetch or sync requested",
@@ -482,7 +571,7 @@ impl StudioApp {
                     i,
                     title.to_owned(),
                     Some(extra),
-                    i == index,
+                    !lost && i == index,
                 ));
             }
         }
@@ -520,34 +609,16 @@ impl StudioApp {
                     }),
             );
         }
-        if view != 2 || !e.repo_browser.compare.visible() {
+        if lost {
+            return panel;
+        }
+        if view != 3 && (view != 2 || !e.repo_browser.compare.visible()) {
             panel = panel.children(details(data, view, index));
         }
         if view == 2 {
             if let Some(conflicts) = data.conflicts.as_deref() {
                 if let Some(target) = conflicts.get(index) {
                     panel = panel.child(e.repo_browser.compare.panel(cx, target, conflicts));
-                }
-            }
-        }
-        if view == 3 {
-            if let Some(pointer) = data.pointers.get(index) {
-                let cmd = Command::VerifyLocalLfs;
-                panel = panel.child(label(e.repo_browser.receipt(pointer)));
-                panel = self.lfs_panel(panel, pointer, cx);
-                if e.repo_browser.checking.is_none() && !e.repo_pending && !e.repo_browser.download.busy() {
-                    panel = panel.child(
-                        div()
-                            .id("verify-cache")
-                            .cursor_pointer()
-                            .text_color(rgb(ACCENT))
-                            .child(shortcuts::label(cmd))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                w.focus(&s.pane_focus(w), cx);
-                                s.editor.dock.scene_focus = false;
-                                s.editor_command(cmd, cx);
-                            })),
-                    );
                 }
             }
         }
@@ -564,6 +635,63 @@ impl StudioApp {
         }
         panel.child(label("← → Views    ↑ ↓ Items    ·    Local status"))
     }
+}
+
+#[test]
+fn project_pointer_tracks_exact_content_across_refresh_and_disarms_if_lost() {
+    let target = Pointer {
+        path: "Assets/Zeta/Lantern.glb".into(),
+        sha256: "a".repeat(64),
+        bytes: 19,
+    };
+    let other = Pointer {
+        path: "Assets/Alpha/Lantern.glb".into(),
+        ..target.clone()
+    };
+    let snapshot = |pointers| RepositoryStatus {
+        details: Some(Details {
+            pointers,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut ui = Browser::default();
+    for pointers in [
+        vec![],
+        vec![other.clone()],
+        vec![Pointer {
+            sha256: "b".repeat(64),
+            ..target.clone()
+        }],
+        vec![Pointer {
+            bytes: 18,
+            ..target.clone()
+        }],
+        vec![target.clone(), target.clone()],
+    ] {
+        assert!(pointer_index(&snapshot(pointers), &target).is_none());
+    }
+    let repo = snapshot(vec![other.clone(), target.clone()]);
+    assert_eq!(pointer_index(&repo, &target), Some(1));
+    ui.point_to(target.clone(), 1);
+    ui.checked = Some((target.clone(), CacheCheck::Missing, Instant::now()));
+    ui.download = lfs::Download::Saved;
+    assert!(ui.begin_pointer_handoff());
+    assert!(ui.checked.is_none() && matches!(ui.download, lfs::Download::Idle));
+    ui.checked = Some((target.clone(), CacheCheck::Missing, Instant::now()));
+    ui.refresh(Some(&RepositoryStatus::default()));
+    assert_eq!(ui.from_project.as_ref(), Some(&target));
+    assert!(ui.checked.is_none());
+    ui.refresh(Some(&snapshot(vec![target.clone(), other.clone()])));
+    assert_eq!((ui.view, ui.index), (3, 0));
+    assert!(ui.checked.is_none() && !ui.lost_pointer);
+    assert_eq!(ui.from_project.as_ref(), Some(&target));
+    ui.refresh(Some(&snapshot(vec![other])));
+    assert!(ui.lost_pointer && ui.from_project.is_none());
+    ui.refresh(Some(&repo));
+    assert!(ui.lost_pointer);
+    ui.select(3, 1);
+    assert!(!ui.lost_pointer && ui.checked.is_none());
 }
 
 #[test]
