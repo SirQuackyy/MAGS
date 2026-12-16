@@ -965,7 +965,7 @@ impl StudioApp {
             e.project.animate(cx);
         }
         if self.tab != Tab::Review && e.outputs.root.is_some() {
-            e.outputs.return_frame(&mut e.project);
+            e.outputs.return_view(&mut e.project, cx);
             e.outputs.close(cx);
         }
         if visible && self.tab == Tab::Review {

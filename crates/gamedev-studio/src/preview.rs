@@ -30,6 +30,14 @@ pub struct MeshState {
     rest_size_m: Option<[f32;3]>,
 }
 
+/// The Project dock and Review can share a decoded, immutable model. GPU
+/// resources and playback clocks remain private to each viewport.
+pub(crate) struct ModelView {
+    scene: Arc<Scene>,
+    rest_size_m: Option<[f32; 3]>,
+    params: RenderParams,
+}
+
 pub struct AudioState {
     stats: Value,
     waveform: Vec<(f32, f32)>,
@@ -73,11 +81,78 @@ impl AssetPreview {
         Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false }
     }
 
+    fn model_content(&self, scene: Arc<Scene>, rest_size_m: Option<[f32; 3]>) -> Content {
+        let mut params = if self.compact {
+            RenderParams { width: 336, height: 218, show_grid: false, ..Default::default() }
+        } else {
+            RenderParams { width: 512, height: 400, ..Default::default() }
+        };
+        if let Some(view) = &self.review_view {
+            params.yaw_deg = view.yaw_deg;
+            params.pitch_deg = view.pitch_deg;
+            params.zoom = view.zoom;
+            params.wireframe = view.wireframe;
+            params.show_skeleton = view.show_skeleton;
+            params.show_grid = view.show_grid;
+        }
+        if !scene.clips.is_empty() {
+            params.clip = Some(0);
+        }
+        Content::Mesh(Box::new(MeshState {
+            scene,
+            previewer: Previewer::new(true),
+            params,
+            image: None,
+            stale: vec![],
+            dirty: true,
+            playing: false,
+            last_tick: None,
+            drag_from: None,
+            render_ms: 0.0,
+            rest_size_m,
+        }))
+    }
+
+    pub(crate) fn model_view(&self) -> Option<ModelView> {
+        let Content::Mesh(m) = &self.content else { return None };
+        Some(ModelView {
+            scene: m.scene.clone(),
+            rest_size_m: m.rest_size_m,
+            params: m.params.clone(),
+        })
+    }
+
+    pub(crate) fn open_model(&mut self, path: PathBuf, view: ModelView, cx: &mut Context<Self>) {
+        self.clear(cx);
+        self.path = Some(path);
+        self.kind = Some(AssetKind::Model);
+        self.content = self.model_content(view.scene.clone(), view.rest_size_m);
+        self.restore_orbit(&view, cx);
+    }
+
+    pub(crate) fn restore_orbit(&mut self, view: &ModelView, cx: &mut Context<Self>) {
+        let Content::Mesh(m) = &mut self.content else { return };
+        if !Arc::ptr_eq(&m.scene, &view.scene) {
+            return;
+        }
+        m.params.yaw_deg = view.params.yaw_deg;
+        m.params.pitch_deg = view.params.pitch_deg;
+        m.params.zoom = view.params.zoom;
+        m.dirty = true;
+        m.drag_from = None;
+        cx.notify();
+    }
+
     pub(crate) fn compact() -> Self {
         Self { compact: true, ..Self::new() }
     }
 
     pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
+        if let Content::Mesh(m) = &mut self.content {
+            m.playing = false;
+            m.last_tick = None;
+            m.drag_from = None;
+        }
         if let Content::Audio(a) = &mut self.content {
             if let Some(player) = a.player.as_mut().filter(|p| p.is_playing()) {
                 player.set_paused(true);
@@ -197,35 +272,7 @@ impl AssetPreview {
                         }
                         this.content = match loaded {
                             Ok((scene, rest_size_m)) => {
-                                let mut params = if this.compact {
-                                    RenderParams { width: 336, height: 218, show_grid: false, ..Default::default() }
-                                } else {
-                                    RenderParams { width: 512, height: 400, ..Default::default() }
-                                };
-                                if let Some(view) = &this.review_view {
-                                    params.yaw_deg = view.yaw_deg;
-                                    params.pitch_deg = view.pitch_deg;
-                                    params.zoom = view.zoom;
-                                    params.wireframe = view.wireframe;
-                                    params.show_skeleton = view.show_skeleton;
-                                    params.show_grid = view.show_grid;
-                                }
-                                if !scene.clips.is_empty() {
-                                    params.clip = Some(0);
-                                }
-                                Content::Mesh(Box::new(MeshState {
-                                    scene: Arc::new(scene),
-                                    previewer: Previewer::new(true),
-                                    params,
-                                    image: None,
-                                    stale: vec![],
-                                    dirty: true,
-                                    playing: false,
-                                    last_tick: None,
-                                    drag_from: None,
-                                    render_ms: 0.0,
-                                    rest_size_m,
-                                }))
+                                this.model_content(Arc::new(scene), rest_size_m)
                             }
                             Err(e) => Content::Error(format!("{e:#}")),
                         };
@@ -349,11 +396,26 @@ impl AssetPreview {
                         div()
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .gap_1()
                             .children(transport)
                             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("t = {:.3}s / {dur:.2}s", p.time_s))),
                     )
                     .child(scrub)
+            })
+            .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
+                "{} triangles   ·   {} meshes   ·   {} materials",
+                m.scene.triangle_count(), m.scene.meshes.len(), m.scene.materials.len()
+            )))
+            .when(!m.scene.textures.is_empty(), |d| {
+                let largest = m.scene.textures.iter()
+                    .max_by_key(|t| u64::from(t.width) * u64::from(t.height))
+                    .filter(|t| t.width > 0 && t.height > 0)
+                    .map(|t| format!("   ·   Largest known {} × {}", t.width, t.height))
+                    .unwrap_or_default();
+                d.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "{} source textures{largest}   ·   Solid preview", m.scene.textures.len()
+                )))
             })
             .when_some(m.rest_size_m, |d,[x,y,z]| d.child(
                 div().text_xs().text_color(rgb(TEXT)).child(format!(
@@ -484,18 +546,23 @@ impl Render for AssetPreview {
                         div()
                             .id("viewport")
                             .when(compact, |d| d.relative().flex_1().min_h_0().w_full())
-                            .when(!compact, |d| d.w(px(512.)).h(px(400.)))
+                            .when(!compact, |d| d.relative().w_full().max_w(px(512.)).aspect_ratio(512. / 400.).flex_none())
                             .rounded_md()
                             .overflow_hidden()
                             .bg(rgb(BG))
                             .cursor_grab()
-                            .when_some(image, |d, im| d.child(img(im).when(compact, |d|d.absolute().top_0().left_0()).size_full().object_fit(gpui::ObjectFit::Contain)))
+                            .when_some(image, |d, im| d.child(img(im).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain)))
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
                                 if let Content::Mesh(m) = &mut this.content {
                                     m.drag_from = Some(ev.position);
                                 }
                             }))
                             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                                if let Content::Mesh(m) = &mut this.content {
+                                    m.drag_from = None;
+                                }
+                            }))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
                                 if let Content::Mesh(m) = &mut this.content {
                                     m.drag_from = None;
                                 }

@@ -562,14 +562,25 @@ impl Browser {
     pub(super) fn linked_frame(&self) -> Option<usize> {
         self.linked_clip.then_some(self.frame)
     }
-    pub(super) fn return_frame(&self, project: &mut project::Browser) {
-        if !self.linked_clip {
+    pub(super) fn return_view(&self, project: &mut project::Browser, cx: &mut Context<StudioApp>) {
+        let (Some(item), Some(data)) = (&self.chosen, &self.loaded) else { return };
+        if item.source != "Project" || item.review.is_some() || Some(&item.root) != self.root.as_ref() {
             return;
         }
-        if let (Some(item), Some(data)) = (&self.chosen, &self.loaded) {
-            if item.source == "Project" && item.review.is_none() && Some(&item.root) == self.root.as_ref() {
-                project.restore_frame(&item.rel, &data.sha, self.frame);
-            }
+        if self.linked_clip {
+            project.restore_frame(&item.rel, &data.sha, self.frame);
+        } else if let (Some(dock), Some(view)) = (
+            project.model(&item.rel, &data.sha),
+            self.viewer.as_ref().and_then(|v| v.read(cx).model_view()),
+        ) {
+            dock.update(cx, |p, cx| p.restore_orbit(&view, cx));
+        }
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn model_sample(&self, cx: &gpui::App) -> (f32, f32) {
+        match self.viewer.as_ref().map(|v| v.read(cx).review_sample()) {
+            Some(("mesh", yaw, zoom)) => (yaw, zoom),
+            _ => (0., 0.),
         }
     }
     #[cfg(debug_assertions)]
@@ -878,8 +889,20 @@ impl StudioApp {
                             let report = review.map(|r| r.auto_report.clone()).unwrap_or_default();
                             let path = data.comparison.as_ref().and_then(|c| c.pair.as_ref())
                                 .map(|pair| pair.path(false).to_owned()).unwrap_or_else(|| data.path.clone());
+                            let model = if from_project && it.source == "Project" && it.review.is_none()
+                                && kind == AssetKind::Model && Some(&it.root) == b.root.as_ref()
+                            {
+                                s.editor.project.model(&it.rel, &data.sha)
+                                    .and_then(|v| v.read(cx).model_view())
+                            } else {
+                                None
+                            };
                             viewer.update(cx, |p, cx| {
-                                p.load(path, kind, previews, report, cx)
+                                if let Some(view) = model {
+                                    p.open_model(path, view, cx);
+                                } else {
+                                    p.load(path, kind, previews, report, cx);
+                                }
                             });
                             b.viewer = Some(viewer);
                         }
@@ -1980,7 +2003,7 @@ impl StudioApp {
                 .child(
                     div()
                         .mx_auto()
-                        .w(px(if model { 512. } else { (w - 26.).max(340.) }))
+                        .w(px(if model { (w - 26.).clamp(128., 512.) } else { (w - 26.).max(340.) }))
                         .child(viewer.clone()),
                 )
                 .into_any_element()

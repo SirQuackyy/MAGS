@@ -35,6 +35,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             ("orbit", 693., 624.),
             ("zoom", 723., 624.),
             ("pin", 611., 563.),
+            ("open-model", 0., 0.),
+            ("turn-model", 939., 311.),
+            ("return-model", 0., 0.),
             ("favorite", 649., 537.),
             ("all", 262., 537.),
             ("again", 509., 588.),
@@ -88,8 +91,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let project = &e.project;
             let (kind, a, b) = project.peek.as_ref().map(|p| p.sample(cx)).unwrap_or(("none", 0., 0.));
             let frame = e.outputs.linked_frame().map_or(-1, |n| n as i32);
+            let (yaw, zoom) = e.outputs.model_sample(cx);
             let tiles = project.tiles.values().filter(|t| matches!(t, Tile::Image(_))).count();
-            println!("MAGS_GRID before={step} tab={:?} panel={:?} files={} count={} favorites={} only={} size={:?} filter={} preview={kind} a={a:.2} b={b:.2} saved={} offline={} media_tiles={tiles} review_frame={frame}",
+            println!("MAGS_GRID before={step} tab={:?} panel={:?} files={} count={} favorites={} only={} size={:?} filter={} preview={kind} a={a:.2} b={b:.2} saved={} offline={} media_tiles={tiles} review_frame={frame} yaw={yaw:.2} zoom={zoom:.2}",
                 app.tab, e.panel, e.files.len(), e.lower_matches().len(), project.settings.favorites.len(),
                 project.favorites_only, project.settings.scale, project.kind, e.cached.is_some(), !e.connected);
             e.windows.main
@@ -100,8 +104,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
         cx.update_window(handle.unwrap(), |_, w, cx| {
             let key = match step {
-                "review" | "review-clip" => Some("enter"),
-                "back" | "close" | "close-film" | "return-project" => Some("escape"),
+                "review" | "review-clip" | "open-model" => Some("enter"),
+                "back" | "close" | "close-film" | "return-project" | "return-model" => {
+                    Some("escape")
+                }
                 "right" | "review-next" => Some("right"),
                 "play" | "pause" | "resume" | "wrong" | "start-film" | "pause-film" => {
                     Some("space")
@@ -130,7 +136,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 );
             } else if x > 0. {
                 let dx = match step {
-                    "orbit" => 52.,
+                    "orbit" | "turn-model" => 52.,
                     "scrub" => 180.,
                     _ => 0.,
                 };

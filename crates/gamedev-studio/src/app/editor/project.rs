@@ -123,6 +123,9 @@ impl Browser {
     pub(super) fn depth(&self) -> usize {
         self.folder.as_ref().map_or(0, |v| v.components().count())
     }
+    pub(super) fn model(&self, rel: &Path, sha: &str) -> Option<&Entity<AssetPreview>> {
+        self.peek.as_ref().filter(|p| p.path == rel)?.model(sha)
+    }
     pub(super) fn clip_frame(&mut self, rel: &Path, sha: &str) -> Option<usize> {
         let clip = self.peek.as_mut().filter(|p| p.path == rel)?.clip()?;
         let frame = clip.position_for(sha)?;

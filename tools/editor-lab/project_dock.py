@@ -29,7 +29,7 @@ def events(path):
 def check(out):
     trace = events(out / 'first.log')
     again = events(out / 'reopen.log')
-    steps = ('still model orbit zoom pin favorite all again right play pause resume image replace '
+    steps = ('still model orbit zoom pin open-model turn-model return-model favorite all again right play pause resume image replace '
              'changed review back close film start-film pause-film next previous scrub review-clip review-next review-seek review-return return-project play-click '
              'hide return close-film large small filters audio choose scene wrong finish')
     need(list(trace) == steps.split(), 'Incomplete Project run')
@@ -39,6 +39,13 @@ def check(out):
          for k in trace if k != 'still'), 'Saved capture did not stay available')
     need(trace['orbit']['preview'] == 'mesh' and float(trace['zoom']['a']) > float(trace['orbit']['a'])
          and float(trace['pin']['b']) > float(trace['zoom']['b']), 'Orbit or zoom lost')
+    need(trace['turn-model']['tab'] == 'Review' and trace['favorite']['tab'] == 'Home'
+         and trace['turn-model']['yaw'] == trace['open-model']['a']
+         and trace['turn-model']['zoom'] == trace['open-model']['b']
+         and float(trace['return-model']['yaw']) > float(trace['turn-model']['yaw'])
+         and trace['favorite']['a'] == trace['return-model']['yaw']
+         and trace['favorite']['b'] == trace['return-model']['zoom'],
+         'Model orbit or zoom lost on round trip through Review')
     need(trace['all']['only'] == 'true' and trace['all']['count'] == '1'
          and trace['again']['count'] == '7', 'Favorites did not isolate the model')
     for k, state in [('play', 0), ('pause', 1), ('resume', 2), ('image', 1), ('finish', 0)]:

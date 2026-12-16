@@ -4,6 +4,7 @@ use super::super::shell::col;
 use super::clip::Clip;
 use super::*;
 use crate::preview::AssetPreview;
+use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::sync::Weak;
 use studio_core::blueprint::AssetKind;
@@ -35,7 +36,7 @@ enum Preview {
     Photo(Arc<RenderImage>, u32, u32),
     Clip(Clip),
     Excerpt(String),
-    Media(tempfile::NamedTempFile, AssetKind),
+    Media(tempfile::NamedTempFile, AssetKind, String),
     Note(String),
 }
 fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
@@ -106,6 +107,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
                 .tempfile()?;
             let mut buf = [0; 65536];
             let mut count = 0;
+            let mut sha = Sha256::new();
             loop {
                 ensure!(active(), "Selection changed");
                 let n = f.read(&mut buf)?;
@@ -114,6 +116,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
                 }
                 count += n as u64;
                 ensure!(count <= size, "Asset changed");
+                sha.update(&buf[..n]);
                 tmp.write_all(&buf[..n])?;
             }
             tmp.flush()?;
@@ -124,7 +127,11 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
             } else {
                 AssetKind::Audio
             };
-            Ok(Preview::Media(tmp, k))
+            Ok(Preview::Media(
+                tmp,
+                k,
+                sha.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            ))
         }
         _ => Ok(Preview::Note(
             match kind {
@@ -161,8 +168,16 @@ impl Peek {
     pub(super) fn loaded(&self) -> bool {
         self.preview.is_some()
     }
+    pub(super) fn model(&self, sha: &str) -> Option<&Entity<AssetPreview>> {
+        match &self.preview {
+            Some(Preview::Media(_, AssetKind::Model, digest)) if digest == sha => {
+                self.viewer.as_ref()
+            }
+            _ => None,
+        }
+    }
     pub(super) fn audio(&self) -> Option<&Entity<AssetPreview>> {
-        if matches!(self.preview, Some(Preview::Media(_, AssetKind::Audio))) {
+        if matches!(self.preview, Some(Preview::Media(_, AssetKind::Audio, _))) {
             self.viewer.as_ref()
         } else {
             None
@@ -232,7 +247,7 @@ impl Peek {
                         .child(text.clone()),
                 );
             }
-            Some(Preview::Media(_, kind)) => {
+            Some(Preview::Media(_, kind, _)) => {
                 if *kind == AssetKind::Model {
                     note = "Drag to orbit   ·   Scroll to zoom".into();
                 }
@@ -382,7 +397,7 @@ impl Editor {
                 let Some(p) = s.editor.project.peek.as_mut().filter(|p| p.current(&token)) else {
                     return;
                 };
-                if let Preview::Media(file, kind) = &preview {
+                if let Preview::Media(file, kind, _) = &preview {
                     let viewer = cx.new(|_| AssetPreview::compact());
                     viewer.update(cx, |v, cx| {
                         v.load(file.path().to_owned(), *kind, vec![], Value::Null, cx)
