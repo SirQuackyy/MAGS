@@ -172,6 +172,10 @@ pub(super) struct Peek {
 }
 
 impl Peek {
+    pub(super) fn can_rename(&self) -> bool {
+        self.guid.is_some() && self.stamp.is_some() && organize::supported(&self.path)
+            && !matches!(self.preview, None | Some(Preview::Pointer(_)))
+    }
     pub(super) fn retire(self, cx: &mut Context<StudioApp>) {
         if let Some(viewer) = self.viewer {
             viewer.update(cx, |v, cx| v.clear(cx));
@@ -336,10 +340,7 @@ impl Peek {
                             .child(filename),
                     )
                     .when(
-                        !is_pointer
-                            && can_move
-                            && self.guid.is_some()
-                            && organize::supported(&self.path),
+                        can_move && self.can_rename(),
                         |d| {
                             d.child(
                                 div()
@@ -351,7 +352,7 @@ impl Peek {
                                     .rounded_sm()
                                     .hover(|d| d.bg(rgb(0x374767)))
                                     .text_color(rgb(0x9bc1ff))
-                                    .tooltip(crate::app::perf::tip("Move or rename through Unity"))
+                                    .tooltip(crate::app::perf::tip(format!("Move or rename through Unity · {}", super::super::shortcuts::key(super::super::shortcuts::Command::Rename))))
                                     .child("Move…")
                                     .on_click(cx.listener(|s, _, w, cx| s.start_asset_move(w, cx))),
                             )

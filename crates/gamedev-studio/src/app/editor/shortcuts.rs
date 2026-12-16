@@ -117,7 +117,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Copy, "Copy object reference", "ctrl-c"),
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
-    (Command::Rename, "Rename selected GameObject", "f2"),
+    (Command::Rename, "Rename selected object or asset", "f2"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
     (Command::Find, "Find in focused panel", "ctrl-f"),
     (Command::FindBelow, "Find in Project or Console", ""),
@@ -378,6 +378,15 @@ impl StudioApp {
         {
             return;
         }
+        if action.0 == Command::Rename && self.editor.panel == Panel::Project {
+            if self.tab==Tab::Home && self.editor.can_rename_asset() && self.project_owns_window(w) {
+                self.start_asset_move(w,cx);
+            } else {
+                self.editor.message="Select a supported Project asset with a GUID in a ready Unity Editor.".into();
+                cx.notify();
+            }
+            return;
+        }
         if matches!(action.0,Command::Keyboard | Command::Rename) {
             if let Some(main) = self.editor.windows.main.filter(|h| *h != w.window_handle()) {
                 let command = action.0;
@@ -426,6 +435,14 @@ impl StudioApp {
             w.focus_next(cx);
         }
         cx.notify();
+    }
+
+    fn project_owns_window(&self, w: &Window) -> bool {
+        if self.editor.detached(Group::Assets) {
+            self.editor.windows.panes[Group::Assets as usize].as_ref().is_some_and(|a|a.handle==w.window_handle())
+        } else {
+            self.editor.windows.main==Some(w.window_handle())
+        }
     }
 
     pub(in crate::app) fn editor_key(
@@ -530,18 +547,15 @@ impl StudioApp {
         let preview = matches!(self.tab, Tab::Cutscenes | Tab::Review)
             && self.editor_visible()
             && self.focus.is_focused(w);
-        let project=self.tab==Tab::Home && self.editor.project_focused()
-            && if self.editor.detached(Group::Assets) {
-                self.editor.windows.panes[Group::Assets as usize].as_ref().is_some_and(|a|a.handle==w.window_handle())
-            } else {
-                self.editor.windows.main==Some(w.window_handle())
-            };
-        // Return is the Mac Hierarchy alias only while the Project binding
-        // still uses its default. A custom binding keeps its own context.
+        let project=self.tab==Tab::Home && self.editor.project_focused() && self.project_owns_window(w);
+        // Preserve Return for asset review outside an eligible Mac rename context.
+        // User remaps on either command take priority over the contextual alias.
+        let hierarchy=self.editor.panel==Panel::Hierarchy && (self.tab==Tab::Home || self.editor.dock.scene_focus);
         let cmd=if cfg!(target_os="macos") && cmd==Command::OpenAsset && ev.keystroke.key=="enter"
-            && self.editor.panel==Panel::Hierarchy && (self.tab==Tab::Home || self.editor.dock.scene_focus)
-            && profile::current("f2")=="f2" { Command::Rename } else { cmd };
-        if cmd==Command::Rename && self.editor.panel!=Panel::Hierarchy {return;}
+            && (hierarchy || project && self.editor.can_rename_asset()) && profile::current("f2")=="f2" {
+                Command::Rename
+            } else { cmd };
+        if cmd==Command::Rename && !hierarchy && !project {return;}
         if (cmd==Command::OpenAsset || (self.editor.panel==Panel::Project && self.tab==Tab::Home
             && matches!(cmd,Command::Row(_)|Command::Branch(_)))) && !project{return;}
         if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
@@ -615,6 +629,30 @@ impl StudioApp {
             println!("MAGS_BUILD_KEY_DISPATCH {cmd:?}");
         }
         if cmd==Command::Rename {
+            if e.panel == Panel::Project && self.tab == Tab::Home && e.can_rename_asset() {
+                let window=if e.detached(Group::Assets) {
+                    e.windows.panes[Group::Assets as usize].as_ref().map(|p|p.handle)
+                } else {e.windows.main};
+                if let (Some(handle),Some(path))=(window,e.project.selected().map(std::path::Path::to_path_buf)){
+                    let owner=cx.weak_entity();
+                    let epoch=e.asset_epoch();
+                    let root=e.link.as_ref().map(|l|l.root.clone());
+                    cx.defer(move |cx|{
+                        let _=handle.update(cx,|_,w,cx|{
+                            let _=owner.update(cx,|s,cx|{
+                                if s.editor_unobstructed() && s.project_owns_window(w) && s.tab==Tab::Home
+                                    && s.editor.can_rename_asset() && s.editor.asset_epoch()==epoch
+                                    && s.editor.link.as_ref().map(|l|&l.root)==root.as_ref()
+                                    && s.editor.project.selected()==Some(path.as_path()){
+                                    w.activate_window();
+                                    s.start_asset_move(w,cx);
+                                }
+                            });
+                        });
+                    });
+                }
+                return;
+            }
             self.open_object_rename(cx);
             return;
         }

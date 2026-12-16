@@ -113,6 +113,8 @@ def run(args):
         MAGS_EDITOR_LAB=str(project),
         MAGS_CHECK_INPUT="asset-move",
     )
+    if args.keys:
+        env["MAGS_MOVE_KEYS"] = "1"
     flag = library / "allow-pier-move-check"
     for key in ("first", "reopen"):
         if key == "reopen":
@@ -182,5 +184,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--keys", action="store_true", help="Use F2, Escape and Return, then replace only the selected name stem")
     parser.add_argument("--binary", type=Path, required=True)
     run(parser.parse_args())

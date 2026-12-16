@@ -60,6 +60,13 @@ impl TextInput {
         self.edit.caret.anchor=0;
     }
 
+    pub(crate) fn select_file_stem(&mut self, stem:&str) {
+        let start=self.text.rsplit_once('/').map_or(0,|(dir,_)|dir.len()+1);
+        if !self.text[start..].starts_with(stem){return;}
+        self.sync();
+        self.edit.caret=Caret {anchor:start,head:start+stem.len()};
+    }
+
     pub(crate) fn composition_pending(&self) -> bool {self.edit.marked.is_some()}
 
     fn sync(&mut self) {

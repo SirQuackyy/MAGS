@@ -78,6 +78,12 @@ impl Search {
 }
 
 impl Editor {
+    #[cfg(debug_assertions)]
+    pub(super) fn asset_replay_point(&self, path: &str) -> Option<gpui::Point<gpui::Pixels>> {
+        let row = self.lower_matches().iter().position(|&index| self.files[index] == std::path::Path::new(path))?;
+        self.search.scroll.bounds_for_item(row).map(|bounds| bounds.center())
+    }
+
     pub(super) fn lower_matches(&self) -> Vec<usize> {
         let q = &self.search.query;
         if self.lower == Panel::Console {

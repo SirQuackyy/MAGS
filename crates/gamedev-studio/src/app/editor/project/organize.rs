@@ -295,6 +295,10 @@ impl Editor {
             .then(|| self.state["epoch"].as_str().map(str::to_owned))
             .flatten()
     }
+    pub(in crate::app::editor) fn can_rename_asset(&self) -> bool {
+        self.project_focused() && self.project_move_available() && self.asset_epoch().is_some()
+            && self.project.form.is_none() && self.project.peek.as_ref().is_some_and(|p|p.can_rename())
+    }
     pub(in crate::app::editor) fn project_move_available(&self) -> bool {
         self.project.moving.is_none()
             && self.project.refreshing.is_none()
@@ -329,9 +333,9 @@ impl Editor {
 }
 
 impl StudioApp {
-    pub(super) fn start_asset_move(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::editor) fn start_asset_move(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let e = &mut self.editor;
-        if !e.project_move_available() {
+        if !e.project_move_available() || e.project.form.is_some() {
             return;
         }
         let Some(epoch) = e.asset_epoch() else { return };
@@ -342,15 +346,19 @@ impl StudioApp {
             return;
         };
         let source = p.path.clone();
-        if !supported(&source) {
+        if !p.can_rename() {
             return;
         }
         let field = cx.new(|cx| {
             let mut f = TextInput::new(cx, "Folder/Name.ext", false);
             f.text = wire(source.strip_prefix("Assets").unwrap_or(&source));
+            if let Some(stem)=source.file_stem().and_then(|v|v.to_str()) {
+                f.select_file_stem(stem);
+            }
             f
         });
-        cx.subscribe(&field, |s, field, event: &InputEvent, cx| {
+        let handle = w.window_handle();
+        cx.subscribe(&field, move |s, field, event: &InputEvent, cx| {
             if !s
                 .editor
                 .project
@@ -361,7 +369,20 @@ impl StudioApp {
                 return;
             }
             match event {
-                InputEvent::Cancel => s.editor.project.form = None,
+                InputEvent::Cancel => {
+                    s.editor.project.form = None;
+                    let owner = cx.weak_entity();
+                    let previous = field.read(cx).focus_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, w, cx| {
+                            if previous.is_focused(w) {
+                                if let Some(s) = owner.upgrade() {
+                                    w.focus(&s.read(cx).pane_focus(w), cx);
+                                }
+                            }
+                        });
+                    });
+                }
                 InputEvent::Submit(_) => s.review_asset_move(false, cx),
                 _ => return,
             }
@@ -563,7 +584,7 @@ impl StudioApp {
             for &(step,x,y) in steps {
                 let delay=if step==steps[0].0 {3400} else if matches!(step,"moved"|"finish"|"pin"|"external"|"commit"){2300}else{1100};
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
-                let Ok((Some(handle),field,ok))=this.update(cx,|s,cx|{
+                let Ok((Some(handle),field,hit,ok))=this.update(cx,|s,cx|{
                     let e=&s.editor;
                     let b=&e.project;
                     let selected=b.selected().map(wire).unwrap_or_default();
@@ -574,18 +595,32 @@ impl StudioApp {
                     println!("MAGS_MOVE {}",info);
                     let safe=e.asset_epoch().is_some() && e.state["dirty"]==false && (!matches!(step,"pin"|"start"|"cancel"|"again"|"type"|"review"|"commit") || selected=="Assets/Amber.mat")
                         && (step!="commit" || form.is_some_and(|f| f.review.as_ref().is_some_and(|r|r["plan"]["destination"]=="Assets/Lighting/Pier Glow.mat")));
-                    (e.windows.main, form.map(|f|f.field.clone()),safe)
+                    let hit = if step=="select" && !reopen {
+                        e.asset_replay_point("Assets/Amber.mat")
+                    } else {None};
+                    (e.windows.main, form.map(|f|f.field.clone()),hit,safe)
                 }) else{return};
                 if step=="finish" || !ok {cx.update(|app|app.quit());return;}
                 let _=cx.update_window(handle,|_,w,cx|{
-                    if step=="type" {
+                    let keys=std::env::var_os("MAGS_MOVE_KEYS").is_some();
+                    if step=="start" && keys {
+                        w.dispatch_keystroke(Keystroke::parse("f2").unwrap(),cx);
+                    }else if step=="again" && keys {
+                        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(),cx);
+                    }else if step=="type" {
                         if let Some(f)=field.filter(|f|f.read(cx).focus_handle().is_focused(w)){
-                            f.update(cx,|f,cx|f.replace_text_in_range(Some(0..f.text.encode_utf16().count()),"Lighting/Pier Glow.mat",w,cx));
+                            f.update(cx,|f,cx|{
+                                if keys {
+                                    f.replace_text_in_range(None,"Lighting/Pier Glow",w,cx);
+                                } else {
+                                    f.replace_text_in_range(Some(0..f.text.encode_utf16().count()),"Lighting/Pier Glow.mat",w,cx);
+                                }
+                            });
                         }
                     }else if matches!(step,"cancel"|"review"){
                         w.dispatch_keystroke(Keystroke::parse(if step=="cancel"{"escape"}else{"enter"}).unwrap(),cx);
                     }else if x>0.{
-                        let position=point(px(x),px(y));
+                        let position=hit.unwrap_or_else(||point(px(x),px(y)));
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent{position,pressed_button:None,modifiers:Default::default()}),cx);
                         w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,first_mouse:false,modifiers:Default::default()}),cx);
                         w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);
