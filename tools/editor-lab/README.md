@@ -283,7 +283,9 @@ Launch the interactive Editor with `-executeMethod PierLab.Create` from the setu
 python3 -B tools/editor-lab/project_move.py "$P" "$E/move-results" --binary target/debug/gamedev-studio
 ```
 
-The observer belongs only in a disposable project. The runner checks its bytes, the marker, the active scene, both prefab links and bridge support. It moves the referenced prefab to Lighting and back through Unity. It then opens two GPUI windows in sequence with private preferences. The first pins Amber, cancels a move, then reviews and commits a rename. The observer puts a different asset at the old path. The second window must find the original material in Favorites and follow it back when Unity moves it externally. The observer leaves the replacement in Lighting. Check `first.log` and `reopen.log` alongside the process result. After any uncertain response, inspect the GUID, current path and scene in this lab before starting another run.
+For a keyboard run, add `--keys` to the command on a fresh lab. F2 opens a draft, Escape cancels, and Return reopens the review with only the stem selected. The trace must show that the extension is preserved. Never repeat a timed-out move blindly.
+
+The observer belongs only in a disposable project. The runner checks its bytes, the marker, the active scene, both prefab links and bridge support. It moves the referenced material to Lighting and back through Unity. It then opens two GPUI windows in sequence with private preferences. The first pins Amber, cancels a move, then reviews and commits a rename. The observer puts a different asset at the old path. The second window must find the original material in Favorites and follow it back when Unity moves it externally. The observer leaves the replacement in Lighting. Check `first.log` and `reopen.log` alongside the process result. After any uncertain response, inspect the GUID, current path and scene in this lab before starting another run.
 
 ## Inspect a merge draft beside a saved Scene
 
@@ -348,11 +350,21 @@ python3 -B tools/editor-lab/hierarchy_groups.py "$output/hierarchy" --binary "$d
 python3 -B tools/editor-lab/shortcut_profile.py "$output/profile" --binary "$desktop"
 python3 -B tools/editor-lab/keyboard_acceptance.py "$output/keys" --binary "$desktop"
 python3 -B tools/editor-lab/layout_library.py "$output/layouts" --binary "$desktop"
+python3 -B tools/editor-lab/project_selection.py "$output/project-rows" --binary "$desktop"
+python3 -B tools/editor-lab/story_mix.py "$approach_png" "$beacon_png" "$output/mix" --binary "$desktop"
+python3 -B tools/editor-lab/story_trim.py "$approach_png" "$beacon_png" "$output/trim" --binary "$desktop"
+for mode in save stale history
+do
+    python3 -B tools/editor-lab/workspace_conflicts.py "$desktop" "$output/recovery-$mode" --recovery "$mode"
+done
+python3 -B tools/editor-lab/build_profiles.py "$output/chooser" --binary "$desktop" --keys
 python3 -B tools/editor-lab/build_profiles.py "$output/build" --binary "$desktop"
 python3 -B tools/editor-lab/forge_variants.py "$sample" "$capture" "$output/cutout" --binary "$desktop" --cutout-only
 ```
 
 The Build Profiles and Hierarchy bridges are protocol fixtures. The keyboard fixture uses an in-memory clipboard and simulated composition. The shortcut importer reads the sample profile without rewriting it. None of the checks starts a player build, agent or paid job.
+
+Project checks range selection, toggle, filters and blocked edits. Timeline checks sample and cut boundaries with a silent sink. The recovery runs create private test repositories and verify both conflict files and metadata. The history case reads prior copies after the original conflict is gone. The build chooser accepts only protocol status and prerequisite checks. Target browsing must leave preferences unchanged until the explicit save.
 
 ### Direct references before a Forge replacement
 
@@ -424,6 +436,7 @@ The second command accepts a verified pair of files saved by Unity. It refuses c
 Use the same disposable pier sample and saved capture as the existing Forge replay. Each output directory must be new. Use the Mac development build with assertions and keep the Git LFS executable on PATH.
 
 ```sh
+MAGS_CHECK_DRAW=1 python3 -B tools/editor-lab/forge_variants.py "$SAMPLE" "$STILL" "$E/channels" --binary "$MAGS" --tile-only
 MAGS_CHECK_DRAW=1 python3 -B tools/editor-lab/forge_variants.py "$SAMPLE" "$STILL" "$E/catalog" --binary "$MAGS" --catalog-only
 MAGS_CHECK_DRAW=1 python3 -B tools/editor-lab/forge_variants.py "$SAMPLE" "$STILL" "$E/weave" --binary "$MAGS" --texture-only
 python3 -B tools/editor-lab/lfs_transfer.py "$E/transfer" --binary "$MAGS"
@@ -431,6 +444,6 @@ cargo test --locked -p studio-core --lib gitops::lfs_fetch -- --include-ignored
 cargo test --locked -p studio-mesh --test base_maps -- --include-ignored --nocapture
 ```
 
-The catalog case requires two app processes sharing one new repository. It confirms four separate approvals and one replacement. The texture case creates two UV channels and a patterned embedded base color. The LFS case prepares a local bare repository, uses the installed client and leaves both the real Git environment and working files untouched. The GPU test requires a real adapter and fails on CPU fallback.
+The tile case changes the displayed RGBA plane, compares three repairs and restarts before approval. Check both action bounds, the exact Git change, the original output dimensions and the reopened receipt. The catalog case requires two app processes sharing one new repository. It confirms four separate approvals and one replacement. The texture case creates two UV channels and a patterned embedded base color. The LFS case prepares a local bare repository, uses the installed client and leaves both the real Git environment and working files untouched. The GPU test requires a real adapter and fails on CPU fallback.
 
 For Unity validation, use only a new disposable North Pier lab with glTFast and the existing Forge tests. Run baseline EditMode first. From the texture case's final approval receipt, read the exact committed GLB, verify SHA-256 and place those bytes at the same relative approved model path in the lab. Preserve any previous Unity sidecar. Put the expected lowercase digest in `Library/MagsTexture.sha256`. Add `forge/ForgeTextureTests.cs` to its EditMode assembly and `forge/ForgeTexturePlayTests.cs` to its PlayMode assembly. Use the current `PlayMode/PierPlayTests.cs`. Run with graphics enabled. Inspect `Library/MagsTexture.png`, repeat both suites, then check the attached Editor Console, compile, import identity, EditMode and PlayMode separately. The batch keyboard test uses a temporary settings clone because there is no focused Game view. It cannot establish interactive keyboard behavior.

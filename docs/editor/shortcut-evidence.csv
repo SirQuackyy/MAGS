@@ -63,7 +63,7 @@ K61,Timeline,Play / pause preview,Space,Space,partial,"final9-timing.log and fin
 K62,Timeline,Previous / next frame,Left / Right,Left / Right,partial,"final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples."
 K63,Music,Mute / solo layer,M / S,M / S,partial,"final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture."
 K64,Music,Adjust intensity,Arrow keys,Arrow keys,partial,final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture.
-K65,Build,Build Profiles,Ctrl+Shift+B,Cmd+Shift+B,partial,panels-final.log · Ship destination only
+K65,Build,Build Profiles,Ctrl+Shift+B,Cmd+Shift+B,partial,combined64/keyboard/build69-keys/input.log · Ctrl+Shift+B and Cmd+Shift+B · target browsing and read-only preflight · offline bridge
 K66,Build,Build and Run,Ctrl+B,Cmd+B,partial,scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys.
 K67,MAGS,Find tool / command palette,Ctrl+K,Cmd+K,partial,panels-final.log · Ctrl and Cmd palette · combined64/keyboard/acceptance/input.log
 K68,MAGS,Open in Unity,Ctrl+Shift+U,Cmd+Shift+U,partial,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
