@@ -122,6 +122,26 @@ impl Graph {
                 g.add(row.id.clone(), Some(row.id), &row.prompt, None);
             }
         }
+        // An agent's bug report can name the feature that owns the fix.
+        // It must remain addressable by its permanent queue number without
+        // overwriting a pre-existing feature alias. Never infer this from
+        // title similarity, queue position, completion or approval alone.
+        let by_number: HashMap<_,_> = items.iter().map(|it| (format!("#{}", it.id),it)).collect();
+        for (alias, candidates) in &mut g.aliases {
+            if candidates.len() < 2 { continue; }
+            let is_report = |key: &String| by_number.get(key).is_some_and(|it|
+                it.labels.iter().any(|s| s == "agent")
+                && it.labels.iter().any(|s| s.starts_with("from:"))
+                && it.labels.iter().any(|s| s == "bug")
+                && it.labels.iter().any(|s| s.eq_ignore_ascii_case(alias)));
+            let mut originals = candidates.iter().filter(|key| !is_report(key));
+            let Some(original) = originals.next() else { continue };
+            let Some(owner) = by_number.get(original) else { continue };
+            if originals.next().is_none() && candidates.iter().filter(|k| is_report(k))
+                .all(|k| by_number[k].id > owner.id && by_number[k].created_ms >= owner.created_ms) {
+                *candidates = vec![original.clone()];
+            }
+        }
         Ok(g)
     }
     // Durable union of project dependencies, task graphs and artifact gates.
