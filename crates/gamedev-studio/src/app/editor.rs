@@ -31,6 +31,7 @@ mod lower;
 #[cfg(target_os = "macos")]
 mod motion_lease;
 mod outputs;
+mod open_unity;
 mod playtest;
 mod profile;
 mod project;
@@ -528,6 +529,9 @@ pub(super) struct Editor {
     enabled: bool,
     legacy: bool,
     lab: Option<PathBuf>,
+    opening_unity: bool,
+    #[cfg(debug_assertions)]
+    unity_focus_requests: usize,
     #[cfg(debug_assertions)]
     pub(super) patch_sample: bool,
     lab_target: Option<studio_core::build_targets::BuildTarget>,

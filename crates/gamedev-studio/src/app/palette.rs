@@ -330,6 +330,7 @@ impl StudioApp {
                 self.editor_command(super::editor::shortcuts::Command::BuildPreview, cx);
             }
             Cmd::Build => self.build_dev(),
+            Cmd::OpenUnity if self.editor_visible() => self.open_editor_project(cx),
             Cmd::OpenUnity => {
                 if let Some(s) = studio {
                     self.backend.spawn("unity", async move { s.open_in_unity(None, None).await.map(|_| ()) });

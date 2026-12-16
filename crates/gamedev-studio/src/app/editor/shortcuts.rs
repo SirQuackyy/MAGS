@@ -888,6 +888,7 @@ impl StudioApp {
                 e.keyboard=Some(Box::new(profile::Panel::new()));
             }
             Command::ManageLayouts => self.open_layouts(cx),
+            Command::OpenUnity if !e.legacy => self.open_editor_project(cx),
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
             #[cfg(debug_assertions)]
             Command::RunBuild if e.run_last_lab_enabled() => self.run_cmd(palette::Cmd::RunGame, cx),

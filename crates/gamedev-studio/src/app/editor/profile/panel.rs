@@ -707,7 +707,10 @@ impl Panel {
             Stage::Browse => base
                 .child(hint(
                     if self.note.is_empty() {
-                        if fixed(before) {
+                        if cfg!(target_os = "linux") && cmd == Command::OpenUnity
+                            && binding(&self.draft, before) == "ctrl-shift-u" {
+                            "Linux may use this key for Unicode input. Press Enter to remap.".into()
+                        } else if fixed(before) {
                             "This shortcut is fixed.".into()
                         } else if self.searching() {
                             "Enter records a shortcut. Esc clears all filters.".into()
