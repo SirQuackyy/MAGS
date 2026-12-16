@@ -1794,7 +1794,7 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
         case "working":return "Review in progress…"
         case "review":return "Review proposed changes"
         case "inspected":return "Inspection complete · View files"
-        case "manual":return "Review the agent’s findings"
+        case "manual":return "View the next step"
         case "interrupted","failed":return "Inspection needs attention"
         case "passed":return "Checks passed · Syncing merge"
         default:return "Inspect conflicts"
@@ -1906,6 +1906,7 @@ struct RepairDetail:Decodable {
     let advice:[String]
     var different:Int {files.filter{$0.change != "same"}.count}
     var primaryAction:String {
+        if agent=="desktop" {return files.isEmpty ? "repair-recheck":"files"}
         if stage=="review" {return "review"}
         if agent=="question" {return "answer"}
         if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
@@ -1915,6 +1916,8 @@ struct RepairDetail:Decodable {
         return "repair-plan"
     }
     var explanation:String{
+        if agent=="desktop" {return "The desktop preserved both versions. Resolve the issue below before rechecking."}
+        if integrationConflict && task=="project-base" {return "The current project and the completed workflow changed the same files. The agent prepares a combined version in the integration checkout."}
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
         case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."

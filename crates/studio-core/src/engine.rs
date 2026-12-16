@@ -504,6 +504,18 @@ impl Studio {
                 }
             }
         }));
+        // Keep reviewed work in sync after Save point or an external commit.
+        // A single poller per project runs independently of Autopilot.
+        let s=self.clone();
+        bg.push(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
+                if s.running.lock().is_empty() && s.executing.lock().is_empty() {
+                    s.refresh_integrations().await;
+                }
+            }
+        }));
         // Autopilot backlog runner (3 s ticks; idle unless [autopilot].enabled)
         let s = self.clone();
         bg.push(tokio::spawn(async move {
@@ -2329,15 +2341,21 @@ impl Studio {
         let row = self.db.idea(idea)?.context("unknown workflow")?;
         let (done, total) = self.load_dag(idea)?.progress();
         if row.gate != GateState::Approved || total == 0 || done != total
+            || self.db.manually_paused(idea,None)?
+            || self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_some()
+            || self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_some()
             || self.main_merge_commit(idea).is_some()
             || self.db.meta_get(&format!("discarded:{idea}"))?.is_some() {
             bail!("Merge checks require an approved, completed, unmerged workflow");
         }
         if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
         let result = async {
+            let marker=format!("merge-recheck:{idea}");
+            self.db.meta_set(&marker,&self.phone_pin(idea)?)?;
             self.db.meta_delete(&format!("merge-done:{idea}"))?;
             self.db.meta_delete(&format!("phone-merge-pin:{idea}"))?;
             self.clone().merge_queue(idea, false).await;
+            self.db.meta_delete(&marker)?;
             if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
                 bail!("{}", self.db.meta_get(&format!("merge-blocked:{idea}"))?.unwrap_or_else(|| "Merge checks did not complete".into()));
             }
@@ -2688,9 +2706,11 @@ impl Studio {
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, std::sync::atomic::Ordering::Release);
         self.wake.notify_waiters();
-        for h in self.background.lock().drain(..) {
-            h.abort();
-        }
+        // Aborting only schedules cancellation. Join the pollers so another
+        // instance cannot race the final project lease held by a sleeping poller.
+        let pollers=std::mem::take(&mut *self.background.lock());
+        for task in &pollers { task.abort(); }
+        for task in pollers { let _=task.await; }
         if let Some(s) = self.server.lock().await.take() {
             s.shutdown().await;
         }

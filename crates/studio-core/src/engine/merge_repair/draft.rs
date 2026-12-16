@@ -1,7 +1,9 @@
 //! Agent-authored repairs are data. Only the engine can choose paths, build
 //! the candidate, check its tree, or advance the role branch after approval.
+mod asset_choices;
 mod batch;
 use super::*;
+pub(super) use asset_choices::whole_only;
 pub use batch::Batch;
 use std::collections::BTreeMap;
 
@@ -77,23 +79,23 @@ pub(super) fn eligible(path: &str, role: Role, idea: &str) -> bool {
     let guard = crate::guard::WriteGuard::new(role, Some(idea));
     safe(path, role.dir())
         && forge::gate_allows(&guard, idea, &[], path)
-        && !crate::guard::is_raw_unity_yaml(path)
-        && matches!(
-            Path::new(path).extension().and_then(|x| x.to_str()),
-            Some(
-                "cs" | "txt"
-                    | "md"
-                    | "json"
-                    | "asmdef"
-                    | "rs"
-                    | "shader"
-                    | "hlsl"
-                    | "uss"
-                    | "uxml"
-                    | "ts"
-                    | "js"
-            )
-        )
+        && (whole_only(path)
+            || matches!(
+                Path::new(path).extension().and_then(|x| x.to_str()),
+                Some(
+                    "cs" | "txt"
+                        | "md"
+                        | "json"
+                        | "asmdef"
+                        | "rs"
+                        | "shader"
+                        | "hlsl"
+                        | "uss"
+                        | "uxml"
+                        | "ts"
+                        | "js"
+                )
+            ))
 }
 fn clean(s: &str, max: usize) -> bool {
     let lower = s.to_ascii_lowercase();
@@ -335,7 +337,8 @@ impl Studio {
 
         for (index, (local, task)) in inputs.into_iter().enumerate() {
             let path = &v.files[index].path;
-            let allowed = pair.allows(path, &v.id);
+            let whole = whole_only(path);
+            let allowed = pair.allows(path, &v.id) && (!whole || v.reason == "conflict");
             let pick = picks.get(&index);
             if v.batch
                 .as_ref()
@@ -357,7 +360,10 @@ impl Studio {
                     _ => bail!("Unsupported version selection"),
                 };
                 if !p.edits.is_empty() {
-                    ensure!(allowed, "This file requires desktop review");
+                    ensure!(
+                        allowed && !whole,
+                        "Use an existing whole version of this asset with no edits"
+                    );
 
                     (
                         "combined".to_string(),
@@ -391,7 +397,27 @@ impl Studio {
             } else {
                 &task
             };
-            let diff = difference(Path::new(path), baseline, &version)?;
+            let diff = if whole {
+                if v.reason == "conflict" {
+                    ensure!(
+                        allowed && version.oid.is_some(),
+                        "A protected asset must retain an existing version"
+                    );
+                    if path.ends_with(".meta") {
+                        asset_choices::check_metadata(
+                            &self.paths.root,
+                            pair,
+                            path,
+                            &local,
+                            &task,
+                            &version,
+                        )?;
+                    }
+                }
+                String::new()
+            } else {
+                difference(Path::new(path), baseline, &version)?
+            };
             ensure!(
                 choice != "combined" || !diff.is_empty(),
                 "Combined edits must change the reviewed baseline"
@@ -473,6 +499,7 @@ impl Studio {
         v: &mut RepairView,
         prior: &RepairView,
         feedback: &str,
+        automatic: bool,
     ) -> Result<()> {
         ensure!(
             matches!(v.reason.as_str(), "edits" | "conflict") && !v.files.is_empty(),
@@ -484,8 +511,8 @@ impl Studio {
         for (i, (local, task)) in inputs.iter().enumerate() {
             let path = &v.files[i].path;
             files.push(
-                json!({"index":i,"path":path,"local":local.oid,"task":task.oid,
-                "needsDecision":(local.oid!=task.oid || v.batch.as_ref().is_some_and(|b|b.variants.contains_key(path))) && pair.allows(path,&v.id)}),
+                json!({"index":i,"path":path,"local":local.oid,"task":task.oid,"wholeFileOnly":whole_only(path),
+                "needsDecision":(local.oid!=task.oid || v.batch.as_ref().is_some_and(|b|b.variants.contains_key(path))) && pair.allows(path,&v.id) && (!whole_only(path) || v.reason=="conflict")}),
             );
         }
         let prior_draft = prior
@@ -517,6 +544,10 @@ impl Studio {
             prompt.push_str("\nLocal is the completed workflow integration. Task is the current project branch. Preserve independently added project work and earlier fixes. Only the integration checkout can change. Final project approval is separate.");
         } else if v.role == "integration" {
             prompt.push_str("\nThis is the final integration of completed role branches. Local is the existing integration, task denotes the incoming role, and each batch entry is a role. Preserve earlier reviewed fixes, independent QA coverage, and evidence of failed checks. Explain the combined changes without claiming tests passed.");
+        }
+        prompt.push_str("\nFor wholeFileOnly, choose the exact existing local or task blob, with edits empty. Compare dependencies, importer settings, Git history, stable Unity GUIDs, current project and all caller references. Never author Unity object bytes or metadata. For modify/delete, preserve required callers and explain the choice.");
+        if automatic {
+            prompt.push_str("\nAutomatic resolution is enabled. Make the best supported decision yourself. Preserve independently useful behavior, current asset references and passing tests. Resolve ambiguity from the workflow and history. Ask a question only when neither option can preserve correctness. Do not change the QA verdict or claim checks have run.");
         }
         // A large review may legitimately take longer than a small one.
         // Keep the driver’s normal cancellation, rate limiting and stall detection.
@@ -1217,6 +1248,101 @@ mod tests {
         assert_eq!(finished[0].0.attempts, prior);
     }
 
+    #[tokio::test]
+    async fn asset_choice_uses_exact_parent_and_rejects_referenced_or_invented_guids() {
+        let (_tmp, s, id, role, task) = fixture().await;
+        let meta = format!("{SCRIPT}.meta");
+        let left = "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n";
+        let right = "fileFormatVersion: 2\nguid: 22222222222222222222222222222222\n";
+        std::fs::remove_file(role.join(NEW)).unwrap();
+        git(&role, &["restore", SCRIPT]).unwrap();
+        std::fs::write(role.join(&meta), left).unwrap();
+        std::fs::write(task.join(&meta), right).unwrap();
+        crate::worktree::commit_all(&role, "local metadata").unwrap();
+        crate::worktree::commit_all(&task, "task metadata").unwrap();
+        s.db.meta_set(
+            &format!("merge-blocked:{id}"),
+            "Task integration paused. Conflict integrating move into unity-systems: metadata",
+        )
+        .unwrap();
+        let mut v = s.scan_repair(&id).unwrap();
+        assert_eq!(v.files[0].path, meta);
+        assert_eq!(v.stage, "inspected");
+        let choose = |base: &str| {
+            let mut a = decision(true);
+            a.files[0].base = base.into();
+            a.files[0].edits.clear();
+            a
+        };
+        let mut invented = choose("local");
+        invented.files[0].edits.push(Edit {
+            find: "1111".into(),
+            replace: "3333".into(),
+        });
+        assert!(s.materialize(&mut v, invented, vec![]).is_err());
+        s.materialize(&mut v, choose("local"), vec![]).unwrap();
+        assert_eq!(v.draft.as_ref().unwrap().rows[0].result, v.files[0].local);
+        std::fs::write(
+            task.join(NEW),
+            "// guid: 22222222222222222222222222222222\n",
+        )
+        .unwrap();
+        crate::worktree::commit_all(&task, "retain reference").unwrap();
+        assert!(s.check_draft(&v).is_err());
+        let mut fresh = s.scan_repair(&id).unwrap();
+        assert!(s.materialize(&mut fresh, choose("local"), vec![]).is_err());
+        s.materialize(&mut fresh, choose("task"), vec![]).unwrap();
+        assert_eq!(
+            fresh.draft.as_ref().unwrap().rows[0].result,
+            fresh.files[0].committed
+        );
+        assert_eq!(std::fs::read_to_string(role.join(meta)).unwrap(), left);
+    }
+
+    #[tokio::test]
+    async fn modify_delete_can_restore_the_reviewed_version() {
+        let (_tmp, s, id, role, _task) = fixture().await;
+        std::fs::remove_file(role.join(NEW)).unwrap();
+        std::fs::remove_file(role.join(SCRIPT)).unwrap();
+        crate::worktree::commit_all(&role, "delete file").unwrap();
+        s.db.meta_set(
+            &format!("merge-blocked:{id}"),
+            "Task integration paused. Conflict integrating move into unity-systems: A.cs",
+        )
+        .unwrap();
+        let mut v = s.scan_repair(&id).unwrap();
+        assert_eq!(v.files[0].local, None);
+        let mut answer = decision(true);
+        answer.files[0].edits.clear();
+        s.materialize(&mut v, answer, vec![]).unwrap();
+        s.save_repair(&v).unwrap();
+        command(&s, &id, "repair-apply").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(role.join(SCRIPT)).unwrap(),
+            "class Completed {}\n"
+        );
+        assert_eq!(s.db.tasks(&id).unwrap()[0].0.attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn unsupported_data_produces_a_read_only_explanation() {
+        let (_tmp, s, id, role, _task) = fixture().await;
+        std::fs::remove_file(role.join(NEW)).unwrap();
+        std::fs::write(role.join(SCRIPT), b"invalid\0source").unwrap();
+        crate::worktree::commit_all(&role, "binary data").unwrap();
+        s.db.meta_set(
+            &format!("merge-blocked:{id}"),
+            "Task integration paused. Conflict integrating move into unity-systems: A.cs",
+        )
+        .unwrap();
+        command(&s, &id, "repair-inspect").await.unwrap();
+        let review = s.repair_view(&id).unwrap();
+        assert_eq!(review.agent, "desktop");
+        assert_eq!(review.stage, "manual");
+        assert_eq!(review.files[0].path, SCRIPT);
+        assert!(!review.composer && !review.validation.is_empty());
+        assert!(command(&s, &id, "repair-apply").await.is_err());
+    }
     #[tokio::test]
     async fn reviewed_conflict_has_new_content_and_both_parents() {
         let (_tmp, s, id, role, task) = fixture().await;

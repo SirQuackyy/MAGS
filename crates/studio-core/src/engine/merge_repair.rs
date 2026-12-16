@@ -389,7 +389,7 @@ impl Studio {
         {
             v.stage = "interrupted".into();
         }
-        v.composer = true;
+        v.composer = v.agent!="desktop";
         Ok(v)
     }
     fn save_repair(&self, v: &RepairView) -> Result<()> {
@@ -442,7 +442,35 @@ impl Studio {
         }
         Ok(tips)
     }
-    fn scan_repair(&self, id: &str) -> Result<RepairView> {
+    fn scan_repair(&self,id:&str)->Result<RepairView>{
+        match self.scan_supported(id){
+            Ok(v)=>Ok(v),
+            Err(err)=>{
+                let mut v=self.repair_seed(id)?;
+                if v.reason!="conflict" {return Err(err);}
+                let msg=err.to_string();
+                let why=if msg.contains("rename") || msg.contains("special file") {
+                    "A rename, link or file mode needs desktop review. Check both destinations before rechecking."
+                } else if msg.contains("Large") || msg.contains("owning desktop") || msg.contains("binary") {
+                    "The change exceeds the safe review limit. Inspect the original versions on the owning desktop."
+                } else if msg.contains("Save") || msg.contains("checkout") {
+                    "The managed checkout has local edits or a Git operation in progress. Save those edits or finish Git on the desktop."
+                } else if msg.contains("No pending") || msg.contains("Missing") || msg.contains("changed") {
+                    "The branch history changed. Refresh the branches and run the checks again."
+                } else {
+                    "The conflict is outside the supported file or role rules. Resolve it in the managed checkout on the desktop before rechecking."
+                };
+                v.composer=false;v.agent="desktop".into();
+                v.validation.push(why.into());
+                if let Ok(files)=self.read_only_conflicts(id){v.files=files;}
+                v.snapshot=digest(&serde_json::to_string(&(&v.binding,self.phone_pin(id).ok(),self.reviewed_heads(id).ok(),&v.files,"desktop"))?);
+                v.mark("manual");
+                Ok(v)
+            }
+        }
+    }
+
+    fn scan_supported(&self, id: &str) -> Result<RepairView> {
         let mut v = self.repair_seed(id)?;
         let tips = self.reviewed_heads(id)?;
         if v.reason == "conflict" {
@@ -625,6 +653,10 @@ impl Studio {
             .clone()
             .perform_repair(&prior, &op, ticket, &body, false)
             .await;
+        if result.is_ok() && matches!(op.as_str(),"repair-apply"|"repair-recheck") && self.cfg.read().autopilot.auto_resolve_conflicts
+            && self.repair_view(&id).is_ok_and(|v|v.stage=="remaining" && v.reason=="conflict"){
+            self.clone().resolve_new_block(&id).await;
+        }
         self.executing.lock().remove(&id);
         if result.is_err() {
             if let Ok(mut v) = self.repair_view(&id) {
@@ -690,6 +722,7 @@ impl Studio {
             let key = id.clone();
             let mut scan = tokio::task::spawn_blocking(move || s.scan_repair(&key)).await??;
             scan.backup = v.backup.clone();
+            if scan.agent=="desktop" && op!="repair-inspect" && op!="repair-plan" {bail!("Resolve this change on the owning desktop");}
             if op == "repair-inspect" || scan.stage == "manual" && op == "repair-plan" {
                 return self.save_repair(&scan);
             }
@@ -717,7 +750,7 @@ impl Studio {
                         }).await??;
                         scan.mark("working");
                         self.save_repair(&scan)?;
-                        self.propose(&mut scan, prior, feedback).await
+                        self.propose(&mut scan, prior, feedback, automatic).await
                     }.await;
                     if outcome.is_err() || self.scan_repair(id)?.snapshot != scan.snapshot {
                         // A failed revision never silently replaces the prior proposal.
@@ -836,7 +869,7 @@ impl Studio {
             blocked.mark("remaining");
             // A later queue stage can expose another role after task collection.
             // Publish its files in this same round trip, even for an old phone.
-            v = if !automatic && blocked.reason == "conflict" {
+            v = if !automatic && !self.cfg.read().autopilot.auto_resolve_conflicts && blocked.reason == "conflict" {
                 self.with_inspection(blocked)
             } else { blocked };
         }
@@ -867,51 +900,27 @@ fn conflicted(
         .conflicts()?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(
-        !entries.is_empty() && entries.len() <= 64,
+        !entries.is_empty() && entries.len() <= 256,
         "Inspect these conflicts on the owning desktop"
     );
     let mut files = Vec::new();
     for (i, c) in entries.into_iter().enumerate() {
-        let ours = c.our.context("Delete or rename needs manual review")?;
-        let theirs = c.their.context("Delete or rename needs manual review")?;
-        let p = std::str::from_utf8(&ours.path)?.to_string();
-        ensure!(
-            ours.path == theirs.path
-                && ours.mode == 0o100644
-                && theirs.mode == ours.mode
-                && safe(&p, role)
-                && matches!(
-                    Path::new(&p).extension().and_then(|s| s.to_str()),
-                    Some(
-                        "cs" | "md"
-                            | "txt"
-                            | "hlsl"
-                            | "shader"
-                            | "uss"
-                            | "uxml"
-                            | "asmdef"
-                            | "json"
-                            | "rs"
-                            | "ts"
-                            | "js"
-                    )
-                ),
-            "Use the desktop resolver for binary, renamed or Unity object files"
-        );
-        for oid in [ours.id, theirs.id] {
-            let b = repo.find_blob(oid)?;
-            ensure!(
-                !b.is_binary() && b.size() < 1_000_000,
-                "Manual review needed"
-            );
+        let item=c.our.as_ref().or(c.their.as_ref()).context("Missing conflict versions")?;
+        let p=std::str::from_utf8(&item.path)?.to_owned();
+        let whole=draft::whole_only(&p);
+        ensure!(safe(&p, role) && (whole || matches!(
+            Path::new(&p).extension().and_then(|s|s.to_str()),Some("cs"|"md"|"txt"|"hlsl"|"shader"|"uss"|"uxml"|"asmdef"|"json"|"rs"|"ts"|"js"))),
+            "Restricted file type");
+        for e in [c.our.as_ref(),c.their.as_ref(),c.ancestor.as_ref()].into_iter().flatten() {
+            ensure!(e.path==item.path && e.mode==0o100644,"Renamed or special file");
+            let b=repo.find_blob(e.id)?;
+            ensure!(if whole {b.size()<=8388608} else {!b.is_binary() && b.size()<1000000},"Large or binary source");
         }
-        files.push(RepairFile {
-            path: p.clone(),
-            change: "conflict".into(),
-            local: Some(ours.id.to_string()),
-            committed: Some(theirs.id.to_string()),
-        });
+        files.push(RepairFile{path:p.clone(),change:"conflict".into(),local:c.our.as_ref().map(|e|e.id.to_string()),committed:c.their.as_ref().map(|e|e.id.to_string())});
         if let Some(picks) = choices {
+            ensure!(!whole,"Asset selections require a validated patch");
+            let ours=c.our.context("Missing local version")?;
+            let theirs=c.their.context("Missing task version")?;
             let mut entry = match picks.get(i).map(String::as_str) {
                 Some("role") => ours,
                 Some("task") => theirs,
