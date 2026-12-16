@@ -26,6 +26,7 @@ pub(super) struct Take {
     pub image: Arc<RenderImage>,
 }
 pub(super) struct Set {
+    pub detached: bool,
     pub source: PathBuf,
     pub kind: AssetKind,
     pub takes: Vec<Take>,
@@ -245,8 +246,23 @@ fn image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
-pub(super) fn build(root: &Path, source: PathBuf) -> Result<Set> {
-    let bytes = forge::read_source(root, &source)?;
+pub(super) fn build(root: &Path, source: PathBuf, pending: Option<&forge::Pending>) -> Result<Set> {
+    let original = forge::read_source(root, &source);
+    if let Some(p) = pending {
+        if let Ok(bytes) = original.as_ref() {
+            if forge::digest(bytes) == p.origin.sha256 {
+                if let Ok(set) = decode(source.clone(), bytes, false) {
+                    if set.takes.iter().any(|t| t.sha == p.item.sha256) {
+                        return Ok(set);
+                    }
+                }
+            }
+        }
+        return decode(source, &forge::staged_preview(root, p)?, true);
+    }
+    decode(source, &original?, false)
+}
+fn decode(source: PathBuf, bytes: &[u8], detached: bool) -> Result<Set> {
     let ext = source
         .extension()
         .and_then(|s| s.to_str())
@@ -266,12 +282,17 @@ pub(super) fn build(root: &Path, source: PathBuf) -> Result<Set> {
     } else {
         None
     };
-    for i in 0..4 {
+    for i in 0..if detached { 1 } else { 4 } {
         let (title, detail, body) = if i == 0 {
             (
-                "Original",
-                "Source · read only".to_owned(),
-                std::borrow::Cow::Borrowed(bytes.as_slice()),
+                if detached { "Staged copy" } else { "Original" },
+                if detached {
+                    "Approval unavailable"
+                } else {
+                    "Source · read only"
+                }
+                .to_owned(),
+                std::borrow::Cow::Borrowed(bytes),
             )
         } else if kind == AssetKind::Audio {
             let (label, db) = [("Soft", -3.), ("Quiet", -6.), ("Distant", -12.)][i - 1];
@@ -374,6 +395,7 @@ pub(super) fn build(root: &Path, source: PathBuf) -> Result<Set> {
         });
     }
     Ok(Set {
+        detached,
         source,
         kind,
         takes,

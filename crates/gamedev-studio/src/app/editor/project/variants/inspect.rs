@@ -40,6 +40,11 @@ impl StudioApp {
         let v = &self.editor.variants;
         let set = v.set.as_ref()?;
         let take = set.takes.get(v.selected)?;
+        if set.detached {
+            return Some(
+                label("Staged file only · Restore the unchanged source to approve.").text_xs(),
+            );
+        }
         let source = &set.takes[0];
         let mut card = div()
             .flex()

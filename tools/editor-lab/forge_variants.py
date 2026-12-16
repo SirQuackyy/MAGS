@@ -105,8 +105,8 @@ def run(args):
     need(head() == base and a[-2]["confirm"] and not a[-1]["confirm"]
          and a[-1]["pending"] == a[-1]["sha"] == sha(staged.read_bytes()), "Cancel mutated review")
     git("checkout", "-qb", "different-branch")
-    stale = replay("stale", 4)
-    need(not stale[1]["approve"] and not stale[-1]["pending"] and head() == base, "Stale branch")
+    stale = replay("stale", 5)
+    need(stale[2]["pending"] == a[-1]["pending"] and not stale[2]["approve"] and not stale[-1]["pending"] and head() == base, "Stale branch")
     git("checkout", "-q", "art/forge")
     a = replay("stage", 12, "restage")
     b = replay("approve", 6)

@@ -108,7 +108,13 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
-        "stale" => &["open", "variant-discard", "variant-confirm", "finish"],
+        "stale" => &[
+            "forge",
+            "resume",
+            "variant-discard",
+            "variant-confirm",
+            "finish",
+        ],
         "approve-image" => &[
             "image",
             "open",
@@ -208,6 +214,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 return None;
             }
             let target = match step {
+                "forge" => point(px(335.),px(508.)),
                 "open" => point(px(767.), px(702.)),
                 "image" => point(px(280.), px(592.)),
                 "audio" => point(px(280.), px(665.)),

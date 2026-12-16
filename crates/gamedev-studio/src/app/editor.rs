@@ -920,6 +920,7 @@ impl StudioApp {
             visible && self.tab == Tab::Cutscenes && !self.palette_open,
             cx,
         );
+        if visible && self.tab==Tab::Forge { self.observe_forge(cx); }
         let e = &mut self.editor;
         let reset = e
             .link
@@ -976,7 +977,7 @@ impl StudioApp {
         } else if visible {
             e.project.animate(cx);
         }
-        if self.tab != Tab::Forge && e.variants.source.is_some() {
+        if self.tab != Tab::Forge && e.variants.active() {
             e.variants.close(cx);
         }
         if self.tab != Tab::Review && e.outputs.root.is_some() {

@@ -12,6 +12,7 @@ use studio_core::{
 mod input;
 mod inspect;
 mod recipe;
+mod shelf;
 mod verify;
 use super::super::shortcuts::Command;
 pub(super) use recipe::supported;
@@ -21,6 +22,7 @@ use recipe::Set;
 pub(in crate::app::editor) struct Variants {
     pub(in crate::app::editor) source: Option<PathBuf>,
     root: Option<PathBuf>,
+    shelf: Option<shelf::Shelf>,
     set: Option<Arc<Set>>,
     viewer: Option<Entity<AssetPreview>>,
     history: forge::History,
@@ -42,6 +44,9 @@ enum Act {
 }
 
 impl Variants {
+    pub(in crate::app::editor) fn active(&self) -> bool {
+        self.source.is_some() || self.shelf.is_some()
+    }
     pub(in crate::app::editor) fn close(&mut self, cx: &mut Context<StudioApp>) {
         if let Some(v) = self.viewer.take() {
             v.update(cx, |v, cx| v.clear(cx));
@@ -158,7 +163,7 @@ impl StudioApp {
                     } else {
                         forge::History::default()
                     };
-                    let set = recipe::build(&root, path)?;
+                    let set = recipe::build(&root, path, history.pending.as_ref())?;
                     anyhow::Ok((set, history))
                 })
                 .await;
@@ -176,7 +181,7 @@ impl StudioApp {
                             .map(|p| p.item.sha256.as_str())
                             .or(history.current.as_deref())
                             .and_then(|sha| set.takes.iter().position(|t| t.sha == sha))
-                            .unwrap_or(1);
+                            .unwrap_or(1.min(set.takes.len() - 1));
                         v.set = Some(Arc::new(set));
                         v.history = history;
                         v.choose(index, cx);
@@ -202,6 +207,9 @@ impl StudioApp {
         let v = &mut self.editor.variants;
         let Some(set) = v.set.clone() else { return };
         if !v.history.writable || v.busy.is_some() || v.root.as_ref() != Some(&root) || v.error {
+            return;
+        }
+        if set.detached && action != Act::Discard {
             return;
         }
         let index = v.selected;
@@ -287,6 +295,10 @@ impl StudioApp {
                     Ok(Ok((message, history))) => {
                         v.history = history;
                         v.notice = Some(message);
+                        if action == Act::Discard && v.set.as_ref().is_some_and(|set| set.detached)
+                        {
+                            v.close(cx);
+                        }
                         if action == Act::Approve {
                             app.editor.refresh_project(cx);
                         }
@@ -328,6 +340,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
+            .when_some(self.staged_list(cx), |d, list| d.child(list))
             .child(row().child(chip("Local", OK)).child("Create variants"))
             .child(label(
                 "Choose a GLB, PNG or WAV below, or select one in Project.",
@@ -571,7 +584,8 @@ impl StudioApp {
             let (branch, head) = p.plan.base().unwrap();
             let change = &p.plan.files[0];
             let matches = p.item.sha256 == selected.sha && set.takes[0].sha == p.origin.sha256;
-            let changed = p.origin.sha256 != set.takes[0].sha
+            let changed = set.detached
+                || p.origin.sha256 != set.takes[0].sha
                 || p.item.auto_report["stagedBranch"] != branch
                 || p.item.auto_report["stagedHead"] != head
                 || p.item.auto_report["previous"]
@@ -621,7 +635,13 @@ impl StudioApp {
                 if !restore {
                     bar = bar.child(action("variant-discard", "Discard…", Act::Discard, cx));
                 }
-                if changed && !restore {
+                if set.detached {
+                    bar = bar.child(
+                        label("Source unavailable or changed. Only the staged copy is shown.")
+                            .text_xs()
+                            .text_color(rgb(WARN)),
+                    );
+                } else if changed && !restore {
                     bar = bar.child(
                         label("Source, branch or target changed. Discard and restage.")
                             .text_xs()

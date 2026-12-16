@@ -190,6 +190,43 @@ fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
     })
 }
 
+/// Index only. Opening a row must still verify the full import plan.
+pub fn pending_sources(root: &Path) -> Result<Vec<(Origin, i64)>> {
+    if import::target(root)?.is_none()
+        || !git_dir(root)?.join("mags-forge-v1.sqlite").try_exists()?
+    {
+        return Ok(Vec::new());
+    }
+    let q = open(root)?;
+    q.db.review_items(Some(ReviewStatus::Pending))?
+        .into_iter()
+        .rev()
+        .filter(|row| row.worktree == q.root && row.idea_id == SERIES)
+        .map(|row| {
+            let src = origin(&row)?;
+            ensure!(
+                src.source.starts_with("Assets") && row.path == stage_path(&src.source, row.kind)?,
+                "Invalid Forge entry"
+            );
+            Ok((src, row.revision.into()))
+        })
+        .collect()
+}
+
+/// Read the exact pending revision for inspection if its source was moved or deleted.
+pub fn staged_preview(root: &Path, shown: &Pending) -> Result<Vec<u8>> {
+    let q = open(root)?;
+    let now = recheck(&q, shown)?;
+    let file = plain(&q.root, Path::new(&now.item.path))?;
+    let mut data = Vec::new();
+    File::open(file)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= LIMIT && digest(&data) == now.item.sha256,
+        "Staged copy changed"
+    );
+    Ok(data)
+}
+
 // Browsing a project with no history never creates a queue or touches Git.
 pub fn history(root: &Path, source: &Path) -> Result<History> {
     let Ok(Some(base)) = import::target(root) else {
@@ -553,6 +590,22 @@ mod tests {
         assert!(send(root, &o).is_err());
         fs::remove_file(&dest).unwrap();
         assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn missing_source_stays_discoverable_and_discardable_without_approval() {
+        let (tmp, o) = fixture();
+        let r = tmp.path();
+        assert!(pending_sources(r).unwrap().is_empty());
+        assert!(!git_dir(r).unwrap().join("mags-forge-v1.sqlite").exists());
+        let v = send(r, &o).unwrap();
+        fs::remove_file(r.join(&o.source)).unwrap();
+        assert_eq!(pending_sources(r).unwrap(), vec![(o, 1)]);
+        assert_eq!(staged_preview(r, &v).unwrap(), b"copper");
+        assert!(approve(r, &v).is_err());
+        discard(r, &v).unwrap();
+        assert!(staged_preview(r, &v).is_err());
+        assert!(pending_sources(r).unwrap().is_empty());
     }
 
     #[test]
