@@ -192,33 +192,53 @@ namespace Studio.AgentBridge
             }
         }
 
+        static void RequireGroup(int group)
+        {
+            if (Undo.GetCurrentGroup()!=group)
+                throw new CliException("Unity opened another Undo group. The Inspector change may have applied. Check Unity and refresh before editing again.");
+        }
+
         static void Change(GameObject go,string label,Action write)
         {
-            // One isolated synchronous group. Only revert our own operations
-            // if a native add, callback or validation changes the result.
-            Undo.IncrementCurrentGroup();
-            int group=Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName(label);
+            // A component callback can open an unrelated Undo group even on the
+            // Editor thread. Never collapse across groups or roll back a newer one.
+            var scene=go.scene;
+            int? group=null;
             applying=true;
             try
             {
+                Undo.IncrementCurrentGroup();
+                group=Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName(label);
                 write();
+                RequireGroup(group.Value);
                 Undo.FlushUndoRecordObjects();
-                if (!go || !go.scene.isLoaded) throw new CliException("The target changed during the edit.");
-                if (!go.scene.isDirty && !EditorSceneManager.IsPreviewScene(go.scene))
-                    EditorSceneManager.MarkSceneDirty(go.scene);
-                Undo.CollapseUndoOperations(group);
+                RequireGroup(group.Value);
+                if (!go || go.scene!=scene || !scene.isLoaded)
+                    throw new CliException("The target changed during the edit.");
+                if (!scene.isDirty && !EditorSceneManager.IsPreviewScene(scene))
+                    EditorSceneManager.MarkSceneDirty(scene);
+                RequireGroup(group.Value);
             }
             catch
             {
-                Undo.FlushUndoRecordObjects();
-                Undo.RevertAllDownToGroup(group);
+                if (group.HasValue)
+                {
+                    RequireGroup(group.Value);
+                    Undo.FlushUndoRecordObjects();
+                    RequireGroup(group.Value);
+                    Undo.RevertAllDownToGroup(group.Value);
+                }
                 throw;
             }
             finally
             {
-                applying=false;
-                Undo.IncrementCurrentGroup();
+                try
+                {
+                    if (group.HasValue && Undo.GetCurrentGroup()==group.Value)
+                        Undo.IncrementCurrentGroup();
+                }
+                finally { applying=false; }
             }
         }
 

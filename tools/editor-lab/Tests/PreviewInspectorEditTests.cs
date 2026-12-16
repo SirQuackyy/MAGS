@@ -132,6 +132,70 @@ public class PreviewInspectorEditTests
         Assert.IsTrue(box.enabled);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ComponentCallbackKeepsItsOwnUndoGroupEvenWhenTheEditFails(bool reject)
+    {
+        var other=new GameObject("Unrelated callback target");
+        SceneManager.MoveGameObjectToScene(other,scene);
+        try
+        {
+            int callbackGroup=-1;
+            void Callback()
+            {
+                Undo.IncrementCurrentGroup();
+                callbackGroup=Undo.GetCurrentGroup();
+                Undo.RegisterCompleteObjectUndo(other.transform,"Unrelated callback");
+                other.transform.position=Vector3.right;
+            }
+            void Write()
+            {
+                Undo.RegisterCompleteObjectUndo(box,"Inspector edit");
+                box.enabled=false;
+                Callback();
+                if (reject) throw new InvalidOperationException("Validation failed after callback");
+            }
+            var error=Assert.Throws<TargetInvocationException>(()=>
+                Call(edit,"Change",go,"Inspector edit",(Action)Write));
+            Assert.AreEqual("CliException",error.InnerException?.GetType().Name);
+            StringAssert.Contains("may have applied",error.InnerException.Message);
+            Assert.AreEqual(callbackGroup,Undo.GetCurrentGroup());
+            Assert.AreEqual(Vector3.right,other.transform.position);
+            Assert.IsFalse(box.enabled);
+            Undo.PerformUndo();
+            Assert.AreEqual(Vector3.zero,other.transform.position);
+            Assert.IsFalse(box.enabled,"Undoing the callback must leave the Inspector edit intact.");
+            Undo.PerformUndo();
+            Assert.IsTrue(box.enabled);
+        }
+        finally
+        {
+            Undo.ClearUndo(other.transform);
+            Object.DestroyImmediate(other);
+        }
+    }
+
+    [Test]
+    public void RejectedEditRevertsOnlyItsOwnGroupAndLeavesInspectorUsable()
+    {
+        Apply(Set(box,"m_Center","[3,0,0]"));
+        void Write()
+        {
+            Undo.RegisterCompleteObjectUndo(box,"Rejected Inspector edit");
+            box.enabled=false;
+            throw new InvalidOperationException("Validation failed");
+        }
+        var error=Assert.Throws<TargetInvocationException>(()=>
+            Call(edit,"Change",go,"Rejected Inspector edit",(Action)Write));
+        Assert.IsInstanceOf<InvalidOperationException>(error.InnerException);
+        Assert.IsTrue(box.enabled);
+        Assert.AreEqual(Vector3.right*3,box.center);
+        Undo.PerformUndo();
+        Assert.AreEqual(Vector3.zero,box.center);
+        Apply(Request(box,"toggle",",\"value\":false"));
+        Assert.IsFalse(box.enabled);
+    }
+
     [Test]
     public void AddThenRemoveUseDistinctUndoStepsAndNoImplicitDependencies()
     {
