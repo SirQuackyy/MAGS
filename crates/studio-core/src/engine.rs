@@ -72,6 +72,8 @@ mod phone_merge;
 mod merge_checks;
 mod checked_merge;
 pub use checked_merge::CheckedMerge;
+mod merge_repair;
+pub use merge_repair::RepairView;
 mod companion_reports;
 /// Release manager: version, go/no-go checklist, release branch + tag, hotfix branches.
 pub mod release;
@@ -105,6 +107,7 @@ pub struct Studio {
     running: Mutex<HashSet<(String, String)>>,
     pause_signals: Mutex<HashMap<(String, String), watch::Sender<bool>>>,
     executing: Mutex<HashSet<String>>,
+    approved_repair: Mutex<HashMap<String, RepairView>>,
     tool_requests: Arc<Mutex<Approvals>>,
     secret_env: Mutex<Vec<(String, String)>>,
     /// Resolved capability tool executables (from the app's detection) whose folders go on PATH,
@@ -211,6 +214,7 @@ impl Studio {
             running: Default::default(),
             pause_signals: Default::default(),
             executing: Default::default(),
+            approved_repair: Default::default(),
             tool_requests: Arc::new(Mutex::new(Approvals::load(&root, crate::config::studio_config_dir()))),
             secret_env: Default::default(),
             tool_paths: Default::default(),
@@ -1525,7 +1529,9 @@ impl Studio {
         let ticket = format!("mags-desktop-run:{id}");
         if self.db.meta_get(&ticket)?.is_some() { return Ok(()); }
         let result = async {
-            if matches!(op.as_str(),"cancel-workflow"|"delete-workflow") {
+            if op.starts_with("repair-") {
+                self.clone().repair_command(idea,op,revision,prompt,Some(ticket.clone())).await?;
+            } else if matches!(op.as_str(),"cancel-workflow"|"delete-workflow") {
                 anyhow::ensure!(prompt.is_empty(),"Unexpected task");
                 self.end_checked(&idea,op=="delete-workflow",Some((&ticket,&revision)))?;
             } else if matches!(op.as_str(), "pause-workflow" | "resume-workflow" | "pause-task" | "resume-task") {

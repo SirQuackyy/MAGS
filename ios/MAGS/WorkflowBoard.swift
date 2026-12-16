@@ -1651,6 +1651,193 @@ private struct MergeCheckRows:View {
     }
 }
 
+private struct MergeRecovery:View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,idea:String
+    @State private var detail:RepairDetail?
+    @State private var loaded=""
+    @State private var status=""
+    @State private var submitting=false
+    @State private var approval:RepairOffer?
+    @State private var showApproval=false
+    @State private var destination=""
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var receiptFeed=""
+    @State private var advice=""
+    @State private var cloudJob=""
+    @State private var showFiles=false
+    private var host:DesktopDevice?{
+        studio.space?.scope==scope ? studio.devices.first{$0.feed==feed}:nil
+    }
+    private var offer:RepairOffer? {host?.repairs?.first{$0.id==idea && $0.stage != "advice"}}
+    private var verified:RepairDetail? {loaded==offer?.digest ? detail:nil}
+    private var target:String {destination.isEmpty ? feed:destination}
+    private var peers:[DesktopDevice] {studio.devices.filter{$0.online && $0.feed != feed && $0.repairs != nil}}
+    private var revision:String { [scope,feed,idea,host?.session ?? "",offer?.digest ?? ""].joined(separator:"|") }
+    private var cloudDraft:Draft?{
+        guard let v=verified,let base=studio.space,base.scope==scope,let profile=studio.profile,
+              let draft=try? v.consultation(in:base,profile:profile),profile.permits(draft) else{return nil}
+        return draft
+    }
+    private var latest:DesktopDevice.Receipt?{
+        guard let ticket=receipt else{return nil}
+        return studio.devices.first{$0.feed==receiptFeed}?.confirmed(ticket) ?? ticket
+    }
+    private var canSend:Bool {host?.ready==true && !submitting && offer?.busy==false && latest?.state != "queued"}
+    var body:some View {
+        Section {
+            Label(studio.desktopName(feed),systemImage:"desktopcomputer").font(.headline)
+            if host?.online != true {
+                Text("Waiting for the owning desktop to reconnect. Your tasks and any saved plan are preserved.")
+            }else if let v=verified,let offer{
+                Text(v.explanation).font(.subheadline)
+                if v.qa{Label("QA reported a failed verdict. Check the QA task before merging.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.footnote)}
+                if let backup=v.backup{
+                    DisclosureGroup("Local Git backup"){
+                        Text(backup).font(.caption.monospaced()).textSelection(.enabled)
+                        Text("The original edits remain recoverable on the owning desktop.").font(.footnote)
+                    }
+                }
+                if offer.busy{
+                    ProgressView(offer.stage=="checking" ? "Rechecking merge…":"Inspecting the changes…")
+                }else{
+                    if ["interrupted","failed","remaining"].contains(v.stage){
+                        Label(v.stage=="interrupted" ? "Interrupted. Inspect current files to continue.":v.stage=="failed" ? "Recovery stopped. Inspect again or check the desktop log.":"A check still needs attention.",systemImage:"exclamationmark.circle")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                    if !v.files.isEmpty{
+                        Button {showFiles=true} label:{
+                            Label("Compare \(v.files.count) files",systemImage:"doc.on.doc")
+                        }
+                    }
+                    if !v.recommendation.isEmpty{
+                        Text(v.recommendation).font(.subheadline)
+                        if !v.findings.isEmpty{Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)}
+                    }
+                    if v.stage=="review"{
+                        Text(v.agent=="resolve" ? "Apply the selected file versions to the role branch and keep both parent commits. A final project merge still requires review.":"Save every listed edit in a local Git backup, set those edits aside and check the completed branches. The final project merge remains a separate decision.").font(.footnote)
+                        Button{showFiles=true} label:{Label("Review proposed repair",systemImage:"checklist")}.disabled(!canSend)
+                        Button("Dismiss plan"){send("repair-dismiss")}.disabled(!canSend)
+                    }else{
+                        Button{send("repair-inspect")} label:{Label("Inspect conflicts",systemImage:"doc.text.magnifyingglass")}.disabled(!canSend)
+                        if !v.files.isEmpty && v.reason=="edits"{
+                            Button{send("repair-prepare")} label:{Label("Prepare a backup plan",systemImage:"archivebox")}.disabled(!canSend)
+                        }
+                    }
+                    agent(v)
+                    Button{send("repair-recheck")} label:{Label("Recheck merge",systemImage:"arrow.triangle.2.circlepath")}.disabled(!canSend)
+                }
+            }else if offer != nil && loaded != offer?.digest{
+                ProgressView("Loading recovery options…")
+            }else{
+                Text(offer==nil ? "This desktop hasn’t offered a repair yet. Open MAGS 49 or later on the owning computer.":"The recovery details couldn’t be verified. Refresh checks to try again.").font(.footnote)
+            }
+            if let last=latest{Text(last.message).font(.footnote).foregroundStyle(.secondary)}
+            if !status.isEmpty{Text(status).font(.footnote)}
+            if !advice.isEmpty{Text(advice).font(.footnote)}
+        } header:{Text("Merge recovery")} footer:{
+            Text("Only the owning desktop can change its working files. Completed tasks stay done. Review and failure notifications follow your alert settings.")
+        }.task(id:revision){await load()}
+        .task(id:peerKey){await loadAdvice()}
+        .sheet(isPresented:$showFiles){comparison}
+    }
+    @ViewBuilder private func agent(_ v:RepairDetail)->some View{
+        Picker("Review on",selection:$destination){
+            Text(studio.desktopName(feed)+" · Owner").tag("")
+            ForEach(peers){d in Text(studio.desktopName(d.feed)).tag(d.feed)}
+            if cloudDraft != nil{Text("Cloud · Advice only").tag("cloud")}
+        }
+        if target != feed{
+            Text(target=="cloud" ? "A cloud agent reviews the synced checkpoint and file list. Usage may be billed. Find its report in cloud tasks.":"Ask another connected desktop for a read-only second opinion.").font(.caption).foregroundStyle(.secondary)
+        }
+        Button{
+            if target=="cloud"{Task{await cloud()}}
+            else{send(target==feed ? "repair-plan":"repair-consult")}
+        }label:{Label(target==feed ? "Fix with agent":"Request second opinion",systemImage:"wand.and.stars")}
+        .disabled(!canSend || (target=="cloud" && (cloudDraft==nil || !cloudJob.isEmpty)) || (target != "cloud" && target != feed && !peers.contains{$0.feed==target && $0.ready}))
+    }
+    private var comparison:some View{
+        NavigationStack {
+            List{
+                if let v=verified,let o=offer{
+                    Section{
+                        Text(v.explanation)
+                        if !v.recommendation.isEmpty{Text(v.recommendation)}
+                        Text("Local and task IDs identify the exact file contents. Different IDs require review.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("Affected files · \(v.files.count)"){
+                        ForEach(v.files){f in
+                            DisclosureGroup{
+                                Text("Local   "+(f.local ?? "Deleted")).textSelection(.enabled)
+                                Text("Task    "+(f.committed ?? "Missing")).textSelection(.enabled)
+                            }label:{
+                                VStack(alignment:.leading,spacing:4){
+                                    Text(f.path).font(.subheadline).textSelection(.enabled)
+                                    Text(f.label).font(.caption).foregroundStyle(.secondary)
+                                    if v.agent=="resolve",let index=v.files.firstIndex(where:{$0.path==f.path}),v.choices.indices.contains(index){
+                                        Text(v.choices[index]=="task" ? "Keep completed task version":"Keep current role version").font(.caption.bold()).foregroundStyle(.blue)
+                                    }
+                                }
+                            }.font(.caption.monospaced())
+                        }
+                    }
+                    if v.stage=="review"{
+                        Section{
+                            Button(v.agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"){approval=o;showApproval=true}.disabled(!canSend)
+                            .confirmationDialog(v.agent=="resolve" ? "Apply the reviewed choices on "+studio.desktopName(feed)+"?":"Set aside all \(v.files.count) edits on \(studio.desktopName(feed))?",isPresented:$showApproval,titleVisibility:.visible){
+                                Button(v.agent=="resolve" ? "Apply choices and recheck":"Save backup and recheck"){guard let a=approval,a==offer else{status="The review changed. Inspect again.";return};showFiles=false;send("repair-apply",expected:a)}
+                                Button("Cancel",role:.cancel){}
+                            }message:{Text(v.agent=="resolve" ? "Both parent commits are preserved. Only the reviewed versions will be used. No final merge is approved.":"Use the completed task commits for integration. The listed edits will be saved separately on this desktop. No project merge is approved.")}
+                        }
+                    }
+                }else{Text("The comparison changed. Close and reopen to review the current version.")}
+            }.navigationTitle("Review changes").navigationBarTitleDisplayMode(.inline)
+                .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){showFiles=false}}}
+        }
+    }
+    private func load() async{
+        let key=revision
+        detail=nil;loaded=""
+        guard let o=offer else{return}
+        do{
+            let bytes=try await studio.client().object(scope,o.digest)
+            guard !Task.isCancelled,key==revision else{return}
+            detail=try o.verified(bytes);loaded=o.digest
+        }catch{if key==revision && !Task.isCancelled{loaded=o.digest}}
+    }
+    private var peerKey:String{
+        guard let d=peers.first(where:{$0.feed==target}) else{return ""}
+        return d.repairs?.first{$0.id==idea && $0.stage=="advice"}?.digest ?? ""
+    }
+    private func loadAdvice()async{
+        advice=""
+        guard !peerKey.isEmpty,let p=peers.first(where:{$0.feed==target})?.repairs?.first(where:{$0.digest==peerKey}),
+              let bytes=try? await studio.client().object(scope,p.digest),let v=try? p.verified(bytes),
+              !Task.isCancelled,v.binding==offer?.digest else{return}
+        advice=studio.desktopName(target)+" · "+v.recommendation+" "+v.findings.joined(separator:", ")
+    }
+    private func send(_ op:String,expected:RepairOffer?=nil){
+        guard canSend,let device=host,let o=offer,let v=verified,let base=studio.space,base.scope==scope,
+              expected==nil || expected==o,op != "repair-apply" || (expected==o && v.stage=="review"),
+              let dest=studio.devices.first(where:{$0.feed==(op=="repair-consult" ? target:feed)}) else{return}
+        submitting=true;status="";let ticket=UUID()
+        Task{
+            defer{submitting=false}
+            do{
+                let reply=try await studio.client().requestRepair(op,offer:o,owner:device,target:dest,in:base,ticket:ticket)
+                receipt=reply;receiptFeed=dest.feed
+            }catch{status="Couldn’t confirm this request. Check the latest result before trying again."}
+            await studio.pollDesktops()
+        }
+    }
+    private func cloud()async{
+        guard !submitting,let draft=cloudDraft,cloudJob.isEmpty else{return}
+        submitting=true;defer{submitting=false}
+        do{try await studio.submitTask(draft);cloudJob=draft.id;status="Cloud review queued. Open cloud tasks for the report."}
+        catch{status="Cloud review unavailable. Try the owning desktop."}
+    }
+}
+
 struct WorkflowMergeChecks:View {
     @EnvironmentObject private var studio:Studio
     let run:DesktopActivity.Run
@@ -1721,8 +1908,11 @@ struct WorkflowMergeChecks:View {
                 Label("Refresh checks",systemImage:"arrow.clockwise")
             }.disabled(studio.space?.scope != scope)
         } header:{Text("Merge checks")} footer:{
-            Text("Reports are read-only. Only a live, verified set of changes can be approved.")
+            Text("Refresh downloads the latest results. Recheck merge runs the checks on the owning desktop.")
         }.task(id:version){await load()}
+        if (current ?? run).mergeBlocked{
+            MergeRecovery(feed:feed,scope:scope,idea:run.id).id(scope+feed+run.id)
+        }
     }
     private func load() async {
         let key=version

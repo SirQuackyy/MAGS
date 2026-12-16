@@ -156,6 +156,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("SETUP.md", "Setting up MAGS"),
     ("cloud-sync.md", "Cloud sync and iPhone pairing"),
     ("companion-recovery.md", "Companion recovery, pause, task handoff and results"),
+    ("merge-recovery.md", "Merge recovery, conflict review, backups and rechecks"),
     ("FEATURES.md", "Features — the full catalog"),
     ("project-layout.md", "Project layout & role ownership"),
     ("agentbridge-protocol.md", "Unity bridge protocol"),

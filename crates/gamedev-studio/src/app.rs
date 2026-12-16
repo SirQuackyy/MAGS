@@ -65,6 +65,8 @@ mod dubbing;
 mod items;
 mod progression;
 mod settings;
+#[cfg(target_os = "macos")]
+pub(crate) use settings::trusted_adapter;
 mod soak;
 mod timeline;
 mod tutorial;

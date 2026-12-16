@@ -383,7 +383,8 @@ impl StudioApp {
                                         next_report=std::time::Instant::now()+std::time::Duration::from_secs(60);
                                     }
                                     let live=active.clone();
-                                    if let Ok((assets,merges))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges())).await {
+                                    if let Ok((assets,merges,repairs))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges(),live.phone_repairs())).await {
+                                        response["repairs"]=repairs;
                                         response["merges"]=merges;
                                         response["assets"]=assets;
                                     }
@@ -879,7 +880,7 @@ impl StudioApp {
     }
 }
 
-fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> bool {
+pub(crate) fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
     let Some(id) = name.strip_prefix("mags-route-").and_then(|n| n.strip_suffix(std::env::consts::EXE_SUFFIX)) else { return false };
     path.is_absolute() && path.parent() == Some(dir) && id.len() == 12

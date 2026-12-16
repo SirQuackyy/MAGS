@@ -362,12 +362,13 @@ extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
         struct ListReply: Decodable { let devices:[DesktopDevice] }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","handoff":"v1","phone":CompanionIdentity.installation])
+        let body=try JSONEncoder().encode(["op":"devices","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","handoff":"v1","phone":CompanionIdentity.installation])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   (d.pickups ?? []).allSatisfy(\.valid) && !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
+                  (d.repairs==nil || (d.online && d.supportsReview && (d.repairs?.count ?? 0)<=24 && d.repairs?.allSatisfy({$0.valid})==true && Set((d.repairs ?? []).map{$0.id}).count==d.repairs?.count)) &&
                   (d.merges==nil || (d.online && d.supportsReview && d.merges?.valid==true)) &&
                   (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
@@ -660,5 +661,21 @@ extension Transport {
         try handle.synchronize()
         complete=true
         return path
+    }
+}
+
+extension Transport {
+    func requestRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,in space:Workspace,ticket:UUID)async throws->DesktopDevice.Receipt{
+        guard RepairOffer.ops.contains(op),space.scope.isRef,owner.ready,owner.repairs?.contains(offer)==true,
+              offer.valid,!offer.busy,!["advice","passed"].contains(offer.stage),target.ready,target.repairs != nil,
+              let session=target.session,(target.feed != owner.feed)==(op=="repair-consult"),
+              (op != "repair-apply" || offer.stage=="review") else{throw Issue.stale}
+        let id=ticket.uuidString.lowercased()
+        var payload=["op":op,"id":id,"idea":offer.id,"session":session,"digest":offer.digest]
+        if op=="repair-consult"{payload["origin"]=owner.feed}
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST")
+        let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:bytes)
+        guard receipt.valid,receipt.op==op,receipt.id==id else{throw Issue.invalid}
+        return receipt
     }
 }
