@@ -118,7 +118,9 @@ impl Render for Floating {
                         .track_focus(&focus)
                         .on_action(cx.listener(StudioApp::editor_action))
                         .on_key_down(cx.listener(StudioApp::editor_key))
+                        .relative()
                         .child(s.editor_content(w, cx, Some(group)))
+                        .when_some(s.component_overlay(w, cx), |d, overlay| d.child(overlay))
                         .into_any_element(),
                 )
             })

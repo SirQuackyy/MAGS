@@ -187,6 +187,7 @@ impl StudioApp {
         let body = self.editor_content(w, cx, None);
         body.relative().when_some(self.layout_overlay(w, cx), |d, overlay| d.child(overlay))
             .when_some(self.rename_overlay(w, cx), |d, overlay| d.child(overlay))
+            .when_some(self.component_overlay(w, cx), |d, overlay| d.child(overlay))
     }
     pub(super) fn editor_content(
         &mut self,
@@ -260,6 +261,7 @@ impl StudioApp {
                     && !self.editor.detached(Group::Hierarchy)),
         );
         let tool_inspector = self.tool_inspector(cx);
+        let components = self.inspector_components(cx);
         if main && (self.palette_open || self.tab != Tab::Cutscenes) {
             self.cancel_storyboard_drag();
         }
@@ -667,6 +669,7 @@ impl StudioApp {
                     .child(format!("☀   Light        Intensity  {light:.2}"));
             }
         }
+        inspector = inspector.child(components);
         let inspector = {
             col().flex_1().child(
                 div()

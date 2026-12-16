@@ -12,6 +12,7 @@ mod align;
 mod build_profile;
 mod camera;
 mod cached_still;
+mod components;
 mod floating;
 mod gizmo;
 mod hierarchy;
@@ -427,7 +428,7 @@ async fn work(
             _=interval.tick()=>{
                 if rx.is_closed(){break}
                 if modern {
-                    let state=editor.request("editor_objects",json!({"action":"status"})).await?;
+                    let state=editor.request("editor_objects",json!({"action":"status","componentOverview":true})).await?;
                     tx.send(Reply::Poll(state)).await?;
                 } else {
                     let heartbeat=editor.validate()?;
@@ -531,6 +532,7 @@ pub(super) struct Editor {
     legacy: bool,
     lab: Option<PathBuf>,
     opening_unity: bool,
+    components: components::Components,
     #[cfg(debug_assertions)]
     unity_focus_requests: usize,
     #[cfg(debug_assertions)]
@@ -956,6 +958,11 @@ impl Editor {
                         },
                         result.is_ok()
                     );
+                }
+                if let Operation::Objects(args) = &op {
+                    if args["action"] == "inspect" {
+                        self.components.receipt(args, &result);
+                    }
                 }
                 self.message = self.with_save_notice(format!("Unity replied in {ms} ms"));
                 let v = match result {
@@ -1471,6 +1478,7 @@ impl StudioApp {
         }
         while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
             e.received(update);
+            e.components.update(&e.state, e.connected);
             cx.notify();
         }
         if e.last_refresh

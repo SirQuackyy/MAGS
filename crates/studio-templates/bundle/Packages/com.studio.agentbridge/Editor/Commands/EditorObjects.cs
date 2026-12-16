@@ -136,7 +136,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
-                ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
+                ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
@@ -221,7 +221,21 @@ namespace Studio.AgentBridge
                 throw new CliException("Editor changed or busy");
             var state=State();
             var op=CliArgs.RequireStr(args,"action");
-            if (op=="status") return state;
+            if (op=="status")
+            {
+                if ((bool?)args["componentOverview"]==true && state["selection"] is JObject && Selection.activeGameObject)
+                {
+                    // Inspector failures must not disconnect the camera or hierarchy.
+                    try
+                    {
+                        var go=Selection.activeGameObject;
+                        state["inspectorStamp"]=InspectorCatalog.Stamp(go);
+                        state["inspector"]=EditorInspector.Read(go,new JObject());
+                    }
+                    catch (Exception) { state["inspectorError"]="Unable to inspect this selection. Refresh or open Unity."; }
+                }
+                return state;
+            }
             if (op=="assetUsage" || op=="assetVerify" || op=="assetLocate" || op=="assetPlan" || op=="assetMove")
             {
                 if (target && EditorApplication.timeSinceStartup<expires) throw new CliException("Finish the current gesture.");
@@ -269,6 +283,45 @@ namespace Studio.AgentBridge
             if ((long?)args["revision"]!=revision) throw new CliException("Stale revision. Refresh selection.");
             if (target && EditorApplication.timeSinceStartup>=expires) target=null;
             if (target && op!="commit") throw new CliException("An edit is in progress");
+            if (op=="inspect")
+            {
+                var go=Selection.activeGameObject;
+                if (!go || !go.scene.isLoaded || EditorUtility.IsPersistent(go) || (string)args["id"]!=Id(go) ||
+                    Selection.gameObjects.Length!=1 || PrefabStageUtility.GetCurrentPrefabStage()!=null)
+                    throw new CliException("Select one loaded scene object on the main stage.");
+                string command=CliArgs.RequireStr(args,"op");
+                if (command=="catalog") state["catalog"]=InspectorCatalog.Page(go,args);
+                else if (command=="read") state["inspector"]=EditorInspector.Read(go,args);
+                else
+                {
+                    if (EditorApplication.isPlaying || EditorSceneManager.IsPreviewScene(go.scene) ||
+                        ((go.hideFlags|go.transform.hideFlags)&HideFlags.NotEditable)!=0 || PrefabUtility.IsPartOfImmutablePrefab(go))
+                        throw new CliException("The selection is read only.");
+                    if (command!="add" && command!="remove" && command!="toggle" && command!="set")
+                        throw new CliException("Unknown Inspector action.");
+                    if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
+                    EditorInspectorEdit.Apply(go,args);
+                    revision++;
+                    state=State();
+                    state["componentEdited"]=true;
+                    // A failed readback cannot turn a committed write into a retry.
+                    if (go && go==Selection.activeGameObject)
+                    {
+                        try
+                        {
+                            var read=new JObject {["page"]=args["page"] ?? 0};
+                            if (command=="toggle" || command=="set") {
+                                read["key"]=args["key"];
+                                read["propertyPage"]=args["propertyPage"] ?? 0;
+                            }
+                            state["inspector"]=EditorInspector.Read(go,read);
+                        }
+                        catch (Exception) { state["inspectorError"]="Change applied. Refresh to inspect the result."; }
+                    }
+                }
+                if (go && go==Selection.activeGameObject) state["inspectorStamp"]=InspectorCatalog.Stamp(go);
+                return state;
+            }
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             if (op=="pick" && !EditorApplication.isPlaying && PrefabStageUtility.GetCurrentPrefabStage()==null)
             {

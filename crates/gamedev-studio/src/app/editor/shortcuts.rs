@@ -811,7 +811,7 @@ impl StudioApp {
             return;
         }
         let e = &mut self.editor;
-        if !e.enabled || e.keyboard.is_some() || e.library.open() || e.rename.is_some() {
+        if !e.enabled || e.keyboard.is_some() || e.library.open() || e.rename.is_some() || e.components.field_open() {
             return;
         }
         #[cfg(debug_assertions)]

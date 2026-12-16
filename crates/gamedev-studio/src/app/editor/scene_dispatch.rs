@@ -21,7 +21,7 @@ pub(super) fn same_project<T>(
 
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::Objects(args)
-        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView"))
+        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect"))
         || (args["action"] == "begin" && args.get("projection").is_some()))
 }
 

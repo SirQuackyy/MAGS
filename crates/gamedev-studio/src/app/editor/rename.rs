@@ -87,7 +87,7 @@ impl Editor {
 
 impl StudioApp {
     pub(in crate::app) fn rename_open(&self) -> bool {
-        self.editor.rename.is_some()
+        self.editor.rename.is_some() || self.editor.components.field_open()
     }
 
     pub(super) fn open_object_rename(&mut self, cx: &mut Context<Self>) {
