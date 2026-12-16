@@ -17,11 +17,14 @@ impl StudioApp {
             return;
         }
         self._tasks.push(cx.spawn(async move |this, cx| {
+            let case = std::env::var("MAGS_SAVE_AS_CASE").unwrap_or_default();
+            let untitled = case == "untitled";
+            let ctrl = if untitled { "ctrl-s" } else { "ctrl-shift-s" };
             let steps = [
                 "focus",
                 "ctrl-1",
-                "ctrl-shift-s",
-                "cmd-shift-s",
+                ctrl,
+                if untitled { "cmd-s" } else { "cmd-shift-s" },
                 "busy",
                 "ctrl-shift-s",
                 "held",
@@ -39,6 +42,23 @@ impl StudioApp {
                     if start.elapsed() > Duration::from_secs(20) {
                         println!("MAGS_INPUT_TIMEOUT {i}");
                         break None;
+                    }
+                    if case == "identity" && i == 3 {
+                        let lost = this.update(cx, |app, _| {
+                            let e = &app.editor;
+                            if !e.connected && !e.busy {
+                                println!("MAGS_SAVE_LOST {}", json!({
+                                    "connected": e.connected, "busy": e.busy,
+                                    "cancelled": e.message.contains("Save cancelled"),
+                                    "changed": e.message.contains("Unity session changed"),
+                                    "revision": e.state["revision"], "dirty": e.state["dirty"],
+                                }));
+                                return true;
+                            }
+                            false
+                        }).unwrap_or(true);
+                        if lost { break None; }
+                        continue;
                     }
                     let ready = this
                         .update(cx, |app, _| {
@@ -110,7 +130,7 @@ impl StudioApp {
                             );
                         }
                         key => {
-                            let key = if key == "busy" { "ctrl-shift-s" } else { key };
+                            let key = if key == "busy" { ctrl } else { key };
                             w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                         }
                     }

@@ -150,6 +150,17 @@ enum Reply {
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
+    SaveReceipt {
+        action: &'static str,
+        message: &'static str,
+        saved: bool,
+        start: Instant,
+    },
+    SaveReady {
+        state: Value,
+        message: &'static str,
+        saved: bool,
+    },
     Lost(String),
     Warning(String),
     Legacy(Value, Value),
@@ -173,6 +184,7 @@ async fn work(
     keys: Arc<AtomicU8>,
     activity: Arc<activity::Activity>,
     preview_size: PreviewSize,
+    save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
     tx.send(Reply::Connected(editor.version.clone())).await?;
@@ -337,6 +349,36 @@ async fn work(
             op=rx.recv()=>{
                 let Ok((op,start))=op else {break};
                 if rx.is_closed(){break}
+                if let Operation::Objects(args) = &op {
+                    if EditorSession::save_dialog(args) {
+                        ensure!(save_origin(&root), "Project changed. Reconnect before saving.");
+                        let action = if args["action"] == "save" { "save" } else { "saveAs" };
+                        let receipt = editor.request("editor_objects", args.clone()).await;
+                        let saved = receipt.is_ok();
+                        let message = match &receipt {
+                            Ok(_) => "Scene saved",
+                            Err(e) if e.to_string().lines().next() == Some("unity bridge error: Save cancelled") => "Save cancelled",
+                            Err(_) => "Save As unconfirmed. Check the scene in Unity before saving again.",
+                        };
+                        tx.send(Reply::SaveReceipt { action, message, saved, start }).await?;
+                        if rx.is_closed() { break; }
+                        let minimum = receipt.as_ref().ok().and_then(|v| v["revision"].as_u64())
+                            .or_else(|| args["revision"].as_u64()).unwrap_or_default();
+                        let status = editor.status_after_save(minimum).await;
+                        match status {
+                            Ok(state) if save_origin(&root) => {
+                                tx.send(Reply::SaveReady { state, message, saved }).await?;
+                                interval.reset();
+                            }
+                            other => {
+                                let reason = other.err().map(|e|e.to_string()).unwrap_or_else(||"Project changed. Reconnect.".into());
+                                tx.send(Reply::Lost(format!("{message} · {reason}"))).await?;
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let result=match &op {
                     Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
@@ -602,11 +644,21 @@ impl Editor {
             }
         }
     }
+    fn untitled_scene(state: &Value) -> bool {
+        state["selection"]["scene"]
+            .as_str()
+            .or_else(|| state["activeScene"].as_str())
+            == Some("")
+    }
+
     fn object(&mut self, action: &str, mut args: Value) {
         if !self.modern {
             return;
         }
         args["action"] = json!(action);
+        if action == "save" && Self::untitled_scene(&self.state) {
+            args["expectedEpoch"] = self.state["epoch"].clone();
+        }
         args["revision"] = self.state["revision"].clone();
         if args.get("id").is_none() {
             args["id"] = self.state["selection"]["id"].clone();
@@ -718,6 +770,33 @@ impl Editor {
                     if stale {
                         self.object("snapshot", json!({}));
                     }
+                }
+            }
+            Reply::SaveReceipt {
+                action,
+                message,
+                saved,
+                start,
+            } => {
+                if self.lab.is_some() {
+                    println!(
+                        "MAGS_RECEIPT {action:?} ok={saved} ms={}",
+                        start.elapsed().as_millis()
+                    );
+                }
+                // Keep the submit guard until the original session is ready.
+                self.message = format!("{message} · waiting for Unity…");
+            }
+            Reply::SaveReady {
+                state,
+                message,
+                saved,
+            } => {
+                self.busy = false;
+                self.state = state;
+                self.message = message.into();
+                if saved || self.state["treeRevision"] != self.tree_revision {
+                    self.object("snapshot", json!({}));
                 }
             }
             Reply::Warning(s) => self.message = s,
@@ -846,6 +925,22 @@ impl Editor {
             }
         }
     }
+}
+
+#[test]
+fn save_uses_the_selected_scene_before_the_active_scene() {
+    assert!(Editor::untitled_scene(
+        &json!({"activeScene": "", "selection": null})
+    ));
+    assert!(Editor::untitled_scene(
+        &json!({"activeScene": "Assets/Main.unity", "selection": {"scene": ""}})
+    ));
+    assert!(!Editor::untitled_scene(
+        &json!({"activeScene": "", "selection": {"scene": "Assets/Other.unity"}})
+    ));
+    assert!(!Editor::untitled_scene(
+        &json!({"activeScene": "Assets/Main.unity"})
+    ));
 }
 
 impl StudioApp {
@@ -1059,9 +1154,35 @@ impl StudioApp {
             e.project.configure(&root);
             e.refresh_project(cx);
             e.message = "Connecting to Unity…".into();
+            let backend = Arc::downgrade(&self.backend);
+            let owner = self.backend.studio().map(|s| Arc::downgrade(&s));
+            let lab = e.lab.clone();
+            let save_origin = move |path: &std::path::Path| {
+                let Some(backend) = backend.upgrade() else {
+                    return false;
+                };
+                match (lab.as_deref(), &owner, backend.studio()) {
+                    (Some(root), None, None) => root == path,
+                    (None, Some(owner), Some(s)) => {
+                        s.paths.root == path && owner.ptr_eq(&Arc::downgrade(&s))
+                    }
+                    _ => false,
+                }
+            };
             self.backend.rt.spawn(async move {
-                if let Err(error) =
-                    work(root, rx, tx.clone(), pixels, game_tx, ready, keys, activity, preview_size).await
+                if let Err(error) = work(
+                    root,
+                    rx,
+                    tx.clone(),
+                    pixels,
+                    game_tx,
+                    ready,
+                    keys,
+                    activity,
+                    preview_size,
+                    save_origin,
+                )
+                .await
                 {
                     let _ = tx.send(Reply::Lost(error.to_string())).await;
                 }

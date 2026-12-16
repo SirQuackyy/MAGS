@@ -88,6 +88,75 @@ impl EditorSession {
         );
         Ok(h)
     }
+
+    /// Ordinary Save carries the displayed epoch only when Unity will open
+    /// the destination chooser for an untitled scene.
+    pub fn save_dialog(args: &Value) -> bool {
+        args["action"] == "saveAs"
+            || (args["action"] == "save" && args.get("expectedEpoch").is_some())
+    }
+
+    /// The write already has its own receipt. Wait for a post-dialog update
+    /// and re-read this session only. No caller-supplied action can be replayed.
+    pub async fn status_after_save(&self, minimum_revision: u64) -> Result<Value> {
+        ensure!(self.supports("editor_objects"), "Editor status unavailable");
+        let epoch = self
+            .epoch
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .context("Missing Editor session")?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut after = crate::db::now_ms();
+        while Instant::now() < deadline {
+            if let Some(h) = self.bridge.heartbeat() {
+                ensure!(
+                    h.protocol == PROTOCOL
+                        && h.pid == self.pid
+                        && h.unity_version == self.version
+                        && Path::new(&h.project_path).is_absolute()
+                        && Path::new(&h.project_path).canonicalize().ok().as_ref()
+                            == Some(&self.bridge.project),
+                    "Unity session changed. Reconnect."
+                );
+                // A still-fresh heartbeat from before a short dialog is insufficient.
+                if h.utc_ms > after && check(&self.bridge.project, &h, crate::db::now_ms()).is_ok()
+                {
+                    after = h.utc_ms;
+                    let opts = CallOptions {
+                        timeout: deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_secs(2)),
+                        allow_batch: false,
+                        ..Default::default()
+                    };
+                    let status = json!({"action":"status","editorEpoch":epoch});
+                    if let Ok(reply) = self.bridge.call_live("editor_objects", status, &opts).await
+                    {
+                        if !reply.ok && reply.error.as_deref() == Some("Editor changed or busy") {
+                            // A compile can start between the heartbeat and the read.
+                            continue;
+                        }
+                        let state = reply
+                            .into_result()
+                            .context("Unity session changed or unavailable. Reconnect.")?;
+                        ensure!(
+                            state["epoch"] == epoch
+                                && state["revision"]
+                                    .as_u64()
+                                    .is_some_and(|r| r >= minimum_revision),
+                            "Unity session changed. Reconnect."
+                        );
+                        if self.validate().is_ok() {
+                            return Ok(state);
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        bail!("Unity is not ready. Reconnect to refresh.")
+    }
+
     pub async fn request(&self, name: &str, mut args: Value) -> Result<Value> {
         self.validate()?;
         ensure!(self.supports(name), "Unsupported by attached AgentBridge");
@@ -104,20 +173,26 @@ impl EditorSession {
         {
             args["owner"] = json!(self.stream_owner);
         }
-        let save_as = name == "editor_objects" && args["action"] == "saveAs";
-        let original_revision = if save_as {
+        let dialog = name == "editor_objects" && Self::save_dialog(&args);
+        let original_revision = if dialog {
             ensure!(
-                self.epoch.as_deref().is_some_and(|epoch| !epoch.is_empty() && args["expectedEpoch"] == epoch),
+                self.epoch
+                    .as_deref()
+                    .is_some_and(|epoch| !epoch.is_empty() && args["expectedEpoch"] == epoch),
                 "Editor changed. Refresh before using Save As."
             );
-            Some(args["revision"].as_u64().context("Refresh the scene before using Save As.")?)
+            Some(
+                args["revision"]
+                    .as_u64()
+                    .context("Refresh the scene before using Save As.")?,
+            )
         } else {
             None
         };
         let opts = CallOptions {
             timeout: Duration::from_secs(match name {
                 // Unity's modal destination chooser waits for the user on the main thread.
-                "editor_objects" if save_as => 120,
+                "editor_objects" if dialog => 120,
                 "run_tests" => 120,
                 "play_mode" => 45,
                 _ => 6,
@@ -128,23 +203,6 @@ impl EditorSession {
         let start = Instant::now();
         let reply = self.bridge.call_live(name, args, &opts).await?;
         tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
-        if save_as {
-            // The modal panel blocks EditorApplication.update. The mailbox can
-            // contain the answer before Unity refreshes its five-second lease.
-            // Wait for identity and readiness on disk only. Never resend Save.
-            let deadline = Instant::now() + Duration::from_secs(4);
-            loop {
-                if self.validate().is_ok() {
-                    break;
-                }
-                if self.bridge.heartbeat().is_some_and(|h| {
-                    h.pid != self.pid || h.unity_version != self.version || h.protocol != PROTOCOL
-                }) || Instant::now() >= deadline {
-                    bail!("Save As unconfirmed. Check the scene in Unity before saving again.");
-                }
-                tokio::time::sleep(Duration::from_millis(80)).await;
-            }
-        }
         let value = reply.into_result()?;
         if let Some(before) = original_revision {
             ensure!(
@@ -160,6 +218,91 @@ impl EditorSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_explicit_or_untitled_saves_wait_for_a_dialog() {
+        assert!(EditorSession::save_dialog(&json!({"action":"saveAs"})));
+        assert!(EditorSession::save_dialog(
+            &json!({"action":"save","expectedEpoch":"shown"})
+        ));
+        assert!(!EditorSession::save_dialog(&json!({"action":"save"})));
+        assert!(!EditorSession::save_dialog(
+            &json!({"action":"rename","expectedEpoch":"shown"})
+        ));
+    }
+
+    // Use a real disposable mailbox, with no process or editor behind it.
+    #[tokio::test]
+    async fn after_save_waits_for_progress_and_never_replays_the_write() {
+        for (epoch, revision, accepted) in [
+            ("shown", 8, true),
+            ("reloaded", 9, false),
+            ("shown", 7, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let session = EditorSession {
+                bridge: UnityBridge::new(dir.path().canonicalize().unwrap(), None),
+                pid: 71,
+                epoch: Some("shown".into()),
+                version: "fixture".into(),
+                commands: BTreeSet::from(["editor_objects".into()]),
+                stream_owner: String::new(),
+            };
+            let mailbox = session.bridge.mailbox();
+            let inbox = mailbox.join("inbox");
+            std::fs::create_dir_all(&mailbox).unwrap();
+            let pulse = |age, busy| {
+                let h = json!({"protocol":PROTOCOL, "pid":71, "unityVersion":"fixture",
+                    "projectPath":dir.path(), "utcMs":crate::db::now_ms() - age, "isCompiling":busy});
+                std::fs::write(mailbox.join("heartbeat.json"), h.to_string()).unwrap();
+            };
+            pulse(1500_i64, false);
+            let peer = async {
+                for busy in [true, false] {
+                    tokio::time::sleep(Duration::from_millis(125)).await;
+                    assert!(
+                        !inbox.exists(),
+                        "pre-dialog or busy heartbeat dispatched a request"
+                    );
+                    pulse(0, busy);
+                }
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    let Some(path) = std::fs::read_dir(&inbox)
+                        .ok()
+                        .and_then(|mut items| items.next())
+                    else {
+                        continue;
+                    };
+                    let path = path.unwrap().path();
+                    let req: Value =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    assert_eq!(req["command"], "editor_objects");
+                    assert_eq!(
+                        req["args"],
+                        json!({"action":"status","editorEpoch":"shown"})
+                    );
+                    assert!(req["timeoutMs"].as_u64().unwrap() <= 2000);
+                    std::fs::remove_file(&path).unwrap();
+                    let reply = json!({"protocol":PROTOCOL,"id":req["id"],"ok":true,
+                        "result":{"epoch":epoch, "revision":revision}});
+                    std::fs::write(
+                        mailbox.join("outbox").join(path.file_name().unwrap()),
+                        reply.to_string(),
+                    )
+                    .unwrap();
+                    break;
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+                tokio::join!(session.status_after_save(8), peer)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 0);
+        }
+    }
+
     #[tokio::test]
     async fn rejects_invalid_session_before_dispatch() {
         let dir = tempfile::tempdir().unwrap();
