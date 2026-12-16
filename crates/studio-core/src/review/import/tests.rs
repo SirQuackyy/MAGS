@@ -208,8 +208,62 @@ fn competing_edit_survives_failed_hook_and_blocks_replay() {
 }
 
 #[test]
+fn importer_appearance_edit_or_deletion_invalidates_the_displayed_comparison() {
+    let mut lab = Lab::new();
+    let head = lab.head();
+    let meta = lab.root.join(format!("{DEST}.meta"));
+    fs::write(&meta, b"before").unwrap();
+    assert!(lab.decide().is_err());
+    let row = lab.db.review_item(lab.id).unwrap().unwrap();
+    lab.plan = import_plan(&row).unwrap();
+    fs::write(&meta, b"edited").unwrap();
+    assert!(lab.decide().is_err());
+    assert_eq!(fs::read(&meta).unwrap(), b"edited");
+    fs::remove_file(&meta).unwrap();
+    assert!(lab.decide().is_err());
+    assert_eq!(lab.head(), head);
+    assert_eq!(fs::read(lab.root.join(DEST)).unwrap(), b"old mesh");
+    assert!(!lab.journal.exists());
+    lab.unchanged_index();
+}
+
+#[cfg(unix)]
+#[test]
+fn importer_changed_by_commit_hook_cannot_receive_a_receipt_or_replay() {
+    let mut lab = Lab::new();
+    let head = lab.head();
+    let meta = lab.root.join(format!("{DEST}.meta"));
+    fs::write(&meta, b"before").unwrap();
+    let row = lab.db.review_item(lab.id).unwrap().unwrap();
+    lab.plan = import_plan(&row).unwrap();
+    let hook = lab.hook(&format!("printf edited > '{DEST}.meta'"));
+    assert!(matches!(
+        lab.decide().err().unwrap().downcast_ref::<ImportFailure>(),
+        Some(ImportFailure::Inspect)
+    ));
+    fs::remove_file(hook).unwrap();
+    let committed = lab.head();
+    assert_ne!(committed, head);
+    assert_eq!(fs::read(&meta).unwrap(), b"edited");
+    assert_eq!(fs::read(lab.root.join(STAGED)).unwrap(), b"new mesh");
+    assert!(lab.journal.join("plan.json").is_file());
+    assert!(!lab.journal.join("commit.json").exists());
+    let pending = lab.db.review_item(lab.id).unwrap().unwrap();
+    assert_eq!(pending.status, ReviewStatus::Pending);
+    assert_eq!(
+        import_plan(&pending).unwrap().recovery,
+        Some(Recovery::Inspect)
+    );
+    assert!(accept(&lab.db, lab.id).is_err());
+    assert_eq!(lab.head(), committed);
+}
+
+#[test]
 fn lost_sqlite_receipt_after_commit_preserves_journal_and_prevents_replay_on_reopen() {
-    let lab = Lab::new();
+    let mut lab = Lab::new();
+    let meta = lab.root.join(format!("{DEST}.meta"));
+    fs::write(&meta, b"before").unwrap();
+    lab.plan = import_plan(&lab.db.review_item(lab.id).unwrap().unwrap()).unwrap();
     let head = lab.head();
     lab.db.with(|c|c.execute_batch("CREATE TRIGGER stop_receipt BEFORE INSERT ON meta WHEN NEW.key LIKE 'review-import-v1:%' BEGIN SELECT RAISE(ABORT, 'test interruption'); END;")).unwrap();
     assert!(matches!(
@@ -241,6 +295,11 @@ fn lost_sqlite_receipt_after_commit_preserves_journal_and_prevents_replay_on_reo
     let mut stale = receipt.clone();
     stale.revision += 1;
     assert!(recover_receipt(&db, lab.id, &stale).is_err());
+    fs::write(&meta, b"edited").unwrap();
+    assert_eq!(import_plan(&row).unwrap().recovery, Some(Recovery::Inspect));
+    assert!(recover_receipt(&db, lab.id, &receipt).is_err());
+    assert_eq!(fs::read(&meta).unwrap(), b"edited");
+    fs::write(&meta, b"before").unwrap();
     let glow = lab.root.join(DEST).with_file_name("lamp_glow.png");
     fs::write(&glow, b"changed by artist").unwrap();
     assert_eq!(import_plan(&row).unwrap().recovery, Some(Recovery::Inspect));

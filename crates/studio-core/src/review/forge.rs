@@ -256,7 +256,7 @@ pub fn approved_sources(root: &Path) -> Result<Vec<(Origin, ImportReceipt)>> {
 /// Read the exact pending revision for inspection if its source was moved or deleted.
 pub fn staged_preview(root: &Path, shown: &Pending) -> Result<Vec<u8>> {
     let q = open(root)?;
-    let now = recheck(&q, shown)?;
+    let now = recheck(&q, shown, false)?;
     let file = plain(&q.root, Path::new(&now.item.path))?;
     let mut data = Vec::new();
     File::open(file)?.take(LIMIT + 1).read_to_end(&mut data)?;
@@ -613,12 +613,20 @@ pub fn stage(
     pending(&q, q.db.review_item(id)?.context("Missing review")?)
 }
 
-fn recheck(q: &Queue, shown: &Pending) -> Result<Pending> {
+fn recheck(q: &Queue, shown: &Pending, discard_only: bool) -> Result<Pending> {
     let row = q.db.review_item(shown.item.id)?.context("Missing review")?;
     let now = pending(q, row)?;
+    let mut reviewed = shown.plan.clone();
+    if discard_only {
+        // Discard removes only the verified staging file. A new or edited
+        // destination importer must not trap the artist in a stale review.
+        reviewed
+            .retained_metadata
+            .clone_from(&now.plan.retained_metadata);
+    }
     ensure!(
         now.origin == shown.origin
-            && now.plan == shown.plan
+            && now.plan == reviewed
             && now.item.sha256 == shown.item.sha256
             && now.item.auto_report == shown.item.auto_report,
         "Review changed. Refresh Forge."
@@ -628,7 +636,7 @@ fn recheck(q: &Queue, shown: &Pending) -> Result<Pending> {
 
 pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
     let q = open(root)?;
-    let now = recheck(&q, shown)?;
+    let now = recheck(&q, shown, false)?;
     let item = match &now.plan.recovery {
         Some(Recovery::Confirm(receipt)) => recover_receipt(&q.db, now.item.id, receipt)?,
         Some(Recovery::Inspect) => bail!("Inspect the prior Git import first"),
@@ -673,7 +681,7 @@ pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
 
 pub fn discard(root: &Path, shown: &Pending) -> Result<()> {
     let q = open(root)?;
-    let now = recheck(&q, shown)?;
+    let now = recheck(&q, shown, true)?;
     ensure!(
         now.plan.recovery.is_none(),
         "Inspect the import receipt before discarding"

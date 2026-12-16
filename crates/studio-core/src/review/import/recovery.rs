@@ -84,6 +84,16 @@ fn verify(item: &ReviewItem, plan: &ImportPlan, dir: &Path) -> Result<ImportRece
     let mut guarded = Vec::new();
     let mut allowed_meta = std::collections::BTreeSet::new();
     for (change, e) in plan.files.iter().zip(&record.entries) {
+        if let Some(path) = change.importer(&plan.files) {
+            let expected = record
+                .retained_metadata
+                .get(&path)
+                .or_else(|| record.metadata.get(&path));
+            ensure!(
+                expected.is_some() && plan.retained_metadata.get(&path) == expected,
+                "The Unity importer no longer matches the interrupted approval"
+            );
+        }
         let source = Path::new(&item.path).with_file_name(&change.proposed.name);
         ensure!(
             source == Path::new(&e.source)

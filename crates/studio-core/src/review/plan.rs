@@ -11,6 +11,9 @@ pub struct ImportPlan {
     worktree: PathBuf,
     staged: String,
     pub(super) base: Option<super::import::Target>,
+    // These importers stay in place and are never staged by the importer.
+    // Presence and content both belong to the reviewed destination.
+    pub(super) retained_metadata: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +38,15 @@ impl ImportChange {
             Some(c) if c == &self.proposed => "Identical",
             Some(_) => "Replace",
         }
+    }
+
+    pub(super) fn importer(&self, files: &[ImportChange]) -> Option<String> {
+        if self.destination.ends_with(".meta") {
+            return None;
+        }
+        let path = format!("{}.meta", self.destination);
+        // Explicitly reviewed sidecars already have their own ImportChange.
+        (!files.iter().any(|file| file.destination == path)).then_some(path)
     }
 }
 
@@ -96,8 +108,15 @@ pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
             proposed,
         });
     }
+    let mut retained_metadata = std::collections::BTreeMap::new();
+    for path in files.iter().filter_map(|change| change.importer(&files)) {
+        if let Some(file) = current_file(&item.worktree, &path, &path)? {
+            retained_metadata.insert(path, file.sha256);
+        }
+    }
     let mut plan = ImportPlan {
         files,
+        retained_metadata,
         recovery: None,
         id: item.id,
         revision: item.revision.into(),

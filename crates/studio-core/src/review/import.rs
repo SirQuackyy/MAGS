@@ -180,6 +180,8 @@ struct Record {
     base: Target,
     entries: Vec<Entry>,
     metadata: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    retained_metadata: std::collections::BTreeMap<String, String>,
     #[serde(skip)]
     bodies: std::collections::BTreeMap<String, String>,
 }
@@ -251,7 +253,17 @@ impl Record {
                 }
                 let rel = relative(root, p)?;
                 let name = format!("{rel}.meta");
-                if plain(&root.join(&name))? || plan.files.iter().any(|f| f.destination == name) {
+                if plan.files.iter().any(|f| f.destination == name) {
+                    continue;
+                }
+                let present = plain(&root.join(&name))?;
+                if p == path {
+                    ensure!(
+                        present == plan.retained_metadata.contains_key(&name),
+                        "The Unity importer changed after review"
+                    );
+                }
+                if present {
                     continue;
                 }
                 let guid = crate::unity_meta::deterministic_guid(&rel);
@@ -274,8 +286,19 @@ impl Record {
             base,
             entries,
             metadata,
+            retained_metadata: plan.retained_metadata.clone(),
             bodies,
         })
+    }
+
+    fn verify_importers(&self, root: &Path) -> Result<()> {
+        for (path, hash) in &self.retained_metadata {
+            ensure!(
+                unchanged(root, &root.join(path), hash),
+                "An existing Unity importer changed during review"
+            );
+        }
+        Ok(())
     }
 
     fn paths(&self, root: &Path) -> Result<(Vec<String>, Vec<String>)> {
@@ -375,6 +398,7 @@ fn commit_inner(
     let root = crate::guard::dunce_canonical(&item.worktree);
     let record = Record::prepare(item, &plan, &root)?;
     record.verify_base(&root)?;
+    record.verify_importers(&root)?;
     let gitdir = git2::Repository::open(&root)?.path().canonicalize()?;
     let dir = gitdir.join("mags-review-import");
     if dir.try_exists()? {
@@ -489,6 +513,7 @@ fn commit_inner(
         record.verify_base(&root)?;
         clean_index(&root, &record.base.head, &guarded)?;
         let verify = || -> Result<()> {
+            record.verify_importers(&root)?;
             for e in &record.entries {
                 ensure!(
                     unchanged(&root, &root.join(&e.destination), &e.sha256)
@@ -548,6 +573,7 @@ fn commit_inner(
             target(&root)?.as_ref() == Some(&after),
             "Branch moved during import"
         );
+        verify()?;
         let receipt = ImportReceipt {
             id: item.id,
             revision: item.revision,
