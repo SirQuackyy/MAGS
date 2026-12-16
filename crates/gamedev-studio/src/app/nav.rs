@@ -277,6 +277,7 @@ pub struct NavUi {
     pub film_anchor:String,
     pub film_length:usize,
     pub film_style:usize,
+    pub film_narrator:usize,
     pub film_cloud:bool,
     pub film_without_media:bool,
     pub film_sources:std::collections::BTreeMap<String,std::collections::BTreeSet<String>>,

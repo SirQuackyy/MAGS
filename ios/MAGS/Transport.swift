@@ -523,7 +523,7 @@ struct FilmFeed:Decodable {
             if state != "ready" {return true}
             guard let hash,hash.isDigest,let bytes,bytes>0,bytes<=268435456,
                   let parts,parts.count==(bytes+4194303)/4194304,parts.allSatisfy(\.isDigest),
-                  let voice,["Guide voice","Captions","ElevenLabs"].contains(voice),
+                  let voice,["Guide voice","Captions","ElevenLabs","ElevenLabs v4"].contains(voice),
                   let duration,(0.01...901).contains(duration) else {return false}
             return true
         }
@@ -569,7 +569,7 @@ struct FilmSource:Encodable,Identifiable {
 }
 struct FilmOptions:Encodable {
     struct Selection:Encodable { let idea:String,tasks:[String] }
-    let length:String,style:String,sources:[Selection],unity:Bool
+    let length:String,style:String,sources:[Selection],unity:Bool,narrator:String
 }
 struct MovieSnapshot:Encodable {
     struct Media:Encodable {let title:String,kind:String,task:Int,frames:[String]}
@@ -613,7 +613,7 @@ extension Transport {
         guard scope.isRef,UUID(uuidString:feed) != nil,idea.matches("[A-Za-z0-9_-]{1,128}") else {throw Issue.invalid}
         var body:[String:Any]=["op":cloud ? "cloud-film-get":"film-get","idea":idea]
         if let mode {
-            guard ["preview","narrate"].contains(mode),let options else {throw Issue.stale}
+            guard mode=="narrate",let options else {throw Issue.stale}
             body["op"]=cloud ? "cloud-film-start":"film-start"
             body["mode"]=mode
             if cloud {
@@ -624,6 +624,7 @@ extension Transport {
                 body["input"]=data.digest
                 body["length"]=options.length
                 body["style"]=options.style
+                body["narrator"]=options.narrator
             } else {
                 guard let session,UUID(uuidString:session) != nil else {throw Issue.stale}
                 body["session"]=session

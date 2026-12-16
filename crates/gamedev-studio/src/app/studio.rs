@@ -162,7 +162,15 @@ impl StudioApp {
             row=row.child(button(SharedString::from(format!("movie-art-{i}")),*label,if self.nav.film_style==i{ACCENT}else{MUTED})
                 .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_style=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
-        panel=panel.child(row).child(hint("Select workflows. Open Tasks to focus on particular changes."));
+        panel=panel.child(row);
+        let voices=[("auto","Auto"),("liam","Liam · energetic"),("laura","Laura · playful"),("alice","Alice · clear"),("george","George · warm")];
+        let mut row=div().flex().flex_wrap().gap_2().items_center().child(hint("ElevenLabs v4"));
+        for (i,(_,label)) in voices.iter().enumerate(){
+            row=row.child(button(SharedString::from(format!("movie-narrator-{i}")),*label,if self.nav.film_narrator==i{ACCENT}else{MUTED})
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_narrator=i;this.nav.confirm_workflow=None;cx.notify();})));
+        }
+        panel=panel.child(row).child(hint("Auto matches the narrator to the cut. Delivery changes with the story."))
+            .child(hint("Select workflows. Open Tasks to focus on particular changes."));
         let mut sources=self.model.ideas.iter().map(|(k,v)|(k.clone(),v.title.clone(),v.nodes.iter().map(|n|(n.id.clone(),n.title.clone())).collect::<Vec<_>>())).collect::<Vec<_>>();
         for f in shared{sources.push((f.source,format!("Cloud · {}",f.blueprint.title),f.blueprint.tasks.into_iter().map(|n|(n.id,n.title)).collect()));}
         sources.sort_by_key(|(k,title,_)|(k!=id,title.clone()));
@@ -222,16 +230,18 @@ impl StudioApp {
             button("movie-unity",if include{"✓ Unity & game assets"}else{"Use Unity & game assets"},if include{ACCENT}else{MUTED})
                 .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_without_media=include;this.nav.confirm_workflow=None;cx.notify();})))
             .child(hint("Play the feature in Unity before rendering to capture the Game view. Otherwise MAGS looks for saved playtests and relevant art.")));
-        let opts=serde_json::json!({"length":length,"style":styles[self.nav.film_style].0,"sources":plan,"unity":include});
+        let opts=serde_json::json!({"length":length,"style":styles[self.nav.film_style].0,"sources":plan,"unity":include,"narrator":voices[self.nav.film_narrator].0});
         let film=if cloud{remote}else{local};
         if matches!(film["state"].as_str(),Some("submitting"|"queued"|"rendering")){return panel}
         let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
         let mut row=div().flex().items_center().flex_wrap().gap_2();
-        for (mode,label) in [("preview","Create preview"),("narrate",if video_confirm{"Confirm ElevenLabs credits"}else{"Narrate…"})] {
+        {
+            let mode="narrate";
+            let label=if video_confirm{"Confirm ElevenLabs credits"}else{"Render with ElevenLabs v4…"};
             let target=id.to_owned();let previous=film["id"].as_str().unwrap_or("").to_owned();let options=opts.clone();
             row=row.child(button(SharedString::from(format!("film-{mode}-{id}")),label,ACCENT)
                 .on_click(cx.listener(move|this,_,_,cx|{
-                    if mode=="narrate"&&!video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
+                    if !video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
                     else if let Some(s)=this.backend.studio(){
                         this.nav.confirm_workflow=None;
                         this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone(),options.clone(),cloud);
@@ -240,7 +250,7 @@ impl StudioApp {
                 })));
         }
         if cloud {panel=panel.child(hint("Selected notes and included media sync privately. Once queued, the movie can finish offline."))}
-        if video_confirm {row=row.child(hint(format!("Send up to {limit} characters to ElevenLabs. Voice credits apply.")))
+        if video_confirm {row=row.child(hint(format!("Send up to {limit} characters to ElevenLabs v4, including delivery cues. Voice credits apply.")))
             .child(button("movie-back","Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
         panel.child(row)
     }

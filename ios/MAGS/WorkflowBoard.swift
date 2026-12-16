@@ -2613,6 +2613,7 @@ private struct WorkflowFilm:View {
     @State private var cloud=true
     @State private var length="short"
     @State private var style="mixed"
+    @State private var narrator="auto"
     @State private var picks:[String:Set<String>]=[:]
     private var cloudFeed:String {idea.hasPrefix("cloud-") ? FilmSource.shared:feed}
     private var anchor:String {cloudFeed+"/"+idea}
@@ -2684,6 +2685,14 @@ private struct WorkflowFilm:View {
             Text("Playful animation").tag("playful")
             Text("Studio art").tag("studio")
         }
+        Picker("ElevenLabs v4 voice",selection:$narrator) {
+            Text("Auto · match the cut").tag("auto")
+            Text("Liam · energetic").tag("liam")
+            Text("Laura · playful").tag("laura")
+            Text("Alice · clear").tag("alice")
+            Text("George · warm").tag("george")
+        }
+        Text("One narrator for the whole video. Delivery changes with the story.").font(.footnote)
         DisclosureGroup("Workflows and tasks · \(selected.count) workflows") {
             Text("Choose a task to focus on it. Choose All tasks to include the full workflow.").font(.footnote)
             ForEach(sources){row in sourceRow(row)}
@@ -2695,7 +2704,7 @@ private struct WorkflowFilm:View {
         Text(cloud ? "Sends selected task notes to your private workspace. The cloud can finish while your desktops are offline.":"Renders on the selected computer. Leave MAGS open until the video syncs.").font(.footnote)
         if !validSelection {Text("Refresh workflows or narrow the selection to 32 workflows and 256 tasks.").font(.footnote)}
         if info?.capable==false || (!cloud && info?.composer != true) {
-            Text(cloud ? "Cloud renderer unavailable. Refresh to reconnect.":"Open MAGS 46 and its updated sync adapter on the desktop.").font(.footnote)
+            Text(cloud ? "Cloud renderer unavailable. Refresh to reconnect.":"Open MAGS 47 and its updated sync adapter on the desktop.").font(.footnote)
         }
     }
     var body:some View {
@@ -2718,9 +2727,8 @@ private struct WorkflowFilm:View {
             if let message {Text(message).font(.footnote)}
             if busy {ProgressView()}
 
-            Button("Film devlog preview") {Task {await refresh("preview")}}.disabled(!canStart)
-            Button("Render with ElevenLabs…") {paid=true}.disabled(!canStart)
-                .confirmationDialog("Send the script to ElevenLabs and use up to \(charLimit) characters of voice credits?",isPresented:$paid) {
+            Button("Render with ElevenLabs v4…") {paid=true}.disabled(!canStart)
+                .confirmationDialog("Send the script and delivery cues to ElevenLabs v4 and use up to \(charLimit) characters of voice credits?",isPresented:$paid) {
                     Button("Render with voice") {Task {await refresh("narrate")}}
                     Button("Cancel",role:.cancel){}
                 }
@@ -2749,7 +2757,7 @@ private struct WorkflowFilm:View {
         do {
             let target=cloud,session=device?.session
             let items=selected
-            let options=FilmOptions(length:length,style:style,sources:items.map{FilmOptions.Selection(idea:$0.idea,tasks:(picks[$0.id] ?? []).sorted())},unity:includeUnity)
+            let options=FilmOptions(length:length,style:style,sources:items.map{FilmOptions.Selection(idea:$0.idea,tasks:(picks[$0.id] ?? []).sorted())},unity:includeUnity,narrator:narrator)
             let steps=items.flatMap{selectedSteps($0)}
             let entries=(cloud && mode != nil && includeUnity) ? studio.space?.visible ?? []:[]
             let media=entries.isEmpty ? []:await Task.detached(priority:.userInitiated){MovieSnapshot.visuals(entries,tasks:steps)}.value

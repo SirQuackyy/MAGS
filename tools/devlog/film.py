@@ -249,7 +249,7 @@ def director(doc):
     if isinstance(draft,list):
         for b,v in zip(clips[:-1],draft):
             if isinstance(v,str) and 3<=len(v)<=146 and plain(v,146):b['voice']=plain(v,146)
-    maxlen=(cap//len(clips))-3
+    maxlen=min(88,(cap//len(clips))-20)
     for b in clips:b['voice']=plain(b['voice'],maxlen) or b['label']
     p['index']=[dict(workflow=plain(t.get('workflow'),80),title=plain(t.get('title'),96),status=plain(t.get('status'),22)) for t in tasks]
     return p
@@ -429,97 +429,151 @@ def illustration(img,b,t,u):
     text(d,70,676,'ILLUSTRATION   /   '+b['topic'].upper(),16,GRAY,'mono','lm',limit=992)
     return img
 
+# Keep voice IDs and all provider parameters out of untrusted workflow evidence.
+MODEL='eleven_v4'
+SOURCE='ElevenLabs v4'
+VOICES={'liam':'TX3LPaxmHKxFdv7VOQHJ','laura':'FGY2WhTYpPnrIDTdsKH5',
+        'george':'JBFqnCBsd6RMkjVDRZzb','alice':'Xb7hH8MSUJpSbSDYk0k2'}
+SETTINGS={'stability':.5,'similarity_boost':.75}
+def delivery(plan,choice='auto'):
+    style=plan.get('style','mixed')
+    if choice=='auto':
+        choice={'technical':'alice','playful':'laura','studio':'george',
+                'mixed':'george' if plan.get('target',0)>=480 else 'liam'}[style]
+    if choice not in VOICES:raise ValueError('unknown narrator')
+    beats=plan['beats']
+    last=-5;prev=''
+    for i,b in enumerate(beats):
+        # Tags belong to the performance script only. Never echo a writer's stage directions.
+        line=' '.join(re.sub(r'\[[^]]*\]',' ',b['voice']).split())
+        if not line or re.search(r'[\[\]<>]',line):raise ValueError('invalid line')
+        if line[-1] not in '.?!…':line+='.'
+        b['voice']=line
+        kind=b['kind'];cue=''
+        if not i:
+            cue='curious' if '?' in line or style=='technical' else 'excited'
+        elif i==len(beats)-1:
+            cue='wryly' if 'one sentence' in line else 'warmly'
+        elif i-last>=2:
+            if re.search(r'\b(failed|blocked|interrupted|went wrong|broke)\b',line,re.I):cue='concerned'
+            elif kind=='gag':cue='deadpan' if style!='playful' else 'mischievously'
+            elif '?' in line:cue='curious'
+            elif re.search(r'\b(finally|it worked|nailed it|we did it)\b',line,re.I):cue='relieved'
+            elif kind=='code' and i-last>=3:cue='thoughtfully'
+            elif i-last>=4 and kind in ('motion','unity','play','replay'):cue='excited'
+            elif i-last>=6:cue='conversationally'
+        if cue and cue==prev and i<len(beats)-1:cue=''
+        if cue:last,prev=i,cue
+        b['delivery']=cue
+    plan['narration']=dict(model=MODEL,narrator=choice,voice_id=VOICES[choice],settings=dict(SETTINGS))
+    return VOICES[choice]
+
+def performance(b):
+    return ('['+b['delivery']+'] ' if b.get('delivery') else '')+b['voice']
+
+def batches(plan):
+    # Check the full authorization including cues and separators BEFORE any provider call.
+    groups=[];size=total=0
+    for b in plan['beats']:
+        n=len(performance(b))
+        if n>1600:raise ValueError('line too long')
+        if not groups or size+n+2>1600:groups.append([]);size=0
+        if groups[-1]:size+=2;total+=2
+        size+=n;total+=n;groups[-1].append(b)
+    if not groups or total>plan.get('cap',1600):raise ValueError('voice limit')
+    return groups
+
 def timed_audio(plan,work,mode,key,voice):
-    beats=plan['beats'];duration=plan['target']
-    if sum(len(b['voice'])+2 for b in beats)>plan['cap']:raise ValueError('voice limit')
-    if mode=='narrate':
-        # Each chunk has an independent receipt. A lost response must never trigger a billed retry.
-        parts=[];split=[0];at=0
-        for i,b in enumerate(beats):
-            need=len(b['voice'])+2
-            if at+need>1600:split.append(i);at=0
-            at+=need
-        split.append(len(beats))
-        for j,(a,z) in enumerate(zip(split,split[1:])):
-            sub=work.parent/f'narration-{j+1:02d}'/'audio';sub.mkdir(parents=True,exist_ok=True)
-            pcm,cuts,source=eleven({'beats':beats[a:z]},sub,key,voice)
-            parts.extend(pcm[round(start*24000)*2:round(stop*24000)*2] for start,stop in zip(cuts,cuts[1:]))
-        pcm=b''.join(parts)
-        run([FF,'-v','error','-y','-f','s16le','-ar','24000','-ac','1','-i','-',str(work.parent/'narration.mp3')],input=pcm)
-    elif sys.platform=='darwin':
-        pcm,cuts,source=temp_audio(plan,work)
-        parts=[pcm[round(a*24000)*2:round(z*24000)*2] for a,z in zip(cuts,cuts[1:])]
-    else:
-        source='Captions';parts=[b'']*len(beats)
-    measured=[len(part)/48000 for part in parts]
-    spans=[max(2.,v+.09,len(b['voice'].split())/2.65) for b,v in zip(beats,measured)]
-    total=sum(spans)
+    if mode!='narrate' or not key or voice not in VOICES.values():raise ValueError('v4 narration required')
+    beats=plan['beats'];duration=plan['target'];parts=[]
+    for j,group in enumerate(batches(plan)):
+        sub=work.parent/f'narration-{j+1:02d}'/'audio';sub.mkdir(parents=True,exist_ok=True)
+        pcm,cuts,source=eleven({'beats':group},sub,key,voice)
+        if source!=SOURCE or len(cuts)!=len(group)+1:raise ValueError('v4 narration missing')
+        parts.extend(pcm[round(a*24000)*2:round(z*24000)*2] for a,z in zip(cuts,cuts[1:]))
+    # Preserve the recorded cadence. Allocate any spare time to visual holds.
+    # When a read is slightly long, use one bounded, pitch-preserving correction.
+    measured=[len(p)/48000 for p in parts]
+    raw=sum(measured)
+    ratio=1.0 if raw<=duration else raw/duration*1.008
+    if ratio>1.10:raise ValueError('voice too long for this cut')
+    holds=[max(.25, min(2.,len(b['voice'].split())/2.6-v+.55)) for b,v in zip(beats,measured)]
+    spare=max(0,duration-raw/ratio);total=sum(holds)
     out=bytearray();bounds=[0.];clock=0.
-    for b,part,seconds,weight in zip(beats,parts,measured,spans):
-        clock+=weight
-        end=round(duration*24000*clock/total)
-        size=end*2-len(out)
-        if len(part)>size:
-            ratio=len(part)/size*1.025
+    for b,part,seconds,hold in zip(beats,parts,measured,holds):
+        clock+=seconds/ratio+spare*hold/total
+        end=round(clock*24000)
+        if ratio!=1.0:
             part=run([FF,'-v','error','-f','s16le','-ac','1','-ar','24000','-i','-', '-af',f'atempo={ratio:.6f}','-f','s16le','-'],input=part,stdout=subprocess.PIPE).stdout
             if b.get('spoken'):
                 b['spoken']=[(w,t/ratio) for w,t in b['spoken']];b['out']/=ratio
-        out.extend(part[:size]);out.extend(bytes(max(0,size-len(part))))
-        bounds.append(end/24000)
-    return out,bounds,source
+        out.extend(part)
+        out.extend(bytes(max(0,end*2-len(out))))
+        bounds.append(len(out)/48000)
+    if len(out)!=duration*48000:raise ValueError('narration would be clipped')
+    run([FF,'-v','error','-y','-f','s16le','-ar','24000','-ac','1','-i','-',str(work.parent/'narration.mp3')],input=out)
+    return out,bounds,SOURCE
 
 def run(args,**kw):
     return subprocess.run(args,stderr=subprocess.PIPE,check=True,timeout=kw.pop('timeout',90),**kw)
 def audio_pcm(path):
     return run([FF,'-v','error','-i',str(path),'-ac','1','-ar','24000','-f','s16le','-'],stdout=subprocess.PIPE).stdout
+def word_times(beats,align,duration):
+    # The timestamp API can retain or omit the non-spoken tags. Match every
+    # spoken character, tolerating only known cues and whitespace differences.
+    text=''.join(align['characters'])
+    starts=align['character_start_times_seconds'];ends=align['character_end_times_seconds']
+    if len(text)!=len(starts) or len(text)!=len(ends):raise ValueError('incomplete alignment')
+    if not all(0<=s<=e<=duration+.25 for s,e in zip(starts,ends)):raise ValueError('bad timing')
+    at=0;rows=[]
+    for b in beats:
+        while at<len(text) and text[at].isspace():at+=1
+        boundary=at
+        cue='['+b.get('delivery','')+']'
+        if b.get('delivery') and text.startswith(cue,at):at+=len(cue)
+        words=[]
+        for w in b['voice'].split():
+            while at<len(text) and text[at].isspace():at+=1
+            if not text.startswith(w,at):raise ValueError('misaligned narration')
+            words.append((w.lower().strip('.,?!…'),starts[at]))
+            at+=len(w)
+        rows.append((starts[boundary],words,ends[at-1]))
+    if text[at:].strip():raise ValueError('extra narration')
+    bounds=[0.]+[row[0] for row in rows[1:]]+[duration]
+    if any(not (.35<b-a<30) for a,b in zip(bounds,bounds[1:])):raise ValueError('timing')
+    for beat,start,(_,words,stop) in zip(beats,bounds,rows):
+        beat['spoken']=[(w,max(0,t-start)) for w,t in words];beat['out']=stop-start
+    return bounds
+
 def eleven(plan,work,key,voice):
-    if not key or not re.fullmatch('[a-zA-Z0-9]{10,64}',voice):raise ValueError('voice')
-    texts=[b['voice'] for b in plan['beats']]
-    script='\n\n'.join(texts)
-    if len(script)>1600:raise ValueError('long script')
+    if not key or voice not in VOICES.values():raise ValueError('v4 voice')
+    script='\n\n'.join(map(performance,plan['beats']))
+    if not script or len(script)>1600:raise ValueError('script length')
+    body=json.dumps({'text':script,'model_id':MODEL,'voice_settings':SETTINGS},sort_keys=True).encode()
     req=urllib.request.Request('https://api.elevenlabs.io/v1/text-to-speech/'+voice+'/with-timestamps?output_format=mp3_44100_128',
-        data=json.dumps({'text':script,'model_id':'eleven_multilingual_v2','voice_settings':{'stability':.37,'similarity_boost':.72,'style':.32,'speed':1.08}}).encode(),
-        headers={'xi-api-key':key,'Content-Type':'application/json'})
+        data=body,headers={'xi-api-key':key,'Content-Type':'application/json'})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*a,**kw):return None
     ctx=ssl.create_default_context()
     if sys.platform=='darwin' and Path('/etc/ssl/cert.pem').is_file():ctx.load_verify_locations('/etc/ssl/cert.pem')
     op=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ctx))
     response=work.parent/'voice-timing.json'
+    fingerprint=sha(req.full_url.encode()+b'\0'+body)
     if response.exists():
-        data=json.loads(response.read_bytes())
+        receipt=json.loads(response.read_bytes())
+        if receipt.get('request')!=fingerprint:raise ValueError('unrelated voice receipt')
+        data=receipt['result']
     else:
-        with op.open(req,timeout=65) as r:data=json.loads(r.read(10_000_000))
-        save(response,json.dumps(data).encode())
+        # One-shot marker also protects an interrupted request whose billing status is unknown.
+        with (work.parent/'voice-request').open('x') as marker:marker.write(fingerprint)
+        with op.open(req,timeout=150) as r:data=json.loads(r.read(12_000_000))
+        save(response,json.dumps(dict(request=fingerprint,result=data)).encode())
     track=work/'voice.mp3'
     track.write_bytes(base64.b64decode(data['audio_base64'],validate=True))
-    pcm=audio_pcm(track);align=data['alignment']
-    chars=align['characters']
-    if ''.join(chars)!=script:raise ValueError('alignment')
-    i=0;starts=[0.]
-    for v in texts[:-1]:
-        i+=len(v)+2;starts.append(float(align['character_start_times_seconds'][i]))
-    bounds=starts+[len(pcm)/48000.]
-    if any(not (.35<b-a<24) for a,b in zip(bounds,bounds[1:])):raise ValueError('timing')
-    at=0
-    for j,txt in enumerate(texts):
-        plan['beats'][j]['spoken']=[(m.group().lower().strip('.,?!…'),max(0.,float(align['character_start_times_seconds'][at+m.start()])-bounds[j])) for m in re.finditer(r'\S+',txt)]
-        plan['beats'][j]['out']=float(align['character_end_times_seconds'][at+len(txt)-1])-bounds[j]
-        at+=len(txt)+2
-    return pcm,bounds,'ElevenLabs'
-def temp_audio(plan,work):
-    pcm=bytearray();bounds=[0.];spoken=True
-    for i,b in enumerate(plan['beats']):
-        p=work/f'guide-{i}.aiff'
-        try:
-            if sys.platform!='darwin':raise ValueError()
-            run(['/usr/bin/say','-v','Samantha','-r','194','-o',str(p),'--',b['voice']],timeout=15)
-            voice=audio_pcm(p)
-            if len(voice)<4000:raise ValueError()
-        except Exception:
-            voice=bytes(2*int(24000*max(2.1,len(b['voice'].split())/3.3)));spoken=False
-        pcm+=voice+bytes(7200);bounds.append(len(pcm)/48000.)
-    return pcm,bounds,'Guide voice' if spoken else 'Captions'
+    pcm=audio_pcm(track)
+    if not pcm or not any(pcm):raise ValueError('empty narration')
+    bounds=word_times(plan['beats'],data['alignment'],len(pcm)/48000.)
+    return pcm,bounds,SOURCE
 def mix(pcm,events,total,path):
     sr=24000; a=array.array('h',pcm)
     a.extend([0]*max(0,int(total*sr)-len(a)))
@@ -1055,23 +1109,26 @@ def save(path,data):
     tmp=path.with_name('.new-'+uuid.uuid4().hex)
     with tmp.open('xb') as f:f.write(data)
     tmp.replace(path)
-def render(plan,out,mode,key=None,voice='TX3LPaxmHKxFdv7VOQHJ',progress=lambda n:None):
-    if mode not in ('preview','narrate'):raise ValueError('mode')
+def render(plan,out,mode,key=None,narrator='auto',progress=lambda n:None):
+    if mode!='narrate' or not key:raise ValueError('confirmed ElevenLabs v4 narration required')
+    voice=delivery(plan,narrator)
+    batches(plan)
     out.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(out).free < (200+plan.get('target',0))*2**20:raise OSError('storage')
     if plan.get('target'):choose_media(plan,out)
     shape=json.dumps(plan,ensure_ascii=False,indent=2).encode()
     save(out/'storyboard.json',shape)
     plan['_folder']=str(out)
+    save(out/'performance.txt',('\n\n'.join(map(performance,plan['beats']))+'\n').encode())
     save(out/'script.txt',('\n\n'.join(b['voice'] for b in plan['beats'])+'\n').encode())
     with tempfile.TemporaryDirectory(dir=out) as td:
         work=Path(td)
         if plan.get('target'):
             data,times,source=timed_audio(plan,work,mode,key,voice)
-        elif mode=='narrate':
+        else:
             data,times,source=eleven(plan,work,key,voice)
             save(out/'narration.mp3',(work/'voice.mp3').read_bytes())
-        else:data,times,source=temp_audio(plan,work)
+        if source!=SOURCE:raise ValueError('v4 narration missing')
         if times[-1]>max(120,plan.get('target',0)+.01):raise ValueError('duration')
         fps=24 if plan.get("target") else 30; events=[];captions=[];edits=[]
         for i,b in enumerate(plan['beats']):
@@ -1104,9 +1161,9 @@ def render(plan,out,mode,key=None,voice='TX3LPaxmHKxFdv7VOQHJ',progress=lambda n
             for left,right,part in phrases(b,span):
                 captions.append(f'{len(captions)+1}\n{stamp(a+left)} --> {stamp(a+right)}\n{part}\n')
             edits.append(dict(shot=i+1,kind=b['kind'],start=a,end=z,keystrokes=keys,
-                              dialogue=b['voice'],label=b['label'],words=b.get('spoken',[]),media=b.get('media'),task=b.get('task')))
+                              dialogue=b['voice'],delivery=b['delivery'],label=b['label'],words=b.get('spoken',[]),media=b.get('media'),task=b.get('task')))
         save(out/'captions.srt','\n'.join(captions).encode())
-        save(out/'timeline.json',json.dumps(dict(fps=fps,audio=source,clips=edits),indent=2).encode())
+        save(out/'timeline.json',json.dumps(dict(fps=fps,audio=source,narration=plan['narration'],clips=edits),indent=2).encode())
         if plan.get('target'):
             save(out/'chapters.json',json.dumps([dict(c,start=times[c['shot']-1]) for c in plan['chapters']],indent=2).encode())
             (out/'assets').mkdir(exist_ok=True)
@@ -1156,6 +1213,6 @@ def main():
     out=Path.home()/'.mags-private'/'devlogs'/req['id']
     if out.resolve()!=out or not out.is_dir():raise ValueError('directory')
     plan=director(req) if req.get("length") else story(req)
-    result=render(plan,out,req['mode'],req.get('apiKey'),req.get('voice','TX3LPaxmHKxFdv7VOQHJ'))
+    result=render(plan,out,req['mode'],req.get('apiKey'),req.get('narrator','auto'))
     print(json.dumps(result),flush=True)
 if __name__=='__main__':main()

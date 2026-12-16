@@ -19,12 +19,17 @@ class Director(unittest.TestCase):
             self.assertIn('two bars',str(p['beats']))
             self.assertNotIn('One seat',str(p['beats']))
             self.assertTrue(len(p['beats'])>=8)
-            with patch.object(film.sys,'platform','linux'):
-                pcm,cuts,source=film.timed_audio(p,None,'preview',None,None)
+            voice=film.delivery(p)
+            def spoken(group,folder,key,selected):
+                self.assertEqual(selected,voice)
+                n=len(group['beats'])
+                return b'x'*(48000*n),list(range(n+1)),film.SOURCE
+            with tempfile.TemporaryDirectory() as tmp, patch.object(film,'eleven',side_effect=spoken), patch.object(film,'run'):
+                pcm,cuts,source=film.timed_audio(p,Path(tmp)/'work','narrate','test',voice)
             self.assertEqual(len(pcm),target*48000)
             self.assertEqual(cuts[-1],target)
             self.assertTrue(all(b>a for a,b in zip(cuts,cuts[1:])))
-            self.assertEqual(source,'Captions')
+            self.assertEqual(source,'ElevenLabs v4')
     def test_every_style_and_generator_has_a_frame(self):
         tested=set()
         for style in film.STYLES:

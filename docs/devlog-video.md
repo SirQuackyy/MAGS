@@ -1,4 +1,4 @@
-# Make a devlog in MAGS 46
+# Make a devlog in MAGS 47
 
 Open **Workflows**, pick a workflow, then choose **Film devlog…** on desktop or expand **Devlog video** on Companion. Add whole workflows or select individual tasks. The open workflow stays included. Selecting an individual task narrows that workflow to the checked tasks. Choose **All tasks** to reset it. The limit is 32 workflows and 256 tasks per cut.
 
@@ -27,7 +27,9 @@ A cloud render started on desktop can upload the selected visual sources. A clou
 
 **Mixed**, **Technical diagrams**, **Playful animation** and **Studio art** change the balance of generated visuals. The renderer draws original motion graphics, animated props, diagrams, waveforms, palettes, flipbooks, diagrams of separate parts, and simulated coding or scene editing. These illustrations explain the work. They are separate from Unity captures and project assets. The generator does not record your whole monitor, keyboard or microphone.
 
-The desktop uses a read-only writing session when available. The cloud and offline fallback use the built-in director. The script draws from selected evidence, explains technical mechanisms and distinguishes possible experiments from saved results. Desktop previews use a guide voice on macOS when available. Cloud previews use captions, original music and effects. **Narrate** needs confirmation and a configured ElevenLabs credential. It sends the script in batches of up to 1,600 characters. A failed job can still use credits. A billed render is never retried automatically.
+The desktop uses a read-only writing session when available. The cloud and offline fallback use the built-in director. The script draws from selected evidence, explains technical mechanisms and distinguishes possible experiments from saved results. Every new video uses **ElevenLabs v4**. Choose **Render with ElevenLabs v4** and confirm the character limit. An ElevenLabs key is required on the selected renderer. The service sends the performance script in batches of up to 1,600 characters, including delivery cues. A failed job can still use credits. MAGS stops if narration fails and never automatically retries a billed request. Older videos remain playable. Update the desktop and its sync adapter before requesting a desktop render from the phone.
+
+**Auto** chooses Liam for a short or medium mixed cut, George for a longer mixed cut or studio art, Alice for diagrams and Laura for playful animation. Select a name to override it. One narrator stays with the whole story. The director adds occasional delivery cues for questions, setbacks, explanations and punchlines. ElevenLabs decides how to perform each cue. Captions follow the returned word timings and omit the cues. Desktop exports include the spoken text in \`script.txt\`, directed text in \`performance.txt\` and voice settings in \`storyboard.json\`.
 
 ## Rendering and playback
 

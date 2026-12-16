@@ -268,6 +268,7 @@ impl StudioApp {
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
                 let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_ELEVEN_V4", if reviews { "1" } else { "0" })
                     .env("MAGS_COMPOSER_V2", if reviews { "1" } else { "0" })
                     .env("MAGS_DEVLOG_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
