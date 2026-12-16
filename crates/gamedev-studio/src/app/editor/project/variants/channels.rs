@@ -75,10 +75,10 @@ impl StudioApp {
     pub(super) fn channel_controls(&self, cx: &mut Context<Self>) -> Div {
         let v = &self.editor.variants;
         let mut rail = div()
-            .absolute()
-            .top_1()
-            .left_1()
+            .w_full()
+            .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .p_1()
@@ -105,10 +105,21 @@ impl StudioApp {
             }));
             rail = rail.child(control);
         }
-        if v.plane != Plane::Color {
-            rail = rail.child(label("Preview only").text_xs().text_color(rgb(0xa5c3ff)));
-        }
-        rail
+        let hint = match v.plane {
+            Plane::Color => "Color and transparency",
+            Plane::Red => "Red preview · Output stays RGBA",
+            Plane::Green => "Green preview · Output stays RGBA",
+            Plane::Blue => "Blue preview · Output stays RGBA",
+            Plane::Alpha => "Alpha · White is opaque, black is transparent",
+        };
+        rail.child(div().flex_1().min_w_0()).child(
+            label(hint)
+                .id("channel-hint")
+                .text_xs()
+                .truncate()
+                .text_color(rgb(0xa5c3ff))
+                .tooltip(crate::app::perf::tip(hint)),
+        )
     }
 }
 

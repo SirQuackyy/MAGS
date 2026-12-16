@@ -525,7 +525,9 @@ impl StudioApp {
             return Some(panel);
         };
         let selected = &set.takes[v.selected];
-        let height = if v.enlarged {
+        let height = if v.enlarged && selected.channels.is_some() {
+            (self.nav.window_height - 540.).clamp(166., 304.)
+        } else if v.enlarged {
             // Keep the variant rail and staging action in the window on a laptop.
             // Taller displays can use the full 304-point inspection area.
             (self.nav.window_height - 494.).clamp(206., 304.)
@@ -560,7 +562,7 @@ impl StudioApp {
             );
         }
         if selected.channels.is_some() {
-            picture = picture.child(self.channel_controls(cx));
+            panel = panel.child(self.channel_controls(cx));
         }
         let mut caption = row().child(
             label(selected.info.clone())
