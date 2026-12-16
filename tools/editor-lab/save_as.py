@@ -1,7 +1,9 @@
 """Exercise native MAGS Save As routing without a Unity Editor or scene files.
 
 Use a debug-assertion desktop binary and a new directory. The synthetic peer
-accepts only ping, state reads and three conditional Save As requests.
+accepts only ping, state reads and the expected conditional saves. The default
+keeps the original Save As replay. Additional cases exercise a blocked Editor
+heartbeat, ordinary Save of an untitled scene and a changed session.
 """
 import argparse
 import json
@@ -18,10 +20,13 @@ from review_inputs import need
 SOURCE = "Assets/Original.unity"
 COPY = "Assets/Alternate.unity"
 EPOCH = "save-as-fixture"
+CASES = ("default", "delayed", "untitled", "identity")
+CHOOSER_SECONDS = 6.75
+POST_RECEIPT_SECONDS = 5.25
 
 
-def scene(copied):
-    path = COPY if copied else SOURCE
+def scene(copied, untitled=False):
+    path = COPY if copied else ("" if untitled else SOURCE)
     selected = dict(id="copy-1" if copied else "source-1", name="Signal", scene=path,
                     parent="", dirty=not copied, position=[0, 0, 0], rotation=[0, 0, 0],
                     scale=[1, 1, 1])
@@ -30,20 +35,42 @@ def scene(copied):
 
 
 class Peer:
-    def __init__(self, root):
+    def __init__(self, root, case="default"):
+        need(case in CASES, "Unknown Save As scenario")
+        self.case = case
         self.identity = dict(projectPath=str(root), pid=os.getpid(), unityVersion="Save As fixture")
-        self.state = scene(False)
+        self.state = scene(False, case == "untitled")
         self.saves = []
         self.snapshots = []
         self.seen = set()
         self.pings = 0
+        self.pending = None
+        self.recoveries = []
+        self.changed = False
+
+    def receipt_published(self, ident, now):
+        if self.pending is None:
+            return now + .5  # Original successful Save As scenario.
+        need(ident == self.pending["id"] and "published" not in self.pending, "Wrong delayed receipt")
+        self.pending["published"] = now
+        return now + POST_RECEIPT_SECONDS
+
+    def heartbeat_published(self, now):
+        if self.pending is None or "heartbeatAfterMs" in self.pending:
+            return
+        need("published" in self.pending, "Heartbeat resumed during the chooser")
+        elapsed = now - self.pending["published"]
+        need(elapsed >= POST_RECEIPT_SECONDS, "Heartbeat resumed before the post-receipt pause")
+        self.pending["heartbeatAfterMs"] = round(1000 * elapsed)
 
     def respond(self, request):
+        need(not self.changed, "Request after the Editor identity changed")
         ident = request["id"]
         need(request["protocol"] == 1 and ident not in self.seen, "Wrong protocol or repeated ID")
         self.seen.add(ident)
         response = dict(protocol=1, id=ident, ok=True)
         if request["command"] == "ping":
+            need(self.pings == 0, "Unexpected reconnect")
             self.pings += 1
             response["result"] = dict(**self.identity, epoch=EPOCH, commands=["ping", "editor_objects"])
             return response, 0
@@ -51,55 +78,127 @@ class Peer:
         need(request["command"] == "editor_objects" and args["editorEpoch"] == EPOCH,
              "Unexpected command or Editor epoch")
         action = args["action"]
+        if self.pending is not None:
+            need("heartbeatAfterMs" in self.pending, "Request before a fresh post-dialog heartbeat")
+            need(args == dict(action="status", editorEpoch=EPOCH) and 0 < request.get("timeoutMs", 0) <= 2000,
+                 "Expected only a bounded read-only epoch check after the dialog")
+            self.changed = self.case == "identity"
+            self.recoveries.append(dict(id=self.pending["id"], statusId=ident,
+                                        heartbeatAfterMs=self.pending["heartbeatAfterMs"],
+                                        changed=self.changed))
+            self.pending = None
         if action in ("snapshot", "status"):
             response["result"] = dict(self.state)
+            if self.changed:
+                response["result"]["epoch"] = "replacement-editor"
             if action == "snapshot":
                 self.snapshots.append(self.state["revision"])
                 row = dict(self.state["selection"], depth=0)
                 response["result"].update(rows=[row], limited=False)
             return response, 0
-        need(action == "saveAs" and len(self.saves) < 3, "Unexpected action or replay")
+        expected = "save" if self.case == "untitled" and len(self.saves) < 2 else "saveAs"
+        need(action == expected and len(self.saves) < (1 if self.case == "identity" else 3),
+             "Unexpected action or replay")
         need(request["timeoutMs"] == 120000, "Missing chooser timeout")
-        need(args == dict(action="saveAs", revision=self.state["revision"],
+        need(args == dict(action=expected, revision=self.state["revision"],
                           id=self.state["selection"]["id"], expectedEpoch=EPOCH, editorEpoch=EPOCH),
              "Wrong origin, selection, revision or injected destination")
-        self.saves.append(dict(id=ident, revision=args["revision"]))
+        self.saves.append(dict(id=ident, revision=args["revision"], action=action))
         if len(self.saves) == 1:
             response.update(ok=False, error="Save cancelled")
         elif len(self.saves) == 2:
             self.state = scene(True)
             response["result"] = dict(self.state)
-            return response, 6.75  # exceed the old six-second IPC timeout
         else:
             response["result"] = dict(self.state, epoch="stale", revision=9,
                                       activeScene="Assets/Wrong Project.unity")
-        return response, 0
+            return response, 0
+        if self.case != "default":
+            self.pending = dict(id=ident)
+        return response, CHOOSER_SECONDS if self.pending or len(self.saves) == 2 else 0
+
+
+def observations(trace):
+    return [json.loads(line.removeprefix("MAGS_SAVE_AS ")) for line in trace.splitlines()
+            if line.startswith("MAGS_SAVE_AS ")]
+
+
+def check_write_origin(peer, trace):
+    # Correlate the request with a real input before answering. Cancellation
+    # leaves the same revision, so comparing arguments alone misses a replay.
+    rows = observations(trace)
+    count = len(peer.saves)
+    allowed = [(2,), (3, 4), (5,)]
+    need(count < len(allowed) and len(rows) > allowed[count][0] and rows[-1]["i"] in allowed[count],
+         "Save without a new user input")
+    expected_key = ["ctrl-shift-s", "cmd-shift-s", "ctrl-shift-s"][count]
+    if peer.case == "untitled" and count < 2:
+        expected_key = expected_key.replace("-shift", "")
+    trigger = rows[allowed[count][0]]
+    need(trigger["i"] == allowed[count][0] and trigger["step"] == expected_key
+         and trigger["root"] and not trigger["field"] and not trigger["busy"],
+         "Write did not originate from the focused editor")
+
+
+def disconnections(trace):
+    return [json.loads(line.removeprefix("MAGS_SAVE_LOST ")) for line in trace.splitlines()
+            if line.startswith("MAGS_SAVE_LOST ")]
+
+
+def save_receipts(trace):
+    return re.findall(r'^MAGS_RECEIPT "(saveAs|save)" ok=(\w+) ms=(\d+)', trace, re.M)
 
 
 def verify(peer, trace):
-    rows = [json.loads(line.removeprefix("MAGS_SAVE_AS ")) for line in trace.splitlines()
-            if line.startswith("MAGS_SAVE_AS ")]
+    rows = observations(trace)
+    identity = peer.case == "identity"
+    untitled = peer.case == "untitled"
     steps = ("focus ctrl-1 ctrl-shift-s cmd-shift-s busy ctrl-shift-s held prompt "
              "ctrl-shift-s cmd-shift-s finish").split()
+    if untitled:
+        steps[2:4] = ["ctrl-s", "cmd-s"]
+    if identity:
+        steps = steps[:3]
     need([r["step"] for r in rows] == steps and all(i == r["i"] for i, r in enumerate(rows)),
          "Incomplete Save As replay")
     need(not any(s in trace for s in ["MAGS_INPUT_GUARD", "MAGS_INPUT_TIMEOUT", "panicked at"]),
          "Replay guard, timeout or panic")
-    need(all(r["root"] for r in rows[1:8]) and all(r["field"] for r in rows[8:]),
+    need(all(r["root"] and not r["field"] for r in rows[1:8])
+         and all(r["field"] and not r["root"] for r in rows[8:]),
          "Editor and composer did not own the expected keystrokes")
     need(all(r["panel"] == "Scene" for r in rows[2:]), "Wrong destination")
-    need([r["i"] for r in rows if r["busy"]] == [4] and rows[3]["cancelled"] and rows[6]["stale"],
-         "Cancellation, duplicate-in-flight input or stale epoch handling failed")
+    lost = disconnections(trace)
+    if identity:
+        need(peer.changed and lost == [dict(connected=False, busy=False, cancelled=True,
+                                            changed=True, revision=7, dirty=True)],
+             "Missing confirmed cancellation and safe disconnect after identity change")
+        need(not any(r["busy"] for r in rows), "Unexpected write before cancellation")
+    else:
+        need(not lost and not peer.changed, "Unexpected Editor identity loss")
+        need([r["i"] for r in rows if r["busy"]] == [4] and rows[3]["cancelled"] and rows[6]["stale"],
+             "Cancellation, duplicate-in-flight input or stale epoch handling failed")
     for i, row in enumerate(rows):
-        expected = scene(i >= 5)
+        expected = scene(i >= 5, untitled)
         need((row["scene"], row["id"], row["revision"], row["dirty"]) ==
              (expected["activeScene"], expected["selection"]["id"], expected["revision"], expected["dirty"]),
              f"Unexpected scene or selection at observation {i}")
-    need(peer.pings == 1 and peer.snapshots == [7, 8], "Unexpected reconnect or refresh")
-    need([s["revision"] for s in peer.saves] == [7, 7, 8], "Duplicate or missing Save As")
-    receipts = re.findall(r'^MAGS_RECEIPT "saveAs" ok=(\w+) ms=(\d+)', trace, re.M)
-    need([ok for ok, _ in receipts] == ["false", "true", "false"] and int(receipts[1][1]) > 6000,
-         "Missing cancellation, slow success or rejected stale reply")
+    need(peer.pings == 1 and peer.snapshots == ([7] if identity else [7, 8]), "Unexpected reconnect or refresh")
+    actions = ["save" if untitled else "saveAs"] * 2 + ["saveAs"]
+    expected_writes = list(zip(actions, [7, 7, 8]))[:1 if identity else 3]
+    need([(s["action"], s["revision"]) for s in peer.saves] == expected_writes, "Duplicate or missing save")
+    receipts = save_receipts(trace)
+    expected_receipts = list(zip(actions, ["false", "true", "false"]))[:len(expected_writes)]
+    need([(action, ok) for action, ok, _ in receipts] == expected_receipts, "Wrong save receipts")
+    if peer.case == "default":
+        need(int(receipts[1][2]) > 6000, "Missing slow success")
+    else:
+        count = 1 if identity else 2
+        need(peer.pending is None and [r["id"] for r in peer.recoveries] ==
+             [s["id"] for s in peer.saves[:count]], "Missing status after heartbeat recovery")
+        for recovery, (_, _, ms) in zip(peer.recoveries, receipts[:count], strict=True):
+            need(recovery["heartbeatAfterMs"] >= POST_RECEIPT_SECONDS * 1000
+                 and recovery["changed"] == identity, "Wrong post-dialog identity or timing")
+            need(int(ms) > 6000, "The chooser did not exercise the extended timeout")
     return rows
 
 
@@ -114,15 +213,19 @@ def run(args):
         path.mkdir(parents=True)
     for marker in (".mags-disposable", ".mags-save-as-fixture"):
         (root / marker).touch()
-    peer = Peer(root)
+    peer = Peer(root, args.case)
     prefs = str(root / "Library/Preferences")
     env = dict(HOME=str(out), XDG_CONFIG_HOME=prefs, APPDATA=prefs, PATH="/usr/bin:/bin",
                LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root),
                MAGS_DISABLE_STREAM="1", MAGS_CHECK_INPUT="save-as", MAGS_CHECK_DRAW="1",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
+    if args.case != "default":
+        env["MAGS_SAVE_AS_CASE"] = args.case
+
     def heartbeat():
         publish(bridge / "heartbeat.json", dict(**peer.identity, protocol=1, utcMs=time.time_ns() // 1000000))
+        peer.heartbeat_published(time.monotonic())
 
     heartbeat()
     log = out / "input.log"
@@ -143,12 +246,14 @@ def run(args):
                     last = now
                 if delayed and now >= delayed[0]:
                     publish(*delayed[1:])
-                    resume_at = now + .5
+                    resume_at = peer.receipt_published(delayed[2]["id"], time.monotonic())
                     delayed = None
                 for path in (bridge / "inbox").glob("*.json"):
                     request = json.loads(path.read_text())
                     need(request["id"] == path.stem and delayed is None, "Overlapping or wrong request")
                     path.unlink()
+                    if peer.case != "default" and request.get("args", {}).get("action") in ("save", "saveAs"):
+                        check_write_origin(peer, log.read_text())
                     reply, delay = peer.respond(request)
                     receipt = bridge / "outbox" / path.name
                     if delay:
@@ -160,14 +265,23 @@ def run(args):
             if proc.poll() is None:
                 proc.kill()
     need(proc.returncode == 0 and delayed is None, "MAGS failed or quit before the delayed reply")
-    rows = verify(peer, log.read_text())
+    need(not any((bridge / "inbox").glob("*.json")), "Unconsumed request after replay")
+    trace = log.read_text()
+    rows = verify(peer, trace)
     need(not (root / ".git").exists() and not any((root / "Assets").iterdir()), "Fixture was modified")
-    (out / "observations.json").write_text(json.dumps(dict(steps=rows, saves=peer.saves), indent=2))
-    print("PASS native Save As routing against synthetic Unity, slow receipt, cancellation, stale reply and focus")
+    receipts = [dict(action=action, ok=ok == "true", ms=int(ms)) for action, ok, ms in save_receipts(trace)]
+    evidence = dict(case=peer.case, steps=rows, saves=peer.saves, recoveries=peer.recoveries,
+                    snapshots=peer.snapshots, pings=peer.pings, receipts=receipts,
+                    disconnections=disconnections(trace))
+    (out / "observations.json").write_text(json.dumps(evidence, indent=2))
+    print(f"PASS native GPUI and synthetic Unity peer, {peer.case}, "
+          f"{len(peer.saves)} conditional requests, {len(peer.recoveries)} post-dialog checks")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--case", choices=CASES, default="default",
+                        help="Delayed heartbeat, untitled Save or changed status epoch after cancellation")
     run(parser.parse_args())
