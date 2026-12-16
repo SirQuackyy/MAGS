@@ -8,7 +8,17 @@ use std::fs::{File, OpenOptions, TryLockError};
 /// Never unlink this file, even on a clean exit. A new inode would split ownership.
 pub struct ProjectLease {
     pub(super) paths: ProjectPaths,
-    _guard: File,
+    guard: File,
+}
+
+impl Drop for ProjectLease {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly inherit the open file description
+        // before close-on-exec. Closing just our descriptor then leaves the
+        // next Studio locked out. Only the final lease owner releases it.
+        // Closing the file remains the fallback on error.
+        let _ = self.guard.unlock();
+    }
 }
 
 impl ProjectLease {
@@ -36,7 +46,7 @@ impl ProjectLease {
         }
         Ok(Some(Self {
             paths,
-            _guard: file,
+            guard: file,
         }))
     }
 }
@@ -93,6 +103,26 @@ fn legacy_owner(paths: &ProjectPaths, sessions: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::events;
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_descriptor_does_not_delay_reopen_after_last_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let acquire = || ProjectLease::try_acquire(temp.path()).unwrap();
+        let lease = Arc::new(acquire().unwrap());
+        let worker = Arc::clone(&lease);
+        // Model the inherited descriptor without forking the test runtime.
+        let inherited = lease.guard.try_clone().unwrap();
+        drop(lease);
+        assert!(acquire().is_none(), "worker must retain ownership");
+        drop(worker);
+        let next = acquire().expect("last owner should release immediately");
+        drop(inherited);
+        assert!(acquire().is_none(), "a stale close must not release the new lease");
+        drop(next);
+        assert!(acquire().is_some());
+    }
+
     #[tokio::test]
     async fn shutdown_joins_pollers_but_keeps_the_last_workers_lease() {
         let dir = crate::worktree::tests::init_repo();
