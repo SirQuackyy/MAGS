@@ -258,4 +258,13 @@ python3 -B tools/editor-lab/project_dock.py "$media_sample" "$camera_png" "$new_
 
 The runner creates a disconnected Project with its own preferences, a silent WAV and an unresolved Git LFS pointer. It sends keyboard, scroll and pointer events to that window. It replaces one image in the copy and verifies the expected SHA-256 of every asset after both launches. It checks GLB orbit and zoom, filtering, favorites, size, audio focus, a paused movie sample, stepping, seeking in both views, and return from Console. The sampled MP4 is silent. This is a local GPUI test, independent of live Unity, a phone or a cloud job.
 
+To exercise local Git LFS, add `--local-lfs` to the same command with a fresh output directory. The runner creates a new repository with no remote and all Git transports disabled. It stores the replacement image as a local LFS object. The selected entry must first display a notice, then show the restored thumbnail and dimensions after `git lfs checkout`. The script checks the SHA-256. This tests external restoration and refresh. The Workspace download button and remote credentials need their own checks.
+
+To exercise actual scan limits outside the normal test suite, compile the standalone runner. It creates up to 100,001 empty files in a new temporary directory and removes its own fixture on exit. It checks both catalogs and the exact thresholds for file and directory entry counts.
+
+```sh
+rustc --edition 2021 -O tools/editor-lab/index_limits.rs -o "$lab_tools/index_limits"
+"$lab_tools/index_limits"
+```
+
 For a hands-on sample, set `MAGS_EDITOR=1`, `MAGS_DISABLE_STREAM=1`, `MAGS_EDITOR_START=project` and `MAGS_EDITOR_LAB` to a disposable offline fixture with a saved capture, a GLB and no ProjectSettings directory. Use a separate preference home. The sample opens the first indexed GLB and a labeled saved capture. Ordinary projects require an explicit click on **Show saved still**. Closing the preview never stages or approves an asset.

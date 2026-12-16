@@ -824,10 +824,14 @@ impl Editor {
         self.project.refreshing = Some(request);
         cx.notify();
         cx.spawn(async move |app, cx| {
-            let (files, limited) = cx
+            let worker = token.clone();
+            let Some((files, limited)) = cx
                 .background_executor()
-                .spawn(async move { outputs::project_files(&root) })
-                .await;
+                .spawn(async move { outputs::project_files(&root, || worker.strong_count() != 0) })
+                .await
+            else {
+                return;
+            };
             let _ = app.update(cx, |s, cx| {
                 let e = &mut s.editor;
                 if e.link.as_ref().is_none_or(|l| l.root != check)
@@ -953,7 +957,7 @@ fn large_project_scan_keeps_review_independent_and_handles_nested_matches() {
         std::fs::write(folder.join(format!("{i:04}.txt")), b"x").unwrap();
     }
     std::fs::write(folder.join("late.PNG"), b"x").unwrap();
-    let (files, partial) = outputs::project_files(&root);
+    let (files, partial) = outputs::project_files(&root, || true).unwrap();
     assert_eq!(files.len(), 1203);
     assert!(!partial);
     let b = Browser {

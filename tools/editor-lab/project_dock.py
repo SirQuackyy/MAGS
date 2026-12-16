@@ -26,7 +26,7 @@ def events(path):
     return rows
 
 
-def check(out):
+def check(out, local_lfs=False):
     trace = events(out / 'first.log')
     again = events(out / 'reopen.log')
     steps = ('still model orbit zoom pin open-model turn-model wire solid return-model favorite all again right play pause resume image replace '
@@ -34,7 +34,8 @@ def check(out):
              'hide return close-film large small filters audio choose scene wrong finish')
     need(list(trace) == steps.split(), 'Incomplete Project run')
     need(list(again) == ['favorite', 'choose', 'unpin', 'finish'], 'Incomplete restart')
-    need(trace['model']['media_tiles'] == '4', 'Expected two textures, real mesh and waveform')
+    need(trace['model']['media_tiles'] == ('3' if local_lfs else '4'),
+         'Wrong number of decoded media thumbnails')
     need(trace['still']['saved'] == 'false' and all(trace[k]['saved'] == 'true'
          for k in trace if k != 'still'), 'Saved capture did not stay available')
     need(trace['orbit']['preview'] == 'mesh' and float(trace['zoom']['a']) > float(trace['orbit']['a'])
@@ -53,7 +54,12 @@ def check(out):
     for k, state in [('play', 0), ('pause', 1), ('resume', 2), ('image', 1), ('finish', 0)]:
         need(trace[k]['preview'] == 'audio' and float(trace[k]['b']) == state, f'Audio failed at {k}')
     need(trace['finish']['panel'] == 'Scene', 'Wrong-focus test was outside Scene')
-    need(float(trace['replace']['a']) == 1280 and float(trace['changed']['a']) == 500,
+    if local_lfs:
+        need(trace['replace']['preview'] == 'note' and trace['changed']['media_tiles'] == '4',
+             'Missing LFS notice or restored thumbnail')
+    else:
+        need(float(trace['replace']['a']) == 1280, 'Source image missing')
+    need(trace['changed']['preview'] == 'image' and float(trace['changed']['a']) == 500,
          'External edit missing from dock')
     need(trace['back']['tab'] == 'Review' and trace['close']['tab'] == 'Home'
          and trace['close']['preview'] == 'image' and trace['film']['preview'] == 'none',
@@ -89,6 +95,40 @@ def check(out):
     print(f'Passed {len(trace)+len(again)} Project and restart observations in a disconnected GPUI window')
 
 
+def stage_local_pointer(root, env, replacement):
+    # Only the new lab folder is a repository. No remote or transport is allowed.
+    name = 'Assets/01  Pier before.png'
+    path = root / name
+    git_env = dict(env, GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0',
+                   GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.hooksPath',
+                   GIT_CONFIG_VALUE_0=os.devnull)
+
+    def git(*args, data=None):
+        return subprocess.run(['git', *args], input=data, cwd=root, env=git_env, check=True,
+                              stdout=subprocess.PIPE, timeout=15).stdout
+
+    git('init', '--quiet', '--template=')
+    git('lfs', 'install', '--local', '--skip-repo')
+    (root / '.gitattributes').write_text('*.png filter=lfs diff=lfs merge=lfs -text\n')
+    full = replacement.read_bytes()
+    pointer = git('lfs', 'clean', '--', name, data=full)
+    digest = hashlib.sha256(full).hexdigest()
+    need(f'oid sha256:{digest}\nsize {len(full)}\n'.encode() in pointer, 'Invalid LFS object')
+    path.write_bytes(pointer)
+    git('add', '--', '.gitattributes', name)
+    git('-c', 'user.name=Studio Lab', '-c', 'user.email=studio@example.invalid',
+        'commit', '--quiet', '-m', 'Local preview fixture')
+    need(git('show', f'HEAD:{name}') == pointer and path.read_bytes() == pointer,
+         'LFS fixture must start as a pointer')
+
+    def restore():
+        git('lfs', 'checkout', '--', name)
+        need(path.read_bytes() == full, 'Local LFS restore returned different content')
+        print('Verified local LFS checkout against SHA-256', digest)
+
+    return restore
+
+
 def run(args):
     sample, out, binary = args.sample.resolve(), args.out.resolve(), args.binary.resolve()
     need(sys.platform == 'darwin' and binary.is_file(), 'Build the development Mac desktop first')
@@ -121,6 +161,7 @@ def run(args):
     env.update(HOME=str(out), XDG_CONFIG_HOME=str(out / 'prefs'), MAGS_EDITOR='1',
                MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM='1', MAGS_CHECK_INPUT='asset-dock',
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    restore = stage_local_pointer(root, env, replacement) if args.local_lfs else None
     for name in ('first', 'reopen'):
         log = out / f'{name}.log'
         if name == 'reopen':
@@ -132,7 +173,11 @@ def run(args):
                 while app.poll() is None:
                     need(time.monotonic() < deadline, 'Project input timed out')
                     if replacement.exists() and 'MAGS_GRID before=replace ' in log.read_text():
-                        replacement.replace(assets / '01  Pier before.png')
+                        if restore:
+                            restore()
+                            replacement.unlink()
+                        else:
+                            replacement.replace(assets / '01  Pier before.png')
                     time.sleep(.1)
                 need(app.returncode == 0, 'Desktop exited unexpectedly')
             finally:
@@ -140,7 +185,7 @@ def run(args):
                     app.terminate()
                     app.wait(timeout=10)
         need(expected == hashes(), 'Unexpected asset edit')
-    check(out)
+    check(out, args.local_lfs)
 
 
 if __name__ == '__main__':
@@ -149,4 +194,6 @@ if __name__ == '__main__':
     parser.add_argument('capture', type=Path)
     parser.add_argument('out', type=Path)
     parser.add_argument('--binary', type=Path, default=Path('target/debug/gamedev-studio'))
+    parser.add_argument('--local-lfs', action='store_true',
+                        help='Restore an indexed image from a local Git LFS object while selected')
     run(parser.parse_args())

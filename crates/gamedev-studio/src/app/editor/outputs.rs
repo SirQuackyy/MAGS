@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
 mod comparison;
+mod index;
 mod receipts;
 mod versions;
 pub(super) use versions::embedded_glb;
@@ -200,58 +201,25 @@ pub(super) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
     .file()
 }
 
-pub(super) fn project_files(root: &Path) -> (Vec<PathBuf>, bool) {
-    let (items, limited) = scan_limited(root, &[("Assets", "Project")], 32_000, 100_000);
-    let mut paths: Vec<_> = items.into_iter().map(|it| it.rel).collect();
-    paths.sort();
-    (paths, limited)
+pub(super) fn project_files(
+    root: &Path,
+    active: impl Fn() -> bool,
+) -> Option<(Vec<PathBuf>, bool)> {
+    let result = index::scan(root, &[("Assets", "Project")], index::PROJECT, active)?;
+    let paths = result.paths.into_iter().map(|(_, path)| path).collect();
+    Some((paths, result.partial))
 }
 
 fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bool) {
-    scan_limited(root,folders,1200,16000)
-}
-
-fn scan_limited(root:&Path,folders:&[(&str,&'static str)],limit:usize,visits:usize)->(Vec<Item>,bool) {
-    let mut items = Vec::new();
-    let mut visited = 0;
-    for &(dir, source) in folders {
-        let mut queue = std::collections::VecDeque::from([PathBuf::from(dir)]);
-        while let Some(folder) = queue.pop_front() {
-            let path = root.join(&folder);
-            if path.components().count() > root.components().count() + 24
-                || !path.canonicalize().ok().is_some_and(|p| p == path)
-            {
-                continue;
-            }
-            let Ok(entries) = std::fs::read_dir(path) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                visited += 1;
-                if visited > visits || items.len() >= limit {
-                    return (items, true);
-                }
-                let Ok(t) = entry.file_type() else { continue };
-                let name = entry.file_name();
-                if t.is_symlink() || name.to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                let rel = folder.join(name);
-                if t.is_dir() {
-                    queue.push_back(rel)
-                } else if t.is_file() && !rel.extension().is_some_and(|e| e == "meta") {
-                    items.push(Item {
-                        root: root.to_owned(),
-                        rel,
-                        source,
-                        review: None,
-                    });
-                }
-            }
-        }
-    }
-    items.sort_by(|a,b| (a.source == "Project", &a.rel).cmp(&(b.source == "Project", &b.rel)));
-    (items, false)
+    let result = index::scan(root, folders, index::REVIEW, || true)
+        .expect("a synchronous Review scan cannot be cancelled");
+    let items = result.paths.into_iter().map(|(source, rel)| Item {
+        root: root.to_owned(),
+        rel,
+        source,
+        review: None,
+    }).collect();
+    (items, result.partial)
 }
 
 #[derive(Clone)]
@@ -2807,7 +2775,7 @@ fn project_list_preserves_directories_and_hides_metadata() {
     std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
     let path = root.path().canonicalize().unwrap();
     assert_eq!(
-        project_files(&path),
+        project_files(&path, || true).unwrap(),
         (
             vec![
                 PathBuf::from("Assets/Lantern.png"),
