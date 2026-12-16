@@ -230,6 +230,8 @@ Use an isolated copy of the marked three-file review lab with no Unity project s
 MAGS_EDITOR=1 MAGS_EDITOR_LAB="$lab" MAGS_DISABLE_STREAM=1 MAGS_REVIEW_FIXTURE=1 \
 MAGS_CHECK_INPUT=outputs MAGS_CHECK_COMPARE=1 target/debug/gamedev-studio > "$run/input.log" 2>&1
 python3 tools/editor-lab/check_import_preview.py "$run/input.log"
+# With Pillow installed and the disposable Project folder beside input.log
+python3 tools/editor-lab/check_import_preview.py "$run/input.log" --pixels
 ```
 
 The check covers two folder depths, return to All files, Refresh, the model and its two companions, Current, Proposed, Wipe, divider movement, an unavailable pointer and return to Scene. It must keep decisions disabled. Check the two file manifests independently. A pass cannot establish a successful import or audible playback.
@@ -350,6 +352,7 @@ python3 -B tools/editor-lab/hierarchy_groups.py "$output/hierarchy" --binary "$d
 python3 -B tools/editor-lab/shortcut_profile.py "$output/profile" --binary "$desktop"
 python3 -B tools/editor-lab/keyboard_acceptance.py "$output/keys" --binary "$desktop"
 python3 -B tools/editor-lab/layout_library.py "$output/layouts" --binary "$desktop"
+python3 -B tools/editor-lab/project_selection.py "$output/project-keys" --binary "$desktop" --keys
 python3 -B tools/editor-lab/project_selection.py "$output/project-rows" --binary "$desktop"
 python3 -B tools/editor-lab/story_mix.py "$approach_png" "$beacon_png" "$output/mix" --binary "$desktop"
 python3 -B tools/editor-lab/story_trim.py "$approach_png" "$beacon_png" "$output/trim" --binary "$desktop"
