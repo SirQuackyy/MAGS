@@ -56,7 +56,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             ("scrub", 617., 659.),
             ("review-clip", 0., 0.),
             ("review-next", 0., 0.),
-            ("review-return", 0., 0.),
+            ("review-seek", 0., 0.),
+            ("review-return", 945., 699.),
+            ("return-project", 0., 0.),
             ("play-click", 700., 678.),
             ("hide", 415., 508.),
             ("return", 260., 508.),
@@ -99,7 +101,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.update_window(handle.unwrap(), |_, w, cx| {
             let key = match step {
                 "review" | "review-clip" => Some("enter"),
-                "back" | "close" | "close-film" | "review-return" => Some("escape"),
+                "back" | "close" | "close-film" | "return-project" => Some("escape"),
                 "right" | "review-next" => Some("right"),
                 "play" | "pause" | "resume" | "wrong" | "start-film" | "pause-film" => {
                     Some("space")

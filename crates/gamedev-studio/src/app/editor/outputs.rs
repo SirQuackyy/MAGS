@@ -984,6 +984,50 @@ fn tool(id: &'static str, title: impl Into<SharedString>, active: bool) -> gpui:
         .hover(|d| d.bg(rgb(0x405887)))
         .child(title.into())
 }
+fn transport(playing: bool, cx: &mut Context<StudioApp>) -> Div {
+    let mut buttons = row().flex_none();
+    for (id, title, command) in [
+        ("previous-animation", "‹", Command::Branch(false)),
+        ("play-animation", if playing { "Pause" } else { "Play" }, Command::PreviewPlayback),
+        ("next-animation", "›", Command::Branch(true)),
+    ] {
+        let toggle = command == Command::PreviewPlayback;
+        buttons = buttons.child(
+            tool(id, title, toggle && playing)
+                .when(toggle, |d| d.w(px(54.)).justify_center())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.editor.outputs.playback(command);
+                    cx.notify()
+                })),
+        );
+    }
+    buttons
+}
+
+fn sample_strip(n: usize, frame: usize, cx: &mut Context<StudioApp>) -> Div {
+    div().flex().min_w_0().children((0..n).map(|i| {
+        div()
+            .id(("movie-position", i))
+            .flex_1()
+            .h_full()
+            .cursor_pointer()
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(if i == frame {
+                0x9ebfff
+            } else if i < frame {
+                BLUE
+            } else {
+                0x394556
+            }))
+            .hover(|e| e.bg(rgb(0x729df7)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.editor.outputs.seek_sample(i);
+                cx.notify()
+            }))
+    }))
+}
+
 fn display(p: &Photo, area: (f32, f32), zoom: f32, offset: (f32, f32)) -> Div {
     let (w, h) = area;
     let scale = (w / p.width as f32).min(h / p.height as f32) * zoom;
@@ -1613,59 +1657,10 @@ impl StudioApp {
                             } else {
                                 format!("Frame {} / {n}", b.frame + 1)
                             }))
-                            .when(!l.times.is_empty(), |d| {
-                                d.child(div().flex().w_full().h(px(24.)).children((0..n).map(
-                                    |i| {
-                                        div()
-                                            .id(("movie-position", i))
-                                            .flex_1()
-                                            .h_full()
-                                            .cursor_pointer()
-                                            .border_r_1()
-                                            .border_color(rgb(LINE))
-                                            .bg(rgb(if i == b.frame {
-                                                0x9ebfff
-                                            } else if i < b.frame {
-                                                BLUE
-                                            } else {
-                                                0x394556
-                                            }))
-                                            .hover(|e| e.bg(rgb(0x729df7)))
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.editor.outputs.seek_sample(i);
-                                                cx.notify()
-                                            }))
-                                    },
-                                )))
+                            .when(!compact && !l.times.is_empty(), |d| {
+                                d.child(sample_strip(n, b.frame, cx).w_full().h(px(24.)))
                             })
-                            .child(
-                                row()
-                                    .child(tool("previous-animation", "‹", false).on_click(
-                                        cx.listener(move |s, _, _, cx| {
-                                            s.editor.outputs.playback(Command::Branch(false));
-                                            cx.notify()
-                                        }),
-                                    ))
-                                    .child(
-                                        tool(
-                                            "play-animation",
-                                            if playing { "Pause" } else { "Play" },
-                                            playing,
-                                        )
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| {
-                                                s.editor.outputs.playback(Command::PreviewPlayback);
-                                                cx.notify()
-                                            }),
-                                        ),
-                                    )
-                                    .child(tool("next-animation", "›", false).on_click(
-                                        cx.listener(|s, _, _, cx| {
-                                            s.editor.outputs.playback(Command::Branch(true));
-                                            cx.notify()
-                                        }),
-                                    )),
-                            );
+                            .when(!compact, |d| d.child(transport(playing, cx)));
                         if l.times.len() >= 3 {
                             info = info.child(row().w_full().children(
                                 [0, n / 2, n - 1].into_iter().map(|i| {
@@ -2090,6 +2085,27 @@ impl StudioApp {
         } else {
             "Preview only   ·   No project changes"
         };
+        let mut footer = row().h(px(33.)).flex_none();
+        if let Some(l) = b.loaded.as_ref().filter(|l| compact && l.sequence.len() > 1) {
+            // The compact Inspector shares a slot with Files. Transport must
+            // remain reachable from the canvas whichever side tab is open.
+            let n = l.sequence.len();
+            let position = format!("{} / {n}", b.frame + 1);
+            let timestamp = l.times.get(b.frame);
+            let text = match timestamp {
+                Some(t) if w >= 320. => format!("Silent · {t:.2} s   {position}"),
+                Some(_) => format!("Silent · {position}"),
+                None => format!("GIF · {position}"),
+            };
+            footer = footer.px_1()
+                .child(transport(b.advance_at.is_some(), cx))
+                .when(w >= 320. && n <= 32, |d| {
+                    d.child(sample_strip(n, b.frame, cx).flex_1().h(px(16.)))
+                })
+                .child(label(text).min_w_0().truncate());
+        } else {
+            footer = footer.px_3().child(label(hint).truncate());
+        }
         let center = col()
             .flex_1()
             .child(heading)
@@ -2102,13 +2118,7 @@ impl StudioApp {
                     .child(controls.min_w(px(292.))),
             )
             .child(body)
-            .child(
-                row()
-                    .px_3()
-                    .h(px(33.))
-                    .flex_none()
-                    .child(label(hint).truncate()),
-            );
+            .child(footer);
         row()
             .flex_1()
             .min_h_0()

@@ -30,7 +30,7 @@ def check(out):
     trace = events(out / 'first.log')
     again = events(out / 'reopen.log')
     steps = ('still model orbit zoom pin favorite all again right play pause resume image replace '
-             'changed review back close film start-film pause-film next previous scrub review-clip review-next review-return play-click '
+             'changed review back close film start-film pause-film next previous scrub review-clip review-next review-seek review-return return-project play-click '
              'hide return close-film large small filters audio choose scene wrong finish')
     need(list(trace) == steps.split(), 'Incomplete Project run')
     need(list(again) == ['favorite', 'choose', 'unpin', 'finish'], 'Incomplete restart')
@@ -49,7 +49,7 @@ def check(out):
     need(trace['back']['tab'] == 'Review' and trace['close']['tab'] == 'Home'
          and trace['close']['preview'] == 'image' and trace['film']['preview'] == 'none',
          'Review or escape lost its originating panel')
-    for step in 'start-film pause-film next previous scrub review-clip review-next review-return play-click hide return close-film'.split():
+    for step in 'start-film pause-film next previous scrub review-clip review-next review-seek review-return return-project play-click hide return close-film'.split():
         need(trace[step]['preview'] == 'clip', f'Expected movie preview at {step}')
         playing = step in ('pause-film', 'hide')
         need(float(trace[step]['b']) == int(playing), f'Incorrect playback state at {step}')
@@ -61,8 +61,11 @@ def check(out):
     sought = float(trace['review-clip']['a'])
     need(22 <= sought <= 26, 'Scrub drag did not reach the last quarter')
     need(trace['review-next']['tab'] == 'Review' and int(trace['review-next']['review_frame']) == sought
+         and int(trace['review-seek']['review_frame']) == sought + 1
          and int(trace['review-return']['review_frame']) == sought + 1
-         and trace['play-click']['tab'] == 'Home' and float(trace['play-click']['a']) == sought + 1,
+         and 5 <= int(trace['return-project']['review_frame']) <= 20
+         and trace['play-click']['tab'] == 'Home'
+         and float(trace['play-click']['a']) == int(trace['return-project']['review_frame']),
          'Selected sample was lost in the round trip through Review')
     need(trace['return']['panel'] == 'Console' and trace['close-film']['panel'] == 'Project'
          and trace['return']['a'] == trace['close-film']['a'] and trace['large']['preview'] == 'none',
