@@ -795,3 +795,41 @@ The locked offline workspace run passed **1,617** tests with **zero failures and
 **Still open.** The first complete workflow with a live compile receipt, semantic scene and prefab review through native input, physical device and cloud operation, cross-platform input, layout and migration checks, and the final sustained 30 fps movement run all remain unaccepted. See the [checklist](overhaul-checklist.md). The old shell remains available.
 
 **Next runnable check.** Repeat the four [local decision runs](../../tools/editor-lab/README.md#review-a-local-merge-and-a-quick-edit) in fresh directories. Extend the same test with two versions of a scene saved by Unity. Verify the visible property change, the merge tree, Undo and reopen against those versions. Preserve the separate project and integration revisions throughout.
+
+<a id="scene58"></a>
+
+## 16 December 2026 · Unity menu history, prefab identity and scene review
+
+The starting record was `623aee36addc506c66a95c42e0365bbb5a121f49`. Product commit `dfb2f18dc20c64d119d6c8bfe7ab613ad868d906` adds an opt-in lab observer, an instance-specific prefab summary and a native replay of saved Unity files. The two Editors used independent, marked disposable copies. The source of the test-only menu helper is in the lab tools. It is absent from the distributed bridge.
+
+### M03 and M08K · local interactive Unity
+
+The 6000.5.10f1 arm64 Editor was identified by its heartbeat, ping, process ID, project path and active North Pier scene. Two GPUI drag attempts with the window inactive ended with a cancellation and no mutation. The second log confirms inactive window focus. Do not count these attempts as successful foreground drags.
+
+The separate observer run issued one explicit protocol transaction and watched GPUI receive the Unity changes. The lab helper invoked Unity’s Edit menu once for Undo and once for Redo. Between these calls the same saved ID stayed selected without a selection command. GPUI recorded 0° clean, 25° dirty, 0° clean after Undo, 25° dirty after Redo and 25° clean after Save. These are app-side state observations. Foreground pointer delivery and physical keyboard input remain separate checks.
+
+The initial inspection introduced additional URP light metadata. The first reopen also showed why a fresh hierarchy is required before resolving saved IDs. A new baseline was saved through Unity after refreshing and checking both instances. In the isolated pair, the only changes are the two saved quaternion values. Choosing the second light for inspection separately added URP data to the working lab. That later save is excluded from the reviewed pair. Neither source prefab nor original project was modified.
+
+`scene58/fourth/verified.json`, `scene58/fourth/input.log` and `scene58/fourth.log` cover the successful run. The earlier attempts remain in `scene58/first`, `second`, `third` and `reconcile.log`. The compiler reported zero errors and warnings in `scene58/compile.json`. The attached Editor passed nine EditMode and three PlayMode tests in `scene58/edit.json` and `scene58/play.json`. `scene58/final-console.json` has six logs, one Input Manager deprecation warning and zero errors. This pass used the live Editor. The earlier batch results are separate.
+
+### M13 · native decisions and reimport
+
+The semantic review distinguishes identically named prefab instances by saved instance ID. A complete normalized single-axis quaternion can have a degree summary. Missing components, non-finite values and multi-axis rotations retain the underlying component details without an inferred angle. The replay opened the raw diff, returned to the summary, expanded, restored the dock and merged. The helper rejected a mismatched file before launching GPUI.
+
+`scene58/review1.log` and `scene58/review1/input.log` cover the local merge from `a753b41e0febab978f1b2c3696eded13c65052ce` and `62c1a215f579cf585218f9ac6d3f771689486d0d` to `2bd1c83e8c5bdc8d96e4cb5963f30ae117b1921e`. Only the scene changed. The whole tree and both parents matched. `scene58/verify-merged.log` and `scene58/merged/verified.json` confirm a second interactive Unity project loaded the exact scene and metadata from that merge. Instance 167173607 was at 25°. Instance 996887595 was at 0°. Both were still prefab instances. The second Console contained one legacy Input Manager warning. Both Editors closed. The saved Scene shown beside the native review is an offline still, independent of the property check.
+
+`scene58/metal1.log` is the separate GPUI readback replay. `scene58/gallery28.log` covers the 28-capture gallery at desktop and phone widths. `scene58/python.log` passed 28 Python tests. `impact54/scene58-workspace.log` passed 1,618 locked offline tests, zero failed and 17 ignored. The production-style desktop compile excluded replay markers, and the restored development binary matched the input build.
+
+### M11 and M13 · scheduling and merge approval
+
+Local product `8e344736ac3fc9c55d5ea39b76d0f0161bba329d` joins the tested redesign `dfb2f18dc20c64d119d6c8bfe7ab613ad868d906` with the committed planning work from `abe25eca92ceffefac1033795c5d3a29bcf637cc`. The incoming branch was read at that commit. No working files were imported. The sole conflict was in the merge entry point. The combined desktop implementation requires upstream merges when preparing a checked target and when validating it again before applying. Companion checks the same prerequisite when making an offer. Both keep the existing revision checks.
+
+The disposable candidate failed the documentation index test in `impact54/planning-suite.log`. Adding the planning guide to desktop search fixed it. `impact54/planning-suite2.log` passed 1,629 tests with 17 ignored. This includes scheduling, interrupted review, incomplete inputs and a new regression for a dependency undone after review. The original project HEAD did not move. After checking both parents and the clean branch, the tested merge was fast-forwarded locally. See `scene58/planning-parents.txt` and `scene58/fast-forward.log`. The iOS and MCP sources are unchanged from the preceding redesign product. No live scheduling provider or paired device was used.
+
+### M23 · integrated desktop at 8e34473
+
+The first branch rerun in `impact54/plan-workspace.log` reused a compiled template test pointing to the deleted candidate checkout. The stale path was found inside the executable. Removing only that test artifact rebuilt it with the correct source path. The complete locked offline retry in `impact54/plan-workspace2.log` passed 1,629 tests with 17 ignored and zero failures. Keep separate target directories for candidate and branch tests that embed absolute paths.
+
+Both GPUI shells painted eight base states and two sets of 66 destinations each. Separate application input covered the receipt, audio transport, view controls and return to Scene. The Forge replay passed 103 observations over 13 launches. File comparison passed 14 states and the tool palette passed 16 observations. Isolated Git replays separately checked image comparison, stale changes, recheck, both Quick Edit outcomes and the previously saved scene pair. The integrated pass used that pair offline. It did not rerun the two Unity Editors.
+
+See `scene58/RESULTS.md`, `impact54/planned-paint.log`, `impact54/planned-forge.log`, `impact54/planned-pins.log`, `impact54/planned-lens.log` and `scene58/planned-scene.log`. The desktop built without debug assertions, the replay marker scan was empty and the restored development binary was byte-identical to the tested input. All three local demo entry points verified their manifests. These are development checks. Distribution, hosted execution, device input, other platforms and sustained motion measurements remain open.

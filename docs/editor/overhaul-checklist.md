@@ -131,12 +131,13 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Two identically named non-collider prefabs were picked separately. Fifty pointer moves yielded one rotation and one Unity Undo. Cancellation, redo, prefab overrides, stale edits, external Light changes and save/reopen were exercised. Both Create Child shortcuts changed the correct parent, each reverted with one Unity Undo. Project focus prevented creation. On the Mac lab a long Scene drag committed one translation. Ctrl+Z restored the exact selection and clean state. Escape cancelled separate rotation and scale drags.
 
-- [ ] Verify a native Unity menu Undo updates the visible MAGS selection without reselection. Cover unsaved scenes, parent changes and reload during drag.
+- [x] Observe Unity menu Undo and Redo on the same saved ID in the inactive GPUI window. Save through the bridge, reopen and verify both prefab instances.
+- [ ] Repeat with a foreground GPUI pointer drag. Cover unsaved scenes, parent changes and reload during drag.
 - [ ] Check independent edits during the gesture and confirm foreign Undo groups are never collapsed.
 
 **Acceptance**  Selection matches. Exactly one Undo, correct redo, cancel, save, reopen, stale revision rejection and prefab override.
 
-**Evidence**  picking-final.log · persistence3.log · input-c.log · final9-child.log · scene30/handles2/input.log
+**Evidence**  scene58/fourth/verified.json · scene58/fourth/input.log · scene58/merged/verified.json · picking-final.log · persistence3.log · input-c.log · final9-child.log · scene30/handles2/input.log
 
 ### M04 · Real gameplay and transport decision
 
@@ -229,11 +230,12 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session copy/paste and duplicate each have scoped evidence. Rect remains a fallback. All six fly directions and boost, alternate pan and dolly, focus loss, Esc and mouse-up were tested in the Mac window.
 
 - [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
-- [ ] Test both directions of native Undo and Redo, a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus.
+- [x] Invoke Unity’s Edit menu after one bridge transaction. Observe the selected angle and dirty flag in MAGS through Undo, Redo and save without reselection.
+- [ ] Test a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus. Repeat menu history with an active native drag.
 
 **Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
 
-**Evidence**  input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
+**Evidence**  scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
 
 ### M09 · Playtest and QA
 
@@ -272,12 +274,13 @@ Reviewed task completion now checks the owning role and worktree, remaining pend
 
 A per-project scheduler lease now protects queued and running tasks across desktop instances. Process contention, release after exit and older paired-session ownership passed locally.
 
-- [ ] Present versioned constraints, critiques, acceptance criteria, dirty source and exact agent HEAD. Test approve, revise and reject.
+- [x] In local engine tests, require a saved upstream merge for both desktop and Companion offers. Undo that dependency after review and refuse the stale operation without moving the project.
+- [ ] Run a multi-workflow Blueprint against a paired device. Check planning limits, independent reviews, approval settings, missing inputs and cancellation during a dependency change. Present versioned constraints, critiques, acceptance criteria, dirty source and exact agent HEAD. Test approve, revise and reject.
 - [ ] Link DAG, accessible task table, activity, files, cost and retries. Show actual dependency merges, QA last, pauses and recovery after restart.
 
 **Acceptance**  Change constraints, reject and approve. Show dependency and final QA order. Retry only eligible tasks after restart.
 
-**Evidence**  matrix5.log · set-workspace.log · review36/integrated6.log
+**Evidence**  scene58/planning-parents.txt · impact54/planning-suite2.log · impact54/plan-workspace2.log · matrix5.log · set-workspace.log · review36/integrated6.log
 
 ### M12 · Review before import
 
@@ -313,14 +316,15 @@ Architecture checks use separate Git snapshots, including the named integration 
 - [x] Exercise **Recheck merge** through native input. Toggle full width, return beside Scene, reject a stale revert, close during confirmation, reopen, revert one file and recheck. Compare the surviving text change, both merge parents and the full Git tree.
 - [x] Use Compare, Before, After and Changed pixels in final review. Change the working PNG, refresh and confirm the same 48 × 72 region. Verify both merge parents, the complete candidate tree, the image at the current branch tip and the separate decision record.
 - [x] Load model buffers and textures from the same Git revision as their model. Verify SHA-256 and size before previewing local Git LFS bytes. Test wrong bytes, links, missing objects, oversized reads, later edits and temporary file cleanup.
-- [ ] Compare scene property changes and additional media types with the resulting commit through native input.
+- [x] Compare a saved single-axis rotation on one of two identically named prefab instances. Inspect the raw diff, restore the dock, verify the exact tree and parents, then open the merged scene in a second Unity project and verify both instances.
+- [ ] Exercise compound rotations, ambiguous changes and additional media through native input. Verify the resulting commit and the imported outcome.
 - [ ] Test conflicts, failed checks, branch movement and recovery through desktop input. Keep publication separate.
 - [x] Apply a one-task Unity Systems fixture through the checked diff. Separately cancel Discard, refuse a dirty worktree, preserve its file, refresh and confirm removal without moving the project.
 - [ ] Run the actual Quick Edit task through compilation, failure and recovery. Bind the compile receipt to the visible candidate and exercise both decisions without a planning gate.
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
+**Evidence**  scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
 
 ### M14 · Tool discovery and direct use
 
@@ -337,7 +341,7 @@ The palette resolves 191 registered tool IDs and common terms such as graybox, l
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
-**Evidence**  impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
+**Evidence**  impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
 
 ### M15 · Project browser and Asset Forge
 
@@ -362,7 +366,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -480,14 +484,14 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-At `b0ff0c7` the locked offline workspace run passed 1,617 tests with 17 ignored and zero failures. The integrated Mac build painted 140 states per shell. Native input separately exercised Forge, file and image review, Quick Edit, merge, palette, playback and return to Scene. The [evidence ledger](ledger.md#impact54) separates these checks from Unity, device and service acceptance.
+At `8e34473` the locked offline workspace run passed 1,629 tests with 17 ignored and zero failures. The integrated Mac build painted 140 states per shell. Native input separately exercised Forge, file, scene and image review, Quick Edit, merge, palette, playback and return to Scene. The [evidence ledger](ledger.md#scene58) separates these checks from Unity, device and service acceptance.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
+**Evidence**  scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 

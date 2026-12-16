@@ -379,3 +379,17 @@ The Quick Edit runs derive one Unity Systems task from the normal blueprint and 
 The image run compares two committed versions of a test icon and switches between the pair, each individual image and the changed pixels. It replaces the working file with a different version and refreshes. The original difference must remain visible. It restores the fixture before merging, compares the full tree and confirms that any subsequent decision record leaves the asset intact.
 
 The media reader resolves each side by commit and path. It permits at most 256 MiB of source data per side including up to 64 distinct glTF resources in the model folder. Unavailable and unsupported resources report an error. A missing cached Git LFS object can be supplied by an existing checkout only when the declared size and SHA-256 match. Preview never requests a download.
+
+## Observe Unity menu history and review a saved scene
+
+This is an opt-in check for an **unversioned disposable copy** of the North Pier lab. The helper lives in `tools/editor-lab/ReviewEvidence.cs`. Copy it to that lab’s `Assets/Editor` folder before opening the project. It runs only in a marked interactive Editor. Start at zero rotation on both lanterns in the clean, saved scene. Prepare the lights and save any URP metadata changes through the Editor first. Use a development binary with debug assertions and a fresh profile.
+
+```sh
+proof="$(mktemp -d)"
+python3 -B tools/editor-lab/menu_review.py "$lab" "$proof/menu" --pid "$editor_pid"
+python3 -B tools/editor-lab/recheck_review.py "$proof/merge" --scenario scene --scene-pair "$proof/menu"
+```
+
+The first command needs an active desktop window for its native drag and save shortcut. If testing synchronization with the window inactive, use a separate fresh run with `--observe`. This explicitly uses a bridge transaction and bridge save while GPUI observes the results. Record the two paths separately. The test helper invokes Undo and Redo via Unity’s menu on the Editor thread, then reopens the saved scene. An unknown result requires reconciliation before another operation.
+
+The second command accepts a verified pair of files saved by Unity. It refuses changed inputs, checks the exact selected instance and the other sibling’s identity in the fixture evidence, and exercises the raw diff, width toggle and local Git merge in a new repository. Check the resulting tree, scene and metadata. A subsequent interactive Unity import of the merged files is a separate verification step. Never put the helper into a production project or the distributed package.

@@ -74,3 +74,7 @@ If the workspace offers a tool, select its role to inspect its inputs and execut
 Local simulator and contract tests are tracked in [the evidence ledger](ledger.md). Neither a development build nor an offline preview establishes signed-device behavior. The prior distribution workflow still references build 6. The local source export includes the shared map and level generator without running that workflow. It does not distribute an app.
 
 **Next live test**  In a disposable paired workspace, start one workflow and approve its blueprint from the phone. Cause a task conflict, read the blocked check, repair the fixture and rerun checks. Change the branch after loading the first offer. Confirm refusal. Review the new diff, interrupt delivery after acceptance and restart Companion. Verify the one receipt, both parents, exact resulting tree, no push and normal desktop revert. Repeat with the desktop offline for a separately supported cloud job.
+
+### Blueprint prerequisites and merge decisions
+
+The desktop and the paired merge route both check the recorded upstream merges. The integration test withdraws a producer after the first review, requests a new phone offer and attempts the original desktop approval. Both refuse the operation and the project stays at its original commit. This is engine evidence. The Companion 57 sources are unchanged in this integration. Device delivery, sign-in and the loss of an acknowledgement during a real paired review remain open.
