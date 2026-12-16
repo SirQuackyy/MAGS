@@ -1,0 +1,174 @@
+"""One native GPUI Inspector replay on a clean, attached North Pier lab.
+
+Default mode only selects and reads. --write permits one Is Trigger change and
+one verified Ctrl+Z. A rejected or lost receipt is terminal. No save or replay.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from probe import call
+
+SCENE = "Assets/North Pier.unity"
+
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def fingerprint(root):
+    """Digest both file identity and content without copying project data."""
+    digest = hashlib.sha256()
+    count = 0
+    for name in ("Assets", "Packages", "ProjectSettings"):
+        folder = root / name
+        need(folder.is_dir() and not folder.is_symlink(), "Unexpected project layout")
+        for path in sorted(folder.rglob("*")):
+            need(not path.is_symlink(), "Linked project content")
+            if path.is_dir():
+                continue
+            need(path.is_file(), "Unexpected file type")
+            content = hashlib.sha256()
+            with path.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    content.update(chunk)
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0" + content.digest())
+            count += 1
+    return {"files": count, "sha256": digest.hexdigest()}
+
+
+def check_trace(log, write):
+    lines = log.splitlines()
+    need(not any(s.startswith(("MAGS_COMPONENT_FAILED", "MAGS_INPUT_TIMEOUT")) for s in lines),
+         "Driver stopped. Check Unity before another run.")
+
+    def rows(prefix):
+        return [json.loads(s[len(prefix):]) for s in lines if s.startswith(prefix)]
+
+    base = rows("MAGS_COMPONENT_BASE ")
+    need(len(base) == 1 and rows("MAGS_COMPONENT_DONE ") == [{"write": write}], "Incomplete replay")
+    base = base[0]
+    need(base["trigger"] is True and base["write"] is write
+         and re.fullmatch("[0-9a-f]{64}", base["signature"])
+         and base["key"] and 0 <= base["page"] < base["pages"] <= 64, "Invalid baseline")
+    events = rows("MAGS_COMPONENT_STEP ")
+    steps = ["ctrl-3", "component-read-box"]
+    if base["pages"] > 1:
+        steps += ["property-next", "property-prev"]
+    steps += ["component-fold", "component-search", "cancel-search", "component-search",
+              "search", "catalog-next", "catalog-prev", "component-search", "search",
+              "component-add-rigidbody", "component-cancel", "component-close", "component-read-box"]
+    steps += ["property-next"] * base["page"]
+    need([e["step"] for e in events] == steps, "Missing, duplicated or reordered panel input")
+    for event in events:
+        step = event["step"]
+        need(event["revision"] == base["revision"]
+             and event["field"] is (step == "component-search")
+             and event["confirm"] is (step == "component-add-rigidbody"), "Read-only step changed data")
+        if step in ("catalog-next", "catalog-prev"):
+            need(event["catalogPage"] == int(step == "catalog-next"), "Catalog page did not change")
+    clicks = [s.split(" ", 1)[1] for s in lines if s.startswith("MAGS_COMPONENT_CLICK ")]
+    expected = [s for s in steps if s not in ("ctrl-3", "cancel-search", "search")]
+    need(clicks == expected + ["property-is-trigger"] * int(write), "Duplicate or unrelated click")
+    receipts = []
+    for line in lines:
+        if line.startswith("MAGS_RECEIPT "):
+            match = re.fullmatch(r'MAGS_RECEIPT "(select|inspect|undo)" ok=true ms=\d+', line)
+            need(match, "Unexpected or failed command")
+            receipts.append(match[1])
+    reads = {"component-read-box", "component-fold", "property-next", "property-prev",
+             "search", "catalog-next", "catalog-prev"}
+    expected = ["select"] + ["inspect" for s in steps if s in reads]
+    if write:
+        expected += ["inspect", "undo"]
+    need(receipts == expected, "Unexpected Unity receipt count or order")
+    edits, undos = rows("MAGS_COMPONENT_EDIT "), rows("MAGS_COMPONENT_UNDO ")
+    need(len(edits) == len(undos) == int(write), "Unexpected mutation or Undo")
+    if write:
+        changed = edits[0]
+        need(changed["trigger"] is False and changed["confirmed"] is True
+             and changed["dirty"] is True and changed["signature"] != base["signature"]
+             and re.fullmatch("[0-9a-f]{64}", changed["signature"])
+             and base["revision"] < changed["revision"] < undos[0]["revision"],
+             "Missing one confirmed mutation and Undo")
+    return base, len(events), len(receipts)
+
+
+def run(args):
+    root = args.lab.resolve(strict=True)
+    for name in (".mags-disposable", SCENE, "Assets/Editor/PierLab.cs", "Assets/Lantern.prefab",
+                 "Library/AgentBridge/heartbeat.json"):
+        path = root / name
+        need(path.is_file() and path.resolve() == path, "North Pier lab required")
+    app = args.binary.resolve(strict=True)
+    out = args.out.resolve()
+    need(root not in (out, *out.parents) and app.is_file(), "Use a new evidence directory outside the lab")
+    out.mkdir(parents=True, exist_ok=False)
+    ping = call(root, "ping", {})
+    need(ping["pid"] == args.pid and Path(ping["projectPath"]).resolve() == root
+         and ping["unityVersion"] == "6000.5.10f1" and ping["epoch"], "Wrong attached Editor")
+    epoch = ping["epoch"]
+
+    def read(action, **fields):
+        state = call(root, "editor_objects", dict(action=action, editorEpoch=epoch, **fields))
+        need(state["epoch"] == epoch and state["activeScene"] == SCENE and state["playing"] is False
+             and state["componentInspector"] == 1, "Unexpected Inspector or Editor session")
+        return state
+
+    before = read("snapshot")
+    need(before["dirty"] is False and not before["limited"], "Check the clean, complete scene first")
+    bells = [row for row in before["rows"] if row["name"] == "Bell" and row["scene"] == SCENE]
+    need(len(bells) == 1 and bells[0]["id"].startswith("GlobalObjectId_"), "Unique saved Bell required")
+    identity = bells[0]["id"]
+    original = fingerprint(root)
+    home = out / "home"
+    home.mkdir()
+    env = dict(PATH="/usr/bin:/bin", HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+               APPDATA=str(home / "preferences"), LANG="en_US.UTF-8", GIT_ALLOW_PROTOCOL="",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", MAGS_EDITOR="1",
+               MAGS_EDITOR_LAB=str(root), MAGS_CHECK_DRAW="1", MAGS_CHECK_INPUT="components",
+               MAGS_DISABLE_STREAM="1", MAGS_COMPONENT_DISPOSABLE="1", MAGS_COMPONENT_ID=identity,
+               MAGS_COMPONENT_PID=str(args.pid), MAGS_COMPONENT_EPOCH=epoch)
+    if args.write:
+        env["MAGS_COMPONENT_WRITE"] = "1"
+    log = out / "input.log"
+    try:
+        with log.open("x") as f:
+            subprocess.run([app], cwd=out, env=env, stdout=f, stderr=subprocess.STDOUT,
+                           check=True, timeout=95)
+    finally:
+        final = fingerprint(root)
+        (out / "hashes.json").write_text(json.dumps({"before": original, "after": final}, indent=2))
+        need(original == final, "Unexpected change to project source files")
+    base, steps, receipts = check_trace(log.read_text(), args.write)
+    after = read("snapshot")
+    need(after["selection"]["id"] == identity and after["rows"] == before["rows"]
+         and (args.write or after["dirty"] is False), "Selection, scene or hierarchy changed")
+    state = read("inspect", op="read", id=identity, revision=after["revision"],
+                 page=0, key=base["key"], propertyPage=base["page"])
+    view = state["inspector"]
+    props = [p for p in view["detail"]["properties"] if p["path"] == "m_IsTrigger"]
+    need(state["selection"]["id"] == identity and view["detail"]["key"] == base["key"]
+         and view["signature"] == base["signature"] and len(props) == 1
+         and props[0]["kind"] == "bool" and props[0]["value"] is True,
+         "Serialized component bytes or Is Trigger changed")
+    result = dict(verified="live local", steps=steps, receipts=receipts, edits=int(args.write),
+                  undo=int(args.write), sameSignature=True, sourceUnchanged=True,
+                  trigger=True, dirty=state["dirty"], saved=False)
+    (out / "result.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lab", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--pid", type=int, required=True)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--write", action="store_true")
+    run(parser.parse_args())

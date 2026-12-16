@@ -547,8 +547,9 @@ impl Cards<'_> {
                 return button.relative().child(
                     canvas(
                         |_, _, _| {},
-                        move |bounds, _, _, _| {
+                        move |bounds, _, window, _| {
                             let mut hits = hits.borrow_mut();
+                            hits.insert("component-viewport", window.content_mask().bounds);
                             for name in &names {
                                 hits.insert(*name, bounds);
                             }
