@@ -10,6 +10,7 @@ use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
 mod comparison;
 mod index;
+mod probe;
 mod receipts;
 mod versions;
 pub(super) use versions::embedded_glb;
@@ -512,7 +513,8 @@ pub(super) struct Browser {
     offset: (f32, f32),
     split: f32,
     drag: Option<(f32, f32, bool)>,
-    origin: std::rc::Rc<std::cell::Cell<f32>>,
+    origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    probe: Option<(f32, f32)>,
     show_details: bool,
     background: usize,
     filter: usize,
@@ -572,12 +574,14 @@ impl Browser {
             .map(|it| it.name())
     }
     fn reset(&mut self) {
+        self.probe = None;
         self.zoom = 1.;
         self.offset = (0., 0.);
         self.split = 0.5;
         self.drag = None;
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
+        self.probe = None;
         if let Some(viewer) = self.viewer.take() {
             viewer.update(cx, |p, cx| p.clear(cx))
         }
@@ -1041,13 +1045,7 @@ fn display(p: &Photo, area: (f32, f32), zoom: f32, offset: (f32, f32)) -> Div {
 }
 fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioApp>) -> Div {
     let submission = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
-    let compare = match submission {
-        Some(v) => v.current.as_ref(),
-        None => b
-            .reference
-            .as_ref()
-            .filter(|r| !Arc::ptr_eq(&r.image, &p.image)),
-    };
+    let compare = b.reference_photo(p);
     let split = b.split * w;
     let tag = |s: String| {
         div()
@@ -1074,7 +1072,9 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds: Bounds<Pixels>, _, _, _| origin.set(f32::from(bounds.origin.x)),
+                move |bounds: Bounds<Pixels>, _, _, _| {
+                    origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)))
+                },
             )
             .absolute()
             .size_full(),
@@ -1185,19 +1185,38 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                         b.drag = Some((
                             x,
                             f32::from(ev.position.y),
-                            comparing && (x - b.origin.get() - split).abs() < 22.,
+                            comparing && (x - b.origin.get().0 - split).abs() < 22.,
                         ));
                     }
                     cx.notify()
                 }),
             )
+            .on_hover(cx.listener(|s, over: &bool, _, cx| {
+                if !*over && s.editor.outputs.probe.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
                 let b = &mut s.editor.outputs;
                 if ev.pressed_button != Some(MouseButton::Left) {
                     b.drag = None;
+                    let (x, y) = b.origin.get();
+                    let before = b.pixel((w, h));
+                    b.probe = Some((f32::from(ev.position.x) - x, f32::from(ev.position.y) - y));
+                    let after = b.pixel((w, h));
+                    if before != after {
+                        #[cfg(debug_assertions)]
+                        if s.editor.lab.is_some() && std::env::var_os("MAGS_CHECK_COMPARE").is_some() {
+                            if let Some(sample) = after {
+                                println!("MAGS_PIXEL {}", sample.label());
+                            }
+                        }
+                        cx.notify();
+                    }
                     return;
                 }
                 let Some((x, y, wipe)) = b.drag else { return };
+                b.probe = None;
                 let (u, v) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 if wipe {
                     b.split = (b.split + (u - x) / w).clamp(0.02, 0.98)
@@ -2075,7 +2094,7 @@ impl StudioApp {
             } else if b.reference.is_some() {
                 "A pinned   ·   Select another image to compare   ·   Drag the divider"
             } else {
-                "Scroll to zoom   ·   Drag to pan   ·   Double-click to fit"
+                "Hover for RGBA   ·   Scroll to zoom   ·   Drag to pan   ·   Double-click to fit"
             }
         } else {
             "Preview only   ·   No project changes"
@@ -2098,6 +2117,10 @@ impl StudioApp {
                     d.child(sample_strip(n, b.frame, cx).flex_1().h(px(16.)))
                 })
                 .child(label(text).min_w_0().truncate());
+        } else if let Some(sample) = b.pixel((w, h)) {
+            footer = footer.px_3().gap_2()
+                .child(sample.swatch())
+                .child(label(sample.label()).min_w_0().truncate());
         } else {
             footer = footer.px_3().child(label(hint).truncate());
         }
@@ -2256,6 +2279,12 @@ impl StudioApp {
                         w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position:at(0.),click_count:1,first_mouse:false,modifiers:Default::default()}),cx);
                         if dx!=0.{w.dispatch_event(mov(dx,Some(MouseButton::Left)),cx);}
                         w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position:at(dx),click_count:1,modifiers:Default::default()}),cx);
+                    }
+                    if comparison && matches!(step, "current" | "proposed" | "wipe") {
+                        let x = if step == "wipe" { 680. } else { 445. };
+                        w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(x), px(428.)), pressed_button: None, modifiers: Default::default(),
+                        }),cx);
                     }
                 }).unwrap();
             }
