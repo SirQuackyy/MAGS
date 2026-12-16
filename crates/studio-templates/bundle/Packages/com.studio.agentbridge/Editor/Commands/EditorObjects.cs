@@ -390,6 +390,14 @@ namespace Studio.AgentBridge
                 ViewportCommand.Frame(selected,(string)args["owner"],args);
                 return State();
             }
+            if (op=="alignToView")
+            {
+                ViewportCommand.AlignToView(selected,revision,args);
+                revision++;
+                var result=State();
+                result["alignedSequence"]=(long)args["sequence"];
+                return result;
+            }
             if (op=="handleMode")
             {
                 var handles=ViewportCommand.RequireHandles(selected,revision,args);

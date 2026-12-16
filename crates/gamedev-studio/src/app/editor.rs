@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, PreviewGate, PreviewSize, HEIGHT, WIDTH};
 mod activity;
+mod align;
 mod build_profile;
 mod camera;
 mod cached_still;
@@ -398,7 +399,7 @@ async fn work(
                     }
                 }
                 let result=match &op {
-                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"))=>{
+                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
                         if let Err(error)=validate_camera_target(&mut payload,generation)
@@ -450,7 +451,7 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
             "Preview reconnected. Follow again on a fresh image."
         );
     }
-    if matches!(args["action"].as_str(), Some("pick" | "handleMode"))
+    if matches!(args["action"].as_str(), Some("pick" | "handleMode" | "alignToView"))
         || (args["action"] == "begin" && (args.get("stream").is_some() || args.get("projection").is_some()))
         || (args["action"] == "frame" && args.get("follow").is_none() && args.get("stream").is_some())
     {
@@ -467,7 +468,7 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
 
 #[test]
 fn handle_modes_and_handle_begins_require_the_current_camera() {
-    for action in ["handleMode", "begin"] {
+    for action in ["handleMode", "begin", "alignToView"] {
         let mut args = json!({"action":action,"projection":91});
         assert!(validate_camera_target(&mut args, 3).is_err());
         args["stream"] = json!(3);
@@ -548,6 +549,10 @@ pub(super) struct Editor {
     rename: Option<Box<rename::Draft>>,
     tree_revision: Value,
     follow_motion: Option<(u64, u64)>,
+    align_paint: std::rc::Rc<std::cell::Cell<Option<align::PaintedView>>>,
+    last_scene_motion: Option<(u64, u64)>,
+    #[cfg(debug_assertions)]
+    lab_align_revision: Option<u64>,
     scene_focus: scene_dispatch::SceneFocus,
     scene_watch: Option<[gpui::Subscription; 2]>,
     reference: Option<Value>,
@@ -981,6 +986,20 @@ impl Editor {
                             self.tree_revision = v["treeRevision"].clone();
                         }
                         self.state = v;
+                        if args["action"] == "alignToView" {
+                            self.align_paint.set(None);
+                            self.message = "Aligned to Scene view · Undo in Unity or MAGS".into();
+                            #[cfg(debug_assertions)]
+                            if self.lab.is_some() {
+                                self.lab_align_revision = self.state["revision"].as_u64();
+                                println!("MAGS_ALIGN_CONFIRMED {}", json!({
+                                    "revision": self.lab_align_revision,
+                                    "sequence": self.state["alignedSequence"],
+                                    "age": args["issuedMs"].as_u64().zip(args["capturedMs"].as_u64())
+                                        .and_then(|(a,b)| a.checked_sub(b)),
+                                }));
+                            }
+                        }
                         if args["action"] == "select" {
                             self.selection_receipt(&args);
                         }

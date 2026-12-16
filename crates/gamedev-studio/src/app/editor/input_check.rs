@@ -6,6 +6,7 @@ mod follow;
 mod handles;
 #[cfg(target_os = "macos")]
 mod open_editor;
+mod alignment;
 mod music_sources;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
@@ -38,6 +39,10 @@ impl StudioApp {
                     }).is_err(){ break; }
                 }
             }));
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("align") {
+            self.check_alignment(cx);
+            return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("handles") {
             self.check_handles(cx);

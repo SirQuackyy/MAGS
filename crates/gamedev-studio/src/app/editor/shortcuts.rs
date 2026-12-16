@@ -30,6 +30,7 @@ pub enum Command {
     Follow,
     HandleCenter,
     HandleGlobal,
+    AlignSelection,
     Duplicate,
     Rename,
     Copy,
@@ -124,6 +125,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Follow, "Follow selection in Scene", "shift-f"),
     (Command::HandleCenter, "Toggle Center / Pivot", "z"),
     (Command::HandleGlobal, "Toggle Global / Local", "x"),
+    (Command::AlignSelection, "Align selected object to Scene view", "ctrl-shift-f"),
     (Command::Copy, "Copy object reference", "ctrl-c"),
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
@@ -486,7 +488,10 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(action.0, Command::Follow | Command::HandleCenter | Command::HandleGlobal)
+        if action.0 == Command::AlignSelection && !w.is_window_active() {
+            return;
+        }
+        if matches!(action.0, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection)
             && (!self.focus.is_focused(w) || self.editor.windows.main != Some(w.window_handle()))
         {
             return;
@@ -676,7 +681,10 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal)
+        if cmd == Command::AlignSelection && (ev.prefer_character_input || !w.is_window_active()) {
+            return;
+        }
+        if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection)
             && (!self.focus.is_focused(w)
                 || !self.editor.scene_handle_context(self.tab)
                 || self.editor.windows.main != Some(w.window_handle()))
@@ -764,7 +772,7 @@ impl StudioApp {
             return;
         }
         // Palette and menu actions share the keyboard's Scene ownership guards.
-        if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal) {
+        if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection) {
             if !self.editor_visible()
                 || !self.editor_unobstructed()
                 || !self.editor.scene_handle_context(self.tab)
@@ -778,7 +786,9 @@ impl StudioApp {
                 e.lab.as_deref(),
                 e.link.as_ref().map(|l| l.root.as_path()),
             ) {
-                if cmd == Command::Follow {
+                if cmd == Command::AlignSelection {
+                    e.align_selection();
+                } else if cmd == Command::Follow {
                     e.toggle_follow();
                 } else {
                     e.toggle_handle(cmd);

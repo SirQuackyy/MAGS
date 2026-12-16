@@ -281,3 +281,15 @@ fn existing_z_and_x_assignments_win_over_new_handle_defaults() {
     assert!(parse(br#"{"w":"z","e":"z"}"#).is_none());
     assert!(parse(br#"{"e":"x","x":"x"}"#).is_none());
 }
+
+#[test]
+fn align_preserves_a_preexisting_binding_without_masking_follow_or_frame() {
+    let inherited = parse(br#"{"w":"ctrl-shift-f"}"#).unwrap();
+    assert_eq!(binding(&inherited, "ctrl-shift-f"), "");
+    assert_eq!(owner(&inherited, "ctrl-shift-f"), Some("w"));
+    for chord in ["shift-f", "f"] {
+        assert_eq!(owner(&inherited, chord), Some(chord));
+    }
+    assert!(parse(br#"{"w":"ctrl-shift-f","ctrl-shift-f":"w"}"#).is_some());
+    assert!(parse(br#"{"w":"ctrl-shift-f","e":"ctrl-shift-f"}"#).is_none());
+}

@@ -21,7 +21,7 @@ pub(super) fn same_project<T>(
 
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::Objects(args)
-        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode"))
+        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView"))
         || (args["action"] == "begin" && args.get("projection").is_some()))
 }
 
@@ -39,12 +39,19 @@ impl SceneFocus {
 
     pub(super) fn validate(&self, args: &Value, queued: Instant) -> Result<()> {
         // Ordinary Frame can also originate in a detached Hierarchy.
-        if args["action"] == "frame" && args.get("follow").is_some() {
+        let align = args["action"] == "alignToView";
+        if align {
+            ensure!(
+                queued.elapsed() <= Duration::from_millis(150),
+                "Align expired. Check the displayed camera pose."
+            );
+        }
+        if align || (args["action"] == "frame" && args.get("follow").is_some()) {
             ensure!(
                 self.0
                     .lock()
                     .is_ok_and(|since| since.is_some_and(|at| at <= queued)),
-                "Scene focus changed. Use Follow again in the active window."
+                "Scene focus changed. Use the active Scene window."
             );
         }
         Ok(())
@@ -87,6 +94,7 @@ mod tests {
             json!({"action":"frame","follow":false}),
             json!({"action":"frame"}),
             json!({"action":"select"}),
+            json!({"action":"alignToView"}),
             json!({"action":"pick"}),
         ] {
             assert!(scoped(&Operation::Objects(args)));
@@ -117,6 +125,23 @@ mod tests {
             None,
             Some((root, &replaced))
         ));
+    }
+
+    #[test]
+    fn alignment_expires_and_cannot_cross_blur_or_reactivation() {
+        let focus = SceneFocus::default();
+        let args = json!({"action":"alignToView"});
+        let t = Instant::now();
+        assert!(focus.validate(&args, t).is_err());
+        focus.changed(true, t - Duration::from_secs(1));
+        assert!(focus.validate(&args, t).is_ok());
+        assert!(focus
+            .validate(&args, t - Duration::from_millis(200))
+            .is_err());
+        focus.changed(false, t);
+        assert!(focus.validate(&args, t).is_err());
+        focus.changed(true, t + Duration::from_millis(1));
+        assert!(focus.validate(&args, t).is_err());
     }
 
     #[test]

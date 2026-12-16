@@ -115,6 +115,7 @@ namespace Studio.AgentBridge
         readonly Camera camera;
         readonly PreviewSelectionFollow follow=new PreviewSelectionFollow();
         readonly PreviewHandles handles;
+        readonly PreviewAlignment alignment;
         readonly bool navigation, axes, pacedPlay;
         readonly int payloadOffset;
         readonly Vector3 homePosition;
@@ -189,7 +190,13 @@ namespace Studio.AgentBridge
             if (active?.handles==null || active.lost || !active.camera ||
                 EditorApplication.isPlayingOrWillChangePlaymode) return null;
             active.handles.Sync(go,revision);
-            return active.handles.Status(id);
+            var status=active.handles.Status(id);
+            if (active.alignment!=null)
+            {
+                status["alignToView"]=1;
+                status["alignIssue"]=PreviewAlignment.Issue(go,id);
+            }
+            return status;
         }
 
         internal static PreviewHandles RequireHandles(GameObject go,long revision,JObject args)
@@ -199,6 +206,27 @@ namespace Studio.AgentBridge
                 (long?)args["projection"]!=active.handles.Projection)
                 throw new CliException("Handle changed. Wait for a fresh Scene image.");
             return active.handles;
+        }
+
+        internal static void AlignToView(GameObject selected,long revision,JObject args)
+        {
+            var handles=RequireHandles(selected,revision,args);
+            var view=active;
+            if (view.alignment==null || view.idle || view.wantGame || view.preview!=null ||
+                view.follow.Stream>=0 || (string)args["session"]!=view.follow.Session ||
+                (string)args["scene"]!=selected.scene.path ||
+                PreviewAlignment.Issue(selected,(string)args["id"])!="" ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating)
+                throw new CliException("Align needs one saved editable object and an unlocked Scene view.");
+            lock (view.motionLock)
+            {
+                if (view.motion.kind!=0 || view.proposed.token!=null || view.lost ||
+                    !view.alignment.Claim(args,Bridge.UtcNowMs(),handles.Projection,
+                        view.cameraMovedAt,view.acknowledged,view.camera.transform))
+                    throw new CliException("Scene camera changed. Check the new image before aligning.");
+            }
+            if (!PreviewAlignment.Apply(selected.transform,view.camera.transform))
+                throw new CliException("Already aligned or unsupported transform. No edit made.");
         }
 
         internal static JObject FollowState(GameObject selected,string id)
@@ -342,7 +370,11 @@ namespace Studio.AgentBridge
             owner=id;
             this.navigation=navigation;
             this.axes=axes;
-            if (handleModes) handles=new PreviewHandles();
+            if (handleModes)
+            {
+                handles=new PreviewHandles();
+                alignment=new PreviewAlignment();
+            }
 #if UNITY_EDITOR_OSX
             // Limit the extra work to an attached preview client in Play Mode.
             // Wire 2 stays unchanged. Older clients keep their original cadence.
@@ -393,6 +425,7 @@ namespace Studio.AgentBridge
         void OnPlayChange(PlayModeStateChange _) => Dispose();
         void OnSelectionChange()
         {
+            alignment?.Clear();
             if (follow.Stream>=0) follow.Matches(Selection.activeGameObject);
         }
 
@@ -744,7 +777,8 @@ namespace Studio.AgentBridge
             try
             {
                 Field(buffer,0,++sequence);
-                Field(buffer,8,Bridge.UtcNowMs());
+                long captured=Bridge.UtcNowMs();
+                Field(buffer,8,captured);
                 Field(buffer,16,drops);
                 Field(buffer,24,Width);
                 Field(buffer,32,Height);
@@ -752,6 +786,9 @@ namespace Studio.AgentBridge
                 Field(buffer,48,game ? 1 : 0);
                 if (navigation) Field(buffer,56,acknowledged);
                 if (axes) Project(buffer);
+                // Never align to a Game frame, surrogate drag or follow frame.
+                if (alignment!=null && !game && preview==null && follow.Stream<0)
+                    alignment.Record(sequence,captured,acknowledged,handles.Projection,camera.transform);
                 if (game)
                 {
                     int width=Screen.width, height=Screen.height;

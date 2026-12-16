@@ -172,10 +172,14 @@ impl EditorSession {
             bail!("Editor upgrade required")
         }
         if name == "editor_objects"
-            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode"))
+            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode" | "alignToView"))
         {
             args["owner"] = json!(self.stream_owner);
         }
+        let alignment = (name == "editor_objects" && args["action"] == "alignToView").then(|| {
+            // Keep only the identity and gesture fields. Never resend a write.
+            (args["id"].clone(), args["scene"].clone(), args["revision"].clone(), args["sequence"].clone())
+        });
         let dialog = name == "editor_objects" && Self::save_dialog(&args);
         let original_revision = if dialog {
             ensure!(
@@ -207,6 +211,16 @@ impl EditorSession {
         let reply = self.bridge.call_live(name, args, &opts).await?;
         tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
         let value = reply.into_result()?;
+        if let Some((id, scene, revision, sequence)) = alignment {
+            ensure!(
+                value["epoch"].as_str() == self.epoch.as_deref()
+                    && value["selection"]["id"] == id && id.is_string()
+                    && value["selection"]["scene"] == scene && scene.is_string()
+                    && value["alignedSequence"] == sequence && sequence.is_u64()
+                    && value["revision"].as_u64().zip(revision.as_u64()).is_some_and(|(now, then)| now > then),
+                "Alignment unconfirmed. Check the selected object in Unity."
+            );
+        }
         if let Some(before) = original_revision {
             ensure!(
                 value["epoch"].as_str() == self.epoch.as_deref()

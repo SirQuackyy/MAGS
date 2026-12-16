@@ -981,6 +981,15 @@ impl StudioApp {
                 d.child(label(tool_name).min_w_0().truncate())
             })
             .child(div().flex_1())
+            .when(scene_width >= 730. && e.state["handleModes"]["alignToView"] == 1, |d| {
+                let cmd = Command::AlignSelection;
+                if let Err(reason) = e.align_request(now()) {
+                    d.child(div().id("scene-align").px_2().text_color(rgb(MUTED))
+                        .child("Align to view").tooltip(crate::app::perf::tip(reason)))
+                } else {
+                    d.child(control(cx, "scene-align", "Align to view", cmd, false))
+                }
+            })
             .when_some(e.follow_state(), |d, locked| {
                 d.child(control(
                     cx,
@@ -1043,6 +1052,8 @@ impl StudioApp {
             let ack = frame.camera_ack.unwrap_or_default();
             let gizmo = e.gizmo(frame);
             let last_ack = e.last_camera_ack.clone();
+            let aligned_image = e.align_paint.clone();
+            let view = align::PaintedView::from_scene(e, frame);
             #[cfg(debug_assertions)]
             let comparison = (lab && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("sweep"))
                 .then(|| (e.lab_pixels.clone(), frame.image.clone()));
@@ -1126,6 +1137,7 @@ impl StudioApp {
                             camera_bounds.set(Some(bounds));
                             if let Some(overlay)=gizmo { overlay.paint(bounds,window); }
                             if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                                aligned_image.set(view);
                                 activity.mark(None);
                                 paint_rate.borrow_mut().mark(stream,seq,Instant::now());
                                 if let Some(name)=dock_trace {println!("MAGS_DOCK {name} {seq} {} {}",f32::from(bounds.size.width),f32::from(bounds.size.height));}

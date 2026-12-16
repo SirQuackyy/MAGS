@@ -21,7 +21,7 @@ impl Editor {
             .then_some(modes)
     }
 
-    pub(super) fn handle_projection(&self) -> Option<u64> {
+    pub(in crate::app::editor) fn handle_projection(&self) -> Option<u64> {
         if self.state.get("handleModes").is_none() {
             return self.state["revision"].as_u64();
         }

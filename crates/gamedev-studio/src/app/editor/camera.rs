@@ -112,6 +112,8 @@ impl Editor {
             return;
         }
         let sent_ms = now();
+        self.last_scene_motion = Some((stream, sent_ms));
+        self.align_paint.set(None);
         // A navigation override invalidates the last lock acknowledgement.
         // Wait for normal Unity status before showing it again, including
         // when a packet is dropped or another motion supersedes this one.

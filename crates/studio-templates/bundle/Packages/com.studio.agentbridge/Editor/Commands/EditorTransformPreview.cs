@@ -50,7 +50,7 @@ namespace Studio.AgentBridge
 
         // A rotated TRS below nonuniform scale cannot, in general, reproduce
         // a rigid rotation in world coordinates without introducing shear.
-        static bool SupportsWorldRotation(Transform t)
+        public static bool SupportsWorldRotation(Transform t)
         {
             for (var p=t.parent;p;p=p.parent)
             {
@@ -125,6 +125,76 @@ namespace Studio.AgentBridge
                 axis<0 || axis>2 || (field==2 && Global && RotationIssue!="")) return null;
             if (Center && (CenterOf(go,out var current)!="" || (current-anchor).sqrMagnitude>1e-8f)) return null;
             return new PreviewHandleEdit(go.transform,field,axis,Center ? anchor : Vector3.zero,Global);
+        }
+    }
+
+    // A painted camera frame authorizes one exact, short-lived world pose.
+    // Only the main thread writes, checks and consumes this bounded history.
+    // No camera coordinates are accepted from the desktop or scene files.
+    internal sealed class PreviewAlignment
+    {
+        struct View
+        {
+            public long seq,ms,ack,projection;
+            public Vector3 position;
+            public Quaternion rotation;
+        }
+        readonly View[] views=new View[32];
+        long consumed;
+
+        public void Clear() => Array.Clear(views,0,views.Length);
+
+        public void Record(long seq,long ms,long ack,long projection,Transform camera)
+        {
+            views[seq%views.Length]=new View {seq=seq,ms=ms,ack=ack,projection=projection,
+                position=camera.position,rotation=camera.rotation};
+        }
+
+        public bool Claim(JObject args,long now,long projection,long movedAt,long ack,Transform camera)
+        {
+            if (args["sequence"]?.Type!=JTokenType.Integer || args["capturedMs"]?.Type!=JTokenType.Integer ||
+                args["issuedMs"]?.Type!=JTokenType.Integer || args["ack"]?.Type!=JTokenType.Integer ||
+                args["projection"]?.Type!=JTokenType.Integer || !camera) return false;
+            long seq=(long)args["sequence"],issued=(long)args["issuedMs"];
+            if (seq<=consumed || seq<=movedAt || issued<=0 || issued>now || now-issued>350) return false;
+            var view=views[seq%views.Length];
+            if (view.seq!=seq || view.ms<=0 || view.ms!=(long)args["capturedMs"] ||
+                view.ms>issued || issued-view.ms>250 || now-view.ms>500 ||
+                projection<=0 || projection!=view.projection || projection!=(long)args["projection"] ||
+                ack!=view.ack || ack!=(long)args["ack"] ||
+                !camera.position.Equals(view.position) || !camera.rotation.Equals(view.rotation)) return false;
+            consumed=seq;
+            return true;
+        }
+
+        public static string Issue(GameObject go,string id)
+        {
+            if (!go || !go.scene.isLoaded || string.IsNullOrEmpty(go.scene.path) ||
+                id==null || !id.StartsWith("GlobalObjectId_",StringComparison.Ordinal)) return "unsaved";
+            if (Selection.activeGameObject!=go || Selection.objects.Length!=1) return "multiple";
+            var t=go.transform;
+            if (t is RectTransform || EditorUtility.IsPersistent(go) || PrefabUtility.IsPartOfImmutablePrefab(go) ||
+                ((go.hideFlags|t.hideFlags)&HideFlags.NotEditable)!=0) return "readonly";
+            if (!PreviewHandles.SupportsWorldRotation(t)) return "shear";
+            return "";
+        }
+
+        public static bool Apply(Transform t,Transform camera)
+        {
+            if (!t || !camera || t==camera || t is RectTransform || !PreviewHandles.SupportsWorldRotation(t))
+                return false;
+            var p=camera.position;
+            var r=camera.rotation;
+            var local=t.parent ? t.parent.InverseTransformPoint(p) : p;
+            if (!PreviewHandles.Finite(p) || !PreviewHandles.Finite(local) || local.sqrMagnitude>1e10f ||
+                !float.IsFinite(Quaternion.Dot(r,r)) || (t.position==p && t.rotation==r)) return false;
+            Undo.IncrementCurrentGroup();
+            Undo.RecordObject(t,"MAGS Align Selected to View");
+            t.SetPositionAndRotation(p,r);
+            if (PrefabUtility.IsPartOfPrefabInstance(t)) PrefabUtility.RecordPrefabInstancePropertyModifications(t);
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
+            return true;
         }
     }
 
