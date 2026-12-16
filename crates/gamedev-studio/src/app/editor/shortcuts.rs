@@ -43,6 +43,7 @@ pub enum Command {
     Tests,
     Retry,
     Layout,
+    ManageLayouts,
     Preset(Mode),
     ResetLayout,
     Maximize,
@@ -134,6 +135,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Tests, "Run EditMode tests", ""),
     (Command::Retry, "Reconnect Unity", ""),
     (Command::Layout, "Cycle layout", ""),
+    (Command::ManageLayouts, "Manage layouts", ""),
     (Command::Preset(Mode::Studio), "Studio layout", ""),
     (Command::Preset(Mode::Playtest), "Playtest layout", ""),
     (Command::Preset(Mode::Review), "Review layout", ""),
@@ -211,6 +213,7 @@ pub fn install(cx: &mut gpui::App) {
             | Page(_)
             | Command::Preset(_)
             | Command::Layout
+            | Command::ManageLayouts
             | Command::ResetLayout
             | Command::Float(_)
             | Command::ToggleWindow
@@ -328,6 +331,7 @@ impl StudioApp {
             && !self.keyboard_open()
             && (self.pane_focus(w).is_focused(w)
                 || (self.tab == Tab::Music && self.music_ui.focus.is_focused(w)))
+            && !self.layout_picker_open()
             && !self.palette_open
             && !self.onboarding.open
             && self.diff_review.is_none()
@@ -519,7 +523,7 @@ impl StudioApp {
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         let e = &mut self.editor;
-        if !e.enabled || e.keyboard.is_some() {
+        if !e.enabled || e.keyboard.is_some() || e.library.open() {
             return;
         }
         #[cfg(debug_assertions)]
@@ -554,6 +558,7 @@ impl StudioApp {
             Command::Keyboard => {
                 e.keyboard=Some(Box::new(profile::Panel::new()));
             }
+            Command::ManageLayouts => self.open_layouts(cx),
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
             Command::BuildPreview => self.editor_command(Page(Tab::Ship), cx),

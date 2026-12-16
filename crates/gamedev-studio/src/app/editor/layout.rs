@@ -1,6 +1,7 @@
 //! Local display preferences. Never store a project path, a selection, a
 //! pending gesture or the user's Play state in a layout.
 use super::*;
+pub(super) mod library;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]

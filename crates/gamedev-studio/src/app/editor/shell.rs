@@ -152,7 +152,8 @@ impl StudioApp {
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         self.editor.windows.main = Some(w.window_handle());
-        self.editor_content(w, cx, None)
+        let body = self.editor_content(w, cx, None);
+        body.relative().when_some(self.layout_overlay(w, cx), |d, overlay| d.child(overlay))
     }
     pub(super) fn editor_content(
         &mut self,
@@ -330,7 +331,7 @@ impl StudioApp {
                 cx,
                 "layout",
                 format!("{:?}  ▾", e.mode),
-                Command::Layout,
+                Command::ManageLayouts,
                 false,
             ))
             .child(control(

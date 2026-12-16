@@ -490,6 +490,7 @@ pub(super) struct Editor {
     split: f32,
     right: f32,
     layouts: layout::Layouts,
+    library: layout::library::Library,
     windows: floating::Windows,
     lower: Panel,
     outputs: outputs::Browser,
