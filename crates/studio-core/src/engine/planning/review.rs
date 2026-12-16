@@ -96,8 +96,14 @@ impl Studio {
         let this = self.clone();
         let id = row.id.clone();
         let class = router::classify(&row.prompt, &[]);
-        self.autopilot.lock().revising.insert(id.clone());
+        if !self.autopilot.lock().revising.insert(id.clone()){return;}
+        let key=id.clone();let owner=self.clone();
+        let slot=crate::engine::slots::on_exit(move||{
+            owner.autopilot.lock().revising.remove(&key);
+            owner.wake.notify_waiters();
+        });
         tokio::spawn(async move {
+            let _slot=slot;
             if let Err(err) = this.clone().plan_checked(&id, &class, true).await {
                 this.log(
                     Level::Warn,
@@ -114,8 +120,7 @@ impl Studio {
                     state: GateState::AwaitingApproval,
                 });
             }
-            this.autopilot.lock().revising.remove(&id);
-            this.wake.notify_waiters();
+            drop(_slot);
         });
     }
     async fn critique_card(

@@ -1,6 +1,6 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
-mod automatic;
+pub(super) mod automatic;
 mod integration;
 mod draft;
 use super::*;
@@ -440,6 +440,9 @@ impl Studio {
                 r.peel_to_commit()?.id().to_string(),
             );
         }
+        if let Some(green)=tips.get(&format!("refs/heads/studio/{id}/integration")).cloned(){
+            tips.entry(format!("refs/heads/studio/{id}/candidate")).or_insert(green);
+        }
         Ok(tips)
     }
     fn scan_repair(&self,id:&str)->Result<RepairView>{
@@ -649,6 +652,7 @@ impl Studio {
             }
             bail!("Review changed or another action is running");
         }
+        let _slot=self.executing_reservation(&id);
         let result = self
             .clone()
             .perform_repair(&prior, &op, ticket, &body, false)
@@ -657,7 +661,7 @@ impl Studio {
             && self.repair_view(&id).is_ok_and(|v|v.stage=="remaining" && v.reason=="conflict"){
             self.clone().resolve_new_block(&id).await;
         }
-        self.executing.lock().remove(&id);
+        drop(_slot);
         if result.is_err() {
             if let Ok(mut v) = self.repair_view(&id) {
                 if v.stage == "interrupted" {

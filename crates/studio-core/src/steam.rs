@@ -802,7 +802,7 @@ pub fn icon_blueprint(prompt: &str, count: usize) -> crate::blueprint::FeatureBl
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask {
+        tasks: vec![BlueprintTask { contract: Default::default(),
             id: QUICK_EDIT_TASK.into(),
             role: crate::Role::UiDesign2d,
             title: format!("Draw {count} Steam achievement icon(s)"),

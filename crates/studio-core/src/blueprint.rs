@@ -114,9 +114,34 @@ pub struct TestSpec {
     pub asserts: String,
 }
 
+/// Declared before approval. A scope restricts the role's own guard and
+/// never grants a path that the project would otherwise protect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct TaskContract {
+    #[serde(default)] pub targets:Vec<String>,
+    #[serde(default)] pub required_files:Vec<String>,
+    #[serde(default)] pub checks:Vec<String>,
+}
+impl TaskContract{
+    fn empty(&self)->bool {self==&Self::default()}
+    pub fn allows(&self,p:&str)->bool{
+        self.targets.is_empty() || self.targets.iter().any(|t|p==t || (t.ends_with('/') && p.starts_with(t)) || p.strip_suffix(".meta")==Some(t))
+    }
+    fn validate(&self)->bool{
+        self.targets.iter().chain(self.required_files.iter()).all(|p|!p.is_empty() && p.len()<=512
+            && !p.contains(['\\',':','*','?']) && !p.chars().any(char::is_control)
+            && p.trim_end_matches('/').split('/').all(|c|!matches!(c,""|"."|".."|".git"|".gamedev-studio")))
+        && self.required_files.iter().all(|p|!p.ends_with('/') && self.allows(p))
+        && self.checks.iter().all(|c|matches!(c.as_str(),"changed-files"|"compile"|"edit-mode"|"play-mode"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintTask {
+    #[serde(default,skip_serializing_if="TaskContract::empty")]
+    pub contract: TaskContract,
     pub id: String,
     pub role: Role,
     pub title: String,
@@ -206,6 +231,11 @@ impl FeatureBlueprint {
     /// Also enforces that the QA role runs last and that asset ids exist.
     pub fn to_dag(&self) -> Result<Dag, DagError> {
         let asset_ids: std::collections::BTreeSet<&str> = self.assets.iter().map(|a| a.id.as_str()).collect();
+        for t in &self.tasks {
+            if !t.contract.validate() || t.consumes_assets.iter().any(|a|!asset_ids.contains(a.as_str())){
+                return Err(DagError::Asset(format!("{} has invalid scope, check or unknown asset input",t.id)));
+            }
+        }
         let nodes: Vec<TaskNode> = self
             .tasks
             .iter()
@@ -259,6 +289,13 @@ impl FeatureBlueprint {
             }
             s += "\n";
         }
+        s += "\n## Task contracts\n";
+        for t in &self.tasks {
+            s += &format!("- **{}** · {} · {}\n",t.id,t.role.display_name(),t.title);
+            for (key,values) in [("Depends on",&t.deps),("Consumes",&t.consumes_assets),("Produces",&t.produces_assets),("Writable paths",&t.contract.targets),("Required files",&t.contract.required_files),("Checks",&t.contract.checks)]{
+                if !values.is_empty(){s+=&format!("  - {key} · {}\n",values.join(", "));}
+            }
+        }
         s += "\n## UTF test plan\n";
         for t in &self.test_plan {
             s += &format!("- [{}] {} — {}\n", t.kind, t.name, t.asserts);
@@ -307,7 +344,7 @@ pub fn quick_edit_blueprint(prompt: &str) -> FeatureBlueprint {
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none expected".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask {
+        tasks: vec![BlueprintTask { contract: Default::default(),
             id: QUICK_EDIT_TASK.into(),
             role: Role::UnitySystems,
             title: if title.is_empty() { "Quick edit".into() } else { title },
@@ -370,7 +407,9 @@ pub fn blueprint_schema() -> Value {
     }));
     let task = strict_object(json!({
         "id": {"type":"string"}, "role": role_enum(), "title": {"type":"string"}, "detail": {"type":"string"},
-        "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array()
+        "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array(),
+        "contract":strict_object(json!({"targets":str_array(),"requiredFiles":str_array(),
+            "checks":{"type":"array","items":{"type":"string","enum":["changed-files","compile","edit-mode","play-mode"]}}}))
     }));
     let scope = strict_object(json!({
         "scripts": {"type":"integer"}, "models": {"type":"integer"}, "animations": {"type":"integer"},
@@ -472,7 +511,7 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          Give unity-systems the gameplay code, editor blockout and accepted runtime wiring. Use the orchestrator for design decisions. \
          Separate reusable contracts, early specialist preproduction, production, integration and final independent QA. \
          Do not invent deliverables for code-only, reuse-only or greybox work. Explicitly honor exclusions. \
-         Assign each manifest id to exactly one owner task via producesAssets and list only required ids in consumesAssets. \
+         Give implementation tasks a contract with concrete writable targets (exact relative paths or directories ending in /), requiredFiles and changed-files. Use compile, edit-mode and play-mode for required executable checks. Use empty arrays for non-applicable fields. Never invent existing paths. Assign each manifest id to exactly one owner task via producesAssets and list only required ids in consumesAssets. \
          Non-producing tasks use []. Split work by character, screen, cue family or independent file set. \
          Give each task distinct paths, input revisions and handoff evidence. Keep unrelated siblings independent. \
          Schedule shared contracts and foundations early. Use only true producer-consumer edges. \
@@ -545,7 +584,7 @@ pub(crate) mod tests {
             "tasks":[
                 {"id":"core","role":"unity-systems","title":"Solver","detail":"","deps":[],"consumesAssets":[]},
                 {"id":"hook","role":"3d-modeling","title":"Hook model","detail":"","deps":[],"consumesAssets":[]},
-                {"id":"wire","role":"unity-systems","title":"Prefab wiring","detail":"","deps":["core","hook"],"consumesAssets":["hook-model","ghost"]},
+                {"id":"wire","role":"unity-systems","title":"Prefab wiring","detail":"","deps":["core","hook"],"consumesAssets":["hook-model"]},
                 {"id":"qa","role":"qa-telemetry","title":"Verify","detail":"","deps":["wire"],"consumesAssets":[]}
             ],
             "risks":["rope jitter"],
@@ -555,7 +594,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn blueprint_to_dag_filters_unknown_assets() {
+    fn unknown_asset_cannot_disappear_from_a_task() {
+        let mut bp=sample();
+        bp.tasks[2].consumes_assets.push("ghost".into());
+        assert!(bp.to_dag().is_err());
+    }
+    #[test]
+    fn blueprint_to_dag_binds_declared_assets() {
         let bp = sample();
         let mut bp2 = bp.clone();
         bp2.tasks[2].deps = vec!["core".into()]; // forgot to depend on the modeling task

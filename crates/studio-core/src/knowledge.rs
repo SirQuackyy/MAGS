@@ -899,7 +899,16 @@ impl KnowledgeBase {
             let Ok(text) = std::fs::read_to_string(&p) else { return vec![] };
             let path = Some(relp.to_owned());
             if relp.starts_with(DECISIONS_DIR) {
-                let Some(d) = parse_adr(&text) else { return vec![] };
+                let Some(mut d) = parse_adr(&text) else { return vec![] };
+                // Implementation status is local evidence. Capture it without
+                // adding an extra Git commit after the reviewed tree is applied.
+                if let (Some(db),Some(id))=(db,d.source.strip_prefix("blueprint:")){
+                    if let Some(record)=db.meta_get(&format!("merge-decision:{id}")).ok().flatten()
+                        .and_then(|v|serde_json::from_str::<Decision>(&v).ok()).filter(|r|r.source==d.source&&r.number==d.number) {
+                        d.status=record.status;
+                        for line in record.consequences {if !d.consequences.contains(&line){d.consequences.push(line);}}
+                    }
+                }
                 let body = format!("{}\n{}\n{}\n{}", d.decision, d.context, d.alternatives.join("\n"), d.consequences.join("\n"));
                 return vec![KbDoc { key: d.id(), kind: Kind::Decision, title: format!("{} [{}]", d.title, d.status), path, line: Some(1), body }];
             }

@@ -8,6 +8,9 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        let savedRun=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"cancelled","updated":1,"unconfirmedRequests":1,"tasks":[{"id":"build","role":"unity-systems","title":"Build","status":"done","attempts":1,"retries":0,"execution":{"base":"aaaaaaaaaa","output":"bbbbbbbbbb","inputs":["cccccccccc"],"paths":2,"assets":1,"runs":["Compile","EditMode"]}}]}"#.utf8))
+        check(savedRun.stateLabel=="Cancelled" && savedRun.unconfirmedRequests==1)
+        check(savedRun.tasks.first?.execution?.runs==["Compile","EditMode"] && savedRun.tasks.first?.execution?.inputs==["cccccccccc"])
         let planning=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"planning-failed","updated":1,"tasks":[],"planningFailure":"File limit reached"}"#.utf8))
         check(planning.failed && !planning.canRetry && planning.stateLabel=="Planning failed" && planning.planningFailure=="File limit reached")
         let retry=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":2,"tasks":[],"retryingPlan":true}"#.utf8))

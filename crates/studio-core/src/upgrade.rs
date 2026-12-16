@@ -624,7 +624,7 @@ pub fn upgrade_blueprint(from: &str, to: &str, log: &EditorLogSummary, changes: 
             TestSpec { name: "EditMode tests".into(), kind: "edit-mode".into(), asserts: "all pass".into() },
             TestSpec { name: "PlayMode tests".into(), kind: "play-mode".into(), asserts: "all pass".into() },
         ],
-        tasks: vec![BlueprintTask {
+        tasks: vec![BlueprintTask { contract: Default::default(),
             id: UPGRADE_TASK.into(),
             role: Role::UnitySystems,
             title: format!("Finish the Unity {to} upgrade"),

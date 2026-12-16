@@ -658,15 +658,33 @@ impl StudioApp {
                 .child(command("activity", "Open activity", palette::Cmd::Tab(Tab::Activity), cx)));
             if self.nav.show_graph { out = out.child(self.dag_view(cx)); }
             if let Some(studio)=self.backend.studio() {
+                let unresolved=studio.db.meta_prefixed(&format!("effect-v1:{id}:")).map(|records|
+                    records.iter().filter(|(_,value)|!serde_json::from_str::<serde_json::Value>(value).is_ok_and(|r|r["state"]=="confirmed")).count());
+                match unresolved {
+                    Ok(0)=>{},
+                    Ok(count)=>out=out.child(card().child(title("Waiting for provider confirmation"))
+                        .child(hint(format!("{count} unconfirmed request(s). Check the provider’s history before requesting more output. Cancelling a workflow may leave a charge.")))),
+                    Err(_)=>out=out.child(hint("Provider receipts unavailable. Verify previous requests before retrying.")),
+                }
                 let rows=studio.db.tasks(id).unwrap_or_default();
                 let flags=studio.db.meta_prefixed(&format!("mags-pause:{id}/")).unwrap_or_default();
                 let draining=studio.db.meta_prefixed(&format!("mags-drain:{id}/")).unwrap_or_default();
+                let finished=rows.iter().filter(|(n,_,_)|n.status==TaskStatus::Done).map(|(n,_,_)|n.id.clone()).collect::<std::collections::HashSet<_>>();
+                let mut rows=rows;
+                rows.sort_by_key(|(n,_,_)|match n.status{TaskStatus::AwaitingReview|TaskStatus::Failed=>0,TaskStatus::Running=>1,TaskStatus::Done|TaskStatus::Cancelled=>3,_=>2});
                 for (n,_,summary) in rows {
                     let pair=(id.clone(),n.id.clone());
                     let expanded=self.nav.task_detail.as_ref()==Some(&pair);
                     let paused=flags.iter().any(|(k,_)|k==&format!("mags-pause:{id}/{}",n.id));
                     let stopping=draining.iter().any(|(k,_)|k==&format!("mags-drain:{id}/{}",n.id));
-                    let label=if stopping {"Pausing".to_owned()}else{format!("{:?}",n.status)};
+                    let receipt=if n.status==TaskStatus::Done{studio.task_evidence(id,&n.id).ok().flatten()}else{None};
+                    let unmet=n.deps.iter().filter(|k|!finished.contains(*k)).cloned().collect::<Vec<_>>();
+                    let label=if stopping {"Pausing".to_owned()}else if paused{"Paused".into()}else{match n.status{
+                        TaskStatus::Running=>"Working".into(),TaskStatus::Done if receipt.is_some()=>"Output verified".into(),
+                        TaskStatus::AwaitingReview=>"Needs you · review".into(),TaskStatus::Failed=>"Needs you · failed".into(),
+                        TaskStatus::Pending|TaskStatus::Ready if !unmet.is_empty()=>format!("Waiting for {}",unmet.join(", ")),
+                        TaskStatus::Pending|TaskStatus::Ready=>"Queued".into(),_=>format!("{:?}",n.status)
+                    }};
                     let mut row=div().flex().items_center().gap_2().child(div().flex_1().child(
                         button(SharedString::from(format!("summary-{id}-{}",n.id)),format!("{}  {}  ·  {label}",if expanded {"⌄"}else{"›"},n.title),if expanded{ACCENT}else{MUTED})
                         .on_click(cx.listener(move|this,_,_,cx|{
@@ -682,6 +700,10 @@ impl StudioApp {
                     }
                     let mut block=card().child(row);
                     if expanded {
+                        if let Some(lines)=receipt{
+                            block=block.child(title("Recorded evidence"));
+                            for line in lines {block=block.child(hint(line));}
+                        }
                         let result=summary.filter(|v|!v.trim().is_empty()).unwrap_or_else(||match n.status {
                             TaskStatus::Cancelled=>"Cancelled before completion.",TaskStatus::Paused=>"Paused. No result recorded yet.",
                             TaskStatus::Done|TaskStatus::Failed=>"No summary was saved for this task.",_=>"No result recorded yet."

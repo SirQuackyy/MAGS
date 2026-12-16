@@ -172,6 +172,11 @@ async fn batch_slot(path: &Path, wait: Duration) -> Result<std::fs::File> {
     }
 }
 
+pub(crate) async fn verification_slot()->Result<std::fs::File>{
+    let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&dir)?;
+    batch_slot(&dir.join("unity-batch.lock"),Duration::MAX).await
+}
 pub(crate) fn batch_available() -> Result<bool> {
     let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;

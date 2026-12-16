@@ -874,6 +874,7 @@ struct DesktopActivity: Decodable, Identifiable {
         var mergeCommit: String? = nil
         var originalTitle: String? = nil
         var planningFailure: String? = nil
+        var unconfirmedRequests: Int? = nil
         var retryingPlan: Bool? = nil
         var manualPause:Bool? = nil
         var controlRevision:String? = nil
@@ -923,6 +924,12 @@ struct DesktopActivity: Decodable, Identifiable {
         var pausing:Bool? = nil
         struct Point:Decodable {let label,commitID:String;let stamp:Int64}
         var history:[Point]? = nil
+        struct Execution: Decodable {
+            let base, output: String
+            let inputs, runs: [String]
+            let paths, assets: Int
+        }
+        var execution: Execution? = nil
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)

@@ -1,0 +1,413 @@
+//! Portable merge evidence. A UI timestamp is never authorization to apply.
+use super::*;
+use anyhow::ensure;
+use git2::{Oid, Repository, RepositoryState};
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
+use worktree::{git, WorktreeInfo};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Inputs {
+    pub branch: String,
+    pub base: String,
+    pub green: String,
+    policy: String,
+    tools: String,
+    sources: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Proof {
+    pub inputs: Inputs,
+    pub head: String,
+    pub tree: String,
+    pub checked: i64,
+    pub checks: Vec<merge_checks::Check>,
+    pub runs: Vec<verification::Run>,
+}
+fn rev(repo: &Repository, branch: &str) -> Result<String> {
+    Ok(repo
+        .refname_to_id(&format!("refs/heads/{branch}"))?
+        .to_string())
+}
+fn file_hash(root: &Path, p: &str) -> Result<Option<String>> {
+    let file = root.join(p);
+    match file.try_exists()? {
+        false => Ok(None),
+        true => Ok(Some(review::sha256_file(&file)?)),
+    }
+}
+fn clean_candidate(c: &WorktreeInfo) -> Result<String> {
+    let repo = Repository::open(&c.path)?;
+    ensure!(
+        repo.is_worktree()
+            && repo.state() == RepositoryState::Clean
+            && repo.head()?.shorthand()? == c.branch
+            && git(
+                &c.path,
+                &["status", "--porcelain=v1", "--untracked-files=all"]
+            )?
+            .is_empty(),
+        "Save changes in the candidate checkout and rerun checks"
+    );
+    rev(&repo, &c.branch)
+}
+fn tree(root: &Path, oid: &str) -> Result<String> {
+    Ok(Repository::open(root)?
+        .find_commit(oid.parse()?)?
+        .tree_id()
+        .to_string())
+}
+pub(super) struct Writer(File);
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+impl Studio {
+    pub(super) fn write_guard(&self, slot: &str) -> Result<Writer> {
+        let path = self
+            .paths
+            .studio_dir()
+            .join(format!("write-{}.lock", planning::digest(&slot)?));
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        // Independent queues may finish together. Serialize only the short
+        // project publication step. Duplicate queue requests still coalesce.
+        let start = std::time::Instant::now();
+        loop {
+            match f.try_lock() {
+                Ok(()) => return Ok(Writer(f)),
+                Err(std::fs::TryLockError::WouldBlock)
+                    if slot == "project" && start.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(15))
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    bail!("Another MAGS operation owns this checkout. Recheck after it finishes.")
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+    }
+    pub(super) fn checked_inputs_at_head(&self, idea: &str) -> Result<Inputs> {
+        let root = &self.paths.root;
+        let repo = Repository::open(root)?;
+        let current = repo.head()?;
+        let branch = current.shorthand()?.to_owned();
+        ensure!(
+            current.is_branch() && !branch.starts_with("studio/"),
+            "Choose a project branch before verification"
+        );
+        let base = current.peel_to_commit()?.id().to_string();
+        let green = rev(&repo, &worktree::integration_branch(idea))?;
+        let cfg = self.config();
+        let mut files = vec![];
+        for name in [
+            ".gamedev-agent/architecture.toml",
+            ".gamedev-agent/project.toml",
+            "Tests/Golden/golden.toml",
+            "ProjectSettings/ProjectVersion.txt",
+            "Packages/manifest.json",
+            "Packages/packages-lock.json",
+            ".gitattributes",
+            ".gamedev-agent/GLOBAL_RULES.md",
+        ] {
+            files.push((name, file_hash(root, name)?));
+        }
+        let policy = planning::digest(&(
+            &cfg.autopilot,
+            &cfg.harness,
+            &files,
+            self.team_settings(),
+            self.db.meta_get(&format!("blueprint-inputs:{idea}"))?,
+        ))?;
+        let binary = std::env::current_exe()?;
+        static BINARY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if BINARY.get().is_none() {
+            let _ = BINARY.set(review::sha256_file(&binary)?);
+        }
+        let editor = cfg
+            .unity
+            .editor_path
+            .as_ref()
+            .map(|p| {
+                let exe = if p.is_dir() && p.extension().is_some_and(|ext| ext == "app") {
+                    p.join("Contents/MacOS/Unity")
+                } else {
+                    p.clone()
+                };
+                file_hash(
+                    Path::new(""),
+                    exe.to_str().context("Invalid Unity editor path")?,
+                )
+            })
+            .transpose()?;
+        let tools = planning::digest(&(
+            1,
+            BINARY.get(),
+            env!("CARGO_PKG_VERSION"),
+            git(root, &["--version"])?,
+            &cfg.unity,
+            editor,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        ))?;
+        let row = self.db.idea(idea)?.context("Missing workflow")?;
+        let tasks = self.db.tasks(idea)?;
+        let mut refs = std::collections::BTreeMap::new();
+        for (node, _, _) in &tasks {
+            ensure!(
+                node.status == TaskStatus::Done,
+                "Task {} is unfinished",
+                node.id
+            );
+            if node.role.needs_worktree() {
+                let (_, b) = self.task_checkout(idea, node)?;
+                for name in [b, worktree::role_branch(idea, node.role)] {
+                    refs.insert(name.clone(), rev(&repo, &name)?);
+                }
+            }
+        }
+        let reviews: Vec<_> = self
+            .db
+            .review_items(None)?
+            .into_iter()
+            .filter(|r| r.idea_id == idea)
+            .collect();
+        ensure!(
+            !reviews
+                .iter()
+                .any(|r| matches!(r.status, ReviewStatus::Pending | ReviewStatus::SentBack)),
+            "Unresolved asset review"
+        );
+        let mut outputs = self.db.meta_prefixed(&format!("output-v1:{idea}:"))?;
+        outputs.sort();
+        let sources = planning::digest(&(
+            row.blueprint,
+            self.execution_plan(idea)?,
+            &refs,
+            &tasks,
+            &reviews,
+            outputs,
+        ))?;
+        Ok(Inputs {
+            branch,
+            base,
+            green,
+            policy,
+            tools,
+            sources,
+        })
+    }
+
+    pub(super) fn prepare_private(&self, id: &str, c: &WorktreeInfo) -> Result<()> {
+        let head = clean_candidate(c)?;
+        let repo = Repository::open(&self.paths.root)?;
+        let green = rev(&repo, &worktree::integration_branch(id))?;
+        let prior = self.db.meta_get(&format!("private-head:{id}"))?;
+        let prepared = self.db.meta_get(&format!("prepared-input:{id}"))?;
+        ensure!(head==green||Some(&head)==prior.as_ref()||Some(&head)==prepared.as_ref(),
+            "Unrecognized changes in the private candidate. Preserve and inspect the changes before rebuilding.");
+        if let Some(raw) = self.db.meta_get(&format!("verified-v1:{id}"))? {
+            let previous: Proof = serde_json::from_str(&raw)?;
+            ensure!(green==previous.head,"Published integration was modified outside verification. Inspect the new revision.");
+        }
+        Ok(())
+    }
+    pub(super) fn remember_private(&self, id: &str, c: &WorktreeInfo) -> Result<()> {
+        self.db
+            .meta_set(&format!("private-head:{id}"), &clean_candidate(c)?)
+    }
+    pub(super) fn inspect_candidate(
+        &self,
+        id: &str,
+        c: &WorktreeInfo,
+        initial: &Inputs,
+    ) -> Result<String> {
+        let head = clean_candidate(c)?;
+        let repo = Repository::open(&self.paths.root)?;
+        ensure!(
+            rev(&repo, &c.branch)? == head
+                && (head == initial.base
+                    || repo.graph_descendant_of(head.parse()?, initial.base.parse()?)?),
+            "Candidate is missing its project base"
+        );
+        ensure!(
+            &self.checked_inputs_at_head(id)? == initial,
+            "Inputs, policy or destination changed during verification. Recheck."
+        );
+        Ok(head)
+    }
+
+    pub(super) fn publish_candidate(
+        &self,
+        id: &str,
+        c: &WorktreeInfo,
+        initial: &Inputs,
+        head: &str,
+        checks: &[merge_checks::Check],
+        runs: Vec<verification::Run>,
+    ) -> Result<(i64, String)> {
+        self.verify_tool(id, &runs, head)?;
+        let _project = self.write_guard("project")?;
+        ensure!(
+            self.inspect_candidate(id, c, initial)? == head,
+            "Candidate moved during verification"
+        );
+        ensure!(
+            !self.db.manually_paused(id, None)?
+                && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
+            "Workflow paused or cancelled"
+        );
+        let branch = worktree::integration_branch(id);
+        let root = &self.paths.root;
+        let candidate_tree = tree(root, head)?;
+        ensure!(
+            merge_checks::complete(checks),
+            "Required checks did not finish"
+        );
+        self.verify_outputs_in_tree(id, head)?;
+        let path = self.worktrees.path_for(&format!("integration-{id}"));
+        if initial.green != head {
+            if path.join(".git").exists() {
+                advance(&path, &branch, &initial.green, head)?;
+            } else {
+                let r = Repository::open(root)?;
+                ensure!(
+                    !r.worktrees()?.iter().flatten().flatten().any(|n| r
+                        .find_worktree(n)
+                        .ok()
+                        .and_then(|w| Repository::open(w.path()).ok())
+                        .is_some_and(|t| t
+                            .head()
+                            .is_ok_and(|h| h.shorthand().ok() == Some(branch.as_str())))),
+                    "Integration checked out elsewhere"
+                );
+                git(
+                    root,
+                    &[
+                        "update-ref",
+                        &format!("refs/heads/{branch}"),
+                        head,
+                        &initial.green,
+                    ],
+                )?;
+            }
+        }
+        let mut inputs = initial.clone();
+        inputs.green = head.into();
+        ensure!(
+            inputs == self.checked_inputs_at_head(id)?,
+            "Verification changed at publication. Recheck."
+        );
+        let checked = crate::db::now_ms();
+        let pin = self.phone_pin(id)?;
+        let proof = Proof {
+            inputs,
+            head: head.into(),
+            tree: candidate_tree,
+            checked,
+            runs,
+            checks: checks.to_vec(),
+        };
+        self.db.record_merge_checks(
+            id,
+            &checked.to_string(),
+            &pin,
+            &serde_json::to_string(&proof)?,
+        )?;
+        Ok((checked, pin))
+    }
+
+    pub(crate) fn has_current_proof(&self, id: &str) -> bool {
+        self.verified(id).is_ok()
+    }
+    pub(super) fn verified(&self, id: &str) -> Result<Proof> {
+        self.ensure_open_workflow(id)?;
+        ensure!(
+            self.db
+                .idea(id)?
+                .is_some_and(|row| row.gate == GateState::Approved)
+                && self.main_merge_commit(id).is_none(),
+            "This workflow is not open for integration"
+        );
+        let proof: Proof = serde_json::from_str(
+            &self
+                .db
+                .meta_get(&format!("verified-v1:{id}"))?
+                .context("No current candidate evidence. Recheck the merge.")?,
+        )?;
+        ensure!(
+            self.db.meta_get(&format!("merge-done:{id}"))? == Some(proof.checked.to_string())
+                && self.db.meta_get(&format!("phone-merge-pin:{id}"))?
+                    == Some(format!("{}:{}", proof.checked, self.phone_pin(id)?))
+                && proof.inputs == self.checked_inputs_at_head(id)?
+                && proof.head == proof.inputs.green
+                && tree(&self.paths.root, &proof.head)? == proof.tree
+                && merge_checks::complete(&proof.checks),
+            "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
+        );
+        self.verify_tool(id, &proof.runs, &proof.head)?;
+        Ok(proof)
+    }
+}
+
+/// Lock the actual branch, validate the expected value, perform a two-tree
+/// checkout and then commit the ref transaction. Git preserves unrelated edits.
+pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result<()> {
+    let repo = Repository::open(root)?;
+    let name = format!("refs/heads/{branch}");
+    let mut tx = repo.transaction()?;
+    tx.lock_ref(&name)?;
+    let from: Oid = old.parse()?;
+    let to: Oid = new.parse()?;
+    ensure!(
+        repo.state() == RepositoryState::Clean
+            && repo.head()?.name()? == name.as_str()
+            && repo.refname_to_id(&name)? == from
+            && (from == to || repo.graph_descendant_of(to, from)?),
+        "Destination changed. Recheck the candidate."
+    );
+    gitops::preserve_worktree(root, from, to)?;
+    // read-tree can replace ignored files. Do not allow an added path to
+    // displace any existing object, including a dangling symlink.
+    for p in git(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "--diff-filter=A",
+            "--no-renames",
+            "-z",
+            old,
+            new,
+        ],
+    )?
+    .split_terminator('\0')
+    {
+        ensure!(
+            !p.contains('\u{fffd}')
+                && std::fs::symlink_metadata(root.join(p))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "Local or ignored file at {p} would be overwritten"
+        );
+    }
+    let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+    tx.set_target(&name, to, Some(&sig), "MAGS verified candidate")?;
+    git(root, &["read-tree", "-m", "-u", old, new])?;
+    if let Err(e) = tx.commit() {
+        if repo.refname_to_id(&name)? == from {
+            git(root, &["read-tree", "-m", "-u", new, old])?;
+        }
+        return Err(e.into());
+    }
+    ensure!(
+        repo.head()?.peel_to_commit()?.id() == to,
+        "Project moved during apply"
+    );
+    Ok(())
+}

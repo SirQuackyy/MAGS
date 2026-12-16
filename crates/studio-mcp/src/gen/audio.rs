@@ -70,8 +70,10 @@ pub async fn audio_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let (raw_abs, raw_rel) = ctx.write_path(&format!("{raw_rel_dir}/{name}.mp3"))?;
     let key = studio_media::genapi::api_key(audiogen::KEY_ENV)?;
     let req2 = req.clone();
+    let intent=ctx.db.reserve_effect(ctx.idea.as_deref(),ctx.role.dir(),&ctx.worktree,"elevenlabs",&json!([url,body]),1)?;
     let generated = blocking(move || audiogen::generate(kind, &req2, &key)).await?;
     std::fs::write(&raw_abs, &generated.bytes)?;
+    ctx.db.confirm_effect(intent,&ctx.worktree,std::slice::from_ref(&raw_abs),generated.request_id.as_deref())?;
     let prov = json!({
         "generator": "elevenlabs",
         "endpoint": url.split('?').next().unwrap_or(&url),

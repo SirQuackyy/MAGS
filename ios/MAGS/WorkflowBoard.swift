@@ -271,6 +271,14 @@ struct WorkflowBoard: View {
                     }
                 }
             }
+            if let count=run.unconfirmedRequests, count>0 {
+                Section("Provider requests") {
+                    Label("Waiting for confirmation (\(count))",systemImage:"clock.badge.exclamationmark")
+                        .foregroundStyle(.orange)
+                    Text("Check the provider’s history before requesting more output. Cancelling the workflow may leave a charge.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if latest != nil { DesktopWorkflowControl(run:run,feed:feed.id,task:nil) }
             else { WorkflowFilm(idea:run.id,feed:feed.id).id(key+"/"+(studio.space?.scope ?? "")) }
             if latest == nil || !studio.onlineFeeds.contains(feed.id) {
@@ -3063,12 +3071,34 @@ private struct DesktopTaskSummary:View {
     let feed:String
     let task:DesktopActivity.Step
     let current:Bool
+    private var activity: String {
+        if task.pausing == true { return "Pausing" }
+        if task.manualPause == true { return "Paused" }
+        switch task.status {
+        case "running": return "Working"
+        case "failed": return "Needs you · failed"
+        case "awaiting-review": return "Needs you · review"
+        case "done" where task.execution != nil: return "Output verified"
+        case "pending", "ready":
+            let pending=(task.deps ?? []).filter { id in !run.tasks.contains { $0.id==id && $0.status=="done" } }
+            return pending.isEmpty ? "Queued" : "Waiting for "+pending.joined(separator:", ")
+        default: return task.status.capitalized
+        }
+    }
     var body:some View {
         DisclosureGroup {
             VStack(alignment:.leading,spacing:9) {
                 Text(task.id).font(.caption.monospaced())
                 if let brief=task.brief,!brief.isEmpty {Text(brief)}
                 if let deps=task.deps,!deps.isEmpty { Text("Depends on "+deps.joined(separator:", ")).font(.caption) }
+                if task.status=="done",let proof=task.execution {
+                    Label("Recorded evidence",systemImage:"checkmark.seal").font(.subheadline.weight(.semibold))
+                    Text("Input "+proof.base+" → Output "+proof.output).font(.caption.monospaced())
+                    if !proof.inputs.isEmpty { Text("Predecessors "+proof.inputs.joined(separator:", ")).font(.caption.monospaced()) }
+                    Text("Changed paths \(proof.paths) · Assets \(proof.assets)").font(.caption)
+                    Text(proof.runs.isEmpty ? "No Unity runs recorded for this task" : "Passed · "+proof.runs.joined(separator:" · ")).font(.caption)
+                    if run.mergeBlocked {Text("Output recorded. The combined merge is blocked.").font(.caption).foregroundStyle(.orange)}
+                }
                 Text("Recorded failures \(task.attempts) · Current retry count \(task.retries)").font(.caption)
                 Text(task.status=="done" ? "Completion summary" : task.status=="failed" ? "Failure details" : "Latest result").font(.headline)
                 if let text=task.summary,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
@@ -3088,7 +3118,7 @@ private struct DesktopTaskSummary:View {
         } label:{
             VStack(alignment:.leading,spacing:5) {
                 Text(task.title).font(.subheadline.weight(.medium))
-                Text(task.role+" · "+(task.pausing==true ? "Pausing":task.status.capitalized)).font(.caption)
+                Text(task.role+" · "+activity).font(.caption)
             }
         }
     }

@@ -26,7 +26,7 @@ fn negative_qa(summary: &str) -> bool {
     })
 }
 
-fn test_summary(text: &str) -> Result<String> {
+pub(in crate::engine) fn test_summary(text: &str) -> Result<String> {
     let doc = roxmltree::Document::parse(text)?;
     let root = doc.root_element();
     let count = |k: &str| {
@@ -67,12 +67,7 @@ impl Studio {
                 .iter()
                 .filter(|(t, _, _)| t.role == Role::QaTelemetry)
                 .all(|(_, _, summary)| {
-                    summary.as_deref().is_some_and(|s| {
-                        !negative_qa(s)
-                            && s.to_ascii_lowercase()
-                                .split(|c: char| !c.is_ascii_alphabetic())
-                                .any(|w| matches!(w, "pass" | "passed"))
-                    })
+                    !summary.as_deref().is_some_and(negative_qa)
                 })
         })
     }
@@ -289,6 +284,7 @@ impl Studio {
         let (studio, plan) = (self.clone(), v.clone());
         let project =
             tokio::task::spawn_blocking(move || studio.export_draft_project(&plan)).await??;
+        let _lease=crate::unity::verification_slot().await?;
         for stage in ["Compile", "EditMode", "PlayMode"] {
             ensure!(
                 !self

@@ -1,4 +1,4 @@
-//! An offer is an exact, transient description of a pending role-worktree asset.
+//! An offer is an exact, transient description of a pending task or role asset.
 //! The adapter relays it, but only the engine can re-check and import it.
 use crate::db::{Db, ReviewItem, ReviewStatus};
 use crate::review::{destination_for, sha256_file, sidecars};
@@ -20,6 +20,8 @@ struct Attachment {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Offer<'a> {
+    #[serde(skip)]
+    branch: String,
     id: String,
     revision: i64,
     idea: &'a str,
@@ -47,6 +49,64 @@ fn regular(path: &Path) -> Result<u64> {
     Ok(info.len())
 }
 
+// Check the durable assignment again inside the decision transaction. Never
+// infer ownership from a client-provided branch or a worktree name alone.
+pub(crate) fn assigned(c: &rusqlite::Connection, item: &ReviewItem) -> rusqlite::Result<bool> {
+    let idea = &item.idea_id;
+    let role = item.role.dir();
+    let name = item
+        .worktree
+        .file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or("");
+    let bound: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='plan-v1:'||?1)",
+        [idea],
+        |r| r.get(0),
+    )?;
+    let legacy = name == format!("{role}-{idea}");
+    if !bound && legacy {
+        return Ok(true);
+    }
+    let mut st = c.prepare(
+        "SELECT t.task_id,m.value,i.value FROM tasks t
+        LEFT JOIN meta m ON m.key='task-tree:'||t.idea_id||':'||t.task_id
+        LEFT JOIN meta i ON i.key='inputs-v1:'||t.idea_id||':'||t.task_id
+        WHERE t.idea_id=?1 AND t.role=?2 AND t.status IN ('running','awaiting-review')",
+    )?;
+    let mut rows = st.query(rusqlite::params![idea, role])?;
+    while let Some(row) = rows.next()? {
+        let task: String = row.get(0)?;
+        let tree: Option<String> = row.get(1)?;
+        if match tree {
+            Some(t) => {
+                t != name
+                    || t != crate::worktree::WorktreeManager::task_name(idea, item.role, &task)
+            }
+            None => !legacy,
+        } {
+            continue;
+        }
+        if !bound {
+            return Ok(true);
+        }
+        let raw: Option<String> = row.get(2)?;
+        if let (Some(id), Some(input)) = (
+            &item.asset_id,
+            raw.and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok()),
+        ) {
+            if input["task"] == task
+                && input["outputs"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(id)))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
     ensure!(
         item.status == ReviewStatus::Pending && item.auto_pass && item.revision > 0 && item.id > 0,
@@ -62,9 +122,24 @@ fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
         "Invalid idea"
     );
     let root = root.canonicalize()?;
-    let wt = root
-        .join("worktrees")
-        .join(format!("{}-{idea}", item.role.dir()));
+    let name = item
+        .worktree
+        .file_name()
+        .and_then(|v| v.to_str())
+        .context("Missing worktree")?;
+    let branch = if name == format!("{}-{idea}", item.role.dir()) {
+        role_branch(idea, item.role)
+    } else {
+        let suffix = name
+            .strip_prefix(&format!("{}-task-", item.role.dir()))
+            .context("Wrong asset role")?;
+        ensure!(
+            suffix.len() == 24 && suffix.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid task checkout"
+        );
+        format!("studio/{idea}/{name}")
+    };
+    let wt = root.join("worktrees").join(name);
     ensure!(
         item.worktree.canonicalize()? == wt && wt.canonicalize()? == wt,
         "Review on the owning Mac"
@@ -74,7 +149,7 @@ fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
         repo.is_worktree()
             && repo.path().canonicalize()?.parent() == Some(root.join(".git/worktrees").as_path())
             && repo.state() == git2::RepositoryState::Clean
-            && repo.head()?.shorthand()? == role_branch(idea, item.role),
+            && repo.head()?.shorthand()? == branch,
         "Wrong worktree or branch"
     );
     let head = repo.head()?.peel_to_commit()?.id().to_string();
@@ -210,6 +285,7 @@ fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
         });
     }
     Ok(Offer {
+        branch,
         id: item.id.to_string(),
         revision: item.revision,
         idea,
@@ -233,7 +309,7 @@ fn portable(part: &str) -> bool {
             .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
 }
 
-pub fn offer(root: &Path, item: &ReviewItem) -> Result<String> {
+pub(crate) fn offer(root: &Path, item: &ReviewItem) -> Result<String> {
     let body = serde_json::to_string(&checked(root, item)?)?;
     ensure!(body.len() <= 16000, "Large review requires the Mac");
     Ok(body)
@@ -247,7 +323,7 @@ pub fn pending(root: &Path, db: &Db) -> serde_json::Value {
     let mut offered = vec![];
     let mut local = 0usize;
     for item in &items {
-        if offered.len() < 12 {
+        if offered.len() < 12 && db.with(|c| assigned(c, item)).unwrap_or(false) {
             if let Ok(body) = offer(root, item) {
                 let size = serde_json::to_vec(&body).unwrap_or_default().len() + 100;
                 if size <= remaining {
@@ -353,8 +429,7 @@ pub(crate) fn import(root: &Path, item: &ReviewItem, expected: &str) -> Result<S
         let verify = || -> Result<()> {
             ensure!(
                 git(&wt, &["rev-parse", "HEAD"])?.trim() == plan.head
-                    && git(&wt, &["symbolic-ref", "--short", "HEAD"])?.trim()
-                        == role_branch(&item.idea_id, item.role),
+                    && git(&wt, &["symbolic-ref", "--short", "HEAD"])?.trim() == plan.branch,
                 "The role branch changed"
             );
             for (name, hash) in &created {
@@ -457,6 +532,45 @@ mod tests {
         let raw = offer(dir.path(), &db.review_item(id).unwrap().unwrap()).unwrap();
         assert!(raw.contains(TEXTURE) && raw.contains(DEST) && !raw.contains("/Users/"));
         (dir, wt, db, id, digest(&raw))
+    }
+    #[test]
+    fn phone_uses_only_the_assigned_task_and_rechecks_the_producer() -> Result<()> {
+        let (dir, _, db, id, _) = fixture();
+        let manager = WorktreeManager::new(dir.path());
+        let role = Role::Modeling3d;
+        let info = manager.ensure_task(role, IDEA, "build")?;
+        let wt = info.path;
+        std::fs::create_dir_all(wt.join(STAGED).parent().unwrap())?;
+        std::fs::write(wt.join(STAGED), b"model")?;
+        db.with(|c|{
+            c.execute("UPDATE review_items SET worktree=?1 WHERE id=?2",rusqlite::params![wt.to_str().unwrap(),id])?;
+            c.execute("INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,updated_ms) VALUES (?1,'build',?2,'','','[]','[]','awaiting-review',1)",rusqlite::params![IDEA,role.dir()])?;
+            Ok(())
+        })?;
+        db.meta_set(&format!("plan-v1:{IDEA}"), "{}")?;
+        let key = format!("inputs-v1:{IDEA}:build");
+        let write = |a: &str| {
+            db.meta_set(
+                &key,
+                &serde_json::json!({"task":"build","outputs":[a]}).to_string(),
+            )
+        };
+        write("basket")?;
+        assert_eq!(pending(dir.path(), &db)["local"], 1);
+        db.meta_set(&format!("task-tree:{IDEA}:build"), &info.name)?;
+        let items = pending(dir.path(), &db);
+        let hash = digest(items["items"][0]["body"].as_str().context("No offer")?);
+        write("other")?;
+        assert!(db
+            .phone_asset_decision(dir.path(), id, &hash, "wrong", &ReviewDecision::Accept)?
+            .is_none());
+        assert!(!wt.join(DEST).exists());
+        write("basket")?;
+        assert!(db
+            .phone_asset_decision(dir.path(), id, &hash, "good", &ReviewDecision::Accept)?
+            .is_some());
+        assert!(wt.join(DEST).is_file());
+        Ok(())
     }
     #[test]
     fn phone_import_preserves_other_edits_and_is_exactly_once() {

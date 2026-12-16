@@ -7,12 +7,15 @@ type IntegrationInputs = (PathBuf, String, Vec<Role>, Vec<(Role, String)>);
 
 impl Studio {
     pub(super) fn integration_inputs(&self, id: &str) -> Result<IntegrationInputs> {
-        let root = self.worktrees.path_for(&format!("integration-{id}"));
+        let candidate=self.worktrees.path_for(&format!("candidate-{id}"));
+        let private=candidate.join(".git").exists();
+        let root=if private {candidate} else {self.worktrees.path_for(&format!("integration-{id}"))};
+        let expected=if private {format!("studio/{id}/candidate")} else {worktree::integration_branch(id)};
         let repo = Repository::open(&root)?;
         ensure!(
             repo.is_worktree()
                 && repo.state() == RepositoryState::Clean
-                && repo.head()?.shorthand()? == worktree::integration_branch(id)
+                && repo.head()?.shorthand()? == expected
                 && git(
                     &root,
                     &[
@@ -38,9 +41,7 @@ impl Studio {
                 continue;
             }
             let folder = self.worktrees.path_for(&format!("{}-{id}", role.dir()));
-            if !folder.exists() {
-                continue;
-            }
+            ensure!(folder.join(".git").exists(),"Missing {role} checkout during repair audit");
             let branch = worktree::role_branch(id, role);
             let incoming = repo
                 .find_branch(&branch, git2::BranchType::Local)?
@@ -72,8 +73,9 @@ impl Studio {
     }
 
     pub(super) fn project_target(&self, id: &str) -> Result<String> {
-        let (branch, base, head): (String, String, String) =
+        let (branch, base, _): (String, String, String) =
             serde_json::from_str(&self.phone_pin(id)?)?;
+        let (_,head,_,_)=self.integration_inputs(id)?;
         ensure!(
             !branch.starts_with("studio/") && base != head,
             "Select a project branch"

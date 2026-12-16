@@ -5,7 +5,7 @@ use anyhow::ensure;
 use git2::{Oid, Repository};
 
 impl Studio {
-    pub(super) fn task_input(&self, idea: &str, task: &str) -> Result<String> {
+    pub(in crate::engine) fn task_input(&self, idea: &str, task: &str) -> Result<String> {
         ensure!(
             self.db
                 .idea(idea)?
@@ -14,6 +14,10 @@ impl Studio {
         );
         self.ensure_open_workflow(idea)?;
         let dag = self.load_dag(idea)?;
+        if self.execution_plan(idea)?.is_some(){
+            ensure!(dag.get(task).is_some_and(|n|n.status==TaskStatus::Done) && !self.db.manually_paused(idea,Some(task))?,"Producer is unfinished");
+            return Ok(self.delivery(idea,task)?.context("Missing sealed task")?.commit);
+        }
         let cp = self.db.checkpoints(idea)?;
         let repo = Repository::open(&self.paths.root)?;
         let mut stack = vec![task.to_string()];
@@ -136,7 +140,7 @@ impl Studio {
         if let Ok(existing) = repo.refname_to_id(&target) {
             ensure!(
                 existing == next.id()
-                    || (repo.graph_descendant_of(existing, head.id())?
+                    || (repo.find_commit(existing)?.tree_id()==next.tree_id() && repo.graph_descendant_of(existing, head.id())?
                         && d.partial.iter().all(|(_, _, sha)| Oid::from_str(sha)
                             .is_ok_and(|oid| oid == existing
                                 || repo.graph_descendant_of(existing, oid).unwrap_or(false)))),
