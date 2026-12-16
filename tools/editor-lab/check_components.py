@@ -78,14 +78,14 @@ def check_trace(log, write):
     receipts = []
     for line in lines:
         if line.startswith("MAGS_RECEIPT "):
-            match = re.fullmatch(r'MAGS_RECEIPT "(select|inspect|undo)" ok=true ms=\d+', line)
+            match = re.fullmatch(r'MAGS_RECEIPT "(select|inspect|undo|snapshot)" ok=true ms=\d+', line)
             need(match, "Unexpected or failed command")
             receipts.append(match[1])
     reads = {"component-read-box", "component-fold", "property-next", "property-prev",
              "search", "catalog-next", "catalog-prev"}
     expected = ["select"] + ["inspect" for s in steps if s in reads]
     if write:
-        expected += ["inspect", "undo"]
+        expected += ["inspect", "undo", "snapshot"]
     need(receipts == expected, "Unexpected Unity receipt count or order")
     edits, undos = rows("MAGS_COMPONENT_EDIT "), rows("MAGS_COMPONENT_UNDO ")
     need(len(edits) == len(undos) == int(write), "Unexpected mutation or Undo")

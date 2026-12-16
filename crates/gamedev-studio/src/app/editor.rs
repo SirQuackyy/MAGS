@@ -691,7 +691,6 @@ impl Editor {
             return;
         }
         let dialog = matches!(&op, Operation::Objects(args) if EditorSession::save_dialog(args));
-        let snapshot = matches!(&op, Operation::Objects(args) if args["action"] == "snapshot");
         if dialog && self.drag.is_some() {
             self.message = "Finish the transform before saving.".into();
             return;
@@ -721,9 +720,7 @@ impl Editor {
                     self.motion_lease.sample();
                 }
                 self.busy = true;
-                if !snapshot {
-                    self.save_unconfirmed = false;
-                }
+                // Dispatch of another command says nothing about an unresolved save.
                 if dialog {
                     self.hold_preview();
                     self.message = if self.picture.is_some() {
@@ -962,6 +959,15 @@ impl Editor {
                 if let Operation::Objects(args) = &op {
                     if args["action"] == "inspect" {
                         self.components.receipt(args, &result);
+                        if result.is_err() {
+                            // The next tick must not rehydrate a rejected card
+                            // from our pre-request poll while waiting for Unity.
+                            if let Some(state) = self.state.as_object_mut() {
+                                state.remove("inspector");
+                                state.remove("catalog");
+                                state.remove("inspectorStamp");
+                            }
+                        }
                     }
                 }
                 self.message = self.with_save_notice(format!("Unity replied in {ms} ms"));
@@ -1143,6 +1149,33 @@ fn dialog_freezes_the_last_picture_and_keeps_an_uncertain_save_visible() {
     assert!(e.message.contains(SAVE_UNCONFIRMED) && e.message.contains("Camera unavailable"));
     e.object("pick", json!({"stream":1, "sequence":12}));
     assert!(ops.try_recv().is_err());
+    e.send(Operation::Console);
+    let (op, start) = ops.try_recv().unwrap();
+    assert!(e.save_unconfirmed);
+    e.received(Reply::Result(op, Ok(json!({"entries":[]})), start));
+    assert!(e.save_unconfirmed && e.message.contains(SAVE_UNCONFIRMED));
+}
+
+#[test]
+fn rejected_inspector_action_cannot_restore_the_previous_payload_on_tick() {
+    let mut e = Editor {
+        connected: true,
+        modern: true,
+        state: json!({"selection":{"id":"go"}, "componentInspector":1,
+            "inspector":{"components":[]}, "catalog":{"items":[]}, "inspectorStamp":"old"}),
+        ..Default::default()
+    };
+    e.components.update(&e.state, true);
+    e.received(Reply::Result(
+        Operation::Objects(json!({"id":"go","action":"inspect","op":"set"})),
+        Err(anyhow::anyhow!("stale component")),
+        Instant::now(),
+    ));
+    e.components.update(&e.state, true);
+    assert_eq!(e.state["selection"]["id"], "go");
+    for key in ["inspector", "catalog", "inspectorStamp"] {
+        assert!(e.state.get(key).is_none());
+    }
 }
 
 #[test]

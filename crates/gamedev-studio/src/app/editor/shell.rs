@@ -547,20 +547,29 @@ impl StudioApp {
             .or_else(|| selected["name"].as_str())
             .unwrap_or("Select an object")
             .to_owned();
-        let mut inspector = col().gap_2().p_2().when(split, |d| d.gap_1().p_1()).child(
-            row()
-                .id("object-path")
-                .gap_2()
-                .when_some(path, |d, path| d.tooltip(crate::app::perf::tip(path)))
-                .child("◇")
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                ),
-        );
+        let mut inspector = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .p_2()
+            .when(split, |d| d.gap_1().p_1())
+            .child(
+                row()
+                    .id("object-path")
+                    .gap_2()
+                    .when_some(path, |d, path| d.tooltip(crate::app::perf::tip(path)))
+                    .child("◇")
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            );
         if !selected.is_null() {
             inspector = inspector
                 .child(label(if selected["prefab"] == true {
@@ -669,15 +678,30 @@ impl StudioApp {
                     .child(format!("☀   Light        Intensity  {light:.2}"));
             }
         }
-        inspector = inspector.child(components);
+        // Give the scroll view two intrinsically sized children. A clipped
+        // flex column hides lower fields and reports no overflow to GPUI.
+        let cards = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_none()
+            .w_full()
+            .px_2()
+            .pb_2()
+            .when(split, |d| d.px_1().pb_1())
+            .child(components);
         let inspector = {
             col().flex_1().child(
                 div()
                     .id("inspector-scroll")
+                    .flex()
+                    .flex_col()
                     .min_h_0()
                     .flex_1()
+                    .track_scroll(&e.components.scroll)
                     .overflow_y_scroll()
-                    .child(inspector),
+                    .child(inspector)
+                    .child(cards),
             )
         };
         let inspection = col()

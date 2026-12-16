@@ -14,6 +14,7 @@ mod ui;
 
 #[derive(Default)]
 pub(super) struct Components {
+    pub(super) scroll: gpui::ScrollHandle,
     data: Value,
     catalog: Value,
     pending: bool,
@@ -111,6 +112,11 @@ impl Components {
         }
         self.stamp = state["inspectorStamp"].clone();
         self.catalog = state["catalog"].clone();
+        if args["op"] == "catalog"
+            || (args["op"] == "read" && self.data["detail"]["key"] != args["key"])
+        {
+            self.scroll.scroll_to_top_of_item(1);
+        }
         if args["op"] != "catalog" {
             self.data = state["inspector"].clone();
         }
