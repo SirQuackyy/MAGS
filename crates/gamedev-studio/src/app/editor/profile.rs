@@ -1,225 +1,272 @@
-//! User-local, per-installation keyboard profile. The project cannot supply
-//! key bindings. Map default chords to their replacements, never to shell
-//! commands, tool names, Git operations or agent actions.
-use super::shortcuts::REGISTRY;
+//! Per-installation keymap. Profiles contain only canonical registry chords.
+//! A draft never participates in dispatch before a successful atomic save.
+use super::shortcuts::{Command, REGISTRY};
 use gpui::Keystroke;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::OnceLock,
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{OnceLock, RwLock},
 };
+mod import;
+mod panel;
+pub(super) use panel::Panel;
+#[cfg(debug_assertions)]
+mod replay;
 
 type Remaps = BTreeMap<String, String>;
+type Result<T> = std::result::Result<T, &'static str>;
+
+const MAX_LOCAL: usize = 16 * 1024;
+const FIXED: &[&str] = &[
+    "ctrl-z",
+    "ctrl-shift-z",
+    "ctrl-y",
+    "ctrl-tab",
+    "ctrl-shift-tab",
+    "escape",
+    "enter",
+    "ctrl-k",
+    "ctrl-shift-p",
+    "ctrl-shift-s",
+];
+fn fixed(chord: &str) -> bool {
+    chord.is_empty() || FIXED.contains(&chord)
+}
+
+fn name(before: &str) -> Option<&'static str> {
+    REGISTRY.iter().find(|e| e.2 == before).map(|e| e.1)
+}
+
+fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
+    map.get(before).map_or(before, String::as_str)
+}
+
+fn owner<'a>(map: &'a Remaps, chord: &str) -> Option<&'static str> {
+    REGISTRY
+        .iter()
+        .find(|e| !e.2.is_empty() && binding(map, e.2) == chord)
+        .map(|e| e.2)
+}
+
+fn normalize(key: &Keystroke) -> Option<String> {
+    let m = key.modifiers;
+    if m.function || (m.platform && (m.control || key.key == "tab" || !cfg!(target_os = "macos"))) {
+        return None;
+    }
+    Some(format!(
+        "{}{}{}{}",
+        if m.control || m.platform { "ctrl-" } else { "" },
+        if m.shift { "shift-" } else { "" },
+        if m.alt { "alt-" } else { "" },
+        key.key.to_ascii_lowercase()
+    ))
+}
+
+// A parsed GPUI key can still be an arbitrary string or a chord that can
+// never arrive here. Keep the writable language portable and one stroke.
+fn check_target(chord: &str, voice: &str) -> Result<()> {
+    if fixed(chord) {
+        return Err("Reserved for history, navigation or editor controls");
+    }
+    if chord.len() > 36 || !chord.is_ascii() {
+        return Err("Use one letter, digit, arrow, Space or F1–F12");
+    }
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else if cfg!(windows) {
+        gpui::OperatingSystem::Windows
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    let mut key = Keystroke::parse_with_os(chord, os).map_err(|_| "Unsupported shortcut")?;
+    let k = key.key.as_str();
+    if key.modifiers.platform
+        || normalize(&key).as_deref() != Some(chord)
+        || !(k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric()
+            || matches!(k, "space" | "left" | "right" | "up" | "down")
+            || matches!(
+                k,
+                "f1" | "f2"
+                    | "f3"
+                    | "f4"
+                    | "f5"
+                    | "f6"
+                    | "f7"
+                    | "f8"
+                    | "f9"
+                    | "f10"
+                    | "f11"
+                    | "f12"
+            ))
+    {
+        return Err("Use one letter, digit, arrow, Space or F1–F12");
+    }
+    if matches!(chord, "ctrl-shift-space" | "alt-f4" | "ctrl-alt-delete")
+        || (cfg!(target_os = "macos")
+            && matches!(
+                chord,
+                "ctrl-q" | "ctrl-h" | "ctrl-m" | "ctrl-w" | "ctrl-space"
+            ))
+    {
+        return Err("Reserved for the system or push-to-talk");
+    }
+    if !voice.is_empty() {
+        if crate::app::voice::ptt_matches(voice, &key) {
+            return Err("Already used by push-to-talk");
+        }
+        if cfg!(target_os = "macos") && key.modifiers.control {
+            key.modifiers.control = false;
+            key.modifiers.platform = true;
+            if crate::app::voice::ptt_matches(voice, &key) {
+                return Err("Already used by push-to-talk");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn valid(map: &Remaps) -> bool {
+    let mut seen = BTreeSet::new();
+    map.iter().all(|(before, after)| {
+        name(before).is_some() && !fixed(before) && check_target(after, "").is_ok()
+    }) && REGISTRY
+        .iter()
+        .filter(|e| !e.2.is_empty())
+        .all(|e| seen.insert(binding(map, e.2)))
+}
 
 fn parse(bytes: &[u8]) -> Option<Remaps> {
-    if bytes.len() > 16384 {
+    if bytes.len() > MAX_LOCAL {
         return None;
     }
-    let remaps: Remaps = serde_json::from_slice(bytes).ok()?;
-    // Keep primary history aliases, Escape and panel traversal available
-    // even if an input profile is incomplete or from another platform.
-    let fixed = [
-        "ctrl-z",
-        "ctrl-shift-z",
-        "ctrl-y",
-        "ctrl-tab",
-        "ctrl-shift-tab",
-        "escape",
-        "ctrl-k",
-        "ctrl-shift-p",
-        "ctrl-shift-s",
-    ];
-    for (before, after) in &remaps {
-        if before.is_empty()
-            || !REGISTRY.iter().any(|e| e.2 == before)
-            || fixed.contains(&before.as_str())
-            || fixed.contains(&after.as_str())
-            || after.is_empty()
-        {
-            return None;
-        }
-        let os = if cfg!(target_os = "macos") {
-            gpui::OperatingSystem::Mac
-        } else if cfg!(target_os = "windows") {
-            gpui::OperatingSystem::Windows
-        } else {
-            gpui::OperatingSystem::Linux
-        };
-        let key = Keystroke::parse_with_os(after, os).ok()?;
-        let m = key.modifiers;
-        let canonical = format!(
-            "{}{}{}{}",
-            if m.control { "ctrl-" } else { "" },
-            if m.shift { "shift-" } else { "" },
-            if m.alt { "alt-" } else { "" },
-            key.key
-        );
-        if m.function
-            || m.platform
-            || &canonical != after
-            || after != &after.to_ascii_lowercase()
-            || matches!(key.key.as_str(), "tab" | "enter" | "escape")
-        {
-            return None;
-        }
-    }
-    let mut chords = BTreeSet::new();
-    for &(_, _, chord) in REGISTRY {
-        if !chord.is_empty() && !chords.insert(remaps.get(chord).map_or(chord, String::as_str)) {
-            return None;
-        }
-    }
-    Some(remaps)
+    let map = serde_json::from_slice(bytes).ok()?;
+    valid(&map).then_some(map)
 }
 
-fn read() -> Remaps {
-    let imported = import().unwrap_or_default();
-    let Some(dir) = studio_core::config::studio_config_dir() else {
-        return imported;
+fn read_file(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Unable to inspect the profile"),
     };
-    let path = dir.join("editor-shortcuts.json");
-    if !path.is_file() {
-        return imported;
+    if !path.is_absolute() || !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err("Choose a small regular file. Links and oversized files are unsupported.");
     }
-    let remaps = std::fs::metadata(&path)
-        .ok()
-        .filter(|m| m.len() <= 16384)
-        .and_then(|_| std::fs::read(path).ok())
-        .and_then(|s| parse(&s));
-    if remaps.is_none() {
-        tracing::warn!("Invalid editor shortcut profile, using defaults");
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| "Unable to read the profile")?;
+    if bytes.len() > limit {
+        return Err("Profile exceeds the size limit");
     }
-    if let Some(local) = remaps {
-        let mut combined = imported;
-        combined.extend(local.clone());
-        return serde_json::to_vec(&combined)
-            .ok()
-            .and_then(|b| parse(&b))
-            .unwrap_or(local);
-    }
-    imported
+    Ok(Some(bytes))
 }
 
-pub(super) fn binding(chord: &'static str) -> &'static str {
-    static PROFILE: OnceLock<Remaps> = OnceLock::new();
-    if cfg!(test) {
-        return chord;
-    }
-    PROFILE
-        .get_or_init(read)
-        .get(chord)
-        .map_or(chord, String::as_str)
+#[derive(Clone, Default)]
+struct Profile {
+    effective: Remaps,
+    raw: Option<Vec<u8>>,
+    report: import::Report,
+    blocked: Option<&'static str>,
 }
 
-#[test]
-fn reject_ambiguous_or_unsafe_profile() {
-    assert!(parse(br#"{"w":"e","e":"w"}"#).is_some());
-    for data in [
-        r#"{"w":"e"}"#,
-        r#"{"w":"ctrl-y"}"#,
-        r#"{"ctrl-z":"i"}"#,
-        r#"{"f":"enter"}"#,
-        r#"{"arbitrary":"g"}"#,
-        r#"{"f":"cmd-k"}"#,
-        r#"{"w":"escape"}"#,
-    ] {
-        assert!(parse(data.as_bytes()).is_none(), "{data}");
-    }
+fn path() -> Result<PathBuf> {
+    studio_core::config::studio_config_dir()
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("editor-shortcuts.json"))
+        .ok_or("Local preferences are unavailable")
 }
-// Only opt in through an explicit, absolute local file. Unity's identifier
-// strings are data. Never dispatch a menu path from a profile.
-fn unity(bytes: &[u8]) -> Option<Remaps> {
-    if bytes.len() > 512 * 1024 {
-        return None;
-    }
-    let root: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let mut remaps = Remaps::new();
-    for entry in root["m_Entries"].as_array()? {
-        let Some(path) = entry["identifier"]["path"].as_str() else {
-            continue;
-        };
-        let from = match path.strip_prefix("Main Menu/").unwrap_or(path) {
-            "Tools/View" => "q",
-            "Tools/Move" => "w",
-            "Tools/Rotate" => "e",
-            "Tools/Scale" => "r",
-            "Tools/Rect" => "t",
-            "Tools/Transform" => "y",
-            "Window/General/Scene" => "ctrl-1",
-            "Window/General/Game" => "ctrl-2",
-            "Window/General/Inspector" => "ctrl-3",
-            "Window/General/Hierarchy" => "ctrl-4",
-            "Window/General/Project" => "ctrl-5",
-            "Window/General/Console" => "ctrl-shift-c",
-            _ => continue,
-        };
-        let Some([key]) = entry["combinations"].as_array().map(Vec::as_slice) else {
-            continue;
-        };
-        let Some(code) = key["m_KeyCode"].as_u64() else {
-            continue;
-        };
-        let Some(mask) = key["m_Modifiers"].as_u64() else {
-            continue;
-        };
-        // Unity 6000.5 CoreModule. Physical Control (8) is distinct from
-        // portable Action (2) on Mac. Skip unrepresentable combinations.
-        if mask & !7 != 0 {
-            continue;
+
+impl Profile {
+    fn read() -> Self {
+        if cfg!(test) {
+            return Self::default();
         }
-        let key = match code {
-            48..=57 | 97..=122 => (code as u8 as char).to_string(),
-            282..=293 => format!("f{}", code - 281),
-            _ => continue,
-        };
-        let chord = format!(
-            "{}{}{}{}",
-            if mask & 2 != 0 { "ctrl-" } else { "" },
-            if mask & 4 != 0 { "shift-" } else { "" },
-            if mask & 1 != 0 { "alt-" } else { "" },
-            key
-        );
-        if remaps.insert(from.into(), chord).is_some() {
-            return None;
+        let mut value = Self::default();
+        match path().and_then(|path| read_file(&path, MAX_LOCAL)) {
+            Err(why) => value.blocked = Some(why),
+            Ok(Some(bytes)) => {
+                if let Some(map) = parse(&bytes) {
+                    value.effective = map;
+                    value.raw = Some(bytes);
+                } else {
+                    value.blocked = Some("Fix or move the invalid local profile and restart MAGS");
+                }
+            }
+            Ok(None) => (),
         }
+        if let Some(src) = std::env::var_os("MAGS_UNITY_SHORTCUT_PROFILE") {
+            match import::read(Path::new(&src))
+                .and_then(|bytes| import::apply(&bytes, &mut value.effective, true, ""))
+            {
+                Ok(report) => value.report = report,
+                Err(reason) => value.report.error = Some(reason),
+            }
+        }
+        value
     }
-    parse(&serde_json::to_vec(&remaps).ok()?)
-}
-fn import() -> Option<Remaps> {
-    let path = std::path::PathBuf::from(std::env::var_os("MAGS_UNITY_SHORTCUT_PROFILE")?);
-    let metadata = path.symlink_metadata().ok()?;
-    if !path.is_absolute()
-        || path.extension()? != "shortcut"
-        || !metadata.is_file()
-        || metadata.len() > 512 * 1024
-    {
-        return None;
+    fn persist(&self, path: &Path, draft: &Remaps) -> Result<Vec<u8>> {
+        if let Some(why) = self.blocked {
+            return Err(why);
+        }
+        if !valid(draft) {
+            return Err("Resolve shortcut conflicts before saving");
+        }
+        let dir = path
+            .parent()
+            .filter(|p| p.is_absolute())
+            .ok_or("Preferences folder unavailable")?;
+        fs::create_dir_all(dir).map_err(|_| "Unable to open preferences folder")?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("editor-shortcuts.lock"))
+            .map_err(|_| "Unable to open preferences lock")?;
+        lock.try_lock()
+            .map_err(|_| "Another editor is saving shortcuts. Try again.")?;
+        if read_file(path, MAX_LOCAL)? != self.raw {
+            return Err("Shortcuts changed in another editor. Restart MAGS before saving.");
+        }
+        let bytes = serde_json::to_vec_pretty(draft).map_err(|_| "Invalid shortcut profile")?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)
+            .map_err(|_| "Unable to create preferences file")?;
+        temp.write_all(&bytes)
+            .and_then(|_| temp.as_file().sync_all())
+            .map_err(|_| "Unable to write shortcuts")?;
+        temp.persist(path)
+            .map_err(|_| "Unable to replace shortcuts file")?;
+        Ok(bytes)
     }
-    unity(&std::fs::read(&path).ok()?)
 }
 
-#[test]
-fn unity_import_is_partial_and_preserves_required_commands() {
-    use serde_json::json;
-    let entry = |path: &str, code: u32, modifiers: u32| json!({"identifier":{"path":path},"combinations":[{"m_KeyCode":code,"m_Modifiers":modifiers}]});
-    let input = |entries: Vec<serde_json::Value>| {
-        serde_json::to_vec(&json!({"m_Entries":entries})).unwrap()
-    };
-    let got = unity(&input(vec![
-        entry("Tools/Move", 105, 0),
-        entry("Tools/Rotate", 106, 6),
-        entry("Tools/Scale", 105, 8),
-        entry("Custom/Run", 122, 2),
-        json!({"identifier":{"path":"Tools/Rect"},"combinations":[]}),
-    ]))
-    .unwrap();
-    assert_eq!(
-        got,
-        Remaps::from([
-            ("w".into(), "i".into()),
-            ("e".into(), "ctrl-shift-j".into())
-        ])
-    );
-    for (key, mask) in [(122, 2), (121, 2), (101, 0), (107, 2), (112, 6)] {
-        assert!(unity(&input(vec![entry("Tools/Move", key, mask)])).is_none())
-    }
+fn active() -> &'static RwLock<Profile> {
+    static PROFILE: OnceLock<RwLock<Profile>> = OnceLock::new();
+    PROFILE.get_or_init(|| RwLock::new(Profile::read()))
 }
+fn snapshot() -> Profile {
+    active().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(super) fn current(chord: &str) -> String {
+    let map = active().read().unwrap_or_else(|e| e.into_inner());
+    binding(&map.effective, chord).to_owned()
+}
+
+pub(super) fn resolve(k: &Keystroke) -> Option<Command> {
+    let chord = normalize(k)?;
+    if !cfg!(target_os = "macos") && chord == "ctrl-y" {
+        return Some(Command::Redo);
+    }
+    let map = active().read().unwrap_or_else(|e| e.into_inner());
+    REGISTRY
+        .iter()
+        .find(|e| !e.2.is_empty() && binding(&map.effective, e.2) == chord)
+        .map(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests;

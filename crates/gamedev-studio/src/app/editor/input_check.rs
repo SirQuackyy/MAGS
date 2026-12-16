@@ -63,6 +63,10 @@ impl StudioApp {
             self.check_sweep(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("shortcut-profile") {
+            self.check_shortcut_profile(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music")
             && self.backend.studio().is_none()
         {

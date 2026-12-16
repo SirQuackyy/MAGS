@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Palette,
+    Keyboard,
     OpenUnity,
     RunBuild,
     BuildPreview,
@@ -55,6 +56,7 @@ pub enum Command {
 use Command::{Page, Tool};
 pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Palette, "Find tool or command", "ctrl-k"),
+    (Command::Keyboard, "Keyboard shortcuts", ""),
     (Command::OpenUnity, "Open project in Unity", "ctrl-shift-u"),
     (Command::RunBuild, "Run last build", "f5"),
     (
@@ -186,7 +188,7 @@ pub fn install(cx: &mut gpui::App) {
     let mut groups: [Vec<MenuItem>; 5] = Default::default();
     for &(cmd, _, _) in REGISTRY {
         let group = match cmd {
-            Command::Palette | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
+            Command::Palette | Command::Keyboard | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
             Command::Save
             | Command::SaveAs
             | Command::Undo
@@ -235,7 +237,11 @@ pub fn install(cx: &mut gpui::App) {
 
 pub fn key(command: Command) -> String {
     let raw = REGISTRY.iter().find(|e| e.0 == command).map_or("", |e| e.2);
-    let s = profile::binding(raw).replace(
+    format_key(command, &profile::current(raw))
+}
+
+pub(super) fn format_key(command: Command, raw: &str) -> String {
+    let s = raw.replace(
         "ctrl",
         if cfg!(target_os = "macos") && !matches!(command, Command::Cycle(_)) {
             "Cmd"
@@ -258,7 +264,7 @@ pub fn key(command: Command) -> String {
                 if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_owned()
             } else if k == "shift" {
                 "Shift".to_owned()
-            } else if k.len() == 1 {
+            } else if k.len() == 1 || k.starts_with('f') {
                 k.to_uppercase()
             } else {
                 k.to_string()
@@ -269,32 +275,17 @@ pub fn key(command: Command) -> String {
 }
 
 fn resolve(k: &gpui::Keystroke) -> Option<Command> {
+    profile::resolve(k)
+}
+
+// Captured gameplay owns unmodified movement even if a user swaps
+// a transport shortcut onto that physical key in the editor.
+fn game_transport(k: &gpui::Keystroke, cmd: Option<Command>) -> bool {
     let m = k.modifiers;
-    if m.function || (m.control && m.platform) || (m.platform && k.key == "tab") {
-        return None;
+    if !m.control && !m.platform && !m.alt && movement(&k.key).is_some() {
+        return false;
     }
-    let modifier = m.control || (m.platform && cfg!(target_os = "macos"));
-    if !cfg!(target_os = "macos") && m.platform {
-        return None;
-    }
-    let mut name = String::new();
-    if modifier {
-        name.push_str("ctrl-")
-    }
-    if m.shift {
-        name.push_str("shift-")
-    }
-    if m.alt {
-        name.push_str("alt-")
-    }
-    name.push_str(&k.key.to_ascii_lowercase());
-    if !cfg!(target_os = "macos") && name == "ctrl-y" {
-        return Some(Command::Redo);
-    }
-    REGISTRY
-        .iter()
-        .find(|e| !e.2.is_empty() && profile::binding(e.2) == name)
-        .map(|e| e.0)
+    matches!(cmd, Some(Command::Play | Command::Pause | Command::Step))
 }
 
 fn movement(key: &str) -> Option<u8> {
@@ -334,6 +325,7 @@ impl StudioApp {
 
     fn editor_focus(&self, w: &Window) -> bool {
         self.editor.enabled
+            && !self.keyboard_open()
             && (self.pane_focus(w).is_focused(w)
                 || (self.tab == Tab::Music && self.music_ui.focus.is_focused(w)))
             && !self.palette_open
@@ -360,6 +352,21 @@ impl StudioApp {
             )
         {
             return;
+        }
+        if action.0 == Command::Keyboard {
+            if let Some(main) = self.editor.windows.main.filter(|h| *h != w.window_handle()) {
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, w, cx| {
+                        w.activate_window();
+                        let _ = owner.update(cx, |s, cx| {
+                            w.focus(&s.focus, cx);
+                            s.editor_command(Command::Keyboard, cx);
+                        });
+                    });
+                });
+                return;
+            }
         }
         if action.0 == Command::Palette {
             if let Some(main) = self.editor.windows.main.filter(|h| *h != w.window_handle()) {
@@ -414,10 +421,7 @@ impl StudioApp {
                 cx.notify();
                 return;
             }
-            if !matches!(
-                resolve(&ev.keystroke),
-                Some(Command::Play | Command::Pause | Command::Step)
-            ) {
+            if !game_transport(&ev.keystroke, resolve(&ev.keystroke)) {
                 if let Some(bit) = movement(&ev.keystroke.key) {
                     if self.editor.keys.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
                         self.editor.journal.input(bit, true);
@@ -515,7 +519,7 @@ impl StudioApp {
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         let e = &mut self.editor;
-        if !e.enabled {
+        if !e.enabled || e.keyboard.is_some() {
             return;
         }
         #[cfg(debug_assertions)]
@@ -547,6 +551,9 @@ impl StudioApp {
         let paused = e.state["paused"] == true;
         match cmd {
             Command::Palette => {}
+            Command::Keyboard => {
+                e.keyboard=Some(Box::new(profile::Panel::new()));
+            }
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),
             Command::RunBuild if e.lab.is_none() => self.run_cmd(palette::Cmd::RunGame, cx),
             Command::BuildPreview => self.editor_command(Page(Tab::Ship), cx),
@@ -898,6 +905,15 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn captured_game_keeps_physical_movement_after_remapping() {
+        for key in ["w", "a", "s", "d", "shift-w"] {
+            assert!(!game_transport(&gpui::Keystroke::parse(key).unwrap(), Some(Command::Play)));
+        }
+        assert!(game_transport(&gpui::Keystroke::parse("ctrl-p").unwrap(), Some(Command::Play)));
+        assert!(!game_transport(&gpui::Keystroke::parse("ctrl-z").unwrap(), Some(Command::Undo)));
+    }
+
     #[test]
     fn distinct_history_transport_and_tools() {
         for (cmd, _, chord) in REGISTRY.iter().filter(|e| !e.2.is_empty()) {

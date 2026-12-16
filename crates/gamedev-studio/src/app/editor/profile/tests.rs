@@ -1,0 +1,209 @@
+use super::*;
+#[test]
+fn reject_ambiguous_or_unsafe_profile() {
+    assert!(parse(br#"{"w":"e","e":"w"}"#).is_some());
+    for data in [
+        r#"{"w":"e"}"#,
+        r#"{"w":"ctrl-y"}"#,
+        r#"{"ctrl-z":"i"}"#,
+        r#"{"f":"enter"}"#,
+        r#"{"arbitrary":"g"}"#,
+        r#"{"f":"cmd-k"}"#,
+        r#"{"w":"escape"}"#,
+    ] {
+        assert!(parse(data.as_bytes()).is_none(), "{data}");
+    }
+}
+
+use serde_json::{json, Value};
+fn entry(path: &str, code: u32, modifiers: u32) -> Value {
+    json!({"identifier":{"path":path},"combinations":[{"m_KeyCode":code,"m_Modifiers":modifiers}]})
+}
+fn input(entries: Vec<Value>) -> Vec<u8> {
+    serde_json::to_vec(&json!({"m_Entries":entries})).unwrap()
+}
+
+#[test]
+fn unity_import_is_partial_and_preserves_required_commands() {
+    let mut draft = Remaps::new();
+    let report = import::apply(
+        &input(vec![
+            entry("Tools/Move", 105, 0),
+            entry("Tools/Rotate", 106, 6),
+            entry("Tools/Scale", 105, 8),
+            entry("Custom/Run", 122, 2),
+            json!({"identifier":{"path":"Tools/Rect"},"combinations":[]}),
+        ]),
+        &mut draft,
+        false,
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        draft,
+        Remaps::from([
+            ("w".into(), "i".into()),
+            ("e".into(), "ctrl-shift-j".into())
+        ])
+    );
+    assert_eq!(report.accepted.len(), 2);
+    assert_eq!(report.skipped.len(), 3);
+    assert!(report
+        .skipped
+        .iter()
+        .any(|s| s.contains("Physical Control")));
+    for (key, mask) in [(122, 2), (121, 2), (101, 0), (107, 2), (112, 6)] {
+        let mut draft = Remaps::new();
+        let report = import::apply(
+            &input(vec![entry("Tools/Move", key, mask)]),
+            &mut draft,
+            false,
+            "",
+        )
+        .unwrap();
+        assert!(draft.is_empty());
+        assert_eq!(report.skipped.len(), 1)
+    }
+}
+
+#[test]
+fn import_skips_only_ambiguous_or_blocked_chains_and_keeps_complete_swaps() {
+    let mut draft = Remaps::new();
+    let report = import::apply(
+        &input(vec![
+            entry("Tools/Move", 101, 0),
+            entry("Tools/Rotate", 119, 0),
+            entry("Tools/Scale", 116, 0),
+            entry("Tools/Rect", 121, 0),
+            entry("Tools/Transform", 122, 2),
+            entry("Window/General/Scene", 105, 0),
+            entry("Window/General/Game", 105, 0),
+            entry("Window/General/Hierarchy", 110, 0),
+            entry("Main Menu/Window/General/Hierarchy", 111, 0),
+            entry("Window/General/Inspector", 282, 0),
+        ]),
+        &mut draft,
+        false,
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        draft,
+        Remaps::from([
+            ("w".into(), "e".into()),
+            ("e".into(), "w".into()),
+            ("ctrl-3".into(), "f1".into())
+        ])
+    );
+    assert_eq!(report.accepted.len(), 3);
+    assert_eq!(report.skipped.len(), 7);
+    assert!(report
+        .skipped
+        .iter()
+        .any(|s| s.contains("Already used by Rect")));
+    assert!(report.skipped.iter().any(|s| s.contains("Duplicate")));
+    assert!(valid(&draft));
+}
+
+#[test]
+fn startup_import_respects_local_bindings_and_voice() {
+    let mut draft = Remaps::from([("w".into(), "i".into())]);
+    let report = import::apply(
+        &input(vec![
+            entry("Tools/Move", 106, 0),
+            entry("Tools/Rotate", 105, 0),
+            entry("Tools/Rect", 106, 6),
+            entry("Tools/Scale", 110, 0),
+        ]),
+        &mut draft,
+        true,
+        "ctrl-shift-j",
+    )
+    .unwrap();
+    assert_eq!(report.accepted.len(), 1);
+    assert_eq!(report.skipped.len(), 3);
+    assert_eq!(
+        draft,
+        Remaps::from([("w".into(), "i".into()), ("r".into(), "n".into())])
+    );
+    assert!(check_target("ctrl-shift-space", "").is_err());
+    #[cfg(target_os = "macos")]
+    assert!(check_target("ctrl-shift-j", "cmd-shift-j").is_err());
+}
+
+#[test]
+fn invalid_or_oversized_source_never_mutates_a_draft() {
+    let mut draft = Remaps::from([("w".into(), "i".into())]);
+    let original = draft.clone();
+    for bytes in [
+        b"{}".to_vec(),
+        vec![0; 512 * 1024 + 1],
+        input(vec![Value::Null; 4097]),
+    ] {
+        assert!(import::apply(&bytes, &mut draft, false, "").is_err());
+        assert_eq!(draft, original);
+    }
+    for raw in [
+        "ctrl-",
+        "bogus",
+        "ctrl-ctrl-i",
+        "f13",
+        "cmd-k",
+        "fn-i",
+        "ctrl-tab",
+        "tab",
+        "ctrl-shift-s",
+        "alt-f4",
+        "ctrl-s>z",
+    ] {
+        assert!(check_target(raw, "").is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn persisted_draft_rejects_changed_files_and_competing_editors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("editor-shortcuts.json");
+    let original = Profile::default();
+    let map = Remaps::from([("w".into(), "i".into())]);
+    let bytes = original.persist(&path, &map).unwrap();
+    assert_eq!(parse(&bytes).unwrap(), map);
+    assert!(original.persist(&path, &Remaps::new()).is_err());
+    let loaded = Profile {
+        raw: Some(bytes.clone()),
+        ..Default::default()
+    };
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("editor-shortcuts.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(loaded.persist(&path, &Remaps::new()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    drop(lock);
+    fs::write(&path, b"{corrupt").unwrap();
+    assert!(loaded.persist(&path, &Remaps::new()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"{corrupt");
+    assert!(original
+        .persist(&path, &Remaps::from([("w".into(), "e".into())]))
+        .is_err());
+}
+
+#[test]
+fn unity_file_is_read_only_and_links_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Unity.shortcut");
+    let bytes = input(vec![entry("Tools/Rotate", 106, 6)]);
+    fs::write(&path, &bytes).unwrap();
+    let mut draft = Remaps::new();
+    import::apply(&import::read(&path).unwrap(), &mut draft, false, "").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(import::read(Path::new("Unity.shortcut")).is_err());
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("Forward.shortcut");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        assert!(import::read(&alias).is_err());
+    }
+}

@@ -444,6 +444,7 @@ pub(super) struct Editor {
     modern: bool,
     busy: bool,
     rows: Vec<Value>,
+    keyboard: Option<Box<profile::Panel>>,
     tree: hierarchy::Hierarchy,
     tree_revision: Value,
     reference: Option<Value>,

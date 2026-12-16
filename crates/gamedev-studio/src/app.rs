@@ -1812,6 +1812,7 @@ impl Render for StudioApp {
             div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(self.workspace_content(cx)).into_any_element()
         };
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
+        let keyboard = self.keyboard_overlay(window, cx);
         let review = self.diff_review.as_ref().is_some_and(|r| !show || r.full_width).then(|| self.diff_review_overlay(false, cx));
         let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool().map(|request| (studio, request))).map(|(studio, request)| {
             let decline = request.clone();
@@ -1845,6 +1846,11 @@ impl Render for StudioApp {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::editor_action))
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
+                if this.keyboard_open() {
+                    this.keyboard_input(ev, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_some()
                     && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
                     && this.focus.is_focused(_window) {
@@ -1868,7 +1874,9 @@ impl Render for StudioApp {
             .on_action(cx.listener(|this, _: &palette::SavePoint, _, cx| this.run_cmd(palette::Cmd::SavePoint, cx)))
             .on_action(cx.listener(|this, _: &palette::ToggleAutopilot, _, cx| this.run_cmd(palette::Cmd::Autopilot, cx)))
             // push-to-talk works whichever input has focus
-            .capture_key_down(cx.listener(Self::voice_key_down))
+            .capture_key_down(cx.listener(|this, ev, w, cx| {
+                if !this.keyboard_open() { this.voice_key_down(ev, w, cx); }
+            }))
             .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
@@ -1915,6 +1923,7 @@ impl Render for StudioApp {
             .children(whats_new)
             .children(wizard)
             .children(palette)
+            .children(keyboard)
     }
 }
 
