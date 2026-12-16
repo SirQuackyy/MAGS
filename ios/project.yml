@@ -10,6 +10,8 @@ targets:
     sources:
       - path: MAGS
         excludes: [AssetViewer]
+      - path: ../crates/gamedev-studio/src/app/editor/tool-map.tsv
+        buildPhase: resources
       - path: MAGS/AssetViewer
         type: folder
         buildPhase: resources

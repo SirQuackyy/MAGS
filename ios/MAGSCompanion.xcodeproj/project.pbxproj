@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B81D4416B7831F65C78AB1D0 /* tool-map.tsv in Resources */ = {isa = PBXBuildFile; fileRef = D18CF23D94ACD011F87EE077 /* tool-map.tsv */; };
 		112C9DD9AEA8DF0F280F8696 /* Level.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5417498ACE7E7D80027DBAB4 /* Level.swift */; };
 		1C48A0F1E3D7A759F25CFEE6 /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87AB219C52713AEA7DD61E41 /* Notifications.swift */; };
 		23252C9532D49A89E383B6EC /* AgentRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EEDC2A5A674D04D983CAE14 /* AgentRequest.swift */; };
@@ -37,6 +38,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		D18CF23D94ACD011F87EE077 /* tool-map.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; path = "../crates/gamedev-studio/src/app/editor/tool-map.tsv"; sourceTree = SOURCE_ROOT; };
 		0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWorkflows.swift; sourceTree = "<group>"; };
 		15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLibrary.swift; sourceTree = "<group>"; };
 		1FF92D5114DE905323668C58 /* ArtifactPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactPreview.swift; sourceTree = "<group>"; };
@@ -116,6 +118,7 @@
 			children = (
 				785275536456E1742F4C2B79 /* AssetViewer */,
 				22F1D395C99BA41D7612AF3D /* MAGS */,
+				D18CF23D94ACD011F87EE077 /* tool-map.tsv */,
 				D6FE01327AA6BD90769C3A9C /* Products */,
 			);
 			sourceTree = "<group>";
@@ -185,6 +188,7 @@
 				F73A4225F04744BAE1F33131 /* Assets.xcassets in Resources */,
 				C2AC2A7CB176F57545D7F5DF /* Repository.html in Resources */,
 				CDB4EB842322022410F1EC0A /* ToolLibrary.html in Resources */,
+				B81D4416B7831F65C78AB1D0 /* tool-map.tsv in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

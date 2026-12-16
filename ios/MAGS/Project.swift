@@ -762,7 +762,7 @@ struct ReviewSummary:Equatable {
         for device in devices where device.online {
             let restricted=(device.tool?.local==true ? 1:0)+(device.assets?.local ?? 0)+(device.merges?.local ?? 0)
             mac+=restricted
-            let available=device.pendingReviews-restricted
+            let available=device.pendingReviews-restricted-device.hiddenMergeCount(in:index)
             if device.ready { phone+=available } else { waiting+=available }
         }
         guard let index else { return }
@@ -771,6 +771,7 @@ struct ReviewSummary:Equatable {
         }
         for feed in index.desktop {
             let device=devices.first { $0.feed==feed.feed }
+            waiting+=feed.items.filter{$0.waitsForMerge(on:device,feed:feed.feed)}.count
             for run in feed.items where run.gate=="awaiting-approval" {
                 if run.plan==nil { mac+=1 }
                 else if device?.ready==true { phone+=1 }
@@ -787,7 +788,7 @@ struct ReviewIndex {
     let desktop:[DesktopActivity]
     var pending:Int {
         cloud.filter { $0.value.needsReview }.count +
-        desktop.reduce(0) { $0 + $1.items.filter { $0.gate=="awaiting-approval" }.count }
+        desktop.reduce(0) { $0 + $1.items.filter { $0.gate=="awaiting-approval" || ($0.mergeBlocked && $0.gate=="approved") }.count }
     }
     static func sources(_ space:Workspace) -> [Entry] {
         space.visible.filter { $0.path.hasPrefix("Docs/Studio/Removed/") || DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
@@ -995,6 +996,101 @@ enum DesktopDecision:String {
     case allowTool="allow-tool",declineTool="decline-tool"
     case importAsset="asset-accept",reviseAsset="asset-send-back",rejectAsset="asset-reject"
 }
+// A synced report is evidence for inspection only. Authority to merge comes
+// exclusively from a live offer and its exact, digest-verified diff.
+struct MergeCheck:Decodable,Identifiable {
+    enum Gate:String,Decodable {
+        case tasks,plugins,integration,conflicts,rules,codeHealth,licenses,visuals,architecture,coverage,revisions,recording,queue
+        var title:String {
+            switch self {
+            case .tasks:return "Task branches"
+            case .plugins:return "Project plugins"
+            case .integration:return "Branch integration"
+            case .conflicts:return "File conflicts"
+            case .rules:return "Role and save rules"
+            case .codeHealth:return "Code health"
+            case .licenses:return "Asset licenses"
+            case .visuals:return "Visual comparisons"
+            case .architecture:return "Architecture"
+            case .coverage:return "Test coverage"
+            case .revisions:return "Commit verification"
+            case .recording:return "Saving check results"
+            case .queue:return "Merge queue"
+            }
+        }
+        var suggestion:String {
+            switch self {
+            case .tasks,.integration,.conflicts:return "Resolve the conflicting changes in the task branches and check the integration again."
+            case .plugins:return "Review failing project plugins on the paired desktop, then run checks again."
+            case .rules:return "Check which role owns the changed files and whether save data needs a migration."
+            case .codeHealth,.architecture:return "Review new code violations with the task owner before checking again."
+            case .visuals:return "Review changed captures and their approved baselines."
+            case .coverage:return "Inspect the affected types and add the missing tests."
+            case .revisions:return "The project or integration changed during verification. Check the new commits."
+            case .recording:return "The desktop could not save its result. Check available storage and retry the checks."
+            default:return "Open the desktop merge log for details. Completed work is preserved."
+            }
+        }
+    }
+    enum State:String,Decodable {case passed,blocked,warning,unavailable,skipped}
+    let gate:Gate
+    let state:State
+    let count:Int
+    var id:String {gate.rawValue}
+    static func valid(_ rows:[Self],ready:Bool)->Bool {
+        guard (1...16).contains(rows.count),Set(rows.map(\.id)).count==rows.count,
+              rows.allSatisfy({ row in
+                  switch row.state {
+                  case .warning,.blocked:return (1...1_000_000).contains(row.count)
+                  default:return row.count==0
+                  }
+              }) else{return false}
+        if ready {
+            return !rows.contains{$0.state == .blocked} && rows.contains{
+                ($0.gate == .revisions || $0.gate == .queue) && $0.state == .passed
+            }
+        }
+        return true
+    }
+}
+
+struct MergeSnapshot:Decodable,Identifiable {
+    enum State:String,Decodable {case ready,blocked,stale}
+    let id:String
+    let state:State
+    let checked:Int64?
+    let base,head:String?
+    let rows:[MergeCheck]
+    func valid(at captured:Int64)->Bool {
+        guard id.matches("[a-zA-Z0-9_-]{1,128}"),MergeCheck.valid(rows,ready:state == .ready),
+              (base==nil && head==nil) || (base?.isRef==true && head?.isRef==true),
+              checked.map({$0>0 && $0<=captured+300000}) ?? true else{return false}
+        switch state {
+        case .ready,.stale:return checked != nil && base != nil
+        case .blocked:return rows.contains{$0.state == .blocked}
+        }
+    }
+}
+
+extension DesktopActivity.Run {
+    var showsMergeChecks:Bool {
+        gate=="approved" && allDone && (mergeBlocked || mergeState=="ready to merge" || mergeState==nil)
+    }
+    func waitsForMerge(on device:DesktopDevice?,feed:String)->Bool {
+        guard showsMergeChecks else{return false}
+        if mergeBlocked {return true}
+        guard mergeState=="ready to merge",mergeOffer(on:device,feed:feed)==nil else{return false}
+        // A restricted offer contributes to the Mac count already. Only the
+        // aggregate is shared, so it cannot be tied to an individual workflow.
+        return device?.online != true || device?.merges?.local==0 || device?.merges==nil
+    }
+    func mergeOffer(on device:DesktopDevice?,feed:String)->MacMerge? {
+        guard showsMergeChecks,!mergeBlocked,manualPause != true,let device,device.feed==feed,
+              device.online,device.session != nil,device.supportsReview,let offers=device.merges,offers.valid else{return nil}
+        return offers.items.first{$0.id==id}
+    }
+}
+
 struct MacMerge: Decodable,Identifiable,Equatable {
     let id,digest:String
     struct Change: Decodable,Identifiable {
@@ -1040,6 +1136,7 @@ struct MacMerge: Decodable,Identifiable,Equatable {
         let checked:Int64
         let tasks:Int
         let qa:[String]
+        let checks:[MergeCheck]?
         let files:[Change]
         func treeName(project:String) throws ->String {
             guard project.matches("[a-zA-Z0-9_-]{3,80}"),id.matches("[a-zA-Z0-9_-]{1,128}"),source=="studio/"+id+"/integration" else {throw Issue.invalid}
@@ -1050,7 +1147,8 @@ struct MacMerge: Decodable,Identifiable,Equatable {
     func verified(_ data:Data)throws ->Detail {
         guard data.count<=1500000,data.digest==digest,id.matches("[a-zA-Z0-9_-]{1,128}") else{throw Issue.stale}
         let d=try JSONDecoder().decode(Detail.self,from:data)
-        guard d.id==id,d.source=="studio/"+id+"/integration",d.base.isRef,d.head.isRef,d.base != d.head,
+        guard d.checks.map({MergeCheck.valid($0,ready:true)}) ?? true,
+              d.id==id,d.source=="studio/"+id+"/integration",d.base.isRef,d.head.isRef,d.base != d.head,
               !d.branch.isEmpty,d.branch.utf8.count<=180,!d.branch.hasPrefix("studio/"),!d.title.isEmpty,d.title.utf8.count<=400,
               d.checked>0,d.checked<32503680000000,d.tasks>0,d.qa.count<=d.tasks,
               (1...600).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,d.files.allSatisfy(\.valid)
@@ -1173,6 +1271,17 @@ struct DesktopDevice: Decodable, Identifiable {
     }
     var merges:Merges? = nil
     var assets:Assets? = nil
+    func reviewOffers(in index:ReviewIndex?)->[MacMerge] {
+        guard online,supportsReview,session != nil,let merges,merges.valid else{return []}
+        let runs=index?.desktop.first{$0.feed==feed}?.items ?? []
+        return merges.items.filter { offer in
+            guard let run=runs.first(where:{$0.id==offer.id}) else{return true}
+            return run.mergeOffer(on:self,feed:feed)==offer
+        }
+    }
+    func hiddenMergeCount(in index:ReviewIndex?)->Int {
+        (merges?.items.count ?? 0)-reviewOffers(in:index).count
+    }
     var pendingReviews:Int {
         guard online else{return 0}
         let art=(assets?.items.count ?? 0)+(assets?.local ?? 0)
@@ -1321,7 +1430,10 @@ struct DesktopReport:Decodable,Identifiable {
         let crashes:Crashes?
         let sessions:Sessions?
     }
-    struct Project:Decodable {let initialized,bundleCommitted,bridgeOnline:Bool}
+    struct Project:Decodable {
+        let initialized,bundleCommitted,bridgeOnline:Bool
+        let mergeChecks:[MergeSnapshot]?
+    }
     struct Release:Decodable {
         let version:String?
         let verdict:String
@@ -1389,6 +1501,10 @@ struct DesktopReport:Decodable,Identifiable {
               value.captured>0,value.captured<Int64(now.timeIntervalSince1970*1000)+300000,
               let marker=data.range(of:payload),data.suffix(2)==Data("}\n".utf8),marker.upperBound<=data.count-2,
               Data(data[marker.upperBound..<(data.count-2)]).digest==value.digest else{throw Issue.invalid}
+        if let checks=value.reports.project?.mergeChecks {
+            guard checks.count<=40,Set(checks.map(\.id)).count==checks.count,
+                  checks.allSatisfy({$0.valid(at:value.captured)}) else{throw Issue.invalid}
+        }
         if let usage=value.reports.usage{
             guard usage.rows.count<=2500,usage.total>=usage.rows.count,
                   usage.rows.allSatisfy({ $0.role.isLabel && $0.at>=0 && (0...1000000000000).contains($0.tokens.total) })
@@ -1530,4 +1646,68 @@ struct WorkspaceLibraryItem:Identifiable {
         let bytes=try JSONEncoder().encode(record)
         return (Entry(path:base+filename,blob:blob),Entry(path:base+"asset.json",blob:.init(h:bytes.digest,size:bytes.count,parts:[bytes.digest])),bytes)
     }
+}
+
+// Preserve an uncertain submission across navigation and restarts. Only an
+// explicit stale rejection releases it. Expiry alone cannot prove non-execution.
+// Store opaque request IDs, never a plan, diff, note or account credential.
+struct DecisionIdentity {
+    let scope,feed,idea,kind,digest:String
+    var defaults:UserDefaults = .standard
+    private var key:String {
+        "decision."+Data([scope,feed,idea,kind,digest].joined(separator:"\u{0}").utf8).digest
+    }
+    func receipt(in device:DesktopDevice?)->DesktopDevice.Receipt? {
+        guard let device,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
+        return device.history.first{$0.valid && $0.id+"/"+$0.op==stored}
+    }
+    func pending(on device:DesktopDevice?)->Bool {
+        guard defaults.string(forKey:key) != nil else{return false}
+        if let result=receipt(in:device),result.state=="stale" {return false}
+        return true
+    }
+    @MainActor func reserve(_ id:UUID,action:DesktopDecision,on device:DesktopDevice)->Bool {
+        guard scope.isRef,digest.isDigest,device.feed==feed,device.ready,
+              kind=="merge" ? action == .merge : kind=="plan" && [.approve,.revise,.reject].contains(action),
+              !pending(on:device) else{return false}
+        defaults.set(id.uuidString.lowercased()+"/"+action.rawValue,forKey:key)
+        return true
+    }
+}
+
+// The editor and the phone read one panel map. This local index describes
+// discoverability only. It must never grant a tool or substitute for its role.
+struct StudioPanel:Identifiable {
+    let id,group,selection,canvas,inspector:String
+    let next,tools:[String]
+    var title:String {
+        let names=["anim-2d":"2D Animation","ui-flow":"UI Flow","game-ci":"Game CI","enemy-ai":"Enemy AI",
+                   "forge":"Asset Forge","vfx":"VFX","devlog":"Devlog","review":"Asset Review",
+                   "code-health":"Code Health","playtests":"Playtests","store-kit":"StoreKit"]
+        return names[id] ?? id.replacingOccurrences(of:"-",with:" ").capitalized
+    }
+    func matches(_ query:String)->Bool {
+        let haystack=([id,title,group,selection,canvas,inspector]+tools).joined(separator:" ").replacingOccurrences(of:"_",with:" ")
+        return query.replacingOccurrences(of:"_",with:" ").split(whereSeparator:{$0.isWhitespace})
+            .allSatisfy{ haystack.localizedCaseInsensitiveContains(String($0)) }
+    }
+    static func read(_ text:String)throws ->[StudioPanel] {
+        let lines=text.split(whereSeparator:{$0.isNewline})
+        guard lines.first=="id\tgroup\tselection\tcanvas\tinspector\tnext\ttools" else{throw Issue.invalid}
+        let items=try lines.dropFirst().map { line ->StudioPanel in
+            let fields=line.split(separator:"\t",omittingEmptySubsequences:false).map(String.init)
+            guard (6...7).contains(fields.count),fields.prefix(5).allSatisfy({!$0.isEmpty}) else{throw Issue.invalid}
+            let tokens={ (s:String) in s.split(separator:" ").map(String.init) }
+            return StudioPanel(id:fields[0],group:fields[1],selection:fields[2],canvas:fields[3],inspector:fields[4],
+                               next:tokens(fields[5]),tools:fields.count==7 ? tokens(fields[6]):[])
+        }
+        let ids=Set(items.map(\.id))
+        guard !items.isEmpty,ids.count==items.count,items.allSatisfy({Set($0.next).isSubset(of:ids)}) else{throw Issue.invalid}
+        return items
+    }
+    static let bundled:[Self] = {
+        guard let url=Bundle.main.url(forResource:"tool-map",withExtension:"tsv"),
+              let text=try? String(contentsOf:url,encoding:.utf8) else{return []}
+        return (try? read(text)) ?? []
+    }()
 }

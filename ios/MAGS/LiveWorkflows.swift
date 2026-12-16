@@ -129,6 +129,14 @@ struct LiveRunView:View {
             }
             if let saved=checkpoint {
                 Section {DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:nil)}
+                if let scope=studio.space?.scope {
+                    if saved.workflow.showsMergeChecks {
+                        WorkflowMergeChecks(run:saved.workflow,feed:saved.feed,scope:scope)
+                    } else if let plan=saved.workflow.plan {
+                        DesktopReview(run:saved.workflow,plan:plan,feed:saved.feed,scope:scope)
+                            .id(saved.workflow.review.map{Data($0.utf8).digest} ?? saved.workflow.id)
+                    }
+                }
             }
             if let nodes=run?.nodes ?? initial.nodes,!nodes.isEmpty,mode != 1 {
                 if mode==0 {
