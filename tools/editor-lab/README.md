@@ -318,3 +318,15 @@ python3 -B tools/editor-lab/story_scrub.py "$approach_png" "$beacon_png" "$new_r
 ```
 
 The native window plays, pauses on press, drags across the blend and exact cut, enters the missing shot and releases outside the ruler. The next pointer move must be inert. The replay then steps with Left and Right, checks the command palette and compares every fixture file before and after. The timebase is 30 frames per second. The trace counts from zero and the user-facing frame number starts at one.
+
+### Direct references before a Forge replacement
+
+Use a separate marked North Pier lab with glTFast and the live Forge prerequisites above. Copy the lantern source to `Assets/00  Forge impact.glb` before starting. Install `forge/ForgeUsageLab.cs` in the lab's Editor directory only. Keep the test branch and non-Forge staged file intact. Use `MAGS_CHECK_INPUT=forge-variants` and the following separate `MAGS_FORGE_TEST` runs.
+
+1. Run `impact-import` once on the unapproved source. Verify the Glacier receipt and loaded mesh. If the receipt is uncertain, check the history before continuing.
+2. Write the empty trigger `Library/mags-forge-create-links` in the marked lab. Wait for four lines in `Library/mags-forge-links-result`. Unity creates three prefabs and a separate saved scene.
+3. Run `impact-inspect`. Compare the Files and Unity lists with those four paths, including page two. Record the GUID, metadata, source, reference hashes, current commit and staged file.
+4. Run `impact-replace` once. Inspect the Jade and Glacier comparison, explicit confirmation, Unity reimport and refreshed links. Require only the destination GLB in the new commit. Recheck the recorded identities and files.
+5. Add `forge/ForgeUsageTests.cs` to the EditMode assembly. Compile, run the live EditMode and PlayMode suites, wait for North Pier to be restored and check the Console separately. Run batch checks only after closing this lab.
+
+For a suspended display link, `MAGS_CHECK_DRAW=1` requests a 100 ms GPUI draw loop for marked input labs. Exclude this mode from all performance measurements.

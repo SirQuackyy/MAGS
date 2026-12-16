@@ -31,6 +31,8 @@ pub struct UnusedResult {
     pub notes: Vec<String>,
 }
 
+pub mod usage;
+
 /// Extensions whose files are YAML/JSON text that can reference other assets by GUID.
 const TEXT_ASSET_EXT: &[&str] = &[
     "unity", "prefab", "asset", "mat", "controller", "overridecontroller", "anim", "playable", "spriteatlas", "spriteatlasv2", "mixer", "physicmaterial", "physicsmaterial2d",

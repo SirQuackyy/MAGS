@@ -783,6 +783,14 @@ Match the returned epoch, path, GUID and file digest. Require `usable=true` and 
 
 If a PNG loaded as a Cubemap, the response can include `fixSprite` with the current importer metadata digest. Only an explicit **Set 2D sprite** action sends this value back. Unity checks it again, switches the texture to a single 2D sprite and saves the importer settings. Review the resulting local metadata change separately. This action never commits, approves an agent task or launches an Editor.
 
+### Inspect a Forge replacement
+
+When status advertises `assetUsage=1`, **Used by → Check in Unity** sends a read-only `editor_objects` request as Studio in idle Edit Mode. Send `action=assetUsage`, `editorEpoch` and the approved destination's `path`, `guid` and `sha256`. Keep sending that identity with the one-use `cursor` returned by each incomplete page. There is one scan per Editor. A new scan supersedes it. A cursor expires after 12 seconds. A different project revision, identity or epoch invalidates the observation.
+
+Unity visits up to 32,000 paths under Assets, yields after 128 entries or approximately 6 ms between entries and returns up to 128 direct matches. Initial enumeration and a single import query can take longer. Match the epoch, identity and `revision` throughout. Require advancing `visited`, `done=true` and consistent `checked`, `skipped`, `count`, `limited` and `files` before displaying results. Show partial coverage explicitly. The list describes saved import dependencies. It cannot establish runtime resolution, unsaved references or visual equivalence.
+
+**Files** is available without this capability. It reads saved text for GUID candidates within fixed file, traversal and byte limits. Neither scan grants approval, triggers an import or launches Unity. Refresh results after an edit.
+
 ### Viewport transport
 
 On a supported local Unix host, viewport_open negotiates a separate private Unix domain socket. The one-time name comes from the random owner ID. The desktop binds inside a mode 0700 directory, accepts one peer, verifies its 32 ASCII owner bytes and removes the endpoint. Never log that owner. viewport_close is scoped to the session. The Editor holds at most two readbacks and three reusable byte buffers. Unity objects, render requests, capture and device updates run on the main thread. The writer only exchanges packets and bytes.

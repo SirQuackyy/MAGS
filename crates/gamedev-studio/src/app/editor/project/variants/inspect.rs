@@ -149,7 +149,17 @@ impl StudioApp {
                 .child(label(take.info.clone()).text_xs())
                 .child(label(take.detail.clone()).text_xs());
         }
-        Some(card)
+        Some(if let Some(usage) = self.usage_panel(cx) {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .child(usage)
+                .child(card)
+        } else {
+            card
+        })
     }
 }
 

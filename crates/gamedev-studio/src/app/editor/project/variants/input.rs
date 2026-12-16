@@ -3,7 +3,9 @@ use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollEvent};
 
 fn live_source() -> &'static str {
-    if std::env::var("MAGS_FORGE_TEST").as_deref() == Ok("live") {
+    if std::env::var("MAGS_FORGE_TEST").is_ok_and(|s| s.starts_with("impact-")) {
+        "Assets/00  Forge impact.glb"
+    } else if std::env::var("MAGS_FORGE_TEST").as_deref() == Ok("live") {
         "Assets/00  Forge lantern.glb"
     } else {
         "Assets/00  Forge proof.glb"
@@ -11,9 +13,12 @@ fn live_source() -> &'static str {
 }
 pub(super) fn live_lab(root: &Path) -> bool {
     std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("forge-variants")
-        && std::env::var("MAGS_FORGE_TEST")
-            .as_deref()
-            .is_ok_and(|v| matches!(v, "live" | "live-recheck"))
+        && std::env::var("MAGS_FORGE_TEST").as_deref().is_ok_and(|v| {
+            matches!(
+                v,
+                "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace"
+            )
+        })
         && root.file_name().is_some_and(|n| n == "Lab")
         && root.join("Library/allow-forge-check").is_file()
         && root.join("Assets/North Pier.unity").is_file()
@@ -36,7 +41,10 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let task = std::env::var("MAGS_FORGE_TEST").unwrap_or_default();
-    let live = matches!(task.as_str(), "live" | "live-recheck");
+    let live = matches!(
+        task.as_str(),
+        "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace"
+    );
     if live {
         cx.background_executor()
             .timer(Duration::from_millis(3500))
@@ -66,7 +74,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
     }
     let steps: &[&str] = match task.as_str() {
-        "live" => &[
+        "live" | "impact-import" => &[
             "open",
             "orbit",
             "second",
@@ -74,6 +82,28 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-approve",
             "variant-confirm",
             "verify",
+            "finish",
+        ],
+        "impact-inspect" => &[
+            "open",
+            "scan-files",
+            "scan-unity",
+            "usage-next",
+            "usage-back",
+            "grid",
+            "finish",
+        ],
+        "impact-replace" => &[
+            "open",
+            "third",
+            "variant-stage",
+            "scan-unity",
+            "compare-import",
+            "compare-import",
+            "variant-approve",
+            "variant-confirm",
+            "verify",
+            "scan-unity",
             "finish",
         ],
         "live-recheck" => &["open", "grid", "verify", "finish"],
@@ -213,13 +243,13 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .and_then(|s| s.file_name())
                 .and_then(|s| s.to_str());
             let expected = match task.as_str() {
-                "live" | "live-recheck" => Path::new(live_source()).file_name()?.to_str()?,
+                "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace" => Path::new(live_source()).file_name()?.to_str()?,
                 "audio" => "04  Pier chime.wav",
                 "approve-image" | "image" => "01  Pier before.png",
                 _ => "03  Lantern.glb",
             };
             let trace = json!({
-                "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
+                "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
                 "view":sample, "wire":view.is_some_and(|v|v.wireframe()), "busy":v.busy.is_some(),
                 "pending":v.history.pending.as_ref().map(|p|&p.item.sha256),
                 "receipt":v.history.receipts.first().map(|(_,r)|&r.commit),

@@ -86,6 +86,8 @@ def run(args, case):
                MAGS_EDITOR_LAB=str(root), MAGS_EDITOR='1', MAGS_REVIEW_FIXTURE='1',
                MAGS_DISABLE_STREAM='1', MAGS_CHECK_INPUT='outputs',
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    if os.environ.get("MAGS_CHECK_DRAW") == "1":
+        env["MAGS_CHECK_DRAW"] = "1"
     if case == 'receipt':
         subprocess.run([args.receipt.resolve(), args.sample.resolve(), root], env=env, cwd=out, check=True)
         env['MAGS_CHECK_RECEIPT'] = '1'

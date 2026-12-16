@@ -50,6 +50,9 @@ def run(args):
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM="1",
                MAGS_EDITOR_START="project", MAGS_CHECK_INPUT="forge-variants", MAGS_FORGE_LAB="1")
 
+    if os.environ.get("MAGS_CHECK_DRAW") == "1":
+        env["MAGS_CHECK_DRAW"] = "1"
+
     def git(*argv):
         return subprocess.check_output(["git", *argv], cwd=root, env=env, timeout=15)
 

@@ -174,12 +174,110 @@ namespace Studio.AgentBridge
             return result;
         }
 
+        // Only the desktop may inspect direct import dependencies. Page across
+        // Editor updates so that a large project does not monopolize the bridge.
+        sealed class UsageScan
+        {
+            internal string Path, Guid, Hash, Token;
+            internal long Revision;
+            internal double Expiry;
+            internal string[] Paths;
+            internal int Next, Checked, Skipped, Count;
+            internal readonly JArray Matches = new JArray();
+        }
+        static UsageScan scan;
+
+        static void ValidateUsage(UsageScan s)
+        {
+            CheckParts(s.Path);
+            CheckLocal(s.Path);
+            CheckLocal(s.Path+".meta");
+            if (revision != s.Revision || GuidAt(s.Path) != s.Guid || Hash(s.Path) != s.Hash)
+                throw new CliException("Asset or project changed. Refresh usage.");
+        }
+
+        static JObject AssetUsage(JObject args)
+        {
+            string token = (string)args["cursor"];
+            UsageScan active;
+            if (token == null)
+            {
+                string path = CliArgs.RequireStr(args, "path");
+                if (!path.StartsWith("Assets/_Project/",StringComparison.Ordinal) ||
+                    !path.Contains("/forge/") || !new[]{".glb",".png",".wav"}.Contains(Path.GetExtension(path)))
+                    throw new CliException("Select a previously imported Forge asset.");
+                active = new UsageScan {
+                    Path=path, Guid=CliArgs.RequireStr(args,"guid"), Hash=CliArgs.RequireStr(args,"sha256"),
+                    Revision=revision
+                };
+                ValidateUsage(active);
+                active.Paths=AssetDatabase.GetAllAssetPaths()
+                    .Where(p=>p.StartsWith("Assets/",StringComparison.Ordinal) && p!=path)
+                    .Take(32001).ToArray();
+            }
+            else
+            {
+                active = scan;
+                if (active==null || token!=active.Token || EditorApplication.timeSinceStartup>active.Expiry ||
+                    active.Revision!=revision || active.Path!=(string)args["path"] ||
+                    active.Guid!=(string)args["guid"] || active.Hash!=(string)args["sha256"])
+                    throw new CliException("Usage snapshot expired. Refresh usage.");
+            }
+            // A continuation is one-use, even if inspection fails.
+            scan=null;
+            int stop=Math.Min(32000,active.Paths.Length);
+            var started=System.Diagnostics.Stopwatch.StartNew();
+            int end=Math.Min(stop,active.Next+128);
+            while (active.Next<end)
+            {
+                string path=active.Paths[active.Next++];
+                try
+                {
+                    if (!AssetDatabase.IsValidFolder(path))
+                    {
+                        CheckParts(path);
+                        CheckLocal(path);
+                        var dependencies=AssetDatabase.GetDependencies(path,false);
+                        if (dependencies.Contains(active.Path,StringComparer.Ordinal))
+                        {
+                            active.Count++;
+                            if (active.Matches.Count<128) active.Matches.Add(path);
+                        }
+                        active.Checked++;
+                    }
+                }
+                catch (Exception e) when (e is CliException || e is IOException ||
+                    e is UnauthorizedAccessException || e is ArgumentException)
+                {
+                    active.Skipped++;
+                }
+                if (started.ElapsedMilliseconds>=6) break;
+            }
+            bool done=active.Next>=stop;
+            if (done) ValidateUsage(active);
+            else
+            {
+                active.Expiry=EditorApplication.timeSinceStartup+12.0;
+                active.Token=Guid.NewGuid().ToString("N");
+                scan=active;
+            }
+            return new JObject {
+                ["epoch"]=Bridge.Epoch, ["revision"]=active.Revision, ["path"]=active.Path,
+                ["guid"]=active.Guid, ["sha256"]=active.Hash, ["done"]=done,
+                ["cursor"]=done ? null : active.Token, ["visited"]=active.Next,
+                ["checked"]=active.Checked, ["skipped"]=active.Skipped, ["count"]=active.Count,
+                ["limited"]=active.Paths.Length>32000,
+                ["files"]=done ? active.Matches : new JArray()
+            };
+        }
+
         internal static JObject Run(string op, JObject args)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                 throw new CliException("Finish the current Unity operation and return to Edit Mode.");
             if (op=="assetVerify") return VerifyVariant(args);
+            if (op=="assetUsage") return AssetUsage(args);
             if (op=="assetLocate")
             {
                 var ids=args["guids"] as JArray;

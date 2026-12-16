@@ -13,6 +13,7 @@ mod input;
 mod inspect;
 mod recipe;
 mod shelf;
+mod usage;
 mod verify;
 use super::super::shortcuts::Command;
 pub(super) use recipe::supported;
@@ -36,6 +37,7 @@ pub(in crate::app::editor) struct Variants {
     notice: Option<String>,
     error: bool,
     unity: Option<verify::Check>,
+    usage: usage::Usage,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -204,6 +206,9 @@ impl StudioApp {
                         v.set = Some(Arc::new(set));
                         v.history = history;
                         v.choose(index, cx);
+                        if v.history.current_receipt.is_some() {
+                            app.scan_usage(false, cx);
+                        }
                     }
                     Err(e) => {
                         v.error = true;
@@ -312,6 +317,9 @@ impl StudioApp {
                 v.busy = None;
                 match result {
                     Ok(Ok((message, history))) => {
+                        if v.history.current_receipt != history.current_receipt {
+                            v.usage = Default::default();
+                        }
                         v.history = history;
                         v.notice = Some(message);
                         if action == Act::Discard && v.set.as_ref().is_some_and(|set| set.detached)
@@ -320,6 +328,7 @@ impl StudioApp {
                         }
                         if action == Act::Approve {
                             app.editor.refresh_project(cx);
+                            app.scan_usage(false, cx);
                         }
                     }
                     other => {

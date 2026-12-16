@@ -115,7 +115,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             return new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
-                ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
+                ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
@@ -194,7 +194,7 @@ namespace Studio.AgentBridge
             var state=State();
             var op=CliArgs.RequireStr(args,"action");
             if (op=="status") return state;
-            if (op=="assetVerify" || op=="assetLocate" || op=="assetPlan" || op=="assetMove")
+            if (op=="assetUsage" || op=="assetVerify" || op=="assetLocate" || op=="assetPlan" || op=="assetMove")
             {
                 if (target && EditorApplication.timeSinceStartup<expires) throw new CliException("Finish the current gesture.");
                 return EditorAssets.Run(op,args);

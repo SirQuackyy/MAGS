@@ -8,6 +8,21 @@ impl StudioApp {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
         }
+        // Use the same GPUI layout and paint path as --check-ui when the
+        // display link is suspended. This is opt-in for marked input labs only.
+        if std::env::var("MAGS_CHECK_DRAW").as_deref() == Ok("1") && self.backend.studio().is_none()
+            && self.editor.lab.as_ref().is_some_and(|lab|lab.join(".mags-disposable").is_file()) {
+            self._tasks.push(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let Ok(handle) = this.update(cx, |app, _| app.editor.windows.main) else {break};
+                if let Some(handle) = handle {
+                    if cx.update_window(handle, |_, window, app| {
+                        window.refresh();
+                        window.draw(app).clear(app);
+                    }).is_err(){ break; }
+                }
+            }));
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-scrub") {
             self.check_story_scrub(cx);
             return;
