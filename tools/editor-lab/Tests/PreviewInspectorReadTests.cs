@@ -46,6 +46,36 @@ public sealed class PreviewInspectorReadTests
         [HideInInspector] public int hidden = 7;
     }
 
+    [Serializable]
+    public class Cue
+    {
+        public Settings settings = new Settings();
+        public float[] levels = { 0.25f, 0.75f };
+        [HideInInspector] public int hidden = 7;
+    }
+
+    [Serializable] public class Voice { public Cue cue = new Cue(); }
+    [Serializable] public class Track { public Voice voice = new Voice(); }
+    [Serializable] public class Score { public Track track = new Track(); }
+
+    public class CollectionFields : ScriptableObject
+    {
+        public List<Cue> cues = new List<Cue> { new Cue(), new Cue() };
+        public string[] labels = { "Door", "Lantern" };
+        public int[] empty = Array.Empty<int>();
+        public Score score = new Score();
+        [SerializeReference] public Cue managed = new Cue();
+        public int after = 83;
+    }
+
+    public class ManyCollections : ScriptableObject
+    {
+        public int[] a = new int[24], b = new int[24], c = new int[24], d = new int[24];
+        public int[] e = new int[24], f = new int[24], g = new int[24], h = new int[24];
+        public int[] overflow = new int[6];
+        public bool after = true;
+    }
+
     [SetUp]
     public void SetUp()
     {
@@ -229,6 +259,123 @@ public sealed class PreviewInspectorReadTests
                 Assert.That(Visible("offset.x"), Is.False);
                 Assert.That(Visible("settings.missing"), Is.False);
                 Assert.That(so.hasModifiedProperties, Is.False);
+            }
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    Dictionary<string, JToken> Pages(SerializedObject so, bool truncated)
+    {
+        JObject At(int page) => (JObject)Call("Detail", so, "test-key", page);
+        var first = At(0);
+        int pages = (int)first["pages"];
+        Assert.That(pages, Is.InRange(1, 80));
+        var rows = new Dictionary<string, JToken>();
+        for (int i = 0; i < pages; i++)
+        {
+            var detail = i == 0 ? first : At(i);
+            Assert.That((int)detail["page"], Is.EqualTo(i));
+            Assert.That((int)detail["pages"], Is.EqualTo(pages));
+            Assert.That((bool)detail["truncated"], Is.EqualTo(truncated));
+            Assert.That(string.IsNullOrEmpty((string)detail["reason"]), Is.EqualTo(!truncated));
+            if (i + 1 < pages)
+            {
+                Assert.That((int)detail["nextPage"], Is.EqualTo(i + 1));
+                Assert.That(detail["properties"].Count(), Is.EqualTo(12));
+            }
+            else
+            {
+                Assert.That(detail["nextPage"].Type, Is.EqualTo(JTokenType.Null));
+                Assert.That(detail["properties"].Count(), Is.InRange(1, 12));
+            }
+            foreach (var row in detail["properties"]) rows.Add((string)row["path"], row);
+        }
+        Refused(() => At(pages));
+        Refused(() => At(int.MaxValue));
+        Assert.That(so.hasModifiedProperties, Is.False);
+        return rows;
+    }
+
+    [Test]
+    public void LargeCollectionsHaveBoundedReadOnlyWindowsAndRetainFollowingFields()
+    {
+        var sample = ScriptableObject.CreateInstance<CollectionFields>();
+        try
+        {
+            sample.empty = Enumerable.Range(0, 4096).ToArray();
+            using var so = new SerializedObject(sample);
+            var rows = Pages(so, true);
+            var header = rows["empty"];
+            Assert.That((int)header["elementCount"], Is.EqualTo(4096));
+            Assert.That((int)header["shown"], Is.EqualTo(24));
+            Assert.That((int)header["remaining"], Is.EqualTo(4072));
+            Assert.That((string)header["reason"], Does.Contain("4072"));
+            var last = rows["empty.Array.data[23]"];
+            Assert.That((int)last["value"], Is.EqualTo(23));
+            Assert.That((string)last["label"], Does.Contain("[23]"));
+            Assert.That(rows.ContainsKey("empty.Array.data[24]"), Is.False);
+            Assert.That(rows.ContainsKey("empty.Array.size"), Is.False);
+            Assert.That((int)rows["after"]["value"], Is.EqualTo(83));
+            Assert.That((bool)rows["after"]["editable"], Is.True);
+            Assert.That((bool)Call("Visible", so, "after"), Is.True);
+            foreach (string path in new[] { "empty", "empty.Array.size", "empty.Array.data[0]", "empty.Array.data[4095]" })
+            {
+                Assert.That((bool)Call("Visible", so, path), Is.False, path);
+                using var raw = so.FindProperty(path);
+                Assert.That((bool)((JObject)Call("Property", raw))["editable"], Is.False, path);
+            }
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void ExhaustedPreviewBudgetDoesNotHideOrdinarySiblings()
+    {
+        var sample = ScriptableObject.CreateInstance<ManyCollections>();
+        try
+        {
+            using var so = new SerializedObject(sample);
+            var rows = Pages(so, true);
+            Assert.That(rows.Keys.Count(path => path.Contains(".Array.data[")), Is.EqualTo(192));
+            Assert.That((int)rows["overflow"]["shown"], Is.Zero);
+            Assert.That((int)rows["overflow"]["remaining"], Is.EqualTo(6));
+            Assert.That((bool)rows["after"]["editable"], Is.True);
+            Assert.That((bool)Call("Visible", so, "after"), Is.True);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void NestedListsAndDeepCustomFieldsShowTypedValuesWithoutGrantingWrites()
+    {
+        var sample = ScriptableObject.CreateInstance<CollectionFields>();
+        try
+        {
+            sample.cues[1].settings.samples = 73;
+            using var so = new SerializedObject(sample);
+            var rows = Pages(so, false);
+            Assert.That((int)rows["empty"]["shown"], Is.Zero);
+            Assert.That((int)rows["empty"]["remaining"], Is.Zero);
+            Assert.That((int)rows["cues"]["shown"], Is.EqualTo(2));
+            Assert.That((string)rows["labels.Array.data[1]"]["value"], Is.EqualTo("Lantern"));
+            const string second = "cues.Array.data[1]";
+            Assert.That((int)rows[second + ".settings.samples"]["value"], Is.EqualTo(73));
+            Assert.That((string)rows[second + ".settings.samples"]["label"], Does.Contain("[1]"));
+            Assert.That((double)rows[second + ".levels.Array.data[1]"]["value"], Is.EqualTo(0.75));
+            Assert.That(rows.ContainsKey(second + ".hidden"), Is.False);
+            Assert.That((string)rows["managed"]["value"], Does.Contain("Cue"));
+            Assert.That((bool)rows["managed"]["editable"], Is.False);
+            Assert.That(rows.Keys.Any(k => k.StartsWith("managed.", StringComparison.Ordinal)), Is.False);
+            Assert.That((bool)Call("Visible", so, "managed.settings.samples"), Is.False);
+            const string deep = "score.track.voice.cue.settings.samples";
+            Assert.That((int)rows[deep]["value"], Is.EqualTo(42));
+            foreach (var path in rows.Keys.Where(k => k.Contains(".Array.") || k == deep))
+            {
+                Assert.That((bool)rows[path]["editable"], Is.False, path);
+                Assert.That((string)rows[path]["reason"], Is.Not.Empty, path);
+                Assert.That((bool)Call("Visible", so, path), Is.False, path);
+                using var raw = so.FindProperty(path);
+                Assert.That((bool)((JObject)Call("Property", raw))["editable"], Is.False, path);
             }
         }
         finally { UnityEngine.Object.DestroyImmediate(sample); }

@@ -15,6 +15,9 @@ namespace Studio.AgentBridge
     {
         const int ComponentPage = 8, PropertyPage = 12;
         const int MaxRows = 768, MaxDepth = 4, MaxText = 256, MaxOptions = 64;
+        // Reserve the original field budget for ordinary properties. An early,
+        // huge collection must not crowd out a later editable sibling.
+        const int PreviewRows = 192, RowsPerGroup = 24, PreviewDepth = 6;
         const string Changed = "The component changed or was removed. Refresh the Inspector.";
 
         static string Identity(UnityEngine.Object value)
@@ -168,6 +171,13 @@ namespace Studio.AgentBridge
             return s.Substring(0, end) + "…";
         }
 
+        static bool Collection(SerializedProperty p) =>
+            p.isArray && p.propertyType != SerializedPropertyType.String;
+
+        static bool CollectionChild(string path) =>
+            path.IndexOf(".Array.data[", StringComparison.Ordinal) >= 0 ||
+            path.EndsWith(".Array.size", StringComparison.Ordinal);
+
         static string Restriction(SerializedProperty p)
         {
             var owner = p.serializedObject.targetObject;
@@ -176,6 +186,7 @@ namespace Studio.AgentBridge
             if (EditorApplication.isPlayingOrWillChangePlaymode)
                 return "Inspect only during Play Mode.";
             if (owner is Transform) return "Use the Transform controls.";
+            if (CollectionChild(p.propertyPath)) return "Edit collection elements in Unity.";
             if ((owner.hideFlags & (HideFlags.NotEditable | HideFlags.HideInInspector)) != 0
                 || owner is Component c && (c.gameObject.hideFlags & HideFlags.NotEditable) != 0)
                 return "Unity protects this component.";
@@ -206,11 +217,11 @@ namespace Studio.AgentBridge
             string kind = "summary";
             JToken value = null;
             JArray options = null;
-            if (p.isArray && p.propertyType != SerializedPropertyType.String)
+            if (Collection(p))
             {
                 kind = "array";
                 value = p.arraySize + " items";
-                reason = "Inspect collection elements in Unity.";
+                reason = "Edit collections in Unity.";
             }
             else switch (p.propertyType)
             {
@@ -285,6 +296,13 @@ namespace Studio.AgentBridge
 #endif
                     reason = "Change object references in Unity.";
                     break;
+                case SerializedPropertyType.ManagedReference:
+                    // Report the dynamic type without dereferencing an arbitrary
+                    // user object or following a cyclic reference graph.
+                    string managedType = p.managedReferenceFullTypename;
+                    value = string.IsNullOrEmpty(managedType) ? "No resolved type" : Shorten(managedType, 128);
+                    reason = "Inspect managed references in Unity.";
+                    break;
                 case SerializedPropertyType.Generic:
                     value = Shorten(p.type, 96);
                     reason = Descend(p) ? "Inspect the fields below." : "Inspect this group in Unity.";
@@ -310,11 +328,13 @@ namespace Studio.AgentBridge
             return field;
         }
 
-        static bool Descend(SerializedProperty p) => p.propertyType == SerializedPropertyType.Generic
-            && !p.isArray && !p.isFixedBuffer && p.depth < MaxDepth && p.hasVisibleChildren;
+        static bool Group(SerializedProperty p) => p.propertyType == SerializedPropertyType.Generic
+            && !p.isArray && !p.isFixedBuffer && p.hasVisibleChildren;
 
-        // Walk the same set for fields and write authorization. Materialize
-        // only the requested page. Never follow managed-reference cycles.
+        static bool Descend(SerializedProperty p) => p.depth < MaxDepth && Group(p);
+
+        // Only this walk is used for write authorization. The extra read-only
+        // rows below never participate, even when they hold supported scalars.
         static int Walk(SerializedObject so, Func<SerializedProperty, int, bool> visit)
         {
             int count = 0;
@@ -333,11 +353,11 @@ namespace Studio.AgentBridge
 
         internal static bool Visible(SerializedObject so, string path)
         {
-            if (so == null || string.IsNullOrEmpty(path) || path.Length > 512 ||
+            if (so == null || string.IsNullOrEmpty(path) || path.Length > 512 || CollectionChild(path) ||
                 so.targetObject is Component c && Hidden(c)) return false;
             bool found = false;
             Walk(so, (p, i) => {
-                found = p.propertyPath == path;
+                found = p.propertyPath == path && !Collection(p);
                 return !found;
             });
             return found;
@@ -356,20 +376,95 @@ namespace Studio.AgentBridge
 
         static JObject Detail(SerializedObject so, string key, int page)
         {
-            var fields = new JArray();
-            if (page >= Pages(MaxRows, PropertyPage))
+            if (page < 0 || page >= Pages(MaxRows + PreviewRows, PropertyPage))
                 throw new CliException("Property page is out of range.");
-            int start = page * PropertyPage;
-            int count = Walk(so, (p, index) => {
-                if (index >= start && index < start + PropertyPage) fields.Add(Property(p));
+            var fields = new JArray();
+            int start = page * PropertyPage, count = 0, extra = 0;
+            bool omitted = false;
+
+            // Only materialize values for this page, even in a large component.
+            JObject Include(SerializedProperty p, string label = null)
+            {
+                int index = count++;
+                if (index < start || index >= start + PropertyPage) return null;
+                var row = Property(p);
+                if (label != null)
+                {
+                    row["label"] = Shorten(label, 128);
+                    row["editable"] = false;
+                    if (string.IsNullOrEmpty((string)row["reason"]))
+                        row["reason"] = "Edit this nested field in Unity.";
+                }
+                fields.Add(row);
+                return row;
+            }
+
+            // Use independent iterators for previews. Never walk through all
+            // elements just to find the next sibling, or follow managed graphs.
+            void Preview(SerializedProperty p, JObject header, string context, int limit)
+            {
+                if (Collection(p))
+                {
+                    int size = p.arraySize, shown = 0;
+                    if (p.propertyType == SerializedPropertyType.Generic && !p.isFixedBuffer &&
+                        p.depth < PreviewDepth)
+                    {
+                        for (; shown < size && extra < limit; ++shown)
+                        {
+                            using var element = p.GetArrayElementAtIndex(shown);
+                            if (element == null) break;
+                            ++extra;
+                            string tag = context + "[" + shown + "]";
+                            var row = Include(element, p.displayName + " " + tag);
+                            Preview(element, row, tag, limit);
+                        }
+                    }
+                    omitted |= shown < size;
+                    if (header == null) return;
+                    header["elementCount"] = size;
+                    header["shown"] = shown;
+                    header["remaining"] = size - shown;
+                    if (shown < size)
+                    {
+                        header["value"] = shown + " of " + size + " items shown";
+                        header["reason"] = "Open Unity for the remaining " + (size - shown) + " items.";
+                    }
+                    return;
+                }
+                if (!Group(p)) return;
+                bool limited = p.depth >= PreviewDepth;
+                if (!limited)
+                {
+                    using var child = p.Copy();
+                    bool enter = true;
+                    while (child.NextVisible(enter) && child.depth > p.depth)
+                    {
+                        enter = false;
+                        if (extra >= limit) { limited = true; break; }
+                        ++extra;
+                        string name = context.Length > 0 ? context + " " + child.displayName : child.displayName;
+                        Preview(child, Include(child, name), context, limit);
+                    }
+                }
+                omitted |= limited;
+                if (header != null) header["reason"] = limited
+                    ? "Open Unity for the rest of this group." : "Inspect the fields below.";
+            }
+
+            int canonical = Walk(so, (p, index) => {
+                var row = Include(p);
+                if (Collection(p) || (p.depth >= MaxDepth && Group(p)))
+                    Preview(p, row, "", Math.Min(PreviewRows, extra + RowsPerGroup));
                 return true;
             });
-            int pages = Pages(Math.Min(count, MaxRows), PropertyPage);
+            int pages = Pages(count, PropertyPage);
             if (page >= pages) throw new CliException("Property page changed. Refresh the Inspector.");
+            bool truncated = canonical > MaxRows || omitted;
             return new JObject {
                 ["key"]=key, ["page"]=page, ["pages"]=pages, ["properties"]=fields,
-                ["truncated"]=count > MaxRows,
-                ["reason"]=count > MaxRows ? "More fields are available in Unity." : ""
+                ["nextPage"]=page + 1 < pages ? new JValue(page + 1) : JValue.CreateNull(),
+                ["truncated"]=truncated,
+                ["reason"]=truncated ? "Some fields are omitted. Open the full component in Unity." : ""
             };
         }
 
