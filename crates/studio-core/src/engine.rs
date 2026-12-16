@@ -149,6 +149,7 @@ pub struct AutopilotState {
     submitting: HashSet<i64>,
     immediate: HashSet<i64>,
     revising: HashSet<String>,
+    capacity_until: i64,
     last_detail: String,
 }
 
@@ -851,7 +852,10 @@ impl Studio {
         let idea = self.db.create_linked_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref(),None,queued)?.context("Workflow creation failed")?;
         if queued.is_none() && source.is_none() {self.enroll_direct(&idea)?;}
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&prompt) });
-        self.clone().plan(&idea, &c).await?;
+        if let Err(err)=self.clone().plan(&idea, &c).await {
+            self.record_plan_failure(&idea, &format!("{err:#}"))?;
+            return Err(err);
+        }
         Ok(Some(idea))
     }
 
@@ -1411,6 +1415,7 @@ impl Studio {
                     let _ = this.db.backlog_set_status(item.id, BacklogStatus::Done, None, Some(note));
                 }
                 Err(e) => {
+                    this.note_capacity(&format!("{e:#}"));
                     let _ = this.db.backlog_set_status(item.id, BacklogStatus::Failed, None, Some(&format!("{e:#}")));
                     let p = this.cfg.read().autopilot.clone();
                     this.autopilot_failed(&p, &format!("#{}: {e:#}", item.id));
@@ -1791,6 +1796,13 @@ impl Studio {
                         Ok(())=>Ok(()),
                         Err(e)=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                     };
+                    // Task-specific threads have no future work while parked,
+                    // failed or complete. Keep live borrowers and other lanes.
+                    worker.sessions.lock().await.retain(|(key,_), session| {
+                        let mut parts = key.split('\u{1f}');
+                        parts.next() != Some(current.as_str()) || parts.nth(1) != Some(t.as_str())
+                            || Arc::strong_count(session) != 1
+                    });
                     drop(permit);
                     worker.finish_worker(current,t,result);
                 });

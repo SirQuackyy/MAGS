@@ -151,6 +151,47 @@ fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<String> {
     Some(out)
 }
 
+// Criss-cross merges may have a synthetic stage 1 containing conflict
+// markers. Verify both tips against every actual merge base. Only use a
+// result which extends both tips by complete bullets in the same sections.
+fn parallel_notes(repo: &Repository, path: &str, ours: &str, theirs: &str) -> Option<String> {
+    fn extends(base: &str, tip: &str) -> bool {
+        if base.is_empty() || !base.ends_with('\n') || !tip.ends_with('\n') { return false; }
+        let mut old = base.lines().peekable();
+        let mut section = false;
+        for line in tip.lines() {
+            if line.contains('\0') || line.starts_with("<<<<<<<") || line.starts_with("=======")
+                || line.starts_with(">>>>>>>") { return false; }
+            if old.peek().copied() == Some(line) {
+                old.next();
+                section |= line.starts_with("## ");
+            } else if !section || !line.starts_with("- ") || line.trim().len() < 3 {
+                return false;
+            }
+        }
+        old.next().is_none()
+    }
+    let heads = repo.merge_bases(repo.head().ok()?.target()?,repo.revparse_single("MERGE_HEAD").ok()?.id()).ok()?;
+    if heads.len() < 2 {return None;}
+    let mut result = None;
+    for head in heads.iter() {
+        let entry = repo.find_commit(*head).ok()?.tree().ok()?.get_path(Path::new(path)).ok()?;
+        if entry.filemode() != 0o100644 {return None;}
+        let blob = repo.find_blob(entry.id()).ok()?;
+        let base = std::str::from_utf8(blob.content()).ok()?;
+        if !extends(base, ours) || !extends(base, theirs) {return None;}
+        if let Some(joined) = join_sections(base,ours,theirs) {
+            if extends(ours,&joined) && extends(theirs,&joined) {
+                if result.as_ref().is_some_and(|prev| prev != &joined) {return None;}
+                result=Some(joined);
+            }
+        }
+    }
+    if extends(ours,theirs) {return Some(theirs.to_owned());}
+    if extends(theirs,ours) {return Some(ours.to_owned());}
+    result
+}
+
 fn append_both(base: &str, ours: &str, theirs: &str) -> Option<String> {
     if !base.ends_with('\n') || !ours.ends_with('\n') || !theirs.ends_with('\n') {
         return None;
@@ -200,6 +241,7 @@ pub(super) fn join_notes(root: &Path, conflicts: &[String], message: &str) -> Re
         let (base, ours, theirs) = (load(1)?, load(2)?, load(3)?);
         let Some(body) =
             append_both(&base, &ours, &theirs).or_else(|| join_sections(&base, &ours, &theirs))
+                .or_else(|| parallel_notes(&repo,path,&ours,&theirs))
         else {
             return Ok(false);
         };
@@ -261,6 +303,33 @@ mod tests {
             metadata('d')
         );
     }
+    #[test]
+    fn criss_cross_notes_use_real_ancestors_and_preserve_both_histories() {
+        let dir=crate::worktree::tests::init_repo();
+        let root=dir.path();
+        let path=root.join(".gamedev-agent/unity-systems/MEMORY.md");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let save=|text:&str| {
+            fs::write(&path,text).unwrap();
+            commit_all(root,"notes").unwrap();
+        };
+        save("## Notes\n- base\n## Next\n");
+        git(root,&["checkout","-qb","side"]).unwrap();
+        save("## Notes\n- base\n- B\n## Next\n");
+        git(root,&["checkout","-q","main"]).unwrap();
+        save("## Notes\n- base\n- A\n## Next\n");
+        git(root,&["branch","first"]).unwrap();
+        assert_eq!(merge_branch(root,"side","join").unwrap(),MergeOutcome::Merged);
+        git(root,&["checkout","-q","side"]).unwrap();
+        assert_eq!(merge_branch(root,"first","join").unwrap(),MergeOutcome::Merged);
+        let expected="## Notes\n- base\n- A\n- B\n- C\n## Next\n";
+        save(expected);
+        git(root,&["checkout","-q","main"]).unwrap();
+        assert_eq!(git(root,&["merge-base","--all","HEAD","side"]).unwrap().lines().count(),2);
+        assert_eq!(merge_branch(root,"side","final").unwrap(),MergeOutcome::Merged);
+        assert_eq!(fs::read_to_string(&path).unwrap(),expected);
+    }
+
     #[test]
     fn parallel_bullets_under_multiple_headings_preserve_every_entry() {
         let base = "## Gameplay\n- rule\n## QA\n- test\n";

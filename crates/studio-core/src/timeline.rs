@@ -1001,7 +1001,7 @@ mod tests {
         assert_eq!(p.last_turn_id.as_deref(), Some("turn-3"));
         assert!(p.exclude_turns);
         let (client, mut fake) = crate::codex::client::fake::pair();
-        let h = tokio::spawn(async move { AgentSession::fork(client, spec, "thread-src", "turn-3").await.map(|s| s.thread_id) });
+        let h = tokio::spawn(async move { AgentSession::fork(client, spec, "thread-src", "turn-3").await.map(|s| s.thread_id.clone()) });
         let req = fake.recv().await;
         fake.reply(&req, json!({"thread": {"id": "thread-fork"}, "model": "gpt-b", "modelProvider": "openai", "cwd": "/x", "approvalPolicy": "on-request",
             "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite"}})).await;

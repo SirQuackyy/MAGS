@@ -6272,6 +6272,7 @@ dependencies = [
  "jiff 1.1.1",
  "jsonschema",
  "junction",
+ "libc",
  "parking_lot 0.13.0",
  "regex",
  "roxmltree",

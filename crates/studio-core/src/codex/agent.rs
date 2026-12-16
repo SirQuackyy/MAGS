@@ -421,6 +421,12 @@ pub struct AgentSession {
     pending_images: Vec<std::path::PathBuf>,
 }
 
+impl Drop for AgentSession {
+    fn drop(&mut self) {
+        self.server.release_thread(&self.thread_id, &self.rx);
+    }
+}
+
 impl AgentSession {
     /// Attach these skills to the next turn unless this thread already loaded them.
     pub fn queue_skills(&mut self, skills: Vec<(String, std::path::PathBuf)>) {
@@ -894,7 +900,7 @@ impl AgentSession {
         let mut spec = self.spec.clone();
         spec.developer_instructions = crate::instructions::refresh_memory_section(&spec.developer_instructions, &spec.cwd, spec.role);
         let resp = self.server.thread_start(&spec.thread_params()).await?;
-        self.server.unsubscribe_thread(&self.thread_id);
+        self.server.release_thread(&self.thread_id, &self.rx);
         let old = std::mem::replace(&mut self.thread_id, resp.thread.id.clone());
         self.rx = self.server.subscribe_thread(&self.thread_id);
         self.spec = spec;

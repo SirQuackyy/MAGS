@@ -125,7 +125,7 @@ impl Db {
             params![format!("blueprint-attempt:{idea}"), stamp],
         )?;
         tx.execute(
-            "DELETE FROM meta WHERE key IN ('mags-plan-error:'||?1,'blueprint-flight:'||?1)",
+            "DELETE FROM meta WHERE key IN ('mags-plan-error:'||?1,'blueprint-flight:'||?1,'mags-plan-retry:'||?1)",
             [idea],
         )?;
         tx.commit()?;

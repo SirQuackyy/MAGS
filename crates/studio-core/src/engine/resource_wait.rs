@@ -2,6 +2,25 @@
 //! task retry budget. A hold, policy denial or test assertion is never a pass.
 use super::*;
 
+pub(super) fn file_pressure(why: &str) -> bool {
+    let s = why.to_ascii_lowercase();
+    (s.contains("thread/start failed")
+        || s.contains("failed to initialize session")
+        || s.contains("starting codex app-server")
+        || s.contains("thread/resume failed"))
+        && (s.contains("too many open files") || s.contains("os error 24") || s.contains("emfile"))
+        && ![
+            "permission denied",
+            "permission was revoked",
+            "approval required",
+            "authentication failed",
+            "invalid credentials",
+            "payment required",
+        ]
+        .iter()
+        .any(|v| s.contains(v))
+}
+
 pub(super) fn resource(why: &str) -> Option<&'static str> {
     let s = why.to_ascii_lowercase();
     if [
@@ -22,6 +41,9 @@ pub(super) fn resource(why: &str) -> Option<&'static str> {
     .any(|v| s.contains(v))
     {
         return None;
+    }
+    if file_pressure(why) {
+        return Some("agent file capacity");
     }
     if [
         "unity batch queue busy",
@@ -67,6 +89,9 @@ pub(super) fn resource(why: &str) -> Option<&'static str> {
 }
 impl Studio {
     pub(super) fn resource_ready(&self, idea: &str, id: &str) -> Result<bool> {
+        if self.capacity_waiting() {
+            return Ok(false);
+        }
         let Some((resource, ready)) = self.db.worker_resource(idea, id)? else {
             return Ok(true);
         };
@@ -132,57 +157,113 @@ impl Studio {
             let Some(idea) = item.idea_id.as_deref() else {
                 continue;
             };
-            if self.budget.blocks_idea(idea)
+            if self.capacity_waiting()
+                || self.budget.blocks_idea(idea)
                 || self.executing.lock().contains(idea)
-                || self
-                    .db
-                    .meta_get(&format!("resource-recovered:{idea}"))?
-                    .is_some()
+                || self.running.lock().iter().any(|(id, _)| id == idea)
             {
                 continue;
             }
             let tasks = self.db.tasks(idea)?;
-            let failed = tasks
+            if tasks.iter().any(|(t, _, _)| !t.status.is_terminal()) {
+                continue;
+            }
+            let mut failed = Vec::new();
+            let mut reasons = Vec::new();
+            let mut safe = true;
+            for (t, _, summary) in tasks
                 .iter()
                 .filter(|(t, _, _)| t.status == TaskStatus::Failed)
-                .collect::<Vec<_>>();
-            if failed.len() != 1 || tasks.iter().any(|(t, _, _)| !t.status.is_terminal()) {
+            {
+                let full = summary.as_deref().unwrap_or_default();
+                let msg = full
+                    .split_once("\nReported error\n")
+                    .map(|(_, v)| v.split("\n\nProposed fix").next().unwrap_or_default())
+                    .unwrap_or_else(|| full.lines().last().unwrap_or_default())
+                    .trim();
+                let queue = msg.starts_with("Agent blocked")
+                    && resource(msg) == Some("Unity verification slot");
+                let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep|msg==format!("harness error: merge conflict pulling {dep} into {}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",t.id,t.role.dir()));
+                let capacity =
+                    msg.starts_with("harness error: thread/start failed") && file_pressure(msg);
+                if !(capacity || notes || (queue && crate::unity::batch_available()?)) {
+                    safe = false;
+                    break;
+                }
+                failed.push((t.id.clone(), full.to_owned()));
+                reasons.push((
+                    t.id.clone(),
+                    if capacity {
+                        "capacity"
+                    } else if notes {
+                        "notes"
+                    } else {
+                        "unity"
+                    },
+                ));
+            }
+            if !safe || failed.is_empty() {
                 continue;
             }
-            let (t, _, why) = failed[0];
-            let message = why
-                .as_deref()
-                .unwrap_or_default()
-                .lines()
-                .last()
-                .unwrap_or_default();
-            let queue = message.starts_with("Agent blocked")
-                && resource(message) == Some("Unity verification slot");
-            let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep|
-               message==format!("harness error: merge conflict pulling {dep} into {}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",t.id,t.role.dir()));
-            if (!queue && !notes) || (queue && !crate::unity::batch_available()?) {
-                continue;
-            }
+            failed.sort();
+            reasons.sort();
             if self.check_declared_dependencies(idea).is_err()
                 || self.ensure_open_workflow(idea).is_err()
             {
                 continue;
             }
             let id = idea.to_owned();
-            if !self
-                .db
-                .claim_recovered(&id, &t.id, why.as_deref().unwrap_or_default(), item.id)?
-            {
+            let incident = planning::digest(&reasons)?;
+            if !self.db.claim_recovered(&id, &failed, item.id, &incident)? {
                 continue;
             }
             self.emit(StudioEvent::BacklogChanged);
             self.toast(
                 "Resuming unfinished tasks",
-                &format!("Recovered {}. Completed tasks are preserved.", t.title),
+                &format!(
+                    "{} · completed tasks are preserved",
+                    failed
+                        .iter()
+                        .map(|(t, _)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             );
             tokio::spawn(self.clone().execute(id));
             break;
         }
         Ok(())
+    }
+
+    pub(super) fn capacity_waiting(&self) -> bool {
+        self.autopilot.lock().capacity_until > crate::db::now_ms()
+    }
+    pub(super) fn note_capacity(&self, why: &str) {
+        if file_pressure(why) {
+            self.autopilot.lock().capacity_until = crate::db::now_ms() + 30_000;
+            self.log(
+                Level::Warn,
+                "recovery",
+                "Pausing new agents for 30 seconds to release file handles. Active tasks continue."
+                    .to_owned(),
+            );
+        }
+    }
+}
+#[test]
+fn distinguish_file_capacity_from_game_failures_and_permission_holds() {
+    for msg in [
+        "thread/start failed: Too many open files (os error 24)",
+        "Failed to initialize session: EMFILE",
+        "starting codex app-server: too many open files",
+    ] {
+        assert_eq!(resource(msg), Some("agent file capacity"));
+    }
+    for msg in [
+        "test failed: too many open files",
+        "thread/start failed: permission denied, EMFILE",
+        "application network permission was revoked",
+    ] {
+        assert!(resource(msg).is_none());
     }
 }

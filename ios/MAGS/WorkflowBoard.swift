@@ -30,7 +30,7 @@ struct WorkflowBoard: View {
         let rows=feed.items.filter {
             run in
             if (filter == .all || filter == .active) && shadowed.contains("mac-"+feed.id+"/"+run.id) {return false}
-            let failed=run.failed || run.mergeBlocked || run.gate=="planning-failed"
+            let failed=run.failed || run.mergeBlocked
             let archived=run.allDone || ["cancelled","discarded","rejected"].contains(run.gate)
             switch filter {
             case .all:return true
@@ -230,6 +230,9 @@ struct WorkflowBoard: View {
                         } label: {
                             VStack(alignment:.leading) {
                                 Text(run.displayTitle)
+                                if run.gate == "planning-failed", let reason=run.planningFailure {
+                                    Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                                }
                                 StageLabel(title:run.stateLabel+" · "+progress(run),tone:run.failed ? .red:run.mergeBlocked || run.gate=="awaiting-approval" ? .orange:run.allDone ? .signal:.linkBlue)
                             }
                         }
@@ -239,7 +242,9 @@ struct WorkflowBoard: View {
         }
     }
     private func progress(_ run:DesktopActivity.Run) -> String {
-        "\(run.tasks.filter { $0.status == "done" }.count) of \(run.tasks.count) tasks done"
+        if run.gate == "planning-failed" { return "No tasks started" }
+        if run.tasks.isEmpty { return "Blueprint" }
+        return "\(run.tasks.filter { $0.status == "done" }.count) of \(run.tasks.count) tasks done"
     }
     private func desktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
         let latest=studio.verifiedReviews?.desktop.first(where: { $0.id == feed.id })?.items.first(where: { $0.id == initial.id })
@@ -253,6 +258,18 @@ struct WorkflowBoard: View {
                 Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
                 Text(run.stateLabel)
                 Text(progress(run)).font(.subheadline)
+            }
+            if run.gate == "planning-failed" || run.retryingPlan == true {
+                Section(run.gate == "planning-failed" ? "Why planning stopped" : "Previous planning issue") {
+                    Text(run.planningFailure ?? "The planner could not publish a verified blueprint. Check the desktop backlog for the failed step.")
+                        .textSelection(.enabled)
+                    if run.retryingPlan == true {
+                        Label("Retrying this plan. No duplicate workflow was created.",systemImage:"arrow.clockwise")
+                    } else {
+                        Text("Autopilot retries temporary resource failures when capacity returns. For a required decision, review the backlog on the paired desktop.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
             if latest != nil { DesktopWorkflowControl(run:run,feed:feed.id,task:nil) }
             else { WorkflowFilm(idea:run.id,feed:feed.id).id(key+"/"+(studio.space?.scope ?? "")) }
