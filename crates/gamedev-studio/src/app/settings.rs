@@ -61,6 +61,12 @@ fn valid_workspace(name: &str) -> bool {
     (3..=80).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
 }
 
+// Reopening a project can create a new Studio at the same path. A retry
+// belongs to the instance that started the adapter, including while queued.
+fn retry_session<T>(owner: &std::sync::Arc<T>, current: Option<std::sync::Arc<T>>) -> Option<std::sync::Arc<T>> {
+    current.filter(|active| std::sync::Arc::ptr_eq(owner, active))
+}
+
 // Only typed messages reach Activity. Ignore unknown output, including raw diagnostics.
 fn session_message(line: &str) -> Option<(Level, String)> {
     let info = |s: &str| Some((Level::Info, s.to_owned()));
@@ -469,8 +475,15 @@ impl StudioApp {
                             let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-')
                                 && !idea.is_empty() && idea.len()<=128 && idea.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')
                                 && rev.len()==64 && rev.bytes().all(|c| c.is_ascii_hexdigit());
-                            if let Some(studio)=b.studio().filter(|s| valid && s.paths.root==root) {
-                                b.spawn("retry",studio.retry_failed_request((*idea).to_owned(),Some(((*id).to_owned(),(*rev).to_owned()))));
+                            let current = b.studio().filter(|s| valid && s.paths.root == root);
+                            if let Some(active) = retry_session(&studio, current) {
+                                let backend = b.clone();
+                                let idea = (*idea).to_owned();
+                                let ticket = ((*id).to_owned(), (*rev).to_owned());
+                                b.spawn("retry", async move {
+                                    let Some(owner) = retry_session(&active, backend.studio()) else { return Ok(()) };
+                                    owner.retry_failed_request(idea, Some(ticket)).await
+                                });
                             }
                         }
                         continue;
@@ -978,6 +991,19 @@ pub(crate) fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> 
 #[cfg(test)]
 mod project_session_tests {
     use super::*;
+    #[test]
+    fn companion_retry_rejects_same_path_reopen_before_or_after_queueing() {
+        use std::sync::Arc;
+        let owner = Arc::new(std::path::PathBuf::from("sample"));
+        let reopened = Arc::new((*owner).clone());
+        assert_eq!(owner, reopened);
+        assert!(retry_session(&owner, None).is_none());
+        assert!(retry_session(&owner, Some(reopened.clone())).is_none());
+        let queued = retry_session(&owner, Some(owner.clone())).unwrap();
+        assert!(retry_session(&queued, Some(reopened)).is_none());
+        assert!(retry_session(&queued, Some(owner)).is_some());
+    }
+
     #[test]
     fn reconnect_retries_cold_start_after_sleep_without_duplicate_watches() {
         use std::time::{Duration, SystemTime};
