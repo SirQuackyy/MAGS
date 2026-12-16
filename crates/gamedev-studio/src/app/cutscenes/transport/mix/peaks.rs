@@ -204,6 +204,13 @@ mod tests {
         let final_sample = (end - 1) as f64 / HZ as f64;
         assert_eq!(t.frame, t.last());
         assert_eq!(t.position(), final_sample);
+        // A delayed Play after losing activation must leave the inspected sample intact.
+        t.drive(Command::PreviewPlayback, Instant::now());
+        assert!(!t.mix.checking() && !t.mix.playing());
+        assert_eq!(t.mix.inspected.unwrap().frame, end - 1);
+        assert_eq!(t.position(), final_sample);
+        t.mix.window_active = true;
+        assert!(!t.mix.checking() && !t.mix.playing());
         t.drive(Command::PreviewPlayback, Instant::now());
         assert!(t.mix.checking());
         assert!(t.mix.inspected.is_none());
