@@ -8,7 +8,7 @@ The reference is the graphite and cobalt design. Keep Studio as the default layo
 
 ## Phone and desktop
 
-[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 50, including earlier build 48 and 49 review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 52 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
 
 ## What to do first
 
@@ -65,6 +65,7 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Integrated Companion 49 and its recovery recheck correction. Verified the iOS source match, simulator compilation, all eight role inventories and both locked Rust workspace runs. [Results and boundaries](ledger.md#project49)
 - [x] Integrated the build 50 guided merge review. Compared the iOS tree and ran the local contract and unsigned simulator checks.
 - [x] In an attached Unity lab, moved a referenced prefab and reviewed a material rename in Project. Verified two instance links, clean scene, thumbnail, replacement at the old path and GUID tracking after reopening. [Live and fixture results](ledger.md#project50)
+- [x] Integrated Companion 51 and 52. Exercised the native desktop patch, page switching, path filter and clearing pending confirmation in an isolated preview. [Replay and limitations](ledger.md#project51)
 
 ## Stop conditions for rollout
 
@@ -137,7 +138,9 @@ Two identically named non-collider prefabs were picked separately. Fifty pointer
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-- [ ] Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
+On the latest disposable Editor run, one background PlayMode keyboard test missed movement while other GPUI windows ran. Three isolated reruns passed. The separate live bridge probe crossed the trigger, released the device, paused, stepped one frame and stopped. Hiding Game left one Game frame in three seconds while Scene continued. Restoring it delivered 80 Game frames over the next three seconds. [Evidence and open questions](ledger.md#project51)
+
+- [ ] Reproduce keyboard input during focus changes and compare isolated and concurrent runs. Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
 - [ ] Test physical sound, gamepad, mouse, blur, hidden Game, reattachment mid-play and unsupported input. Decide whether to promote the transport.
 
 **Acceptance**  Video, timings and play trace show one trigger and no input leaks. Set tested capability flags and revise estimates.
@@ -292,7 +295,9 @@ Companion exposes blocked checks from the saved report. An offered merge include
 
 Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and queue proof. Disposable Git tests checked stale approvals, both resulting parents and Undo. The redesigned end-to-end review still needs verification.
 
-[Merge recovery](../merge-recovery.md) lets a person inspect blocked checks and review a proposed repair on a paired project. The owning checkout validates a current plan before changes. Rechecking and final merge approval are separate actions. Recovery remains human-only in the tool inventory. Build 50 adds a guided merge review and request tracking. Local contracts and unsigned simulator compilation passed. A paired device run remains open.
+[Merge recovery](../merge-recovery.md) lets a person inspect blocked checks and review a proposed repair on a paired project. The owning checkout validates a current plan before changes. Rechecking and final merge approval are separate actions. Recovery remains human-only in the tool inventory. Build 52 includes guided review, questions, draft edits and searchable files. Local contracts and unsigned simulator compilation passed. A paired device run remains open.
+
+Use **Find file** to filter a proposed repair by path. The desktop keeps the original file indices, separates local edits bound for backup and shows old and new line numbers. Changes only and Full patch never change the proposed bytes. Returning to the full file list is required before confirmation. Changing display mode, page or file search clears any pending confirmation.
 
 Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
 
@@ -302,7 +307,7 @@ Architecture checks use separate Git snapshots, including the named integration 
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log
+**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
 
 ### M14 · Tool discovery and direct use
 
@@ -450,7 +455,7 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-At df6cc19 both the parallel and serial locked workspace runs passed 1,550 tests with 16 ignored and zero failures each. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+At 4927045 both the parallel and serial locked workspace runs passed 1,558 tests with 16 ignored and zero failures each. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.

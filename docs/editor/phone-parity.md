@@ -1,6 +1,12 @@
 # Companion and desktop parity
 
-**15 December 2026 · engine-redesign · Companion 0.4.0 build 50**
+**15 December 2026 · engine-redesign · Companion 0.4.0 build 52**
+
+Build 51 added reviewable merge drafts and follow-up questions. Build 52 adds search and per-file diffs in Companion. On the desktop, open **Workflows → Merge blocked → Review proposed changes**. Use **Find file** for a folder, name or extension. **Changes only** keeps the edited lines and section markers. **Full patch** restores context. Return to the full file list before confirming a repair. That confirmation is separate from the final project merge.
+
+The integrated iOS source matched `89bed9dcdfd4d41a98145746306a695a372315ad`. The unsigned arm64 simulator app reported build 52 with the checked desktop tool map. The 39 Swift pass reports and six JavaScript tests were run at build 51. The only subsequent iOS changes were the workflow board and build number. The paired-device action and provider tests remain open. [Local results and limits](ledger.md#project51)
+
+## Earlier build 50 coverage
 
 Build 50 brings the guided merge review from `0739273b27f3c3960e409010fb70bc96d1511847`. Use the workflow’s merge review to see what is waiting, inspect the current checks and follow a submitted recovery request. A pending response stays pending. Inspection and rechecking cannot approve or merge the workflow. The owning Mac must validate the current proposal before a merge.
 

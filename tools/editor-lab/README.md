@@ -284,3 +284,13 @@ python3 -B tools/editor-lab/project_move.py "$P" "$E/move-results" --binary targ
 ```
 
 The observer belongs only in a disposable project. The runner checks its bytes, the marker, the active scene, both prefab links and bridge support. It moves the referenced prefab to Lighting and back through Unity. It then opens two GPUI windows in sequence with private preferences. The first pins Amber, cancels a move, then reviews and commits a rename. The observer puts a different asset at the old path. The second window must find the original material in Favorites and follow it back when Unity moves it externally. The observer leaves the replacement in Lighting. Check `first.log` and `reopen.log` alongside the process result. After any uncertain response, inspect the GUID, current path and scene in this lab before starting another run.
+
+## Inspect a merge draft beside a saved Scene
+
+Use a development build with debug assertions and a PNG from a disposable camera capture. Supply a new results directory. This replay creates its own disconnected project, separate preferences and an inert confirmation marker. It does not load a Studio account, send an approval or change Git.
+
+```sh
+python3 -B tools/editor-lab/patch_review.py "$PIER_CAPTURE" "$NEW_RUN" --binary target/debug/gamedev-studio
+```
+
+The 11 observations cover both pages, changed lines, restoring full context, opening file search, typing, showing all files and Escape. The four display changes under test must also clear a pending confirmation. The example can be explored manually in a marked disconnected sample by setting `MAGS_EDITOR_START=merge-preview`, `MAGS_DISABLE_STREAM=1`, `MAGS_EDITOR=1` and `MAGS_EDITOR_LAB` to the sample path. Leave `MAGS_CHECK_INPUT` unset for manual use. There is no Apply action in this sample. Use the separate engine tests for checked edits, rejection and the resulting Git history.
