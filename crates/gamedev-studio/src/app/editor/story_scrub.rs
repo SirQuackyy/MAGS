@@ -76,13 +76,19 @@ impl StudioApp {
                 ("escape", 0.),
                 ("finish", 0.),
             ] {
-                cx.background_executor()
-                    .timer(Duration::from_millis(if step == "space" {
-                        1900
-                    } else {
-                        790
-                    }))
-                    .await;
+                // Window-dispatched presses do not hold the physical mouse.
+                // Keep each drag in one foreground turn so an unrelated OS
+                // hover cannot report "no button" between its pointer events.
+                // Still observe the real transport before every move and up.
+                if !matches!(
+                    step,
+                    "blend" | "cut" | "missing" | "release-out" | "release"
+                        | "release-audio" | "release-missing"
+                ) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(if step == "space" { 1900 } else { 790 }))
+                        .await;
+                }
                 let Ok(Some((handle, b, voice))) = this.update(cx, |app, _| {
                     let lab = app.editor.lab.as_ref()?;
                     if app.backend.studio().is_some()

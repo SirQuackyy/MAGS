@@ -39,15 +39,21 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ("restore", 3, 0.),
         ("finish", 7, 0.),
     ] {
-        cx.background_executor()
-            .timer(Duration::from_millis(if step == "next" {
-                1650
-            } else if matches!(step, "press" | "pin") {
-                1400
-            } else {
-                640
-            }))
-            .await;
+        // A replayed press does not hold an OS mouse button. Observe and
+        // dispatch the moves and outside release in the same foreground turn.
+        // Preserve the normal wait for preview rendering before the press.
+        let held = matches!(step, "drag" | "outside");
+        if !held {
+            cx.background_executor()
+                .timer(Duration::from_millis(if step == "next" {
+                    1650
+                } else if matches!(step, "press" | "pin") {
+                    1400
+                } else {
+                    640
+                }))
+                .await;
+        }
         let mut state = None;
         for _ in 0..80 {
             let Ok(s) = this.update(cx, |s, _| {
@@ -73,7 +79,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 }));
                 Some((handle, bounds, input))
             }) else { break; };
-            if s.is_some() {
+            if s.is_some() || held {
                 state = s;
                 break;
             }
