@@ -42,7 +42,7 @@ impl StudioApp {
             let _=this.update(cx,|app,cx|{
                 if app.backend.studio().is_none() && app.editor.lab.as_ref()==Some(&root) {
                     for (file, result) in peaks {
-                        if let Ok(values) = result {app.music_ui.peaks.insert(file, values);}
+                        if let Ok(values) = result {app.music_ui.seed_lab_peaks(file, values);}
                     }
                     cx.notify();
                 }
@@ -60,7 +60,7 @@ impl StudioApp {
                         "before":step,"tab":format!("{:?}",app.tab),"active":active,
                         "scene":app.editor.cached.is_some(),"target":target.is_some(),
                         "source":name,"kind":kind,"duration":duration,"state":state,"count":count,
-                        "mix":app.music_ui.playing.is_some(),"peaks":app.music_ui.peaks.len()
+                        "mix":app.music_ui.playing.is_some(),"peaks":app.music_ui.lab_peak_count()
                     }));
                     Some((app.editor.windows.main?,target))
                 }) else {break};
