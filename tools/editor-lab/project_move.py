@@ -159,6 +159,24 @@ def run(args):
             "Favorite or thumbnail was lost",
         )
         if key == "first":
+            if args.keys:
+                focus = {
+                    r["step"]: r for r in (
+                        json.loads(line.removeprefix("MAGS_MOVE_FOCUS "))
+                        for line in log.read_text().splitlines() if line.startswith("MAGS_MOVE_FOCUS ")
+                    )
+                }
+                need(
+                    trace["review-escape"]["ready"]
+                    and not trace["reselect"]["form"]
+                    and trace["reselect"]["path"] == SOURCE
+                    and trace["retype"]["form"]
+                    and all(focus[step]["pane"] and not focus[step]["editing"]
+                            for step in ("again", "review-escape", "reselect", "commit"))
+                    and all(focus[step]["editing"] and not focus[step]["pane"]
+                            for step in ("cancel", "type", "review", "retype", "recheck")),
+                    "Move review lost keyboard focus or Esc cleared the selected asset",
+                )
             need(
                 trace["cancel"]["form"]
                 and not trace["again"]["form"]

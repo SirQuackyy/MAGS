@@ -102,6 +102,7 @@ pub(super) async fn locate(
 }
 
 pub(super) struct MoveForm {
+    window: gpui::AnyWindowHandle,
     source: PathBuf,
     epoch: String,
     guid: String,
@@ -113,6 +114,41 @@ pub(super) struct MoveForm {
     committing: bool,
 }
 impl MoveForm {
+    // Return submits the field without changing focus. After the successful
+    // reply the review replaces that field. Only hand its own focus back to
+    // the pane, and never activate a window or steal focus from another control.
+    fn restore_review_focus(&self, cx: &mut Context<StudioApp>) {
+        let owner = cx.weak_entity();
+        let window = self.window;
+        let field = self.field.clone();
+        let source = self.source.clone();
+        let epoch = self.epoch.clone();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, w, cx| {
+                let Some(owner) = owner.upgrade() else { return };
+                let app = owner.read(cx);
+                let e = &app.editor;
+                if app.tab != Tab::Home
+                    || !app.editor_unobstructed()
+                    || !app.project_owns_window(w)
+                    || !e.project_focused()
+                    || e.project.multiple()
+                    || e.project.selected() != Some(source.as_path())
+                    || e.asset_epoch().as_ref() != Some(&epoch)
+                    || !field.read(cx).focus_handle().is_focused(w)
+                    || !e.project.form.as_ref().is_some_and(|form| {
+                        form.window == window && form.field == field && form.source == source
+                            && form.review.is_some() && !form.committing
+                    })
+                {
+                    return;
+                }
+                let focus = app.pane_focus(w);
+                w.focus(&focus, cx);
+            });
+        });
+    }
+
     pub(super) fn render(
         &self,
         image: Option<Arc<RenderImage>>,
@@ -295,6 +331,18 @@ impl Editor {
             .then(|| self.state["epoch"].as_str().map(str::to_owned))
             .flatten()
     }
+    // Consume Escape while a move is in flight, but do not imply that an
+    // already submitted operation was cancelled or discard its receipt.
+    pub(in crate::app::editor) fn dismiss_project_move(&mut self, window: gpui::AnyWindowHandle) -> bool {
+        let Some(form) = self.project.form.as_ref() else { return false };
+        if form.window == window && !form.committing && !self.project.multiple()
+            && self.project.selected() == Some(form.source.as_path())
+        {
+            self.project.form = None;
+        }
+        true
+    }
+
     pub(in crate::app::editor) fn can_rename_asset(&self) -> bool {
         self.project_focused() && self.project_move_available() && self.asset_epoch().is_some()
             && self.project.form.is_none() && self.project.peek.as_ref().is_some_and(|p|p.can_rename())
@@ -393,6 +441,7 @@ impl StudioApp {
         w.focus(&field.read(cx).focus_handle(), cx);
         e.project.suspend(cx);
         e.project.form = Some(MoveForm {
+            window: handle,
             source,
             epoch,
             guid,
@@ -512,7 +561,10 @@ impl StudioApp {
                         f.notice = "Details changed. Review again.".into();
                     } else {
                         match outcome {
-                            Ok(plan) => f.review = Some(plan),
+                            Ok(plan) => {
+                                f.review = Some(plan);
+                                f.restore_review_focus(cx);
+                            }
                             Err(err) => f.notice = err.to_string(),
                         }
                     }
@@ -575,17 +627,23 @@ impl StudioApp {
         }
         self._tasks.push(cx.spawn(async move |this,cx|{
             let reopen=std::env::var_os("MAGS_CHECK_FAVORITES").is_some();
+            let keys=std::env::var_os("MAGS_MOVE_KEYS").is_some();
             let steps:&[(&str,f32,f32)]=if reopen{
                 &[("favorites",648.,537.),("select",280.,588.),("external",0.,0.),("finish",0.,0.)]
+            }else if keys{
+                &[("select",280.,588.),("pin",611.,563.),("start",0.,0.),("cancel",0.,0.),
+                  ("again",0.,0.),("type",0.,0.),("review",0.,0.),("review-escape",0.,0.),
+                  ("reselect",0.,0.),("retype",0.,0.),("recheck",0.,0.),("commit",807.,695.),
+                  ("moved",0.,0.),("finish",0.,0.)]
             }else{
                 &[("select",280.,588.),("pin",611.,563.),("start",802.,563.),("cancel",0.,0.),
                   ("again",802.,563.),("type",0.,0.),("review",0.,0.),("commit",807.,695.),
                   ("moved",0.,0.),("finish",0.,0.)]
             };
             for &(step,x,y) in steps {
-                let delay=if step==steps[0].0 {3400} else if matches!(step,"moved"|"finish"|"pin"|"external"|"commit"){2300}else{1100};
+                let delay=if step==steps[0].0 {3400} else if matches!(step,"moved"|"finish"|"pin"|"external"|"review-escape"|"commit"){2300}else{1100};
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
-                let Ok((Some(handle),field,hit,ok))=this.update(cx,|s,cx|{
+                let Ok((Some(handle),pane,field,hit,ok))=this.update(cx,|s,cx|{
                     let e=&s.editor;
                     let b=&e.project;
                     let selected=b.selected().map(wire).unwrap_or_default();
@@ -594,21 +652,30 @@ impl StudioApp {
                     let ready=form.is_some_and(|f|f.review.is_some());
                     let info=json!({"step":step,"path":selected,"preview":preview,"pins":b.settings.count(),"shown":e.lower_matches().len(),"favorites":b.favorites_only,"verified":b.settings.verified.keys().map(|p|wire(p)).collect::<Vec<_>>(),"form":form.is_some(),"ready":ready,"connected":e.connected,"notice":form.map(|f|f.notice.clone()),"dirty":e.state["dirty"],"message":e.message});
                     println!("MAGS_MOVE {}",info);
-                    let safe=e.asset_epoch().is_some() && e.state["dirty"]==false && (!matches!(step,"pin"|"start"|"cancel"|"again"|"type"|"review"|"commit") || selected=="Assets/Amber.mat")
-                        && (step!="commit" || form.is_some_and(|f| f.review.as_ref().is_some_and(|r|r["plan"]["destination"]=="Assets/Lighting/Pier Glow.mat")));
+                    let safe=e.asset_epoch().is_some() && e.state["dirty"]==false && (!matches!(step,"pin"|"start"|"cancel"|"again"|"type"|"review"|"review-escape"|"reselect"|"retype"|"recheck"|"commit") || selected=="Assets/Amber.mat")
+                        && (step!="reselect" || form.is_none())
+                        && (!matches!(step,"review-escape"|"commit") || form.is_some_and(|f| f.review.as_ref().is_some_and(|r|r["plan"]["destination"]=="Assets/Lighting/Pier Glow.mat")));
                     let hit = if step=="select" && !reopen {
                         e.asset_replay_point("Assets/Amber.mat")
                     } else {None};
-                    (e.windows.main, form.map(|f|f.field.clone()),hit,safe)
+                    (e.windows.main, s.focus.clone(),form.map(|f|f.field.clone()),hit,safe)
                 }) else{return};
                 if step=="finish" || !ok {cx.update(|app|app.quit());return;}
                 let _=cx.update_window(handle,|_,w,cx|{
-                    let keys=std::env::var_os("MAGS_MOVE_KEYS").is_some();
-                    if step=="start" && keys {
+                    if keys && !reopen {
+                        let pane_focus=pane.is_focused(w);
+                        let editing=field.as_ref().is_some_and(|f|f.read(cx).focus_handle().is_focused(w));
+                        println!("MAGS_MOVE_FOCUS {}",json!({"step":step,"pane":pane_focus,"editing":editing}));
+                        // An unresolved keyboard check must never reach the commit button.
+                        if matches!(step,"review-escape"|"reselect"|"commit") && (!pane_focus || editing) {
+                            return;
+                        }
+                    }
+                    if matches!(step,"start"|"reselect") && keys {
                         w.dispatch_keystroke(Keystroke::parse("f2").unwrap(),cx);
                     }else if step=="again" && keys {
                         w.dispatch_keystroke(Keystroke::parse("enter").unwrap(),cx);
-                    }else if step=="type" {
+                    }else if matches!(step,"type"|"retype") {
                         if let Some(f)=field.filter(|f|f.read(cx).focus_handle().is_focused(w)){
                             f.update(cx,|f,cx|{
                                 if keys {
@@ -618,8 +685,8 @@ impl StudioApp {
                                 }
                             });
                         }
-                    }else if matches!(step,"cancel"|"review"){
-                        w.dispatch_keystroke(Keystroke::parse(if step=="cancel"{"escape"}else{"enter"}).unwrap(),cx);
+                    }else if matches!(step,"cancel"|"review"|"review-escape"|"recheck"){
+                        w.dispatch_keystroke(Keystroke::parse(if matches!(step,"cancel"|"review-escape"){"escape"}else{"enter"}).unwrap(),cx);
                     }else if x>0.{
                         let position=hit.unwrap_or_else(||point(px(x),px(y)));
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent{position,pressed_button:None,modifiers:Default::default()}),cx);

@@ -378,6 +378,17 @@ impl StudioApp {
         {
             return;
         }
+        if action.0 == Command::Cancel && self.tab == Tab::Home
+            && self.editor.project_focused() && self.editor.drag.is_none()
+        {
+            if !self.project_owns_window(w) {
+                return;
+            }
+            if self.editor.dismiss_project_move(w.window_handle()) {
+                cx.notify();
+                return;
+            }
+        }
         if action.0 == Command::Rename && self.editor.panel == Panel::Project {
             if self.tab==Tab::Home && self.editor.can_rename_asset() && self.project_owns_window(w) {
                 self.start_asset_move(w,cx);
@@ -437,7 +448,7 @@ impl StudioApp {
         cx.notify();
     }
 
-    fn project_owns_window(&self, w: &Window) -> bool {
+    pub(super) fn project_owns_window(&self, w: &Window) -> bool {
         if self.editor.detached(Group::Assets) {
             self.editor.windows.panes[Group::Assets as usize].as_ref().is_some_and(|a|a.handle==w.window_handle())
         } else {
