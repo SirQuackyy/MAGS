@@ -91,6 +91,7 @@ pub(super) struct Monitor {
     jumps: [Rc<Cell<Option<Bounds<Pixels>>>>; 2],
     start_requested: bool,
     checking_start: bool,
+    window_active: bool,
     activation: Option<gpui::Subscription>,
     focus: Option<gpui::Subscription>,
     #[cfg(debug_assertions)]
@@ -121,7 +122,7 @@ impl Monitor {
     pub(super) fn toggle(&mut self) {
         if self.playing() || self.start_requested || self.checking_start {
             self.pause();
-        } else if self.mix.is_some() {
+        } else if self.window_active && self.mix.is_some() {
             self.inspected = None;
             self.start_requested = true;
             self.pending = None;
@@ -179,7 +180,7 @@ impl Monitor {
                     t.sync_voice_frame();
                     t.waves.refresh = true;
                     cx.notify();
-                } else if play && visible {
+                } else if play && visible && m.window_active {
                     let Some(buffer) = &m.mix else {
                         return;
                     };
@@ -326,9 +327,13 @@ impl StudioApp {
             open: true,
             silent,
             pending: Some(request),
+            window_active: w.is_window_active(),
             ..Monitor::default()
         };
         t.mix.activation = Some(cx.observe_window_activation(w, |s, w, cx| {
+            // A queued transport command can arrive after the deactivation callback.
+            // Re-activation permits a new command and never resumes a paused voice.
+            s.cutscene_ui.transport.mix.window_active = w.is_window_active();
             if !w.is_window_active() {
                 #[cfg(debug_assertions)]
                 s.cutscene_ui.transport.mix.note_focus_loss(w);
@@ -442,6 +447,16 @@ mod tests {
         };
         assert!(!t.retain_voice_owner(true));
         assert!(t.mix.playing() && t.mix.playable());
+        t.mix.pause();
+        t.mix.toggle();
+        assert!(!t.mix.start_requested, "An inactive window must reject a late Play");
+        t.mix.window_active = true;
+        assert!(!t.mix.start_requested, "Activation must not resume the previous voice");
+        let held = t.mix.pending.take();
+        t.mix.toggle();
+        assert!(t.mix.start_requested);
+        t.mix.pending = held;
+        assert_eq!(pending.strong_count(), 1);
         assert!(t.retain_voice_owner(false));
         assert!(!t.mix.playing() && !t.mix.playable() && !t.mix.open);
         assert_eq!(pending.strong_count(), 0);
