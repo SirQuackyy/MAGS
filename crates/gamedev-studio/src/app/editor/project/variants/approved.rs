@@ -128,7 +128,7 @@ impl StudioApp {
         }
         let token = Arc::new(());
         v.busy = Some(token.clone());
-        v.confirm = None;
+        v.decision = Decision::default();
         v.archive_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {

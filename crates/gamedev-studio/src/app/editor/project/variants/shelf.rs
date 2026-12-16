@@ -24,6 +24,31 @@ pub(super) struct Shelf {
 }
 
 impl Shelf {
+    fn turn(&mut self, token: &Arc<()>, approved: bool, shown: usize, next: usize) {
+        if !Arc::ptr_eq(token, &self.token) || shown.abs_diff(next) != 1 {
+            return;
+        }
+        if approved {
+            if self.show_approved
+                && self.approved_page == shown
+                && self
+                    .approved
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|v| next < v.len().div_ceil(PER_PAGE)))
+            {
+                self.approved_page = next;
+                self.anchor = None;
+            }
+        } else if self.page == shown
+            && self
+                .entries
+                .as_ref()
+                .is_some_and(|r| r.as_ref().is_ok_and(|v| next < v.len().div_ceil(PER_PAGE)))
+        {
+            self.page = next;
+        }
+    }
+
     fn visible(&self) -> &[(forge::Origin, ImportReceipt)] {
         let rows = self
             .approved
@@ -51,7 +76,7 @@ impl StudioApp {
         let Some(root) = self.output_root() else {
             return;
         };
-        self.load_forge_list(root, false, 0, None, cx);
+        self.load_forge_list(root, false, 0, 0, None, cx);
     }
 
     pub(super) fn refresh_approvals(&mut self, anchor: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -66,8 +91,9 @@ impl StudioApp {
             return;
         };
         let page = shelf.approved_page;
+        let staged_page = shelf.page;
         v.close(cx);
-        self.load_forge_list(root, true, page, anchor, cx);
+        self.load_forge_list(root, true, page, staged_page, anchor, cx);
         cx.notify();
     }
 
@@ -76,6 +102,7 @@ impl StudioApp {
         root: PathBuf,
         show_approved: bool,
         approved_page: usize,
+        page: usize,
         anchor: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
@@ -88,7 +115,7 @@ impl StudioApp {
             approved_page,
             anchor,
             entries: None,
-            page: 0,
+            page,
         });
         let work = self.backend.rt.spawn_blocking(move || {
             (
@@ -111,6 +138,9 @@ impl StudioApp {
                     if let Ok(rows) = &approved {
                         current.approved_page =
                             page_for(rows, current.approved_page, current.anchor.as_deref());
+                    }
+                    if let Ok(rows) = &result {
+                        current.page = current.page.min(rows.len().saturating_sub(1) / PER_PAGE);
                     }
                     current.entries = Some(result);
                     current.approved = Some(approved);
@@ -222,13 +252,12 @@ impl StudioApp {
             ),
         ] {
             if enabled {
+                let shown = shelf.approved_page;
+                let token = shelf.token.clone();
                 header = header.child(measure(self, id, button(id, title, ACCENT)).on_click(
                     cx.listener(move |app, _, _, cx| {
                         if let Some(shelf) = app.editor.variants.shelf.as_mut() {
-                            if let Some(Ok(rows)) = &shelf.approved {
-                                shelf.approved_page = page_for(rows, page, None);
-                                shelf.anchor = None;
-                            }
+                            shelf.turn(&token, true, shown, page);
                             cx.notify();
                         }
                     }),
@@ -333,9 +362,28 @@ impl StudioApp {
     pub(super) fn staged_list(&self, cx: &mut Context<Self>) -> Option<Div> {
         let shelf = self.editor.variants.shelf.as_ref()?;
         let entries = shelf.entries.as_ref()?;
+        let token = shelf.token.clone();
         let reload =
-            button("reload-staging", "Refresh", MUTED).on_click(cx.listener(|s, _, _, cx| {
-                s.editor.variants.shelf = None;
+            button("reload-staging", "Refresh", MUTED).on_click(cx.listener(move |s, _, _, cx| {
+                let Some(current) = s.editor.variants.shelf.as_ref() else {
+                    return;
+                };
+                if s.tab != Tab::Forge
+                    || !s.manual_writes()
+                    || s.editor.variants.source.is_some()
+                    || !Arc::ptr_eq(&current.token, &token)
+                    || s.output_root().as_ref() != Some(&current.root)
+                {
+                    return;
+                }
+                s.load_forge_list(
+                    current.root.clone(),
+                    current.show_approved,
+                    current.approved_page,
+                    current.page,
+                    current.anchor.clone(),
+                    cx,
+                );
                 cx.notify();
             }));
         let Ok(entries) = entries else {
@@ -348,7 +396,7 @@ impl StudioApp {
         if entries.is_empty() {
             return None;
         }
-        const PAGE: usize = 3;
+        let shown = shelf.page;
         let mut head = row()
             .child(chip(format!("{} staged", entries.len()), ACCENT))
             .child(div().flex_1());
@@ -357,19 +405,21 @@ impl StudioApp {
             (
                 "next-staged",
                 "Next",
-                (shelf.page + 1) * PAGE < entries.len(),
+                (shelf.page + 1) * PER_PAGE < entries.len(),
                 true,
             ),
         ] {
             if show {
+                let token = shelf.token.clone();
+                let next = if forward {
+                    shown + 1
+                } else {
+                    shown.saturating_sub(1)
+                };
                 head = head.child(button(id, title, ACCENT).on_click(cx.listener(
                     move |s, _, _, cx| {
                         if let Some(current) = s.editor.variants.shelf.as_mut() {
-                            current.page = if forward {
-                                current.page + 1
-                            } else {
-                                current.page.saturating_sub(1)
-                            };
+                            current.turn(&token, false, shown, next);
                             cx.notify();
                         }
                     },
@@ -387,10 +437,12 @@ impl StudioApp {
         for (index, (origin, revision)) in entries
             .iter()
             .enumerate()
-            .skip(shelf.page * PAGE)
-            .take(PAGE)
+            .skip(shelf.page * PER_PAGE)
+            .take(PER_PAGE)
         {
             let path = origin.source.clone();
+            let entry = (origin.clone(), *revision);
+            let token = shelf.token.clone();
             let mut select = button(("staged-source", index), "Resume", ACCENT);
             if index == 0 {
                 select = measure(self, "resume", select);
@@ -407,11 +459,58 @@ impl StudioApp {
                             .tooltip(crate::app::perf::tip(path.to_string_lossy().into_owned())),
                     )
                     .child(label(format!("{} · r{}", origin.recipe, revision)))
-                    .child(select.on_click(
-                        cx.listener(move |s, _, _, cx| s.open_variants(path.clone(), cx)),
-                    )),
+                    .child(select.on_click(cx.listener(move |s, _, _, cx| {
+                        let Some(current) = s.editor.variants.shelf.as_ref() else {
+                            return;
+                        };
+                        if s.tab != Tab::Forge
+                            || !s.manual_writes()
+                            || s.editor.variants.source.is_some()
+                            || !Arc::ptr_eq(&current.token, &token)
+                            || current.page != shown
+                            || s.output_root().as_ref() != Some(&current.root)
+                        {
+                            return;
+                        }
+                        s.load_variant_family(path.clone(), None, None, Some(entry.clone()), cx);
+                    }))),
             );
         }
         Some(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_and_pre_refresh_clicks_cannot_leave_the_staged_queue_on_an_empty_page() {
+        let source = forge::Origin {
+            source: "Assets/lamp.glb".into(),
+            sha256: "test".into(),
+            recipe: "Copper".into(),
+        };
+        let mut shelf = Shelf {
+            token: Arc::new(()),
+            root: PathBuf::new(),
+            approved: None,
+            show_approved: false,
+            approved_page: 0,
+            anchor: None,
+            entries: Some(Ok(vec![(source, 1); PER_PAGE + 1])),
+            page: 0,
+        };
+        let old = shelf.token.clone();
+        shelf.turn(&old, false, 0, 1);
+        shelf.turn(&old, false, 0, 1);
+        shelf.turn(&old, false, 1, 2);
+        assert_eq!(shelf.page, 1);
+        shelf.token = Arc::new(());
+        shelf.turn(&old, false, 1, 0);
+        assert_eq!(shelf.page, 1);
+        let fresh = shelf.token.clone();
+        shelf.turn(&fresh, false, 1, 0);
+        assert_eq!(shelf.page, 0);
     }
 }

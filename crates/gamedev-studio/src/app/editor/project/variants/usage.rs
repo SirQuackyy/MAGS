@@ -189,7 +189,7 @@ impl StudioApp {
             token: Some(token),
             ..Usage::default()
         };
-        v.confirm = None;
+        v.decision = Decision::default();
         cx.notify();
         let back = root.clone();
         let expected = receipt.clone();

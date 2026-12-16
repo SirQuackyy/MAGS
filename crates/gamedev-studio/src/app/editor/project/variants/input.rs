@@ -524,7 +524,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "pending":v.history.pending.as_ref().map(|p|&p.item.sha256),
                 "receipt":v.history.receipts.first().map(|(_,r)|&r.commit),
                 "current":v.history.current, "history":v.history.receipts.len(),
-                "confirm":v.confirm.is_some(), "error":v.error, "message":v.notice,
+                "confirm":v.decision.pending.is_some(), "error":v.error, "message":v.notice,
                 "maps":view.is_some_and(|v|v.variant_maps()),"grid":view.is_some_and(|v|v.variant_grid()),"live":e.connected,"seq":e.picture.as_ref().map(|p|p.seq),"unity":v.unity.as_ref().map(|u|&u.note),
                 "ready":v.ready(cx),"scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
             });

@@ -69,7 +69,7 @@ impl StudioApp {
         let token = Arc::new(());
         let key = Arc::downgrade(&token);
         v.geometry.open = false;
-        v.confirm = None;
+        v.decision = Decision::default();
         v.audit = Some(Audit {
             sha: sha.clone(),
             tier,

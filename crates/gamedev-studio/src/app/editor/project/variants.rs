@@ -39,7 +39,7 @@ pub(in crate::app::editor) struct Variants {
     plane: channels::Plane,
     enlarged: bool,
     busy: Option<Arc<()>>,
-    confirm: Option<Act>,
+    decision: Decision,
     notice: Option<String>,
     error: bool,
     unity: Option<verify::Check>,
@@ -56,6 +56,32 @@ enum Act {
     Stage,
     Discard,
     Approve,
+}
+
+// A click carries the exact generation of controls that was painted. Repeated
+// clicks on "Approve…" must never count as a click on "Confirm import".
+#[derive(Default)]
+struct Decision {
+    controls: Arc<()>,
+    pending: Option<Act>,
+}
+
+impl Decision {
+    fn submit(&mut self, shown: &Arc<()>, action: Act) -> bool {
+        if !Arc::ptr_eq(shown, &self.controls) || self.pending.is_some_and(|p| p != action) {
+            return false;
+        }
+        let execute = action == Act::Stage || self.pending == Some(action);
+        self.controls = Arc::new(());
+        self.pending = (!execute).then_some(action);
+        execute
+    }
+
+    fn cancel(&mut self, shown: &Arc<()>) {
+        if Arc::ptr_eq(shown, &self.controls) {
+            *self = Self::default();
+        }
+    }
 }
 
 impl Variants {
@@ -113,7 +139,7 @@ impl Variants {
         if (1..=3).contains(&index) {
             self.compare = index;
         }
-        self.confirm = None;
+        self.decision = Decision::default();
         if set.kind != AssetKind::Sprite {
             let viewer = self
                 .viewer
@@ -199,6 +225,17 @@ impl StudioApp {
         expected: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.load_variant_family(path, mode, expected, None, cx);
+    }
+
+    fn load_variant_family(
+        &mut self,
+        path: PathBuf,
+        mode: Option<bool>,
+        expected: Option<String>,
+        resume: Option<(forge::Origin, i64)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.output_root() else {
             return;
         };
@@ -223,6 +260,14 @@ impl StudioApp {
                     } else {
                         forge::History::default()
                     };
+                    if let Some((shown, revision)) = resume {
+                        ensure!(
+                            history.pending.as_ref().is_some_and(|p| {
+                                p.origin == shown && p.item.revision == revision
+                            }),
+                            "This staged revision changed. Reload to review the current version."
+                        );
+                    }
                     let set = recipe::build(&root, path, &history, mode, expected.as_deref())?;
                     anyhow::Ok((set, history))
                 })
@@ -260,7 +305,7 @@ impl StudioApp {
         .detach();
     }
 
-    fn variant_action(&mut self, action: Act, cx: &mut Context<Self>) {
+    fn variant_action(&mut self, action: Act, shown: &Arc<()>, cx: &mut Context<Self>) {
         let Some(root) = self.output_root() else {
             return;
         };
@@ -301,12 +346,10 @@ impl StudioApp {
             Act::Discard if draft.is_none() => return,
             _ => {}
         }
-        if action != Act::Stage && v.confirm != Some(action) {
-            v.confirm = Some(action);
+        if !v.decision.submit(shown, action) {
             cx.notify();
             return;
         }
-        v.confirm = None;
         let token = Arc::new(());
         v.busy = Some(token.clone());
         v.notice = None;
@@ -527,7 +570,7 @@ impl StudioApp {
         let selected = &set.takes[v.selected];
         // Show the complete image and keep both decisions in reach on a laptop.
         // Cancel returns to the same channel, crop and variant.
-        let deciding_image = v.confirm.is_some() && set.kind == AssetKind::Sprite;
+        let deciding_image = v.decision.pending.is_some() && set.kind == AssetKind::Sprite;
         let height = if deciding_image {
             (self.nav.window_height - 530.).clamp(110., 250.)
         } else if v.enlarged {
@@ -901,8 +944,9 @@ impl StudioApp {
             } else {
                 primary(tag, text, 0x3569dd).text_color(rgb(0xffffff))
             };
+            let shown = v.decision.controls.clone();
             measure(self, tag, btn)
-                .on_click(cx.listener(move |s, _, _, cx| s.variant_action(act, cx)))
+                .on_click(cx.listener(move |s, _, _, cx| s.variant_action(act, &shown, cx)))
         };
         if let Some(p) = &v.history.pending {
             let (branch, head) = p.plan.base().unwrap();
@@ -932,7 +976,8 @@ impl StudioApp {
                         ))),
                 )
                 .child(div().text_xs().child(change.destination.clone()));
-            if let Some(action_type) = v.confirm {
+            if let Some(action_type) = v.decision.pending {
+                let shown = v.decision.controls.clone();
                 let (note, cta) = match action_type {
                     Act::Discard => ("Remove only the staged copy?", "Discard copy"),
                     _ if restore => ("Restore the existing Git receipt?", "Restore receipt"),
@@ -946,8 +991,8 @@ impl StudioApp {
                         .justify_end()
                         .child(
                             measure(self, "cancel", button("variant-cancel", "Cancel", MUTED))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.editor.variants.confirm = None;
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.editor.variants.decision.cancel(&shown);
                                     cx.notify();
                                 })),
                         )
@@ -1062,5 +1107,49 @@ impl StudioApp {
                 .child(label(receipt.destination.clone()).text_xs());
         }
         Some(panel)
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_first_click_cannot_confirm_or_repeat_an_import_or_discard() {
+        for action in [Act::Approve, Act::Discard] {
+            let mut decision = Decision::default();
+            let opening = decision.controls.clone();
+            assert!(!decision.submit(&opening, action));
+            assert!(!decision.submit(&opening, action));
+            assert_eq!(decision.pending, Some(action));
+
+            let confirm = decision.controls.clone();
+            assert!(decision.submit(&confirm, action));
+            assert!(!decision.submit(&confirm, action));
+            assert_eq!(decision.pending, None);
+        }
+    }
+
+    #[test]
+    fn cancelled_or_replaced_prompts_cannot_act_on_a_new_review() {
+        let mut decision = Decision::default();
+        let opening = decision.controls.clone();
+        assert!(!decision.submit(&opening, Act::Approve));
+        let old = decision.controls.clone();
+        decision.cancel(&old);
+        let again = decision.controls.clone();
+        assert!(!decision.submit(&again, Act::Approve));
+        let fresh = decision.controls.clone();
+        decision.cancel(&old);
+        assert!(!decision.submit(&old, Act::Approve));
+        assert!(!decision.submit(&fresh, Act::Discard));
+        assert_eq!(decision.pending, Some(Act::Approve));
+        // A new variant selection replaces the controls even for identical bytes.
+        decision = Decision::default();
+        assert!(!decision.submit(&fresh, Act::Approve));
+        assert!(decision.pending.is_none());
+        let stage = decision.controls.clone();
+        assert!(decision.submit(&stage, Act::Stage));
+        assert!(!decision.submit(&stage, Act::Stage));
     }
 }
