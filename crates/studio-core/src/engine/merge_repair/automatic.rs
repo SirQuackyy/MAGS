@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::process::Stdio;
 
 fn negative_qa(summary: &str) -> bool {
-    summary.lines().any(|line| {
+    super::super::qa_hold::rejects_integration(summary) || summary.lines().any(|line| {
         let line = line.to_ascii_lowercase();
         let line = line.trim_matches(|c: char| !c.is_alphanumeric());
         (line.contains("verdict")
@@ -19,6 +19,7 @@ fn negative_qa(summary: &str) -> bool {
                 "no-go",
                 "not ready",
                 "needs review",
+                "needs_review",
                 "inconclusive",
             ]
             .iter()

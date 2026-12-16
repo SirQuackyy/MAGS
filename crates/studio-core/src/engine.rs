@@ -45,6 +45,7 @@ mod diagnosis;
 mod dispatch;
 mod parallel_tasks;
 mod evidence;
+mod qa_hold;
 mod slots;
 mod project_graph;
 mod verification;
@@ -2496,12 +2497,14 @@ impl Studio {
         };
         use merge_checks::{Check,Gate};
         let prepared=(||->Result<_>{
+            let tasks = self.db.tasks(idea)?;
+            anyhow::ensure!(tasks.iter().all(|(n,_,_)|n.status==TaskStatus::Done),"Unfinished tasks");
+            qa_hold::require_clear(&tasks)?;
             let c=self.worktrees.candidate(idea)?;
             self.prepare_private(idea,&c)?;
             let repo=git2::Repository::open(&self.paths.root)?;
             let base=repo.head()?.peel_to_commit()?.id().to_string();
             let reviews=self.db.review_items(None)?;
-            anyhow::ensure!(self.db.tasks(idea)?.iter().all(|(n,_,_)|n.status==TaskStatus::Done),"Unfinished tasks");
             Ok((c,base,reviews))
         })();
         let (candidate,base,reviews)=match prepared {Ok(v)=>v,Err(e)=>{self.blocked_checks(idea,e.to_string(),vec![Check::blocked(Gate::Integration)],None);return;}};

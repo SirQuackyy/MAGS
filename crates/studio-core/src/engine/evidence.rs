@@ -158,6 +158,7 @@ impl Studio {
         ))?;
         let row = self.db.idea(idea)?.context("Missing workflow")?;
         let tasks = self.db.tasks(idea)?;
+        super::qa_hold::require_clear(&tasks)?;
         let mut refs = std::collections::BTreeMap::new();
         for (node, _, _) in &tasks {
             ensure!(

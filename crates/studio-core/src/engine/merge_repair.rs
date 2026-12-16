@@ -341,12 +341,7 @@ impl Studio {
             .meta_get(&format!("merge-blocked:{id}"))?
             .context("No blocked merge")?;
         let (kind, role) = reason(&msg);
-        let qa = nodes.iter().any(|(t, _, summary)| {
-            t.role == Role::QaTelemetry
-                && format!("{summary:?}")
-                    .to_ascii_lowercase()
-                    .contains("verdict — fail")
-        });
+        let qa = super::qa_hold::require_clear(&nodes).is_err();
         let binding = digest(&serde_json::to_string(&(
             id,
             msg,
@@ -382,7 +377,7 @@ impl Studio {
             return Ok(seed);
         };
         let mut v: RepairView = serde_json::from_str(&raw)?;
-        if v.id != id || v.binding != seed.binding {
+        if v.id != id || v.binding != seed.binding || v.qa != seed.qa {
             return Ok(seed);
         }
         if matches!(v.stage.as_str(), "working" | "checking") && !self.executing.lock().contains(id)

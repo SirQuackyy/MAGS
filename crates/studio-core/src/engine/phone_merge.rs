@@ -641,6 +641,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completed_qa_hold_revokes_an_offer_and_survives_rechecking() {
+        let (_dir, s, id) = fixture().await;
+        let before = s.verified(&id).unwrap();
+        let tasks = s.db.tasks(&id).unwrap();
+        s.db.set_task_summary(&id, "review", "**Result — FAIL. Hold integration.**\n705 checks passed.").unwrap();
+        assert!(!s.qa_allows_automatic_merge(&id));
+        assert!(s.merge_offer(&id).is_err());
+        let error = s.clone().check_finished_merge(&id).await.unwrap_err();
+        assert!(error.to_string().contains("QA held integration"), "{error:#}");
+        assert!(s.repair_view(&id).unwrap().qa);
+        assert!(s.verified(&id).is_err());
+        assert!(s.db.meta_get(&format!("merge-done:{id}")).unwrap().is_none());
+        assert_eq!(s.companion_merge_checks()[0]["state"], "blocked");
+        let after = s.db.tasks(&id).unwrap();
+        assert_eq!(after[0].0.status, TaskStatus::Done);
+        assert_eq!(after[0].0.attempts, tasks[0].0.attempts);
+        // Replacing the verdict alone does not restore the previous approval.
+        s.db.set_task_summary(&id, "review", "Result: PASS").unwrap();
+        assert!(s.verified(&id).is_err());
+        assert_eq!(s.phone_pin(&id).unwrap(), serde_json::to_string(&(
+            before.inputs.branch, before.inputs.base, before.head
+        )).unwrap());
+    }
+
+    #[tokio::test]
     async fn reviewed_merge_is_bound_to_both_commits_and_undo_works() {
         let (dir, s, id) = fixture().await;
         let plan = s.merge_offer(&id).unwrap();
