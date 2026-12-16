@@ -294,6 +294,15 @@ pub(super) fn format_key(command: Command, raw: &str) -> String {
         .join("+")
 }
 
+// The active project can change between the last editor tick and this key.
+fn save_as_origin(
+    project: Option<&std::path::Path>,
+    lab: Option<&std::path::Path>,
+    attached: Option<&std::path::Path>,
+) -> bool {
+    project.xor(lab).is_some_and(|root| Some(root) == attached)
+}
+
 fn resolve(k: &gpui::Keystroke) -> Option<Command> {
     profile::resolve(k)
 }
@@ -1100,6 +1109,21 @@ impl StudioApp {
                     && (self.tab == Tab::Home || e.dock.scene_focus)
                     && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector) =>
             {
+                let args = if cmd == Command::SaveAs {
+                    let active = self.backend.studio();
+                    if !save_as_origin(
+                        active.as_ref().map(|s| s.paths.root.as_path()),
+                        e.lab.as_deref(),
+                        e.link.as_ref().map(|l| l.root.as_path()),
+                    ) || e.state["playing"] != false || e.drag.is_some() || !e.connected || e.busy {
+                        e.message = "Save As needs the active project's idle Unity Editor.".into();
+                        cx.notify();
+                        return;
+                    }
+                    json!({"expectedEpoch":e.state["epoch"]})
+                } else {
+                    json!({})
+                };
                 e.object(
                     match cmd {
                         Command::Undo => "undo",
@@ -1107,7 +1131,7 @@ impl StudioApp {
                         Command::Save => "save",
                         _ => "saveAs",
                     },
-                    json!({}),
+                    args,
                 );
             }
             _ => e.message = "Unavailable in this context".into(),
@@ -1191,4 +1215,16 @@ mod tests {
             Some(Command::SaveAs)
         );
     }
+}
+
+#[test]
+fn save_as_never_routes_to_another_project_or_ambiguous_lab() {
+    let first = Some(std::path::Path::new("project-a"));
+    let second = Some(std::path::Path::new("project-b"));
+    assert!(save_as_origin(first, None, first));
+    assert!(save_as_origin(None, first, first));
+    assert!(!save_as_origin(first, None, second));
+    assert!(!save_as_origin(first, second, first));
+    assert!(!save_as_origin(None, None, None));
+    assert!(!save_as_origin(first, None, None));
 }

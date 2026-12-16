@@ -1,6 +1,7 @@
 //! Native GPUI dispatch in the marked lab only. These events stay in this
 //! window. The harness never injects a key into macOS or the user's Editor.
 use super::*;
+mod save_as;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
@@ -117,6 +118,10 @@ impl StudioApp {
             && self.backend.studio().is_none()
         {
             self.check_music_keys(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("save-as") {
+            self.check_save_as(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("materials") {

@@ -104,8 +104,20 @@ impl EditorSession {
         {
             args["owner"] = json!(self.stream_owner);
         }
+        let save_as = name == "editor_objects" && args["action"] == "saveAs";
+        let original_revision = if save_as {
+            ensure!(
+                self.epoch.as_deref().is_some_and(|epoch| !epoch.is_empty() && args["expectedEpoch"] == epoch),
+                "Editor changed. Refresh before using Save As."
+            );
+            Some(args["revision"].as_u64().context("Refresh the scene before using Save As.")?)
+        } else {
+            None
+        };
         let opts = CallOptions {
             timeout: Duration::from_secs(match name {
+                // Unity's modal destination chooser waits for the user on the main thread.
+                "editor_objects" if save_as => 120,
                 "run_tests" => 120,
                 "play_mode" => 45,
                 _ => 6,
@@ -116,7 +128,15 @@ impl EditorSession {
         let start = Instant::now();
         let reply = self.bridge.call_live(name, args, &opts).await?;
         tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
-        reply.into_result()
+        let value = reply.into_result()?;
+        if let Some(before) = original_revision {
+            ensure!(
+                value["epoch"].as_str() == self.epoch.as_deref()
+                    && value["revision"].as_u64().is_some_and(|revision| revision > before),
+                "Save As unconfirmed. Check the scene in Unity before saving again."
+            );
+        }
+        Ok(value)
     }
 }
 
