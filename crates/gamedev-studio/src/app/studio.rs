@@ -329,7 +329,11 @@ impl StudioApp {
                 button(SharedString::from(format!("check-merge-{id}")), "Recheck merge", ACCENT)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(studio) = this.backend.studio() {
-                            studio.rerun_merge_queue(check_id.clone());
+                            if let Ok(plan) = studio.repair_view(&check_id) {
+                                this.backend.spawn("merge recovery",studio.repair_command(check_id.clone(),"repair-recheck".into(),plan.digest(),String::new(),None));
+                            } else {
+                                studio.rerun_merge_queue(check_id.clone());
+                            }
                         }
                         cx.notify();
                     }))))
