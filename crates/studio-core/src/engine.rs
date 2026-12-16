@@ -1271,6 +1271,12 @@ impl Studio {
             let tasks: Vec<_> = self.db.tasks(&idea)?.into_iter().map(|(n, _, _)| n).collect();
             let merge_done = self.db.meta_get(&format!("merge-done:{idea}"))?.is_some();
             let executing = self.executing.lock().contains(&idea);
+            if !executing && !merge_done && p.auto_resolve_conflicts
+                && self.db.meta_get(&format!("merge-blocked:{idea}"))?.is_some()
+                && tasks.iter().all(|t| t.status == TaskStatus::Done) {
+                needs_human.push(format!("{idea}: merge review needs your input"));
+                continue;
+            }
             match autopilot::idea_outcome(row.gate, &tasks, merge_done, executing) {
                 Outcome::InProgress => {}
                 Outcome::NeedsHuman(why) => {
@@ -1820,6 +1826,11 @@ impl Studio {
             let (done, total) = dag.progress();
             if done == total && total > 0 {
                 self.clone().merge_queue(&idea, true).await;
+                // Keep ownership until the entire repair and recheck have settled.
+                // Never sweep pre-existing reviews or restart completed tasks.
+                if self.cfg.read().autopilot.auto_resolve_conflicts {
+                    self.clone().resolve_new_block(&idea).await;
+                }
             } else {
                 self.log(Level::Warn, "scheduler", format!("{idea}: finished with {done}/{total} tasks done"));
                 self.toast("Feature finished with failures", &format!("{idea}: {done}/{total} tasks done"));
@@ -2445,7 +2456,7 @@ impl Studio {
                     let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
-                    if autopilot::should_auto_merge(&tasks, &ap, clean) && !crate::models::auto_merge_blocked(&self.db, idea) {
+                    if autopilot::should_auto_merge(&tasks, &ap, clean) && self.qa_allows_automatic_merge(idea) && !crate::models::auto_merge_blocked(&self.db, idea) {
                         self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (QA passed, tree clean)"));
                         let _ = self.merge_to_main(idea);
                     }

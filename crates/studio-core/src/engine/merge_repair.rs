@@ -1,5 +1,6 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
+mod automatic;
 mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
@@ -36,6 +37,8 @@ pub struct RepairView {
     pub draft: Option<draft::Draft>,
     #[serde(default)]
     pub composer: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation: Vec<String>,
 }
 impl RepairView {
     pub fn digest(&self) -> String {
@@ -356,6 +359,7 @@ impl Studio {
             task: String::new(),
             draft: None,
             composer: true,
+            validation: vec![],
         })
     }
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
@@ -601,7 +605,7 @@ impl Studio {
         }
         let result = self
             .clone()
-            .perform_repair(&prior, &op, ticket, &body)
+            .perform_repair(&prior, &op, ticket, &body, false)
             .await;
         self.executing.lock().remove(&id);
         if result.is_err() {
@@ -620,6 +624,7 @@ impl Studio {
         op: &str,
         ticket: Option<String>,
         feedback: &str,
+        automatic: bool,
     ) -> Result<()> {
         let id = &prior.id;
         let mut v = self.repair_seed(id)?;
@@ -701,6 +706,12 @@ impl Studio {
                         outcome?;
                         bail!("Files changed during review")
                     }
+                    if scan.agent == "patch"
+                        && self.paths.is_unity_project()
+                        && (automatic || self.cfg.read().autopilot.validate_unity_drafts)
+                    {
+                        self.validate_unity_patch(&mut scan).await?;
+                    }
                     return self.save_repair(&scan);
                 }
                 self.assess_repair(&mut scan, false).await?;
@@ -726,6 +737,9 @@ impl Studio {
                 );
                 return self.save_repair(&scan);
             }
+            if automatic {
+                self.authorize_auto(prior)?;
+            }
             if prior.agent == "patch" {
                 self.check_draft(prior)?;
             }
@@ -742,6 +756,7 @@ impl Studio {
                 } else {
                     scan.clone()
                 };
+                let prior_for_check = automatic.then(|| prior.clone());
                 v = tokio::task::spawn_blocking(move || -> Result<RepairView> {
                     let _guard = s.checkout_lock.lock();
                     let folder = s
@@ -755,6 +770,9 @@ impl Studio {
                         s.scan_repair(&record.id)?.snapshot == record.snapshot,
                         "Changed after backup"
                     );
+                    if automatic {
+                        s.authorize_auto(prior_for_check.as_ref().context("No approved draft")?)?;
+                    }
                     park(&folder, &record.files, &saved)?;
                     Ok(record)
                 })
@@ -772,7 +790,7 @@ impl Studio {
         if op == "repair-apply" && matches!(prior.agent.as_str(), "resolve" | "patch") {
             self.approved_repair.lock().insert(id.clone(), v.clone());
         }
-        self.clone().merge_queue(id, false).await;
+        self.clone().merge_queue(id, automatic).await;
         self.approved_repair.lock().remove(id);
         if self.db.meta_get(&format!("merge-done:{id}"))?.is_some()
             && self.db.meta_get(&format!("merge-blocked:{id}"))?.is_none()

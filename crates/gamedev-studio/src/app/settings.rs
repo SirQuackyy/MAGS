@@ -631,6 +631,8 @@ impl StudioApp {
             toggle("s-ap-on", "Autopilot enabled (works through the Backlog)", d.autopilot.enabled, |c| c.autopilot.enabled = !c.autopilot.enabled),
             toggle("s-ap-approve", "Auto-approve blueprints with no blocker/major findings within the limits", d.autopilot.auto_approve_blueprints, |c| c.autopilot.auto_approve_blueprints = !c.autopilot.auto_approve_blueprints),
             toggle("s-ap-accept", "Auto-accept assets that passed with zero warnings", d.autopilot.auto_accept_passing_assets, |c| c.autopilot.auto_accept_passing_assets = !c.autopilot.auto_accept_passing_assets),
+            toggle("s-ap-resolve", "Auto-resolve new merge conflicts · back up local work, test Unity drafts and accept verified repairs", d.autopilot.auto_resolve_conflicts, |c| c.autopilot.auto_resolve_conflicts = !c.autopilot.auto_resolve_conflicts),
+            toggle("s-ap-draft-qa", "Also run Unity compilation and tests on manual drafts before review", d.autopilot.validate_unity_drafts, |c| c.autopilot.validate_unity_drafts = !c.autopilot.validate_unity_drafts),
             toggle("s-ap-merge", "Auto-merge into my project when QA passed and the tree is clean", d.autopilot.auto_merge_to_main, |c| c.autopilot.auto_merge_to_main = !c.autopilot.auto_merge_to_main),
             toggle("s-ap-quick", "Route small tweaks to Quick Edit automatically", d.autopilot.quick_edit_auto, |c| c.autopilot.quick_edit_auto = !c.autopilot.quick_edit_auto),
             toggle("s-ap-stop", "Stop the autopilot after the first failure", d.autopilot.stop_on_failure, |c| c.autopilot.stop_on_failure = !c.autopilot.stop_on_failure),

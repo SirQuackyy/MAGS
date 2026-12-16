@@ -1669,7 +1669,6 @@ private struct MergeRecovery:View {
     @State private var showAll=false
     @State private var showOptions=false
     @State private var search=""
-    @State private var openDiff:Int?
     @State private var previousSnapshot=""
     @State private var editingFeedback=false
     @State private var feedback=""
@@ -1703,11 +1702,11 @@ private struct MergeRecovery:View {
             } else if host?.online != true {
                 Label("Waiting for the owning desktop to reconnect. Your work is saved.",systemImage:"desktopcomputer.trianglebadge.exclamationmark")
             } else if let request,request.pending {
-                progress(offer?.stage=="checking" ? "Checking the merge…":offer?.stage=="working" && request.receipt?.state != "started" ? "Review in progress…":request.progress, since:request.sent)
+                progress(offer?.stage=="checking" ? (verified?.validation?.last ?? "Checking the merge…"):offer?.stage=="working" && request.receipt?.state != "started" ? "Review in progress…":request.progress, since:request.sent)
             } else if submitting {
                 progress("Sending to cloud…")
             } else if let o=offer,o.busy || o.stage=="passed" {
-                progress(o.inboxLabel)
+                progress(verified?.validation?.last ?? o.inboxLabel)
             } else if let v=verified,let o=offer {
                 summary(v)
                 if let error=request?.error,request?.original==o.digest {Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)}
@@ -1729,7 +1728,7 @@ private struct MergeRecovery:View {
         .task(id:revision+String(reload)){await load()}
         .task(id:peerKey+revision+target){await loadAdvice()}
         .onChange(of:revision){_,_ in
-            approval=nil;showApproval=false;showAll=false;search="";showOptions=false;openDiff=nil
+            approval=nil;showApproval=false;showAll=false;search="";showOptions=false
             if cloudJob.isEmpty { status="" }
         }
     }
@@ -1763,6 +1762,10 @@ private struct MergeRecovery:View {
                 Label(v.stage=="remaining" ? "A check still needs attention":"Review stopped. Inspect the current files to continue.",systemImage:"exclamationmark.circle").foregroundStyle(.orange)
             }
             if v.draft==nil {Text(v.explanation).font(.subheadline)}
+            ForEach(v.validation ?? [], id:\.self) { line in
+                Label(line, systemImage:line.contains("passed") ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(line.contains("passed") ? Color.green : Color.orange)
+            }
             if v.qa {Label("QA failed · See completed tasks for details",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)}
             if !v.recommendation.isEmpty {Text(v.recommendation).font(.subheadline)}
             if !v.findings.isEmpty {Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)}
@@ -1928,29 +1931,21 @@ private struct MergeRecovery:View {
                     }
                 }
             }
-            if let row,!row.diff.isEmpty {
-                let inline=v.files.count<=4 && row.diff.utf8.count<1800
-                if !inline {
-                    Button {
-                        openDiff = openDiff==i ? nil:i
-                    } label: {
-                        Label(openDiff==i ? "Hide code changes":"Show code changes",systemImage:openDiff==i ? "chevron.up":"chevron.down")
-                            .font(.footnote.weight(.medium)).frame(minHeight:36)
-                    }.buttonStyle(.borderless)
-                        .accessibilityHint(Text(file.path))
+            if let row,!row.diff.isEmpty,let draft=v.draft {
+                let base=(v.reason=="edits" ? "Task " : "Current ")+String((v.reason=="edits" ? draft.incoming : draft.parent).prefix(8))
+                let changes=draft.rows.compactMap { item -> CodeChange? in
+                    guard !item.diff.isEmpty,v.files.indices.contains(item.index) else {return nil}
+                    return CodeChange(path:v.files[item.index].path,patch:item.diff,base:base)
                 }
-                if inline || openDiff==i {
-                    Text(verbatim:row.diff).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
-                        .fixedSize(horizontal:false,vertical:true).padding(.vertical,5)
-                        .accessibilityLabel("Proposed diff for "+file.path+"\n"+row.diff)
-                }
+                ShowCodeChanges(file:CodeChange(path:file.path,patch:row.diff,base:base),files:changes)
+                    .id(revision+"|"+file.path)
             }
         }
         if !reviewing && search.isEmpty && v.files.count>4 {
             Button(showAll ? "Show fewer files":"Show all \(v.files.count) files"){showAll.toggle()}
         }
         if reviewing && !search.isEmpty {
-            Button("Clear search to review all \(v.files.count) files"){search="";openDiff=nil}
+            Button("Clear search to review all \(v.files.count) files"){search=""}
         }
         if reviewing && search.isEmpty {
             if v.agent=="patch" {
@@ -1972,7 +1967,7 @@ private struct MergeRecovery:View {
     }
     private func load() async {
         let key=revision
-        guard let o=offer,!o.busy,let session=host?.session else{return}
+        guard let o=offer,o.stage != "working",let session=host?.session else{return}
         do{
             let value=try await studio.repairDetail(o,feed:feed,scope:scope,session:session)
             guard !Task.isCancelled,key==revision else{return}
@@ -2296,19 +2291,6 @@ private struct MacMergeFile:View {
     @State private var store:ArtifactFiles?
     @State private var notice:String?
     @State private var loading=false
-    @State private var search=""
-    @State private var showContext=true
-    private struct Line:Identifiable {
-        let id:Int
-        let text:String
-        var tint:Color {
-            if text.hasPrefix("@@") || text.hasPrefix("diff ") || text.hasPrefix("index ") {return .cyan}
-            if text.hasPrefix("+"){return .signal}
-            if text.hasPrefix("-"){return .red}
-            return .primary
-        }
-    }
-    @State private var rows:[Line]=[]
     var body:some View {
         List {
             Section {
@@ -2331,37 +2313,11 @@ private struct MacMergeFile:View {
                 } footer:{Text("Only the version matching the proposed Git file can open here.")}
             }
             if let patch=change.patch {
+                let file=CodeChange(path:change.path,patch:patch,base:"Current")
                 Section {
-                    if patch.utf8.count>1100 {
-                        TextField("Find in diff",text:$search)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
-                    Toggle("Show surrounding lines",isOn:$showContext)
-                    ForEach(rows){line in
-                        Text(verbatim:line.text).font(.system(.caption,design:.monospaced))
-                            .foregroundStyle(line.tint)
-                            .textSelection(.enabled).lineSpacing(2)
-                            .listRowInsets(EdgeInsets(top:3,leading:10,bottom:3,trailing:10))
-                            .listRowSeparator(.hidden)
-                    }
-                    if rows.isEmpty { Text("No matching lines").foregroundStyle(.secondary) }
-                } header:{
+                    ShowCodeChanges(file:file,files:[file])
+                } header: {
                     Text("+\(change.insertions) added  −\(change.deletions) removed")
-                }
-                .task(id:search+(showContext ? "1":"0")) {
-                    let query=search
-                    let context=showContext
-                    let parsed=await Task.detached(priority:.userInitiated){
-                        let lines=patch.components(separatedBy:"\n")
-                        let start=lines.firstIndex(where:{$0.hasPrefix("@@")}) ?? 0
-                        return lines.enumerated().compactMap{offset,text -> Line? in
-                            guard offset>=start else{return nil}
-                            guard context || text.hasPrefix("+") || text.hasPrefix("-") || text.hasPrefix("@@") else {return nil}
-                            guard query.isEmpty || text.localizedCaseInsensitiveContains(query) else{return nil}
-                            return Line(id:offset,text:text)
-                        }
-                    }.value
-                    if !Task.isCancelled {rows=parsed}
                 }
             } else if change.status=="deleted" {
                 Label("This binary file will be removed.",systemImage:"trash").foregroundStyle(.orange)

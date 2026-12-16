@@ -1,4 +1,4 @@
-# Merge recovery in MAGS 51
+# Merge recovery in MAGS 53
 
 Open **Workflows → Merge blocked** on the desktop or **Review → the blocked workflow** in Companion. The desktop that owns the checkout handles repairs. A paused, cancelled, discarded, deleted or merged workflow cannot start recovery.
 
@@ -9,6 +9,24 @@ Open **Workflows → Merge blocked** on the desktop or **Review → the blocked 
 3. If the agent asks a question, reply with the behavior you want. A question cannot be applied. When a draft is ready, choose **Review proposed changes**. Each file shows which version is proposed and why. For local edits, the diff shows what the draft adds to the integrated task version. For a branch conflict, it shows changes from the current branch. Check any local files marked for backup only.
 4. Use **Ask a question or request changes** to discuss or revise the draft. The proposal stays separate from your checkout until you confirm **Accept edits and recheck**. The desktop verifies the exact versions again, backs up uncommitted work before setting it aside, applies the reviewed resolution to the role branch and runs normal integration checks. Both parent commits remain in Git. Completed tasks keep their progress.
 5. Check any remaining blockers. A workflow can have several conflicting branches. Review the final merge separately after the checks pass. A completed QA task can still report a failed verdict.
+
+## Reading a proposal
+
+Choose **Show code changes** from a proposed file. The left side is the task version for uncommitted edits, or the current role branch for branch conflicts. The right side is the agent’s proposed result. Switch between a unified view and two columns. The line numbers, highlighted words and change arrows help locate each edit. Use the file picker to compare other changes. Companion also has search, text size, wrapping and context controls. The preview is read-only. Go back to the review to ask a question, request changes or confirm the draft.
+
+## Automatic conflict resolution
+
+On the desktop that runs your workflows, open **Settings → Automation**, turn on **Auto-resolve new merge conflicts** and save. The setting starts off and applies to new scheduler conflicts across projects on that desktop. It can use provider credits and run project code in Unity. Use it with trusted projects. Existing reviews still require your decision.
+
+For a supported task conflict or local edit, MAGS asks the agent for a draft, checks the exact source revisions and backs up local work before applying a verified repair. It reruns the integration checks and can address a different blocker on the next pass. It stops for questions, stale or repeating conflicts, missing evidence, failed QA, or permission and budget restrictions. Team approval rules still apply. No completed task is sent back to the scheduler.
+
+When **Autopilot** is enabled, successful integration lets the backlog continue. **Auto-merge into my project** controls the separate final merge. Leave that off to review the final result yourself.
+
+## Unity progress
+
+Automatic repair in a Unity project requires batch mode and a matching Editor. To check manual drafts too, turn on **Also run Unity compilation and tests on manual drafts before review** in **Settings → Automation**. MAGS creates a temporary project from the proposed sources and runs compilation, EditMode and PlayMode in order. Each stage updates the review. The check has no fixed overall time limit. Provider stalls, cancellation, Editor failures and changed inputs can still interrupt it. The owner keeps logs and XML under `.gamedev-studio/repair-checks/` in the project.
+
+Empty, skipped, incomplete or failing suites prevent automatic acceptance. You can still inspect a manual proposal and its evidence. These checks cover the proposed task combination. Final integration checks and project-specific acceptance such as independent multiplayer, target hardware or visual QA remain separate.
 
 ## Other options
 

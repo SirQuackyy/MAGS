@@ -434,6 +434,9 @@ impl StudioApp {
         }
         if plan.qa { line = line.child(chip("QA failed",WARN)); }
         panel=panel.child(line);
+        for entry in &plan.validation {
+            panel=panel.child(hint(entry.clone()));
+        }
         if busy { return panel.child(hint("You can leave this view. Completed tasks stay saved.")); }
         panel=panel.child(hint(if reviewing {
             if plan.agent=="patch" {
@@ -513,7 +516,14 @@ impl StudioApp {
                     panel=panel.child(div().flex().flex_wrap().gap_2().child(chip(label,BLUE)).child(hint(file.path.clone())))
                         .child(hint(row.why.clone()));
                     if !row.diff.is_empty(){
-                        panel=panel.child(div().px_2().py_1().bg(rgb(BG)).text_xs().child(row.diff.clone()));
+                        let (idea,revision)=(id.to_owned(),digest.clone());
+                        panel=panel.child(div().flex().child(button(SharedString::from(format!("draft-preview-{id}-{i}")),"Show code changes",ACCENT)
+                            .on_click(cx.listener(move|this,_,_,cx|{
+                                this.nav.repair_confirm=None;
+                                this.nav.repair_preview=this.backend.studio().and_then(|s|s.repair_view(&idea).ok())
+                                    .filter(|v|v.digest()==revision).and_then(|v|super::repair_diff::Preview::new(&v,i,this.nav.window_width>=1050.));
+                                cx.notify();
+                            }))));
                     }
                     continue;
                 }

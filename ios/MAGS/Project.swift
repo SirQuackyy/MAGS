@@ -1809,6 +1809,7 @@ struct RepairDetail:Decodable {
     }
     let draft:DraftReview?
     let composer:Bool?
+    let validation:[String]?
     var validDraft:Bool {
         guard let draft else{return agent != "patch" && agent != "question"}
         guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),

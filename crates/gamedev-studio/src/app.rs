@@ -25,6 +25,7 @@ mod cutscenes;
 mod animator;
 mod vfx;
 mod diff_view;
+mod repair_diff;
 mod knowledge;
 mod local_models;
 mod editor_chat;
@@ -1885,6 +1886,7 @@ impl Render for StudioApp {
             .child(div().flex_1().min_h_0().flex().child(sidebar).child(content))
             .child(self.toasts(cx))
             .children(review)
+            .children(self.repair_lens(cx))
             .children(scene_overlay)
             .children(sheet)
             .children(whats_new)

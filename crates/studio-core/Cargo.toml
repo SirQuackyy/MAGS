@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+tempfile.workspace = true
 studio-proc.workspace = true
 studio-templates.workspace = true
 # golden-image comparison (`golden` merge gate) — studio-media has no studio-core dependency.
@@ -57,4 +58,3 @@ tauri-winrt-notification.workspace = true
 [dev-dependencies]
 # Validates our wire messages against the official app-server JSON Schema (tests only).
 jsonschema = { version = "0.65", default-features = false }
-tempfile.workspace = true

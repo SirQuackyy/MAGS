@@ -252,6 +252,10 @@ pub struct AutopilotConfig {
     pub auto_accept_passing_assets: bool,
     /// Merge finished features into your project's current branch (local only) when QA passed and the tree is clean.
     pub auto_merge_to_main: bool,
+    /// Resolve new task-branch conflicts on the owning desktop. Never implies main approval.
+    pub auto_resolve_conflicts: bool,
+    /// Validate manually requested drafts in an isolated Unity project before review.
+    pub validate_unity_drafts: bool,
     /// Route short "tweak" prompts (e.g. "increase jump height to 7") to Quick Edit without the `quick:` prefix.
     pub quick_edit_auto: bool,
     /// Stop launching backlog items after the first failure.
@@ -268,6 +272,8 @@ impl Default for AutopilotConfig {
             max_assets: 6,
             auto_accept_passing_assets: false,
             auto_merge_to_main: false,
+            auto_resolve_conflicts: false,
+            validate_unity_drafts: false,
             quick_edit_auto: false,
             stop_on_failure: true,
         }
