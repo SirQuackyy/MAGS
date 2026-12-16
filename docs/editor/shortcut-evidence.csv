@@ -12,7 +12,7 @@ K10,Document,Save,Ctrl+S,Cmd+S,partial,panels-final.log · scene Save only
 K11,Document,Save As,Ctrl+Shift+S,Cmd+Shift+S,partial,combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser
 K12,Document,New scene,Ctrl+N,Cmd+N,guard only,combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open.
 K13,Document,Open scene,Ctrl+O,Cmd+O,guard only,combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open.
-K14,Hierarchy / Project,Rename selection,F2,Return / F2,guard only,combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open.
+K14,Hierarchy / Project,Rename selection,F2,Return / F2,partial,"combined64/rename-unity/native1/input.log · Attached Hierarchy F2, cancel, rename, Ctrl+Z and Ctrl+Shift+Z on one of two same-name prefabs. ID and pose survived reopen."
 K15,Hierarchy / Project,Delete selection,Delete,Cmd+Delete,guard only,combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open.
 K16,Hierarchy / Project,Create empty GameObject,Ctrl+Shift+N,Cmd+Shift+N,partial,final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation.
 K17,Hierarchy / Project,Select or extend range,Shift+Click,Shift+Click,guard only,combined64/studio67/keyboard_guards/input.log · Shift+click on a non-selectable control does not extend Hierarchy or Project selection.

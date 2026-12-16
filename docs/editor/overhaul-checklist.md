@@ -8,7 +8,7 @@ The reference is the graphite and cobalt design. Keep Studio as the default layo
 
 ## Phone and desktop
 
-[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 60 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 61 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
 
 ## What to do first
 
@@ -88,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 60 have partial Mac input evidence. The other 14 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 61 have partial Mac input evidence. The other 13 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -228,12 +228,13 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 
 - [x] Group loaded scenes, fold and unfold, filter by scene and ancestor, reveal parent and selection, and preserve identity across reordered results in a protocol fixture.
 - [ ] Verify handles under non-uniform parent transforms, clipping and mixed-DPI resizing. Add selection outline, multi-select and scene header controls.
-- [ ] Complete rename, reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As and unsupported handoff.
+- [x] Rename one selected prefab instance through F2 and the attached Editor, cancel a draft, Undo, Redo, save and reopen. Check the same-name sibling, pose, overrides and scene identity.
+- [ ] Complete reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As and unsupported handoff.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -247,7 +248,7 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 
 **Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
 
-**Evidence**  scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
+**Evidence**  combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
 
 ### M09 · Playtest and QA
 
@@ -399,13 +400,14 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 - [x] Drag the saved storyboard playhead across cuts, inspect the scheduled blend range and cue markers, stop at the final frame, step backwards and handle a missing board. Verify that switching to the palette releases the timeline controls.
 - [x] Use a shared storyboard playhead for five lanes with a silent local waveform. Navigate simultaneous cues, missing media, animation and exact subframe times in GPUI.
 - [x] In a disposable Unity project, import a planned Timeline with two overlapping audio cues, mixed sample rates and three signals. Inspect four frames and three independent assertions before and after a restart. Save once. The regular cameras use hard cuts.
-- [ ] Add trim, actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
+- [x] Edit cue boundaries in a draft, Undo and Redo the edit, and verify a reviewed local save. Reject a replacement with the same size and timestamp.
+- [ ] Add actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -477,7 +479,7 @@ Companion 60 passed an unsigned simulator build, 42 Swift checks and six JavaScr
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  combined64/swift.log · pages62/swift.log · pages62/phone/simulator.log · impact54/swift57.log · impact54/phone57/simulator.log · scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
+**Evidence**  combined64/swift61.log · combined64/phone61/verified.exit · combined64/swift.log · pages62/swift.log · pages62/phone/simulator.log · impact54/swift57.log · impact54/phone57/simulator.log · scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
 
 ### M22 · Build Profiles, permissions and parity
 
@@ -521,7 +523,7 @@ At `0b8df5c` the locked offline workspace run passed 1,645 tests with 19 ignored
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  impact54/studio66-tests.log · combined64/studio66-lfs.log · impact54/studio66-paint.log · combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
+**Evidence**  impact54/studio67-tests.log · combined64/studio67-replay.log · combined64/rename-unity/retest.log · impact54/studio66-tests.log · combined64/studio66-lfs.log · impact54/studio66-paint.log · combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 
@@ -900,7 +902,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial · combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser |
 | K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
-| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | partial · combined64/rename-unity/native1/input.log · Attached Hierarchy F2, cancel, rename, Ctrl+Z and Ctrl+Shift+Z on one of two same-name prefabs. ID and pose survived reopen. |
 | K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial · final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
 | K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | guard only · combined64/studio67/keyboard_guards/input.log · Shift+click on a non-selectable control does not extend Hierarchy or Project selection. |

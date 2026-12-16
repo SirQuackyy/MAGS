@@ -763,6 +763,14 @@ Protocol 1 remains the control and recovery path. The opt-in interactive desktop
 
 The editor_objects command returns a bounded hierarchy snapshot, active scene, dirty state and authoritative selection. Use the supplied object ID, revision and epoch. GlobalObjectId identifies a saved object. A temporary handle expires with its Editor session. Select by ID. Pick additionally requires the snapshot tree revision, owner and a recent preview sequence. Begin, commit and cancel identify a single gesture. The Editor applies and records a committed change on the main thread. A timeout leaves the outcome unknown. Reconcile against a fresh snapshot and Unity Undo before further writes.
 
+### Hierarchy rename
+
+Only enable this command when the attached Editor advertises `objectRename=true`. Older packages still support their existing actions. Let the user rename in Unity when the capability is absent.
+
+For `editor_objects` action `rename`, capture `id`, `scene`, `original`, `expectedEpoch`, `treeRevision` and `revision` together when editing begins. Send the proposed `name` with that snapshot and the current `editorEpoch`. A name must change, be trimmed and contain 1–255 UTF-16 code units without control characters. The selected object must still be loaded, editable, present in the snapshot and on the main stage in Edit Mode. Reject stale drafts and refresh selection. Never retry a submitted rename automatically.
+
+The Unity main thread records one Undo group and any prefab instance modifications, marks the scene dirty and returns updated state. Saving is separate. The command does not rename project files. Those require a GUID-bound asset move review.
+
 ### Project asset organization
 
 The desktop enables move and rename only in a connected, idle Edit Mode session advertising `assetMoves` and `assetReceipt=2` in `editor_objects` status. An updated `assetRevision` triggers a fresh Project index. The following desktop operations use role `studio`, the current `editorEpoch` and the existing main-thread dispatcher. They are unavailable to role tools and batch mode.

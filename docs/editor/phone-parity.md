@@ -1,6 +1,10 @@
 # Companion and desktop parity
 
-**16 December 2026 · engine-redesign · Companion 0.4.0 build 60**
+**16 December 2026 · engine-redesign · Companion 0.4.0 build 61**
+
+Integration `8cd13d2e88f105bb935d345cf5802e7bee7bd970` includes `c76f581a353a05efc2959f03e11cdc5cb364b20b`. The iOS sources matched that pinned revision. The local Swift checks passed 42 cases and JavaScript passed six. The unsigned arm64 simulator build carried version 61 and the same tool map as the desktop. The checks do not establish paired phone approval, installation or cloud delivery. See `combined64/swift61.log` and `combined64/phone61/verified.exit`.
+
+## Previous build 60 coverage
 
 Local integration `be897dbb7f18f3df02615fce7e0c2ae582861cda` includes workflow recovery and Companion through `3a9c92e89122e2ee0da45f6b5744d86e4719d867`. Build 60 passed an unsigned arm64 simulator compile with the same 191 tool IDs as the desktop. The offline checks recorded 42 Swift passes and six JavaScript passes. Physical pairing, signed-device execution, live approvals, remote builds and phone parity with the new editor panels remain open.
 
