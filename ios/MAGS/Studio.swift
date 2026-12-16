@@ -56,13 +56,13 @@ import SwiftUI
             liveDesktop=rows.filter{$0.source.hasPrefix("mac-")}
             liveDelayed=false
         } catch {
-            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {liveDelayed=true}
+            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {liveDelayed=true;reportLimit(error)}
         }
     }
     func monitorWorkflows() async {
         while !Task.isCancelled && space != nil {
             await pollWorkflows()
-            do {try await Task.sleep(for:.seconds(liveDelayed ? 12 : 5))} catch {return}
+            do {try await Task.sleep(for:.seconds(liveDelayed ? 30 : (runningDesktops.isEmpty ? 20 : 10)))} catch {return}
         }
     }
     func suspendDesktops() {
@@ -203,6 +203,11 @@ import SwiftUI
     @Published var devices:[DesktopDevice]=[]
     @Published var deviceCheck:Date?
     @Published var deviceError=false
+    @Published private(set) var limitMessage:String?
+    private func reportLimit(_ error:Error) {
+        if case Issue.dailyLimit=error { limitMessage=error.localizedDescription }
+        if case Issue.server(429)=error { limitMessage=error.localizedDescription }
+    }
     private var deviceProbe=UUID()
     func pollDesktops() async {
         guard let base=space else { return }
@@ -219,12 +224,13 @@ import SwiftUI
             devices=[]
             deviceCheck=nil
             deviceError=true
+            reportLimit(error)
         }
     }
     func monitorDesktops() async {
         while !Task.isCancelled && space != nil {
             await pollDesktops()
-            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}) ? 3 : 10)) }
+            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}) ? 3 : (deviceError ? 30 : 18))) }
             catch { return }
         }
     }
@@ -485,6 +491,7 @@ import SwiftUI
         refresh?.cancel();refresh=nil
         generation=UUID()
         connectionCheck=nil;phoneResult=nil
+        limitMessage=nil
         paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflictID=nil
         snapshot=Snapshot()
         notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
@@ -601,7 +608,8 @@ import SwiftUI
                 guard let self else { return }
                 self.sendPreferences()
                 await self.sync()
-                delay=self.note==nil || self.conflict ? 4 : min(120,delay*2)
+                let pending = !self.snapshot.outbox.isEmpty && !self.conflict
+                delay=self.note==nil || self.conflict ? (pending ? 4 : 15) : min(60,delay*2)
                 try? await Task.sleep(for:.seconds(delay))
             }
         }
@@ -705,12 +713,13 @@ import SwiftUI
         do {
             let api=try await client()
             try await exchange(api)
+            limitMessage=nil
             last=Date()
             note=nil
         } catch is CancellationError { }
           catch Issue.conflict {
             note=conflict ? "A queued decision is out of date. Open Sync to review the queue. Files still refresh." : "The workspace changed while saving. Your note is safe in Files."
         }
-          catch { if !Task.isCancelled { note=error.localizedDescription } }
+          catch { if !Task.isCancelled { reportLimit(error);note=error.localizedDescription } }
     }
 }

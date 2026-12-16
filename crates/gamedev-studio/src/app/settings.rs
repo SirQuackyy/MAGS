@@ -29,6 +29,8 @@ struct Connection {
     retry_at: Option<std::time::SystemTime>,
     failures: u8,
     activity_delayed: bool,
+    sync_limited: bool,
+    activity_limited: bool,
     linked_paused: bool,
     pending_pair: Option<(&'static str, String)>,
 }
@@ -69,6 +71,8 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_EMPTY" => info("Access verified. No checkpoint yet. Start with Pair local first."),
         "MAGS_SYNCED" => info("Project checkpoint verified."),
         "MAGS_CONFLICT" => warn("Conflicting edits. Review both copies before resuming."),
+        "MAGS_SYNC_LIMIT" | "MAGS_ACTIVITY_LIMIT" => warn("Cloud request limit reached. Local work continues. MAGS will retry automatically."),
+        "MAGS_SYNC_RESTRICTED" => warn("Project files need a privacy review. Only workflow status was synced."),
         "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
         "MAGS_ACTIVITY_DELAYED" => warn("Companion activity is delayed. Retrying automatically."),
         "MAGS_ACTIVITY_CURRENT" => info("Companion activity is up to date."),
@@ -432,6 +436,10 @@ impl StudioApp {
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
                         if line=="MAGS_CONNECTED" {view.connected=!view.disconnected;}
+                        if line=="MAGS_SYNC_LIMIT" {view.sync_limited=true;}
+                        if line=="MAGS_ACTIVITY_LIMIT" {view.activity_limited=true;}
+                        if line.starts_with("MAGS_HEAD ") {view.sync_limited=false;}
+                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_limited=false;}
                         if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
                         if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
                         if line=="MAGS_LINKED_PAUSED" {view.linked_paused=true;}
@@ -491,6 +499,8 @@ impl StudioApp {
                 entry.connected = false;
                 entry.linked_paused = false;
                 entry.activity_delayed = false;
+                entry.sync_limited = false;
+                entry.activity_limited = false;
                 entry.head.clear();
                 entry.jobs.clear();
                 if entry.disconnected {
@@ -511,6 +521,7 @@ impl StudioApp {
         let Some(view) = map.get(&studio.paths.root) else { return "Set up sync".into() };
         if view.retry_at.is_some() || view.message.starts_with("Checkpoint incomplete") { return "Reconnecting…".into(); }
         if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") || view.message.starts_with("Sign-in did not finish") { return "Check sync".into(); }
+        if view.connected && (view.sync_limited || view.activity_limited) { return "Cloud limit · retrying".into(); }
         if view.connected && view.activity_delayed { return "Activity delayed".into(); }
         if view.connected && view.linked_paused { return "Check worktree sync".into(); }
         if view.message.starts_with("Disconnected") { return "Reconnect".into(); }

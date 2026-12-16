@@ -50,6 +50,21 @@ func rejects(_ block:() throws -> Void) {
         let commit=String(repeating:"c",count:40)
         let profile=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:commit).checked()
         do {
+            let limited=try Profile(api:"https://mags-limited.example.workers.dev",origin:profile.origin,clientId:profile.clientId,commit:commit).checked()
+            let busy=Transport(profile:limited,token:"fixture",send:{ req in
+                (Data("Too many requests".utf8),HTTPURLResponse(url:req.url!,statusCode:429,httpVersion:nil,headerFields:nil)!)
+            })
+            do { _=try await busy.events(after:0);fatalError("Expected HTTP 429") } catch Issue.server(429) {}
+            let quota=Transport(profile:limited,token:"fixture",send:{ req in
+                (Data("<title>Error 1027</title>".utf8),HTTPURLResponse(url:req.url!,statusCode:429,httpVersion:nil,headerFields:["Content-Type":"text/html; charset=UTF-8"])!)
+            })
+            do { _=try await quota.events(after:0);fatalError("Expected account limit") } catch Issue.dailyLimit {}
+            let paused=Transport(profile:limited,token:"fixture",send:{ _ in fatalError("Repeated request during account limit") })
+            do { _=try await paused.events(after:0);fatalError("Expected a shared pause") } catch Issue.dailyLimit {}
+            check(Issue.dailyLimit.localizedDescription.contains("resets"))
+            print("PASS • quota detection, shared retry delay and distinct transient throttling")
+        }
+        do {
             let a=Data([0,0,0,20])+Data("ftyp".utf8)+Data(repeating:0,count:4194296)
             let b=Data("last".utf8)
             let id=Data("id".utf8).digest

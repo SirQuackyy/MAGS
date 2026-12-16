@@ -24,11 +24,14 @@ struct RunningStrip:View {
         let runs=studio.runningDesktops
         let loaded=studio.liveDesktop != nil || studio.verifiedReviews != nil
         VStack(alignment:.leading,spacing:8) {
+            if let limit=studio.limitMessage {
+                Label(limit,systemImage:"icloud.slash").font(.footnote).foregroundStyle(.orange)
+            }
             if !loaded {
                 Label(studio.liveDelayed ? "Desktop status unavailable" : "Checking desktop workflows…",systemImage:"desktopcomputer")
                     .foregroundStyle(Color.quiet)
             } else {
-                let delayed=studio.liveDelayed || studio.deviceError || studio.deviceCheck==nil
+                let delayed=studio.liveDelayed || studio.deviceError || studio.deviceCheck==nil || studio.limitMessage != nil
                 let active=studio.activeDesktopCount
                 let offline=runs.count-active
                 HStack {
