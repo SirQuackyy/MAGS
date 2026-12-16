@@ -2775,10 +2775,10 @@ private struct CloudWorkflowFilm:View {
     var body:some View {
         let available=feeds
         if available.isEmpty {
-            Text("Open MAGS on a desktop paired with this workspace to render a devlog.")
+            WorkflowFilm(idea:idea,feed:FilmSource.shared).id(idea+"/"+(studio.space?.scope ?? ""))
         } else {
             let feed=available.contains(selected) ? selected : (available.first(where:{studio.onlineFeeds.contains($0)}) ?? available[0])
-            Picker("Render on",selection:Binding(get:{feed},set:{selected=$0})) {
+            Picker("Desktop source",selection:Binding(get:{feed},set:{selected=$0})) {
                 ForEach(available,id:\.self) { id in
                     Text(studio.desktopName(id)+(studio.onlineFeeds.contains(id) ? "" : " · Offline")).tag(id)
                 }
@@ -2801,10 +2801,107 @@ private struct WorkflowFilm:View {
     @State private var expanded=false
     private var device:DesktopDevice? {studio.devices.first{$0.feed==feed}}
     private var processing:Bool {["requested","queued","rendering"].contains(info?.cut?.state ?? "")}
-    private var canStart:Bool {info?.capable==true && !busy && !processing && device?.ready==true && studio.onlineFeeds.contains(feed)}
+    @State private var includeUnity=true
+    @State private var cloud=true
+    @State private var length="short"
+    @State private var style="mixed"
+    @State private var narrator="auto"
+    @State private var picks:[String:Set<String>]=[:]
+    private var cloudFeed:String {idea.hasPrefix("cloud-") ? FilmSource.shared:feed}
+    private var anchor:String {cloudFeed+"/"+idea}
+    private var sources:[FilmSource] {
+        guard let index=studio.verifiedReviews else {return []}
+        let items=FilmSource.catalog(index).filter {cloud || $0.feed==feed || $0.feed==FilmSource.shared}
+        return items.filter{$0.id==anchor}+items.filter{$0.id != anchor}
+    }
+    private var selected:[FilmSource] {sources.filter{$0.id==anchor || picks[$0.id] != nil}}
+    private func selectedSteps(_ row:FilmSource)->[FilmSource.Step] {
+        guard let ids=picks[row.id],!ids.isEmpty else {return row.tasks}
+        return row.tasks.filter{ids.contains($0.id)}
+    }
+    private var charLimit:String {["short":"1,600","medium":"4,000","long":"9,500","deep":"18,000"][length] ?? ""}
+    private var validSelection:Bool {
+        let items=selected
+        guard items.first?.id==anchor,items.count<=32,items.flatMap({selectedSteps($0)}).count<=256 else {return false}
+        for (key,ids) in picks {
+            guard let row=items.first(where:{$0.id==key}),ids.isSubset(of:Set(row.tasks.map(\.id))) else {return false}
+        }
+        return true
+    }
+    private var canStart:Bool {
+        info?.capable==true && !busy && !processing && validSelection &&
+            (cloud || (info?.composer==true && device?.ready==true && studio.onlineFeeds.contains(feed)))
+    }
+    @ViewBuilder private func sourceRow(_ row:FilmSource)->some View {
+        let active=row.id==anchor || picks[row.id] != nil
+        let chosen=picks[row.id] ?? []
+        DisclosureGroup {
+            if row.id != anchor {
+                Button(active ? "Remove workflow":"Include entire workflow"){
+                    if active {picks.removeValue(forKey:row.id)} else {picks[row.id]=[]}
+                }
+            }
+            if !row.tasks.isEmpty {
+                Button("All tasks"){picks[row.id]=[]}.disabled(active && chosen.isEmpty)
+                ForEach(row.tasks) { step in
+                    Button {
+                        var ids=chosen
+                        if ids.contains(step.id){ids.remove(step.id)}else{ids.insert(step.id)}
+                        if ids.isEmpty && row.id != anchor {picks.removeValue(forKey:row.id)}else{picks[row.id]=ids}
+                    } label:{
+                        Label(step.title,systemImage:chosen.contains(step.id) ? "checkmark.circle.fill":"circle")
+                    }
+                }
+            }
+        } label:{
+            VStack(alignment:.leading){
+                Text(row.title).lineLimit(2)
+                Text((row.feed==FilmSource.shared ? "Cloud":studio.desktopName(row.feed))+" · "+(active ? (chosen.isEmpty ? "All tasks":"\(chosen.count) selected"):"Tap to add")).font(.caption)
+            }
+        }
+    }
+    @ViewBuilder private var composer:some View {
+        Picker("Generate and render",selection:$cloud) {
+            Text("Cloud").tag(true)
+            if feed != FilmSource.shared {Text(studio.desktopName(feed)).tag(false)}
+        }.disabled(busy)
+        Picker("Length",selection:$length){
+            Text("Short · 45 sec").tag("short")
+            Text("Medium · 3 min").tag("medium")
+            Text("Long · 8 min").tag("long")
+            Text("In depth · 15 min").tag("deep")
+        }
+        Picker("Generated visuals",selection:$style){
+            Text("Mixed").tag("mixed")
+            Text("Technical diagrams").tag("technical")
+            Text("Playful animation").tag("playful")
+            Text("Studio art").tag("studio")
+        }
+        Picker("ElevenLabs v4 voice",selection:$narrator) {
+            Text("Auto · match the cut").tag("auto")
+            Text("Liam · energetic").tag("liam")
+            Text("Laura · playful").tag("laura")
+            Text("Alice · clear").tag("alice")
+            Text("George · warm").tag("george")
+        }
+        Text("One narrator for the whole video. Delivery changes with the story.").font(.footnote)
+        DisclosureGroup("Workflows and tasks · \(selected.count) workflows") {
+            Text("Choose a task to focus on it. Choose All tasks to include the full workflow.").font(.footnote)
+            ForEach(sources){row in sourceRow(row)}
+        }
+        Toggle("Unity footage and game assets",isOn:$includeUnity)
+        if includeUnity {
+            Text(cloud ? "Uses matching playtest frames and art already synced to this workspace. For live footage, choose a desktop running the game.":"Play the feature in Unity before tapping Render. MAGS samples the Game view, then checks saved playtests, materials and art.").font(.footnote)
+        }
+        Text(cloud ? "Sends selected task notes to your private workspace. The cloud can finish while your desktops are offline.":"Renders on the selected computer. Leave MAGS open until the video syncs.").font(.footnote)
+        if !validSelection {Text("Refresh workflows or narrow the selection to 32 workflows and 256 tasks.").font(.footnote)}
+        if info?.capable==false || (!cloud && info?.composer != true) {
+            Text(cloud ? "Cloud renderer unavailable. Refresh to reconnect.":"Open MAGS 47 and its updated sync adapter on the desktop.").font(.footnote)
+        }
+    }
     var body:some View {
         DisclosureGroup(isExpanded:$expanded) {
-            Text("Edited replay from the workflow and saved results on "+studio.desktopName(feed)+". The finished video syncs to this workspace.").font(.footnote)
+            composer
             if let cut=info?.cut {
                 if cut.state=="ready" {
                     if let player {
@@ -2816,15 +2913,14 @@ private struct WorkflowFilm:View {
                         }.disabled(busy)
                     }
                 } else if processing {
-                    Label(cut.state=="rendering" ? "Rendering on desktop":"Waiting for desktop",systemImage:"clock")
+                    Label((cut.state=="rendering" ? "Rendering · ":"Queued · ")+(cloud ? "Cloud":studio.desktopName(feed)),systemImage:"clock")
                 } else {Text("The render stopped. A new request is needed.").font(.footnote)}
             }
             if let message {Text(message).font(.footnote)}
             if busy {ProgressView()}
-            if info?.capable==false {Text("Open the updated desktop to start another devlog.").font(.footnote)}
-            Button("Film devlog preview") {Task {await refresh("preview")}}.disabled(!canStart)
-            Button("Render with ElevenLabs…") {paid=true}.disabled(!canStart)
-                .confirmationDialog("Send the script to ElevenLabs and use up to 1,600 characters of voice credits?",isPresented:$paid) {
+
+            Button("Render with ElevenLabs v4…") {paid=true}.disabled(!canStart)
+                .confirmationDialog("Send the script and delivery cues to ElevenLabs v4 and use up to \(charLimit) characters of voice credits?",isPresented:$paid) {
                     Button("Render with voice") {Task {await refresh("narrate")}}
                     Button("Cancel",role:.cancel){}
                 }
@@ -2833,7 +2929,8 @@ private struct WorkflowFilm:View {
         .buttonStyle(.borderless)
         .onAppear{visible=true}
         .onDisappear {visible=false;clear()}
-        .task(id:expanded){
+        .onChange(of:cloud){_,_ in clear();info=nil;picks=[:];message=nil}
+        .task(id:"\(expanded)-\(cloud)"){
             guard expanded else {clear();return}
             while !Task.isCancelled {
                 await refresh()
@@ -2850,11 +2947,17 @@ private struct WorkflowFilm:View {
         guard !busy,let scope=studio.space?.scope,mode==nil || canStart else {return}
         busy=true;defer{busy=false}
         do {
-            let session=device?.session
+            let target=cloud,session=device?.session
+            let items=selected
+            let options=FilmOptions(length:length,style:style,sources:items.map{FilmOptions.Selection(idea:$0.idea,tasks:(picks[$0.id] ?? []).sorted())},unity:includeUnity,narrator:narrator)
+            let steps=items.flatMap{selectedSteps($0)}
+            let entries=(cloud && mode != nil && includeUnity) ? studio.space?.visible ?? []:[]
+            let media=entries.isEmpty ? []:await Task.detached(priority:.userInitiated){MovieSnapshot.visuals(entries,tasks:steps)}.value
+            let snapshot=MovieSnapshot(title:items.map(\.title).joined(separator:" and "),tasks:steps,media:media)
             let api=try await studio.client()
-            guard studio.space?.scope==scope,session==device?.session else {throw Issue.stale}
-            let reply=try await api.film(idea,feed:feed,scope:scope,mode:mode,session:session,previous:info?.cut?.id)
-            guard visible,studio.space?.scope==scope else {return}
+            guard studio.space?.scope==scope,target==cloud,target || session==device?.session else {throw Issue.stale}
+            let reply=try await api.film(idea,feed:target ? cloudFeed:feed,scope:scope,mode:mode,session:session,previous:info?.cut?.id,cloud:target,options:options,snapshot:snapshot)
+            guard visible,studio.space?.scope==scope,cloud==target else {return}
             if reply.cut?.id != info?.cut?.id {clear()}
             info=reply;message=nil
         }catch{message="Couldn’t confirm the current video. Refresh before trying again."}

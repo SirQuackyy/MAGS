@@ -186,9 +186,9 @@ pub(crate) fn film_evidence(root:&Path, id:&str) -> Result<Option<serde_json::Va
     let Some(flow)=read(root)?.into_iter().find(|r| r.source==id) else{return Ok(None)};
     let tasks=flow.blueprint.tasks.iter().map(|t|{
         let state=flow.execution.as_ref().and_then(|e|e.tasks.iter().find(|a|a.id==t.id));
-        json!({"title":excerpt(&t.title,108),"status":state.map(|a|a.state.as_str()).unwrap_or("planned"),
+        json!({"id":t.id,"depends":t.deps,"detail":excerpt(&t.detail,260),"title":excerpt(&t.title,108),"status":state.map(|a|a.state.as_str()).unwrap_or("planned"),
                "attempts":state.and_then(|a|a.attempts).unwrap_or(0),
-               "summary":excerpt(state.and_then(|a|a.summary.as_deref()).unwrap_or_default(),230)})
+               "summary":excerpt(state.and_then(|a|a.summary.as_deref()).unwrap_or_default(),460)})
     }).collect::<Vec<_>>();
     Ok(Some(json!({"title":excerpt(&flow.blueprint.title,130),"goal":excerpt(&flow.blueprint.summary,200),
                    "gate":flow.gate,"tasks":tasks,"source":"cloud"})))
