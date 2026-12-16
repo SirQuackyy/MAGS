@@ -17,6 +17,11 @@ use studio_core::{
 const LIMIT: &str = "Assets/_Project/Scripts/Limit.cs";
 const TALLY: &str = "Assets/_Project/Scripts/Tally.cs";
 
+const SCENE: &str = "Assets/North Pier.unity";
+fn scene_review() -> bool {
+    std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("scene")
+}
+
 const ICON: &str = "Assets/Beacon.png";
 
 fn image_review() -> bool {
@@ -48,7 +53,7 @@ fn save_icon(root: &std::path::Path, lit: bool) -> Result<()> {
 async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     let dir = tempfile::Builder::new()
         .prefix("review-")
-        .tempdir_in(parent)?;
+        .tempdir_in(&parent)?;
     let root = dir.path();
     git(root, &["init", "--template=", "-q", "-b", "main"])?;
     fs::create_dir_all(root.join("Assets/_Project/Scripts"))?;
@@ -64,6 +69,20 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     if image_review() {
         save_icon(root, false)?;
     }
+    let pair = parent.join("Library/ScenePair");
+    if scene_review() {
+        for file in ["before.unity", "after.unity", "scene.meta"] {
+            let p = pair.join(file);
+            ensure!(
+                p.is_file()
+                    && !p.is_symlink()
+                    && p.metadata()?.len() < 1024 * 1024
+                    && p.canonicalize()? == p
+            );
+        }
+        fs::copy(pair.join("before.unity"), root.join(SCENE))?;
+        fs::copy(pair.join("scene.meta"), root.join(format!("{SCENE}.meta")))?;
+    }
     commit_all(root, "Baseline")?;
     let (tx, _rx) = studio_core::events::channel();
     let studio = Studio::open(root, StudioConfig::default(), tx).await?;
@@ -72,7 +91,9 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         Ok("apply" | "discard")
     );
     let id = studio.db.create_idea(
-        if image_review() {
+        if scene_review() {
+            "Rotate one pier lantern"
+        } else if image_review() {
             "Light the beacon icon"
         } else {
             "Update orchard scoring"
@@ -110,7 +131,9 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         )?;
     }
     let wt = studio.worktrees.ensure_integration(&id)?.path;
-    if image_review() {
+    if scene_review() {
+        fs::copy(pair.join("after.unity"), wt.join(SCENE))?;
+    } else if image_review() {
         save_icon(&wt, true)?;
     } else {
         fs::write(
@@ -207,7 +230,11 @@ async fn replay(
     };
     let mut candidate = String::new();
     let mut concurrent_change = false;
-    let steps: &[&str] = if image_review() {
+    let steps: &[&str] = if scene_review() {
+        &[
+            "rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish",
+        ]
+    } else if image_review() {
         &[
             "rv-before",
             "rv-after",
@@ -371,6 +398,8 @@ async fn replay(
                             LIMIT
                         } else if image_review() {
                             ICON
+                        } else if scene_review() {
+                            SCENE
                         } else {
                             TALLY
                         }])

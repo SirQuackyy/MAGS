@@ -89,6 +89,8 @@ impl StudioApp {
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
+            let observe_menu=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("observe-menu");
+            let native_menu=observe_menu || std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("unity-menu");
             let picking=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("pick");
             let clipboard=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("clipboard");
             let fly=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("fly");
@@ -140,6 +142,8 @@ impl StudioApp {
                 &["prompt","q","w","e","r","t","y","shift-enter","compose","ctrl-z","ctrl-shift-z","cmd-a","delete","cmd-z","cmd-shift-z","ctrl-z","left","shift-left","z","ctrl-shift-z","finish"]
             } else if play {
                 &["ctrl-1","select","ctrl-2","ctrl-p","activate","letterbox","capture","down","up","escape","wait","event-row","ctrl-shift-p","ctrl-alt-p","ctrl-shift-p","ctrl-p","finish"]
+            } else if native_menu {
+                &["activate","select","scene","e","rotate","menu-undo","menu-redo","ctrl-s","finish"]
             } else if matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(),Ok("edit"|"1")) { &["select","scene","w","e","r","t","y","q","e","cancel","rotate","ctrl-z","ctrl-shift-z","cmd-z","cmd-shift-z","ctrl-z","ctrl-shift-c","tests","finish"] } else {println!("MAGS_INPUT_GUARD unknown input sequence");cx.update(|app|app.quit());return};
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -157,6 +161,25 @@ impl StudioApp {
                 }).unwrap_or(false) {continue}
                 if step=="up" && start.elapsed()<Duration::from_millis(1750){continue}
                 if step=="wait" && start.elapsed()<Duration::from_secs(3){continue}
+                if native_menu && !this.update(cx, |app, _| {
+                    let e=&app.editor;
+                    let Some(lab)=e.lab.as_ref() else { return false };
+                    if !lab.join(".mags-disposable").is_file() || !lab.join("Assets/Editor/ReviewEvidence.cs").is_file()
+                        || e.state["playing"]!=false || e.state["activeScene"]!="Assets/North Pier.unity"
+                        || e.rows.len()<=3 || e.rows[3]["name"]!="Pier Lantern" { return false; }
+                    let (angle,dirty)=match step {
+                        "activate"|"select"=>return e.state["dirty"]==false,
+                        "menu-undo"|"ctrl-s"=>(25.0,true),
+                        "finish"=>(25.0,false),
+                        _=>(0.0,false),
+                    };
+                    let obj=&e.state["selection"];
+                    if obj["id"]!=e.rows[3]["id"] || obj["prefab"]!=true || e.state["dirty"]!=dirty
+                        || !obj["rotation"][1].as_f64().is_some_and(|v|(v-angle).abs()<0.01){return false;}
+                    println!("MAGS_MENU {}",json!({"step":step,"id":obj["id"],"angle":obj["rotation"][1],
+                        "dirty":e.state["dirty"],"revision":e.state["revision"]}));
+                    true
+                }).unwrap_or(false){ continue; }
                 let info=this.update(cx,|app,cx|{
                     if text { println!("MAGS_TEXT before={step} value={:?} tool={}",app.prompt.read(cx).text,app.editor.tool); }
                     let e=&app.editor;
@@ -237,12 +260,16 @@ impl StudioApp {
                 let prompt=this.update(cx, |app,_| if lower {app.editor.search.field.clone().unwrap_or_else(||app.prompt.clone())} else if routes {app.palette_input.clone()} else if hierarchy {app.editor.tree.search.clone().unwrap_or_else(||app.prompt.clone())} else {app.prompt.clone()}).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
                 cx.update_window(handle,|_,w,cx|{
+                    if native_menu {
+                        println!("MAGS_ACTIVE {step} {}",w.is_window_active());
+                        if observe_menu && matches!(step,"rotate"|"ctrl-s") { return; }
+                    }
                     let at=|x,y|point(px(x),px(y));
                     let down=|x,y|PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position:at(x,y),click_count:1,first_mouse:false,modifiers:Default::default()});
                     let up=|x,y|PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position:at(x,y),click_count:1,modifiers:Default::default()});
                     let mov=|x,y,button|PlatformInput::MouseMove(MouseMoveEvent{position:at(x,y),pressed_button:button,modifiers:Default::default()});
                     match step {
-                        "wait"=>{},
+                        "wait"|"menu-undo"|"menu-redo"=>{},
                         "dock-tree"|"dock-tools"|"dock-below"|"dock-beside"|"dock-expand"|"dock-restore"=>{
                             let (x,y)=match step {"dock-tree"=>(42.,52.),"dock-tools"=>(103.,52.),"dock-expand"=>(334.,52.),"dock-restore"=>(100.,52.),"dock-beside"=>(805.,376.),_=>(1082.,52.)};
                             w.dispatch_event(mov(x,y,None),cx);

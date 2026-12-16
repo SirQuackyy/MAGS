@@ -381,6 +381,7 @@ fn trim_eol(b: &[u8]) -> String {
 }
 
 mod media;
+mod rotation;
 pub use media::{revision_media, REVIEW_MEDIA_LIMIT};
 
 const LFS_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/";
@@ -1133,6 +1134,8 @@ pub struct YamlSummary {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub changed: Vec<YamlChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotations: Vec<YamlChange>,
     pub truncated: bool,
 }
 
@@ -1150,11 +1153,18 @@ impl YamlSummary {
 struct Labeler<'a> {
     objects: HashMap<&'a str, &'a UnityObject>,
     guids: &'a GuidIndex,
+    prefab_names: HashMap<String, usize>,
 }
 
 impl<'a> Labeler<'a> {
     fn new(objs: &'a [UnityObject], guids: &'a GuidIndex) -> Self {
-        Self { objects: objs.iter().map(|o| (o.file_id.as_str(), o)).collect(), guids }
+        let mut labels = Self { objects: objs.iter().map(|o| (o.file_id.as_str(), o)).collect(), guids, prefab_names: HashMap::new() };
+        for obj in objs.iter().filter(|o| o.class == "PrefabInstance") {
+            if let Some(name) = labels.prefab_name(obj) {
+                *labels.prefab_names.entry(name).or_default() += 1;
+            }
+        }
+        labels
     }
 
     fn component_name(&self, o: &UnityObject) -> String {
@@ -1189,7 +1199,14 @@ impl<'a> Labeler<'a> {
     fn label(&self, o: &UnityObject) -> String {
         match o.class.as_str() {
             "GameObject" => format!("{} (GameObject)", self.go_name(&o.file_id).unwrap_or_else(|| format!("#{}", o.file_id))),
-            "PrefabInstance" => format!("{} (prefab instance)", self.prefab_name(o).unwrap_or_else(|| format!("#{}", o.file_id))),
+            "PrefabInstance" => {
+                let name = self.prefab_name(o).unwrap_or_else(|| format!("#{}", o.file_id));
+                if self.prefab_names.get(&name).copied().unwrap_or(0) > 1 {
+                    format!("{name} (prefab instance #{})", o.file_id)
+                } else {
+                    format!("{name} (prefab instance)")
+                }
+            }
             _ => {
                 let comp = self.component_name(o);
                 match o.get("m_GameObject").and_then(|g| field(g, "fileID")).filter(|g| g != "0") {
@@ -1260,6 +1277,7 @@ pub fn summarize_unity_yaml(old: &str, new: &str, guids: &GuidIndex) -> YamlSumm
     'objects: for nb in &b {
         let Some(na) = la.objects.get(nb.file_id.as_str()) else { continue };
         let object = lb.label(nb);
+        rotation::describe(na, nb, &object, &mut s);
         let keys: BTreeSet<&String> = na.props.keys().chain(nb.props.keys()).collect();
         for k in keys {
             let (ov, nv) = (na.props.get(k), nb.props.get(k));

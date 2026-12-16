@@ -1,5 +1,6 @@
 """Drive Merge review in a freshly created, disconnected Git fixture."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,19 @@ def run(args):
     prefs.mkdir(parents=True)
     (lab / "Assets").mkdir()
     (lab / ".mags-disposable").touch()
+    if args.scenario == "scene":
+        need(args.scene_pair is not None, "Supply the verified menu_review.py output with --scene-pair")
+        evidence = args.scene_pair.resolve(strict=True)
+        manifest = json.loads((evidence / "verified.json").read_text())
+        pair = lab / "Library/ScenePair"
+        pair.mkdir()
+        for filename in ("before.unity", "after.unity", "scene.meta"):
+            src = evidence / filename
+            need(src.is_file() and not src.is_symlink() and src.stat().st_size < 1024 * 1024,
+                 "Invalid scene fixture")
+            data = src.read_bytes()
+            need(hashlib.sha256(data).hexdigest() == manifest["hashes"][filename], "Scene fixture changed")
+            (pair / filename).write_bytes(data)
     if args.still:
         shots = lab / "Library/AgentBridge/shots"
         shots.mkdir(parents=True)
@@ -43,6 +57,32 @@ def run(args):
         return subprocess.check_output(["git", *args], cwd=root, env=env, text=True, timeout=10).strip()
 
     need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
+    if args.scenario == "scene":
+        need([s["step"] for s in steps] == ["rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish"],
+             "Incomplete scene review")
+        rows = [s["review"] for s in steps[:-1]]
+        need([r["raw"] for r in rows] == [False, True, False, False, False]
+             and [r["wide"] for r in rows] == [False, False, False, True, False],
+             "Raw or full-width state did not follow input")
+        instance = manifest["records"][0]["id"].split("-")[-1]
+        for row in rows:
+            scene = row["scene"]
+            angle, = scene["rotations"]
+            need(angle["object"] == f"Pier Lantern (prefab instance #{instance})"
+                 and angle["property"] == "Local Y rotation" and (angle["old"],angle["new"]) == ("0°","25°"),
+                 "Change was attributed to the wrong instance or angle")
+            need(len(scene["changed"]) == 2 and not scene["added"] and not scene["removed"]
+                 and not scene["truncated"] and all(c["object"] == angle["object"] for c in scene["changed"]),
+                 "Unexpected additional scene changes")
+        a,b,merged = [result[key] for key in ("base","candidate","merge")]
+        need(rows[-1]["head"] == b and git("show","-s","--format=%P",merged) == f"{a} {b}" and
+             git("rev-parse", b+"^{tree}") == git("rev-parse", merged+"^{tree}") and
+             git("diff","--name-only",a,merged) == "Assets/North Pier.unity", "Wrong scene merge")
+        for path, source in [("Assets/North Pier.unity","after.unity"),("Assets/North Pier.unity.meta","scene.meta")]:
+            need(hashlib.sha256((root / path).read_bytes()).hexdigest() == manifest["hashes"][source],
+                 "Unity saved file changed")
+        print("PASS isolated Unity scene revision and instance", instance, a, b, merged)
+        return
     if args.scenario == "image":
         need([s["step"] for s in steps] == ["rv-before", "rv-after", "rv-heat", "rv-pair",
                                             "rv-reload", "rv-heat", "rv-merge", "finish"], "Incomplete image review")
@@ -125,7 +165,8 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image"), default="merge")
+    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene"), default="merge")
+    parser.add_argument("--scene-pair", type=Path, help="Verified menu_review.py directory")
     parser.add_argument("--still", type=Path, help="Optional previously captured offline Scene PNG")
     parser.add_argument("--binary", type=Path, default=Path("target/release/gamedev-studio"))
     run(parser.parse_args())

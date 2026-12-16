@@ -91,6 +91,8 @@ impl ReviewUi {
             _=>None,
         });
         serde_json::json!({
+            "scene":diff.and_then(|d| d.files.get(self.sel)).and_then(|f|f.yaml.as_ref()),
+            "raw":self.raw_yaml.contains(&self.sel),
             "image":image,"mode":format!("{:?}",self.image_mode),
             "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
@@ -320,6 +322,15 @@ fn yaml_panel(y: &YamlSummary) -> gpui::Div {
     if y.is_empty() {
         return d.child(div().text_color(rgb(MUTED)).child("No object or property changes (formatting / ordering only)."));
     }
+    for r in y.rotations.iter().take(100) {
+        d = d.child(div().flex().flex_col().gap_1().rounded_md().bg(rgb(PANEL)).p_2()
+            .child(div().text_color(rgb(TEXT)).child(r.object.clone()))
+            .child(div().flex().items_center().gap_2()
+                .child(div().text_color(rgb(MUTED)).child(r.property.clone()))
+                .child(div().text_color(rgb(TEXT)).child(r.old.clone().unwrap_or_default()))
+                .child(div().text_color(rgb(MUTED)).child("→"))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(OK)).child(r.new.clone().unwrap_or_default()))));
+    }
     for a in y.added.iter().take(100) {
         d = d.child(div().text_color(rgb(OK)).child(format!("+ {a}")));
     }
@@ -327,7 +338,7 @@ fn yaml_panel(y: &YamlSummary) -> gpui::Div {
         d = d.child(div().text_color(rgb(ERR)).child(format!("− {r}")));
     }
     let mut last: Option<&str> = None;
-    for c in y.changed.iter().take(400) {
+    for (index,c) in y.changed.iter().take(400).enumerate() {
         if last != Some(c.object.as_str()) {
             d = d.child(div().mt_1().text_color(rgb(TEXT)).child(c.object.clone()));
             last = Some(c.object.as_str());
@@ -339,7 +350,13 @@ fn yaml_panel(y: &YamlSummary) -> gpui::Div {
                 .gap_1()
                 .pl_3()
                 .font_family(MONO)
-                .child(div().text_color(rgb(MUTED)).child(c.property.clone()))
+                .child(div().id(("review-property",index)).text_color(rgb(MUTED))
+                    .tooltip(crate::app::perf::tip(c.property.clone()))
+                    .child(c.property.rsplit_once(":m_LocalRotation.")
+                        .and_then(|(_,end)|end.strip_suffix("].value"))
+                        .filter(|axis| matches!(*axis,"x"|"y"|"z"|"w"))
+                        .map(|axis|format!("Quaternion {}",axis.to_uppercase()))
+                        .unwrap_or_else(||c.property.clone())))
                 .child(div().text_color(rgb(ERR)).child(c.old.clone().unwrap_or_else(|| "∅".into())))
                 .child(div().text_color(rgb(MUTED)).child("→"))
                 .child(div().text_color(rgb(OK)).child(c.new.clone().unwrap_or_else(|| "∅".into()))),
@@ -934,7 +951,7 @@ impl StudioApp {
         let show_text = !f.hunks.is_empty() && (f.yaml.is_none() || rv.raw_yaml.contains(&fi) || f.kind == FileKind::Meta || f.kind == FileKind::Material);
         if f.yaml.is_some() && !f.hunks.is_empty() && f.kind != FileKind::Meta && f.kind != FileKind::Material {
             let on = rv.raw_yaml.contains(&fi);
-            body = body.child(button("rv-raw", if on { "Hide raw YAML diff" } else { "Show raw YAML diff" }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+            body = body.child(measure_review(self,"rv-raw",button("rv-raw", if on { "Hide raw YAML diff" } else { "Show raw YAML diff" }, MUTED)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(r) = this.diff_review.as_mut() {
                     if !r.raw_yaml.remove(&fi) {
                         r.raw_yaml.insert(fi);
