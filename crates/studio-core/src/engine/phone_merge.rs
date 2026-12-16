@@ -658,6 +658,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_discard_checks_every_worktree_and_the_displayed_revision_first() {
+        let (_dir, s, idea) = fixture().await;
+        let target = s.checked_merge_target(&idea).unwrap();
+        let discard = || s.discard_reviewed_quick(&idea, &target.base, &target.head);
+        assert!(discard().is_err(), "a feature is not a Quick Edit");
+        s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
+        let wt = s.worktrees.ensure_integration(&idea).unwrap().path;
+        let role = s.worktrees.ensure(Role::UnitySystems, &idea).unwrap().path;
+        let local = role.join("Local.cs");
+        fs::write(&local, "class Local {}").unwrap();
+        assert!(discard().is_err());
+        assert!(wt.join(SCRIPT).is_file() && local.is_file());
+        git(&role, &["add", "Local.cs"]).unwrap();
+        assert!(discard().is_err());
+        commit_all(&role, "Separate work").unwrap();
+        assert!(discard().unwrap_err().to_string().contains("outside this review"));
+        assert!(wt.join(SCRIPT).is_file() && local.is_file());
+        git(&wt, &["merge", "--ff-only", &worktree::role_branch(&idea, Role::UnitySystems)]).unwrap();
+        assert!(discard().is_err(), "the candidate has advanced");
+        let revised = git(&wt, &["rev-parse","HEAD"]).unwrap();
+        assert!(s.discard_reviewed_quick(&idea, &target.head, revised.trim()).is_err());
+        s.discard_reviewed_quick(&idea, &target.base, revised.trim()).unwrap();
+        assert!(!wt.exists() && !role.exists());
+        assert_eq!(git(&s.paths.root, &["rev-parse","HEAD"]).unwrap().trim(), target.base);
+        assert!(discard().is_err());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn desktop_review_rejects_moved_source_target_and_replaced_gate() {
         let (dir, s, id) = fixture().await;
         let target = s.checked_merge_target(&id).unwrap();

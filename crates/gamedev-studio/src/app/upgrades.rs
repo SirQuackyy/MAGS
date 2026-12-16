@@ -86,14 +86,13 @@ impl StudioApp {
             return row.child(chip("applied", OK));
         }
         if ready {
-            let (i1, i2) = (idea.to_owned(), idea.to_owned());
-            row = row
-                .child(button(SharedString::from(format!("{key}-rev")), "🔍 Review changes", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_diff_review(i1.clone(), cx))))
-                .child(primary(SharedString::from(format!("{key}-apply")), "Apply to my project", OK).on_click(cx.listener(move |this, _, _, cx| {
-                    this.merge_feature(i2.clone());
-                    this.backend.reconfigure_unity();
-                    this.upgrades_ui.cache = None;
-                    cx.notify();
+            let id = idea.to_owned();
+            row = row.child(primary(SharedString::from(format!("{key}-apply")), "Review and apply…", ACCENT)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_diff_review(id.clone(), cx);
+                    if let Some(review) = &mut this.diff_review {
+                        review.upgrade = true;
+                    }
                 })));
         }
         let i3 = idea.to_owned();

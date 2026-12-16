@@ -25,7 +25,7 @@ def run(args):
     env = dict(HOME=str(out), XDG_CONFIG_HOME=str(prefs), APPDATA=str(prefs),
                PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", MAGS_EDITOR="1",
                MAGS_EDITOR_LAB=str(lab), MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
-               MAGS_CHECK_INPUT="merge-recheck", GIT_CONFIG_NOSYSTEM="1",
+               MAGS_CHECK_INPUT="merge-recheck", MAGS_REVIEW_SCENARIO=args.scenario, GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
                GIT_CONFIG_VALUE_0=os.devnull, GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0",
                GIT_AUTHOR_NAME="Review lab", GIT_AUTHOR_EMAIL="review@example.invalid",
@@ -35,6 +35,43 @@ def run(args):
         subprocess.run([binary], cwd=out, env=env, check=True, stdout=handle, stderr=subprocess.STDOUT, timeout=75)
     lines = log.read_text().splitlines()
     steps = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("MAGS_CHECK_REVIEW ")]
+    result, = [json.loads(l.split(" ", 1)[1]) for l in lines if l.startswith("MAGS_CHECK_RESULT ")]
+    root, = lab.glob("review-*")
+    need(root.resolve() == root and (root / ".mags-disposable").is_file(), "Unexpected fixture")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, env=env, text=True, timeout=10).strip()
+
+    need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
+    if args.scenario != "merge":
+        apply = args.scenario == "apply"
+        sequence = (["rv-discard", "rv-discard-no", "rv-merge", "finish"] if apply else
+                    ["rv-discard-no", "rv-discard", "rv-discard-yes", "rv-reload", "rv-discard",
+                     "rv-discard-yes", "finish"])
+        need([s["step"] for s in steps] == sequence, "Incomplete Quick Edit. Inspect input.log")
+        path = "Assets/_Project/Scripts/Limit.cs"
+        rows = [s["review"] for s in steps[:-1]]
+        need(all(row["quick"] and row["files"] == [path] for row in rows), "Wrong Quick Edit")
+        need(all(row["discard"] == (step in ("rv-discard-yes", "rv-discard-no"))
+                 for row, step in zip(rows, sequence)), "Missing discard confirmation")
+        if apply:
+            a, b, merged = [result[key] for key in ("base", "candidate", "merge")]
+            need(rows[-1]["head"] == b and git("show", "-s", "--format=%P", merged) == f"{a} {b}",
+                 "Apply changed either parent")
+            need(git("rev-parse", b + "^{tree}") == git("rev-parse", "HEAD^{tree}")
+                 and git("diff", "--name-only", a, "HEAD") == path
+                 and "Goal = 10" in git("show", "HEAD:" + path), "Wrong Quick Edit applied")
+            print("PASS Quick Edit cancel discard and Apply", a, b, merged)
+        else:
+            need(result["discarded"] and git("rev-parse", "HEAD") == result["base"]
+                 and not git("branch", "--list", "studio/*") and "Goal = 3" in git("show", "HEAD:" + path),
+                 "Discard affected the project or kept the candidate")
+            need("local changes" in rows[3]["discard_error"]
+                 and (root / "Library/outside-preserved.cs").read_text() == "class Outside {}",
+                 "Discard removed unrelated work")
+            print("PASS Quick Edit cancel, refuse dirty worktree, refresh, discard", result["base"])
+        return
+
     need([s["step"] for s in steps[:2]] == ["rv-size", "rv-size"]
          and [s["review"]["wide"] for s in steps[:3]] == [False, True, False]
          and len({s["review"]["head"] for s in steps[:3]}) == 1, "Sizing changed the review")
@@ -45,13 +82,6 @@ def run(args):
     closing, reopening = steps[4]["review"], steps[6]["review"]
     need(closing["confirm"] and steps[5]["review"] is None and reopening["confirm"] is None
          and closing["generation"] != reopening["generation"], "Confirmation survived close")
-    result, = [json.loads(l.split(" ", 1)[1]) for l in lines if l.startswith("MAGS_CHECK_RESULT ")]
-    root, = lab.glob("review-*")
-    need(root.resolve() == root and (root / ".mags-disposable").is_file(), "Unexpected fixture")
-
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=root, env=env, text=True, timeout=10).strip()
-
     old, refreshed, final = [steps[i]["review"] for i in (0, 6, 9)]
     path = "Assets/_Project/Scripts/"
     need(old["files"] == refreshed["files"] == [path + "Limit.cs", path + "Tally.cs"], "Wrong input")
@@ -73,6 +103,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--scenario", choices=("merge", "apply", "discard"), default="merge")
     parser.add_argument("--still", type=Path, help="Optional previously captured offline Scene PNG")
     parser.add_argument("--binary", type=Path, default=Path("target/release/gamedev-studio"))
     run(parser.parse_args())

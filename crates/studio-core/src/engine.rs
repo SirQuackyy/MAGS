@@ -71,6 +71,7 @@ mod agent_jobs;
 mod phone_merge;
 mod merge_checks;
 mod checked_merge;
+mod checked_discard;
 pub use checked_merge::CheckedMerge;
 mod merge_repair;
 pub use merge_repair::RepairView;

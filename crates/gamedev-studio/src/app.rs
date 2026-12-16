@@ -728,15 +728,6 @@ impl StudioApp {
         }
     }
 
-    fn merge_feature(&mut self, idea: String) {
-        if let Some(s) = self.backend.studio() {
-            if let Ok(c) = s.merge_to_main(&idea).map(|_| s.main_merge_commit(&idea)) {
-                self.model.ideas.entry(idea).or_default().merged_commit = c;
-            }
-            self.uncommitted = studio_core::bootstrap::uncommitted_changes(&s.paths.root);
-        }
-    }
-
     fn undo_merge(&mut self, idea: String) {
         if let Some(s) = self.backend.studio() {
             if s.undo_merge(&idea).is_ok() {
@@ -1244,12 +1235,12 @@ impl StudioApp {
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
-                                .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
+                                .when(diff.is_some() && merged_commit.is_some(), |d| d.child(diff_view::review_button(cx)))
                                 .when(merged_commit.is_some(), |d| d.child(ai_playtest::feature_button(cx)))
                                 .when(merged_commit.is_none(), |d| {
-                                    d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
+                                    d.child(primary("merge-main", "Review and merge…", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {
-                                            this.merge_feature(idea);
+                                            this.open_diff_review(idea, cx);
                                         }
                                         cx.notify();
                                     })))
@@ -1367,11 +1358,11 @@ impl StudioApp {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .when(v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
+                        .when(merged.is_some() && v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
                         .when(merged.is_none() && v.is_some_and(|v| v.diff.is_some()), |d| {
-                            d.child(primary("qe-apply", "✔ Apply to my project", OK).on_click(cx.listener(|this, _, _, cx| {
+                            d.child(primary("qe-apply", "Review and apply…", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.model.selected_idea.clone() {
-                                    this.merge_feature(i);
+                                    this.open_diff_review(i, cx);
                                 }
                                 cx.notify();
                             })))
@@ -1382,9 +1373,9 @@ impl StudioApp {
                             })))
                         })
                         .when(merged.is_none(), |d| {
-                            d.child(button("qe-discard", "✖ Discard", ERR).on_click(cx.listener(|this, _, _, cx| {
+                            d.child(button("qe-discard", "Discard…", ERR).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.model.selected_idea.clone() {
-                                    this.discard(i);
+                                    this.review_quick_discard(i, cx);
                                 }
                                 cx.notify();
                             })))

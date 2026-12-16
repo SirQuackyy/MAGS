@@ -54,6 +54,10 @@ pub struct ReviewUi {
     title: String,
     quick: bool,
     pub(super) full_width: bool,
+    pub(super) upgrade: bool,
+    owner: std::sync::Weak<studio_core::engine::Studio>,
+    confirm_discard: bool,
+    discard_error: Option<String>,
     /// Bumped on every (re)load so late worker results for an older diff are dropped.
     generation: u64,
     diff: Load<Arc<ReviewDiff>>,
@@ -83,7 +87,7 @@ impl ReviewUi {
         let diff = match &self.diff { Load::Ready(d) => Some(d), _ => None };
         serde_json::json!({
             "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
-            "confirm":self.confirm_revert,"retry":self.retryable,
+            "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
             "available":matches!(self.target,Some(Ok(_))),
             "head":diff.map(|d| &d.head),
             "files":diff.map(|d|d.files.iter().map(|f|&f.path).collect::<Vec<_>>()),
@@ -447,7 +451,7 @@ impl StudioApp {
     pub(super) fn open_diff_review(&mut self, idea: String, cx: &mut Context<Self>) {
         let v = self.model.ideas.get(&idea);
         let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
-        let quick = v.is_some_and(|v| v.quick);
+        let quick = self.backend.studio().is_some_and(|s| s.is_quick_edit(&idea));
         let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && !v.discarded);
         self.diff_review = Some(ReviewUi {
             idea,
@@ -460,6 +464,10 @@ impl StudioApp {
             group: None,
             split: !self.editor_visible(),
             full_width: false,
+            upgrade: false,
+            owner: self.backend.studio().map(|s| Arc::downgrade(&s)).unwrap_or_default(),
+            confirm_discard: false,
+            discard_error: None,
             folded: HashSet::new(),
             expanded: HashSet::new(),
             raw_yaml: HashSet::new(),
@@ -490,6 +498,10 @@ impl StudioApp {
             group: None,
             split: !self.editor_visible(),
             full_width: false,
+            upgrade: false,
+            owner: self.backend.studio().map(|s| Arc::downgrade(&s)).unwrap_or_default(),
+            confirm_discard: false,
+            discard_error: None,
             folded: HashSet::new(),
             expanded: HashSet::new(),
             raw_yaml: HashSet::new(),
@@ -531,9 +543,11 @@ impl StudioApp {
 
     fn reload_diff_review(&mut self, cx: &mut Context<Self>) {
         let (Some(s), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
-        if rv.busy || rv.rechecking { return; }
+        if rv.busy || rv.rechecking || !rv.owner.ptr_eq(&Arc::downgrade(&s)) { return; }
         rv.generation = next_review_generation();
         rv.retryable = false;
+        rv.confirm_discard = false;
+        rv.discard_error = None;
         rv.confirm_revert = None;
         rv.raw_yaml.clear();
         rv.diff = Load::Loading;
@@ -582,7 +596,7 @@ impl StudioApp {
 
     fn recheck_review(&mut self, generation: u64, cx: &mut Context<Self>) {
         let (Some(studio), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
-        if rv.generation != generation || !rv.retryable || rv.busy || rv.rechecking
+        if !rv.owner.ptr_eq(&Arc::downgrade(&studio)) || rv.confirm_discard || rv.generation != generation || !rv.retryable || rv.busy || rv.rechecking
             || rv.range.is_some() || !matches!(rv.target, Some(Err(_))) {
             return;
         }
@@ -621,6 +635,7 @@ impl StudioApp {
         let (Some(s), Some(d)) = (self.backend.studio(), self.review_ready()) else { return };
         let Some(rv) = self.diff_review.as_mut() else { return };
         if let Some(i) = i {
+            rv.confirm_discard = false;
             rv.sel = i;
             rv.confirm_revert = None;
         }
@@ -664,7 +679,7 @@ impl StudioApp {
     fn revert_review_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         let Some(rv) = self.diff_review.as_mut() else { return };
-        if !rv.can_revert || rv.busy || rv.rechecking || rv.range.is_some()
+        if !rv.owner.ptr_eq(&Arc::downgrade(&s)) || rv.confirm_discard || !rv.can_revert || rv.busy || rv.rechecking || rv.range.is_some()
             || rv.confirm_revert.as_deref() != Some(path.as_str()) { return; }
         let Some(Ok(target)) = rv.target.clone() else { return };
         let generation = rv.generation;
@@ -896,7 +911,7 @@ impl StudioApp {
             .when(f.status != "deleted", |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
-            .when(rv.can_revert && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
+            .when(rv.can_revert && !rv.confirm_discard && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
                 let p = path.clone();
                 d.child(measure_review(self, "rv-revert", button("rv-revert", "↶ Revert file", WARN)).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(r) = this.diff_review.as_mut() {
@@ -976,9 +991,41 @@ impl StudioApp {
             .child(body)
     }
 
+    /// A menu action only opens the decision. Confirm against the visible revision.
+    pub(super) fn review_quick_discard(&mut self, idea: String, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
+        if !studio.is_quick_edit(&idea) {
+            self.backend.log(Level::Warn, "quick-edit", "Select a Quick Edit to discard.".to_string());
+            return;
+        }
+        self.open_diff_review(idea, cx);
+        if let Some(r) = &mut self.diff_review { r.confirm_discard = true; }
+    }
+
+    fn confirm_quick_discard(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let (Some(studio),Some(r)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
+        if r.generation != generation || !r.quick || !r.confirm_discard || r.busy || r.rechecking
+            || r.range.is_some() || !r.owner.ptr_eq(&Arc::downgrade(&studio)) { return; }
+        let Load::Ready(diff) = &r.diff else { return };
+        let idea = r.idea.clone();
+        r.confirm_discard = false;
+        match studio.discard_reviewed_quick(&idea, &diff.base, &diff.head) {
+            Ok(()) => {
+                self.model.ideas.entry(idea).or_default().discarded = true;
+                self.diff_review = None;
+            }
+            Err(e) => {
+                r.discard_error = Some(format!("{e:#}"));
+                r.target = None;
+                r.retryable = false;
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn cancel_diff_review(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = &mut self.diff_review {
-            if r.confirm_revert.take().is_none() {
+            if !std::mem::take(&mut r.confirm_discard) && r.confirm_revert.take().is_none() {
                 self.diff_review = None;
             }
             cx.notify();
@@ -987,6 +1034,11 @@ impl StudioApp {
 
     /// The same review occupies the editor tool dock or a full-width overlay.
     pub(super) fn diff_review_overlay(&mut self, docked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.diff_review.as_ref().is_some_and(|r| !self.backend.studio().is_some_and(|s| r.owner.ptr_eq(&Arc::downgrade(&s)))) {
+            self.diff_review = None;
+            cx.notify();
+            return div();
+        }
         // the first file's media preview starts once the diff has arrived
         self.select_review_file(None, cx);
         let Some(rv) = self.diff_review.as_ref() else { return div() };
@@ -1015,6 +1067,7 @@ impl StudioApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(r) = this.diff_review.as_mut() {
                         r.full_width = !r.full_width;
+                        r.confirm_discard = false;
                         r.confirm_revert = None;
                     }
                     cx.notify();
@@ -1025,22 +1078,34 @@ impl StudioApp {
                 }
                 cx.notify();
             })))
-            .when(!rv.busy && !rv.rechecking, |d| d.child(button("rv-reload", "⟳ Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .when(!rv.busy && !rv.rechecking, |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
                 this.reload_diff_review(cx);
                 cx.notify();
             }))))
             .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
-            .when(!merged && !discarded && !rv.busy && !rv.rechecking && rv.confirm_revert.is_none()
+            .when(rv.quick && !merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard
+                && rv.confirm_revert.is_none() && rv.discard_error.is_none() && matches!(&rv.diff, Load::Ready(_)), |d|
+                d.child(measure_review(self, "rv-discard", button("rv-discard", "Discard edit…", ERR))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(r) = this.diff_review.as_mut().filter(|r| r.generation == generation) {
+                            r.confirm_discard = true;
+                            cx.notify();
+                        }
+                    }))))
+            .when(!merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
                 && matches!(&rv.target, Some(Ok(_))) &&
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
                 d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK)).on_click(cx.listener(move |this, _, _, cx| {
                     let Some(rv) = this.diff_review.as_ref() else { return };
-                    if rv.generation != generation || rv.busy || rv.rechecking || rv.confirm_revert.is_some() { return; }
+                    if rv.generation != generation || rv.confirm_discard || rv.busy || rv.rechecking || rv.confirm_revert.is_some() { return; }
                     let Some(Ok(target)) = rv.target.clone() else { return };
                     let idea = rv.idea.clone();
                     if let Some(studio) = this.backend.studio() {
+                        if !rv.owner.ptr_eq(&Arc::downgrade(&studio)) { return; }
+                        let upgrade = rv.upgrade;
                         match studio.merge_reviewed_target(&idea, &target) {
                             Ok(_) => {
+                                if upgrade { this.backend.reconfigure_unity(); }
                                 let commit = studio.main_merge_commit(&idea);
                                 this.model.ideas.entry(idea).or_default().merged_commit = commit;
                                 this.diff_review = None;
@@ -1105,7 +1170,15 @@ impl StudioApp {
                     .border_color(rgb(BORDER))
                     .occlude()
                     .child(top)
-                    .when(!merged && !discarded, |d| d.when_some(rv.target.as_ref(), |d, target| {
+                    .when_some(rv.discard_error.as_ref(), |d, err| d.child(div().text_xs().text_color(rgb(ERR)).child(err.clone())))
+                    .when(!merged && !discarded && rv.confirm_discard && rv.quick && matches!(&rv.diff, Load::Ready(_)), |d|
+                        d.child(div().flex().flex_wrap().items_center().gap_2().p_2().bg(rgb(BG)).rounded_md()
+                            .child(div().text_xs().text_color(rgb(TEXT)).child("Discard this Quick Edit? Its worktrees and branches will be removed. Your project stays unchanged."))
+                            .child(measure_review(self, "rv-discard-no", button("rv-discard-no", "Keep edit", MUTED))
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_diff_review(cx))))
+                            .child(measure_review(self, "rv-discard-yes", primary("rv-discard-yes", "Discard Quick Edit", ERR))
+                                .on_click(cx.listener(move |this, _, _, cx| this.confirm_quick_discard(generation, cx))))))
+                    .when(!merged && !discarded && !rv.confirm_discard, |d| d.when_some(rv.target.as_ref(), |d, target| {
                         let row = div().flex().min_w_0().flex_wrap().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
                         d.child(match target {
                             Ok(t) => row

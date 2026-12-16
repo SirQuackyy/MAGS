@@ -1,8 +1,10 @@
 //! Actual desktop review clicks in a repository created for this process.
 //! Never attach a provided project, reuse an engine, or invoke external tools.
 use super::*;
+use crate::app::palette::Cmd;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 use std::fs;
+use studio_core::router::TaskKind;
 use studio_core::{
     blueprint::GateState,
     config::StudioConfig,
@@ -34,33 +36,53 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     commit_all(root, "Baseline")?;
     let (tx, _rx) = studio_core::events::channel();
     let studio = Studio::open(root, StudioConfig::default(), tx).await?;
+    let quick = matches!(
+        std::env::var("MAGS_REVIEW_SCENARIO").as_deref(),
+        Ok("apply" | "discard")
+    );
     let id = studio.db.create_idea(
         "Update orchard scoring",
         "Local review fixture",
-        "Full-Feature",
+        if quick {
+            TaskKind::QuickEdit.label()
+        } else {
+            "Full-Feature"
+        },
         None,
     )?;
     studio.db.set_gate(&id, GateState::Approved)?;
-    studio.db.upsert_tasks(
-        &id,
-        &[TaskNode {
-            id: "review".into(),
-            title: "Fixture checks".into(),
-            detail: String::new(),
-            deps: vec![],
-            consumes_assets: vec![],
-            attempts: 1,
-            status: TaskStatus::Done,
-            role: Role::QaTelemetry,
-        }],
-    )?;
+    if quick {
+        let blueprint = studio_core::blueprint::quick_edit_blueprint("Adjust the orchard limit");
+        let mut tasks: Vec<_> = blueprint.to_dag()?.nodes().cloned().collect();
+        ensure!(tasks.len() == 1 && tasks[0].role == Role::UnitySystems);
+        tasks[0].status = TaskStatus::Done;
+        studio.db.meta_set(&format!("quick-edit:{id}"), "1")?;
+        studio.db.set_blueprint(&id, &blueprint)?;
+        studio.db.upsert_tasks(&id, &tasks)?;
+    } else {
+        studio.db.upsert_tasks(
+            &id,
+            &[TaskNode {
+                id: "review".into(),
+                title: "Fixture checks".into(),
+                detail: String::new(),
+                deps: vec![],
+                consumes_assets: vec![],
+                attempts: 1,
+                status: TaskStatus::Done,
+                role: Role::QaTelemetry,
+            }],
+        )?;
+    }
     let wt = studio.worktrees.ensure_integration(&id)?.path;
     fs::write(
         wt.join(LIMIT),
         "class Limit { public const int Goal = 10; }\n",
     )?;
-    fs::write(wt.join(TALLY), "class Tally { public int Apples; }\n")?;
-    commit_all(&wt, "Two proposed changes")?;
+    if !quick {
+        fs::write(wt.join(TALLY), "class Tally { public int Apples; }\n")?;
+    }
+    commit_all(&wt, "Proposed scoring changes")?;
     studio.clone().check_finished_merge(&id).await?;
     let _ = dir.keep();
     Ok((studio, id))
@@ -114,37 +136,63 @@ async fn replay(
     id: &str,
 ) -> Result<()> {
     let base = studio.checked_merge_target(id)?.base;
+    let quick = studio.is_quick_edit(id);
+    let discard = std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("discard");
     this.update(cx, |app, cx| -> Result<()> {
         ensure!(app.backend.studio().is_none() && !app.editor.connected);
         if app.editor.cached.is_none() && app.editor.cache_request.is_none() {
             app.editor_command(Command::Still, cx);
         }
         *app.backend.studio.lock().unwrap() = Some(studio.clone());
-        app.model.ideas.entry(id.to_owned()).or_default();
-        app.open_diff_review(id.to_string(), cx);
+        let model = app.model.ideas.entry(id.to_owned()).or_default();
+        model.quick = quick;
+        if quick {
+            model.blueprint = studio.db.idea(id)?.unwrap().blueprint;
+        }
+        app.model.selected_idea = Some(id.to_owned());
+        app.run_cmd(
+            if discard {
+                Cmd::DiscardQuick
+            } else {
+                Cmd::MergeFeature
+            },
+            cx,
+        );
         Ok(())
     })??;
     let wt = studio.worktrees.ensure_integration(id)?.path;
     let mut candidate = String::new();
     let mut concurrent_change = false;
-    for (i, step) in [
-        "rv-size",
-        "rv-size",
-        "rv-revert",
-        "rv-revert-yes",
-        "rv-recheck",
-        "rv-revert",
-        "rv-close",
-        "reopen",
-        "rv-revert",
-        "rv-revert-yes",
-        "rv-recheck",
-        "rv-merge",
-        "finish",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let steps: &[&str] = if discard {
+        &[
+            "rv-discard-no",
+            "rv-discard",
+            "rv-discard-yes",
+            "rv-reload",
+            "rv-discard",
+            "rv-discard-yes",
+            "finish",
+        ]
+    } else if quick {
+        &["rv-discard", "rv-discard-no", "rv-merge", "finish"]
+    } else {
+        &[
+            "rv-size",
+            "rv-size",
+            "rv-revert",
+            "rv-revert-yes",
+            "rv-recheck",
+            "rv-revert",
+            "rv-close",
+            "reopen",
+            "rv-revert",
+            "rv-revert-yes",
+            "rv-recheck",
+            "rv-merge",
+            "finish",
+        ]
+    };
+    for (i, &step) in steps.iter().enumerate() {
         let start = Instant::now();
         let (handle, hit, trace) = loop {
             cx.background_executor()
@@ -171,7 +219,7 @@ async fn replay(
                     }
                     if let Some(hit) = hits.remove(step) {
                         if trace["busy"] == false && trace["id"] == id {
-                            if !trace["confirm"].is_null() {
+                            if !trace["confirm"].is_null() || trace["discard"] == true {
                                 ensure!(!hits.contains_key("rv-merge"));
                             }
                             hits.clear();
@@ -198,6 +246,15 @@ async fn replay(
             this.update(cx, |app, cx| app.open_diff_review(id.to_owned(), cx))?;
             continue;
         }
+        if step == "finish" && discard {
+            ensure!(!wt.exists() && studio.main_merge_commit(id).is_none());
+            ensure!(studio.db.meta_get(&format!("discarded:{id}"))?.is_some());
+            println!(
+                "MAGS_CHECK_RESULT {}",
+                json!({"base":base,"discarded":true})
+            );
+            return Ok(());
+        }
         if step == "finish" {
             let sha = studio
                 .main_merge_commit(id)
@@ -209,7 +266,21 @@ async fn replay(
             return Ok(());
         }
         ensure!(git(&studio.paths.root, &["rev-parse", "HEAD"])?.trim() == base);
-        if step == "rv-revert-yes" && !concurrent_change {
+        ensure!(trace["quick"] == quick);
+        if step == "rv-discard-yes" && !concurrent_change {
+            concurrent_change = true;
+            fs::write(wt.join("Outside.cs"), "class Outside {}")?;
+        } else if step == "rv-reload" {
+            ensure!(trace["discard_error"]
+                .as_str()
+                .is_some_and(|s| s.contains("local changes")));
+            ensure!(fs::read_to_string(wt.join("Outside.cs"))? == "class Outside {}");
+            fs::create_dir_all(studio.paths.root.join("Library"))?;
+            fs::rename(
+                wt.join("Outside.cs"),
+                studio.paths.root.join("Library/outside-preserved.cs"),
+            )?;
+        } else if step == "rv-revert-yes" && !concurrent_change {
             concurrent_change = true;
             ensure!(trace["confirm"] == LIMIT);
             fs::write(
@@ -232,7 +303,10 @@ async fn replay(
             ));
         } else if step == "rv-merge" {
             let target = studio.checked_merge_target(id)?;
-            ensure!(trace["head"] == target.head && trace["files"] == json!([TALLY]));
+            ensure!(
+                trace["head"] == target.head
+                    && trace["files"] == json!([if quick { LIMIT } else { TALLY }])
+            );
             candidate = target.head;
         }
         let position = hit.unwrap().center();
