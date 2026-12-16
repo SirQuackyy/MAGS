@@ -329,13 +329,30 @@ The optional Unity checks in `forge/ForgeImportTests.cs` and `forge/ForgePlayTes
 
 ## Scrub a saved storyboard beside a saved Scene
 
-Use two local fixture PNGs and a fresh output path on macOS. The runner installs the three-shot pier script, adds a 0.4-second overlap and a silent cue, and leaves shot three without a board. It creates no Unity project and never contacts a provider.
+Use two local fixture PNGs and a fresh output path on macOS. The runner installs the three-shot pier script, adds a 0.4-second overlap, a two-second 44.1 kHz PCM16 waveform and a missing audio reference, and leaves shot three without a board. It creates no Unity project and never contacts a provider.
 
 ```sh
 python3 -B tools/editor-lab/story_scrub.py "$approach_png" "$beacon_png" "$new_run" --binary "$desktop"
 ```
 
 The native window plays, pauses on press, drags across the blend and exact cut, enters the missing shot and releases outside the ruler. The next pointer move must be inert. The replay then steps with Left and Right, checks the command palette and compares every fixture file before and after. The timebase is 30 frames per second. The trace counts from zero and the user-facing frame number starts at one.
+
+Five lanes use one playhead. Up and Down traverse exact cue times, including coincident dialogue, audio and signal events at 2.517 seconds. The local waveform is silent. For a separate real Editor run, follow [the Timeline round trip](storyboard/ROUNDTRIP.md). A clean second launch must use `check` to read the existing Timeline without building it again.
+
+## Offline input checks for the redesigned panels
+
+Give each runner an empty output path and the instrumented development binary. Each uses an isolated project, private preferences and window-local GPUI input.
+
+```sh
+python3 -B tools/editor-lab/hierarchy_groups.py "$output/hierarchy" --binary "$desktop"
+python3 -B tools/editor-lab/shortcut_profile.py "$output/profile" --binary "$desktop"
+python3 -B tools/editor-lab/keyboard_acceptance.py "$output/keys" --binary "$desktop"
+python3 -B tools/editor-lab/layout_library.py "$output/layouts" --binary "$desktop"
+python3 -B tools/editor-lab/build_profiles.py "$output/build" --binary "$desktop"
+python3 -B tools/editor-lab/forge_variants.py "$sample" "$capture" "$output/cutout" --binary "$desktop" --cutout-only
+```
+
+The Build Profiles and Hierarchy bridges are protocol fixtures. The keyboard fixture uses an in-memory clipboard and simulated composition. The shortcut importer reads the sample profile without rewriting it. None of the checks starts a player build, agent or paid job.
 
 ### Direct references before a Forge replacement
 

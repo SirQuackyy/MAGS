@@ -1,15 +1,15 @@
 ID,Context,Action,Windows and Linux,macOS,GPUI Mac lab,Evidence
-K01,Edit,Undo,Ctrl+Z,Cmd+Z,partial,"input-c.log, text1.log, picking-final.log, clip1.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled"
-K02,Edit,Redo,Ctrl+Shift+Z,Cmd+Shift+Z,partial,input-c.log and text1.log
+K01,Edit,Undo,Ctrl+Z,Cmd+Z,partial,"input-c.log, text1.log, picking-final.log, clip1.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled · combined64/keyboard/acceptance/input.log"
+K02,Edit,Redo,Ctrl+Shift+Z,Cmd+Shift+Z,partial,input-c.log and text1.log · combined64/keyboard/acceptance/input.log
 K03,Edit,Redo alias,Ctrl+Y,—,untested,
-K04,Edit,Cut,Ctrl+X,Cmd+X,untested,
-K05,Edit,Copy,Ctrl+C,Cmd+C,partial,clip1.log · Ctrl and Cmd session reference
-K06,Edit,Paste,Ctrl+V,Cmd+V,partial,"clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch"
+K04,Edit,Cut,Ctrl+X,Cmd+X,partial,combined64/keyboard/acceptance/input.log · Selection cut using a private clipboard
+K05,Edit,Copy,Ctrl+C,Cmd+C,partial,clip1.log · Ctrl and Cmd session reference · combined64/keyboard/acceptance/input.log
+K06,Edit,Paste,Ctrl+V,Cmd+V,partial,"clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch · combined64/keyboard/acceptance/input.log"
 K07,Edit,Duplicate,Ctrl+D,Cmd+D,partial,panels-final.log and duplicate3.log
-K08,Edit,Select all,Ctrl+A,Cmd+A,partial,text1.log field selection
+K08,Edit,Select all,Ctrl+A,Cmd+A,partial,text1.log field selection · combined64/keyboard/acceptance/input.log
 K09,Edit,Find,Ctrl+F,Cmd+F,partial,"hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack."
 K10,Document,Save,Ctrl+S,Cmd+S,partial,panels-final.log · scene Save only
-K11,Document,Save As,Ctrl+Shift+S,Cmd+Shift+S,untested,
+K11,Document,Save As,Ctrl+Shift+S,Cmd+Shift+S,partial,combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser
 K12,Document,New scene,Ctrl+N,Cmd+N,untested,
 K13,Document,Open scene,Ctrl+O,Cmd+O,untested,
 K14,Hierarchy / Project,Rename selection,F2,Return / F2,untested,
@@ -44,7 +44,7 @@ K42,Scene drag,Vertex snap,Hold V,Hold V,untested,
 K43,Scene drag,Toggle vertex snap,Shift+V,Shift+V,untested,
 K44,Scene drag,Surface snap,Ctrl+Shift+drag,Cmd+Shift+drag,untested,
 K45,Context,Cancel / release,Escape,Escape,partial,"input-c.log, split-final.log and panels-final.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled. Escape returned model and clip inspection to Project in project49/integrated/first.log."
-K46,Editor,Enter / stop Play Mode,Ctrl+P,Cmd+P,partial,final9-split.log and overnight/final9-hud.result · Single Enter Play and Stop receipts.
+K46,Editor,Enter / stop Play Mode,Ctrl+P,Cmd+P,partial,final9-split.log and overnight/final9-hud.result · Single Enter Play and Stop receipts. · combined64/keyboard/acceptance/input.log
 K47,Editor,Pause / resume,Ctrl+Shift+P,Cmd+Shift+P,partial,"final9-split.log and panels-final.log · Pause, resume and disabled in Edit."
 K48,Editor,Step one frame,Ctrl+Alt+P,Cmd+Option+P,partial,final9-split.log · One Step receipt while paused.
 K49,Panel,Toggle maximize,Shift+Space,Shift+Space,partial,panels-final.log maximize and restore
@@ -56,20 +56,20 @@ K54,Panel,Focus Project,Ctrl+5,Cmd+5,partial,dock2.log and panels-final.log
 K55,Panel,Focus Animation / Timeline,Ctrl+6,Cmd+6,partial,panels-final.log · Cutscenes
 K56,Panel,Focus Performance,Ctrl+7,Cmd+7,partial,panels-final.log · Performance
 K57,Panel,Focus Workspace,Ctrl+0,Cmd+0,partial,panels-final.log · Workspace
-K58,Panel,Focus Console,Ctrl+Shift+C,Cmd+Shift+C,partial,input-c.log and legacy1.log
+K58,Panel,Focus Console,Ctrl+Shift+C,Cmd+Shift+C,partial,input-c.log and legacy1.log · combined64/keyboard/acceptance/input.log
 K59,Panel,Cycle tabs,Ctrl+Tab,Ctrl+Tab,partial,panels-final.log
-K60,Panel,Traverse controls,Tab,Tab,untested,
+K60,Panel,Traverse controls,Tab,Tab,partial,combined64/keyboard/acceptance/input.log · Window-local Tab and Shift+Tab traversal
 K61,Timeline,Play / pause preview,Space,Space,partial,"final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. Project playback and the Scene focus guard ran in project49/integrated/first.log."
 K62,Timeline,Previous / next frame,Left / Right,Left / Right,partial,"final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples."
 K63,Music,Mute / solo layer,M / S,M / S,partial,"final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture."
 K64,Music,Adjust intensity,Arrow keys,Arrow keys,partial,final9-mix.log · All arrows in 0.05 increments with Music focus. Unlinked fixture.
 K65,Build,Build Profiles,Ctrl+Shift+B,Cmd+Shift+B,partial,panels-final.log · Ship destination only
 K66,Build,Build and Run,Ctrl+B,Cmd+B,partial,scene30/key-test28/input.log · Ctrl+B and Cmd+B opened profiles. No build or launch. Composer did not route these keys.
-K67,MAGS,Find tool / command palette,Ctrl+K,Cmd+K,partial,panels-final.log · Ctrl and Cmd palette
+K67,MAGS,Find tool / command palette,Ctrl+K,Cmd+K,partial,panels-final.log · Ctrl and Cmd palette · combined64/keyboard/acceptance/input.log
 K68,MAGS,Open in Unity,Ctrl+Shift+U,Cmd+Shift+U,partial,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
 K69,MAGS,Run last build,F5,F5,partial,scene30/key-test28/input.log · Disabled in marked lab. Routed once per press. No dispatch with composer focus. Enabled launch untested.
-K70,Codex composer,Send prompt,Enter,Enter,untested,
-K71,Codex composer,Insert line break,Shift+Enter,Shift+Enter,partial,text1.log
-K72,Codex composer,Quick Edit,Ctrl+Shift+Enter,Cmd+Shift+Enter,untested,
-K73,MAGS,Commit save point,Unbound,Unbound,untested,
-K74,MAGS,Toggle autopilot,Unbound,Unbound,untested,
+K70,Codex composer,Send prompt,Enter,Enter,partial,combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft
+K71,Codex composer,Insert line break,Shift+Enter,Shift+Enter,partial,text1.log · combined64/keyboard/acceptance/input.log
+K72,Codex composer,Quick Edit,Ctrl+Shift+Enter,Cmd+Shift+Enter,partial,combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each
+K73,MAGS,Commit save point,Unbound,Unbound,partial,combined64/keyboard/acceptance/input.log · Verified an unbound explicit palette route with no Git action
+K74,MAGS,Toggle autopilot,Unbound,Unbound,partial,combined64/keyboard/acceptance/input.log · Verified an unbound palette route and unchanged policy

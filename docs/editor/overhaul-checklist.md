@@ -2,13 +2,13 @@
 
 **14–16 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have partial evidence. **0 have full acceptance.** The 28 milestone sections below contain 66 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have partial evidence. **0 have full acceptance.** The 28 milestone sections below contain 65 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
 ## Phone and desktop
 
-[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 59 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 60 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
 
 ## What to do first
 
@@ -23,6 +23,11 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 7. **Final · Verify sustained 30 fps with the complete editor** (M01–M04 · M07–M09). Trace the first input, every rolling second and the worst gap. Scrub the Inspector, drag the Scene handles, orbit, fly and change tool layouts. Test split Game separately. Keep stale or uncertain edits from being replayed.
 
 ## Checks already supported by evidence
+
+- [x] In GPUI, save, rename, restore, reset and undo a layout change. Swap conflicting Scene keys, save and reopen, and inspect skipped Unity profile rows.
+- [x] Use a multi-scene Hierarchy fixture with duplicate names. Retain the selected object when search results reorder and refuse selection when the match disappears.
+- [x] Build a disposable Unity Timeline with two audio rates and three signals. Check the actual subject in each frame, reopen the saved scene, inspect the tracks again and verify that the saved files stay unchanged.
+- [x] Inspect all six Build Profiles against an attached Editor without dispatching a build. Verify scene order, missing modules and stale epoch denial.
 
 - [x] In two offline desktop windows, browse four Forge approvals on two pages, reject a selection superseded in the second window and return to the correct source. A separate same-revision race produced one commit.
 - [x] Show an embedded opaque base-color texture in Forge, compare solid, textured and wireframe views, keep the orbit and verify the approved bytes in the attached Unity Editor.
@@ -83,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 53 have some Mac input evidence and 21 remain untested. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 60 have some Mac input evidence and 14 remain untested. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -177,12 +182,12 @@ The opt-in GPUI editor reuses StudioApp, project routing, Tokio and the existing
 
 Menus, command search, tooltips and editor input use a shared registry. Text history, simulated composition, profile overrides and compatible read-only Unity bindings have local evidence.
 
-- [ ] Finish the remapping and conflict UI. Import only representable commands and explain skipped rows.
+- [x] Edit shortcut drafts, swap conflicting bindings, protect Undo, discard, save, restart and reset. Import supported Unity rows and list individual skipped rows without changing the source profile.
 - [ ] Exercise actual IMEs, non-US layouts, reserved chords, modal precedence and a second focused window on each OS.
 
 **Acceptance**  One invocation per key, correct field history, role and OS restrictions, discoverable shortcuts and profile persistence.
 
-**Evidence**  text1.log · profile-schema.log · test-float.log
+**Evidence**  combined64/keyboard/second-replay.log · text1.log · profile-schema.log · test-float.log
 
 ### M06 · Docking and layouts
 
@@ -191,12 +196,13 @@ Menus, command search, tooltips and editor input use a shared registry. Text his
 Studio, Playtest and Review support resizing and restore. Three groups detach, reattach and restore. Four-window recovery passed at 2× with a simulated missing display. Lighting, Materials, Review and other tools can occupy a resizable side or lower dock while the Scene and current selection stay available. Expand and return without closing the tool.
 
 - [ ] Support arbitrary tabs, splits, edge and center drop targets and separate Scene and Game windows.
-- [ ] Add existing-layout migration, named Save As, rename, reset, undo layout changes and keyboard moves.
+- [x] Save named copies of Studio, Playtest or Review geometry, tool placement and floating bounds. Reopen by keyboard, rename, reject duplicate names, reset and undo a picker change independently of Unity Undo.
+- [ ] Complete layout migration and keyboard moves across arbitrary pane groups. Check layout changes made outside the picker and recovery from interrupted writes.
 - [ ] Test corrupted preferences, per-project state, 1×, mixed DPI and physical display loss.
 
 **Acceptance**  Round-trip layouts. Reset corrupt data. Restore offscreen panels. Verify keyboard flow, 1x and 2x DPI and click targets.
 
-**Evidence**  dock2.log · recover3.log · scene30/input2/input.log
+**Evidence**  combined64/layouts64a-replay.log · dock2.log · recover3.log · scene30/input2/input.log
 
 ### M07 · Session recovery
 
@@ -219,13 +225,14 @@ Old and new packages were swapped in the lab. Fifty reconnects preserved the ses
 
 The live hierarchy, mesh picking, Frame, transform fields, increment rotation, light intensity, creation, duplicate and explicit Save are partially wired. A direct bridge stress run restored 100 of 100 edits. Filtering, sibling labels, additive scene headings, branch navigation and double-click Frame were added. Only the two-lantern path has live keyboard evidence. The hidden camera supports orbit, pan, dolly, look, fly and reset. Projected W, E and R handles and Inspector scrubbing show non-serialized mesh copies during the drag. Unsupported selections update on release.
 
+- [x] Group loaded scenes, fold and unfold, filter by scene and ancestor, reveal parent and selection, and preserve identity across reordered results in a protocol fixture.
 - [ ] Verify handles under non-uniform parent transforms, clipping and mixed-DPI resizing. Add selection outline, multi-select and scene header controls.
 - [ ] Complete rename, reparent, reorder, lock, hide, component groups, mixed values, overrides, reset, Save As and unsupported handoff.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -369,13 +376,14 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 - [x] Open **Asset Forge → Approved** with a moved original and deleted import. Orbit, compare and return without restoring either file. Refuse an unavailable local Git LFS object. Recover the verified object with one **Retry preview** in the same window.
 - [x] Page four approvals by source. Inspect every row, navigate back and refresh without losing the page. Detect a newer revision committed by another editor, then follow the same source to its new page and inspect both revisions.
 - [x] Render supported embedded opaque GLB base colors with the selected UV set, wrapping and texture transform. Switch between the texture, solid tint and wireframe at the same orbit. Approve one variant and compare its SHA-256, imported mesh, texture and two UV sets in Unity. Capture a real URP PlayMode frame twice.
-- [ ] Add drag and drop, pivot editing, LOD, wider dependency coverage and move checks across supported types. Extend material support to transparency, normal maps and metallic and roughness channels. Check texture filtering at different distances.
+- [x] Enlarge image and model previews beside Scene. Maintain camera, texture and wireframe settings through variant switches. Test a masked GLB with the second surface visible through the cutout on CPU and Metal.
+- [ ] Add drag and drop, pivot editing, LOD, wider dependency coverage and move checks across supported types. Extend material support to blended transparency, normal maps and metallic and roughness channels. Check texture filtering at different distances.
 
 **Manual Forge**  The flagged editor keeps the Scene beside the tool. The local review queue is separate from agent approvals. A confirmation commits the exact asset and necessary metadata on the named project branch. The attached Editor can then reimport and report the actual object. A receipt alone cannot verify rendering. See [how to repeat the run](../../tools/editor-lab/README.md#stage-and-approve-a-local-variant).
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -385,13 +393,15 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 
 - [ ] Preview lighting presets at matched camera and exposure. Verify linked instances, overrides, restore, application and separate baking.
 - [x] Drag the saved storyboard playhead across cuts, inspect the scheduled blend range and cue markers, stop at the final frame, step backwards and handle a missing board. Verify that switching to the palette releases the timeline controls.
-- [ ] Add trim, actual blended camera output, animation, sound, signals and a round-trip with Unity. Keep unsupported clips intact and preserve Codex history.
+- [x] Use a shared storyboard playhead for five lanes with a silent local waveform. Navigate simultaneous cues, missing media, animation and exact subframe times in GPUI.
+- [x] In a disposable Unity project, import a planned Timeline with two overlapping audio cues, mixed sample rates and three signals. Inspect four frames and three independent assertions before and after a restart. Save once. The regular cameras use hard cuts.
+- [ ] Add trim, actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -454,14 +464,14 @@ A local SQLite record reserves each desktop request before dispatch. Tests cover
 
 **Partial** · Depends on M12 M19 M20 · Reference pages 04,05,07,08,09
 
-Companion 59 adds specialist assignments and failed-work diagnostics. It refreshes reviews after save points and retains project-base checks and reasons for restricted reviews. It includes earlier review routes, grouped conflict handling, code comparison and scoped preference sync. The integrated simulator build and local contract tests passed. Local verification covers the merge report, digest-bound approval, lost responses, cloud and desktop devlog request shapes, protected media selection and the 66-panel browser. The cloud transport was injected. Live service and signed-device behavior remain open.
+Companion 60 passed an unsigned simulator build, 42 Swift checks and six JavaScript checks. The compiled desktop tool map matched the app bundle. Companion 59 adds specialist assignments and failed-work diagnostics. It refreshes reviews after save points and retains project-base checks and reasons for restricted reviews. It includes earlier review routes, grouped conflict handling, code comparison and scoped preference sync. The integrated simulator build and local contract tests passed. Local verification covers the merge report, digest-bound approval, lost responses, cloud and desktop devlog request shapes, protected media selection and the 66-panel browser. The cloud transport was injected. Live service and signed-device behavior remain open.
 
 - [ ] Pair a signed device in a disposable workspace. Exercise the [phone matrix](phone-parity.md) including a blocked merge, revised diff, approval, lost acknowledgement and one local commit after reconnect.
 - [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  pages62/swift.log · pages62/phone/simulator.log · impact54/swift57.log · impact54/phone57/simulator.log · scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
+**Evidence**  combined64/swift.log · pages62/swift.log · pages62/phone/simulator.log · impact54/swift57.log · impact54/phone57/simulator.log · scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
 
 ### M22 · Build Profiles, permissions and parity
 
@@ -469,27 +479,29 @@ Companion 59 adds specialist assignments and failed-work diagnostics. It refresh
 
 The dock keeps Scene visible while selecting a build destination. The six-target preview uses the engine’s output naming rules, labels examples in a disconnected workspace and distinguishes the active scene from inclusion in the build. The card labels the local or configured runner policy. All six target clicks passed in the Mac lab. Ctrl+B and Cmd+B opened the profile. Neither executed a build. The inventory still covers 66 destinations and eight roles.
 
-- [ ] Build platform profiles with ordered scenes, modules, output, runner, signing diagnostics, logs and release evidence. Test Build and Run separately from Publish.
+- [x] Read installed player modules and ordered enabled scenes for six targets from an attached Editor. Exercise stale target results, old-peer fallback, scene paging and issue selection separately in a GPUI fixture.
+- [ ] Complete profile editing, runner and signing diagnostics, scene reordering, logs and release evidence. Test Build and Run separately from Publish.
 - [ ] Complete setup, update, keys, local trust, budgets, per-role execution, model, tools, gates and autopilot. Audit every destination.
 
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
-**Evidence**  matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
+**Evidence**  combined64/unity/preflight.log · matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
 
 ### M09K · Keyboard acceptance
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-53 Mac rows have partial input evidence and 21 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+60 Mac rows have partial input evidence and 14 remain untested. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
+- [x] Check simulated IME composition, a private clipboard, editor focus, Tab traversal, disabled Save As, unbound Git and policy commands, and offline Send and Quick Edit routing with a retained draft.
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
 
 **Acceptance**  No wrong-context actions. Verify blur, repeats, profiles, IME, non-US keyboards, both Undo paths and all applicable desktop targets.
 
-**Evidence**  shortcut-evidence.csv · scene30/audiokeys37/input.log
+**Evidence**  combined64/keyboard/acceptance/input.log · shortcut-evidence.csv · scene30/audiokeys37/input.log
 
 ### M23 · End-to-end acceptance
 
@@ -502,7 +514,7 @@ At `0b8df5c` the locked offline workspace run passed 1,645 tests with 19 ignored
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
+**Evidence**  combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 
@@ -871,14 +883,14 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K01 | Edit · Undo | Ctrl+Z | Cmd+Z | Use the focused document history or the attached Unity Undo stack exactly once. Never revert Git. | partial input-c.log, text1.log, picking-final.log, clip1.log · scene30/handles2/input.log · one drag Undo, rotation and scale cancelled |
 | K02 | Edit · Redo | Ctrl+Shift+Z | Cmd+Shift+Z | Required on all desktop platforms. A new edit invalidates the prior redo branch. | partial input-c.log and text1.log |
 | K03 | Edit · Redo alias | Ctrl+Y | — | Additional Windows and Linux alias. Respect an existing local override. | untested  |
-| K04 | Edit · Cut | Ctrl+X | Cmd+X | Only for supported text, object or asset targets. Asset cut is pending until paste succeeds. | untested  |
+| K04 | Edit · Cut | Ctrl+X | Cmd+X | Only for supported text, object or asset targets. Asset cut is pending until paste succeeds. | partial combined64/keyboard/acceptance/input.log · Selection cut using a private clipboard |
 | K05 | Edit · Copy | Ctrl+C | Cmd+C | Copy selected text, references or objects according to focus. | partial clip1.log · Ctrl and Cmd session reference |
 | K06 | Edit · Paste | Ctrl+V | Cmd+V | Prefer the focused field. Validate type, parent, overwrite, project and destination. | partial clip1.log · sibling paste and Project focus guard, properties3.log parent mismatch |
 | K07 | Edit · Duplicate | Ctrl+D | Cmd+D | Duplicate the active selection through Unity. Preserve references and Undo where supported. | partial panels-final.log and duplicate3.log |
 | K08 | Edit · Select all | Ctrl+A | Cmd+A | Limit to active input, list or scene scope. | partial text1.log field selection |
 | K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack. |
 | K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial panels-final.log · scene Save only |
-| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | untested  |
+| K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser |
 | K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | untested  |
 | K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | untested  |
 | K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | untested  |
@@ -927,7 +939,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K57 | Panel · Focus Workspace | Ctrl+0 | Cmd+0 | Open the combined Workspace. Do not sync implicitly. | partial panels-final.log · Workspace |
 | K58 | Panel · Focus Console | Ctrl+Shift+C | Cmd+Shift+C | Respect selected Editor identity. | partial input-c.log and legacy1.log |
 | K59 | Panel · Cycle tabs | Ctrl+Tab | Ctrl+Tab | Reverse with Ctrl+Shift+Tab. Use physical Control on Mac, not Command. | partial panels-final.log |
-| K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | untested  |
+| K60 | Panel · Traverse controls | Tab | Tab | Reverse with Shift+Tab. Trap inside modal. Preserve text and code indentation where applicable. | partial combined64/keyboard/acceptance/input.log · Window-local Tab and Shift+Tab traversal |
 | K61 | Timeline · Play / pause preview | Space | Space | Only the active timeline. Never toggle Unity Play Mode globally. | partial final9-timing.log and final9-movie.log · Space, palette and wrong tab. Silent storyboard timing and video samples. The Review audio clock was exercised separately in scene30/audiokeys37/input.log. Project playback and the Scene focus guard ran in project49/integrated/first.log. |
 | K62 | Timeline · Previous / next frame | Left / Right | Left / Right | Scrub a single preview frame. In a field, move caret instead. | partial final9-timing.log and final9-movie.log · Left and Right over shot boundaries, frame zero and a missing board. Video steps between samples. |
 | K63 | Music · Mute / solo layer | M / S | M / S | Only for selected music layer without modifiers. Mod+S must never solo. | partial final9-mix.log · Toggle mute and solo with selected layer focus, palette and wrong panel. Unlinked fixture. |
@@ -937,11 +949,11 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K67 | MAGS · Find tool / command palette | Ctrl+K | Cmd+K | Preserve primary command search and show active shortcut labels. | partial panels-final.log · Ctrl and Cmd palette |
 | K68 | MAGS · Open in Unity | Ctrl+Shift+U | Cmd+Shift+U | Use correct attached project. Detect Linux input-method collision and offer remap. | untested  |
 | K69 | MAGS · Run last build | F5 | F5 | Preserve legacy RunGame action. Never substitute Play Mode or cause a new build. | untested  |
-| K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | untested  |
+| K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | partial combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft |
 | K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial text1.log |
-| K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | untested  |
-| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | untested  |
-| K74 | MAGS · Toggle autopilot | Unbound | Unbound | Explicit settings or palette action. Preserve old choice only in an opt-in legacy profile. | untested  |
+| K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | partial combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each |
+| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | partial combined64/keyboard/acceptance/input.log · Verified an unbound explicit palette route with no Git action |
+| K74 | MAGS · Toggle autopilot | Unbound | Unbound | Explicit settings or palette action. Preserve old choice only in an opt-in legacy profile. | partial combined64/keyboard/acceptance/input.log · Verified an unbound palette route and unchanged policy |
 
 ## Supporting records
 

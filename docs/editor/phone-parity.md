@@ -1,6 +1,10 @@
 # Companion and desktop parity
 
-**16 December 2026 · engine-redesign · Companion 0.4.0 build 59**
+**16 December 2026 · engine-redesign · Companion 0.4.0 build 60**
+
+Local integration `be897dbb7f18f3df02615fce7e0c2ae582861cda` includes workflow recovery and Companion through `3a9c92e89122e2ee0da45f6b5744d86e4719d867`. Build 60 passed an unsigned arm64 simulator compile with the same 191 tool IDs as the desktop. The offline checks recorded 42 Swift passes and six JavaScript passes. Physical pairing, signed-device execution, live approvals, remote builds and phone parity with the new editor panels remain open.
+
+## Previous build 59 coverage
 
 Local merge `f3d943fea64a84416d897730e7bd3528e3d32d7c` includes the mobile branch through `b2c36d49ee9fcaf38548dbff2c517b9115515490`. The workflow board incorporates specialist output assignments, diagnostics and recovery for failed work. The combined source passed an unsigned simulator build for Apple Silicon. Its 66-destination map matched the desktop byte for byte. The Swift contract runners produced 42 pass reports and the six JavaScript cases passed. See `pages62/swift.log` and `pages62/phone/simulator.log`.
 

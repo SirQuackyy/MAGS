@@ -900,3 +900,17 @@ With a separately opened interactive Editor, the protocol-1 project, PID, versio
 ### M14, M23 and M24 · Integrated checks
 
 Locked offline workspace tests passed 1,645 with zero failures and 19 ignored. The GPU and local LFS cases were explicitly selected and passed separately. The Python lab passed 28 tests. Each shell painted 8 base, 66 solo and 66 workflow states. Input tests separately exercised Forge, media, Workspace, comparison, Quick Edit, merge and Scene review. The compiled inventory matched all eight roles, 66 destinations and 191 tools. The build without development assertions excluded lab markers. The restored development binary matched the original tested binary. See `impact54/maps63-tests.log`, `impact54/maps63-paint.log`, `pages62/mesh/` and `pages62/RESULTS.md`. No signed phone, live provider, physical input, other operating system or sustained integrated Scene performance acceptance is implied.
+
+## 16 December · Companion refresh, editor controls and Unity verification
+
+The engine-redesign tree advanced from e6708006b7b3071a2b69b746b6a6c0bc36c1e6c1 to be897dbb7f18f3df02615fce7e0c2ae582861cda with mobile source 3a9c92e89122e2ee0da45f6b5744d86e4719d867. Companion 60 passed 42 Swift checks, six JavaScript checks and an unsigned arm64 simulator build. The merged desktop passed 1,650 locked Rust tests with 19 ignored. No signed hardware, pairing, cloud execution or distribution claim. See the external evidence ledger at `combined64/RESULTS.md`.
+
+### M06, M08, M09K, M15 and M16 · Native fixtures
+
+The working editor adds per-device saved layouts with a separate layout-only recovery action, scene-scoped hierarchy grouping, an editable keyboard profile and cue-accurate storyboard inspection. Project-free GPUI replays use isolated preferences. Their keyboard events and simulated scene data cannot establish physical input, OS composition, display handoff or Unity mutation. Forge now displays embedded cutout masks and a larger preview. A short window initially clipped the staging row. The revised layout reserves the row and verifies its lower edge before staging. See `combined64/forge-captures/`, `combined64/layout-captures/` and the replay logs in `combined64/studio65b/`.
+
+### M16 and M22 · Interactive local Editor
+
+Two fresh local projects used signed Unity 6000.5.10f1 arm64 and Timeline 1.8.13. Each attached run compiled with no errors or warnings and passed 10 EditMode and four PlayMode tests. Six Build Profiles preflight requests read scene order and target support. Stale and invalid requests were denied. No player was built. The Console had no errors. JobTempAlloc warnings from the first project did not recur with leak diagnostics in the second. Investigation remains open.
+
+The first Timeline run passed structural checks but missed the subject in a close shot. Fixture 98f11b81b193153840ac9ba8b51b216c7b6e9ebd corrected the camera aim and added subject coverage checks. Three readback tests passed before and after restarting the second project. The scene and Timeline hashes matched without repeating the build. The wide image matched exactly. The other three samples each differed at one edge pixel out of 230,400. These are hard cuts with no audible playback claim. See `combined64/unity/`, `combined64/framing/` and `combined64/RESULTS.md`.
