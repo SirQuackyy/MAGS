@@ -831,7 +831,7 @@ struct DesktopProgress: Identifiable {
             let source="mac-"+device.feed
             for run in device.items {
                 let id=source+"/"+run.id
-                let status=run.manualPause != true && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
+                let status=run.failed ? "failed" : run.manualPause != true && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
                 let nodes=run.tasks.map{ LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }
                 let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:nodes)
                 byID[id]=DesktopProgress(feed:device.feed,row:row)
@@ -873,6 +873,8 @@ struct DesktopActivity: Decodable, Identifiable {
         var mergeState: String? = nil
         var mergeCommit: String? = nil
         var originalTitle: String? = nil
+        var planningFailure: String? = nil
+        var retryingPlan: Bool? = nil
         var manualPause:Bool? = nil
         var controlRevision:String? = nil
         var unfinished:Bool { tasks.contains { !["done","failed","cancelled"].contains($0.status) } }
@@ -888,11 +890,13 @@ struct DesktopActivity: Decodable, Identifiable {
         var canRetry: Bool {
             gate=="approved" && revision?.isDigest==true && failed && tasks.allSatisfy { ["failed","done","cancelled"].contains($0.status) }
         }
-        var failed: Bool { tasks.contains { $0.status=="failed" } }
+        var failed: Bool { gate=="planning-failed" || tasks.contains { $0.status=="failed" } }
         var stateLabel: String {
             if gate=="cancelled" {return "Cancelled"}
             if manualPause==true { return tasks.contains(where:{$0.pausing==true}) ? "Pausing" : "Paused" }
-            if failed || gate=="planning-failed" { return "Failed" }
+            if gate=="planning-failed" { return "Planning failed" }
+            if failed { return "Failed" }
+            if retryingPlan == true && ["drafting","critiquing","revising"].contains(gate) { return "Retrying plan" }
             if allDone {
                 switch mergeState {
                 case "merged": return "Merged"

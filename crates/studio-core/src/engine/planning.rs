@@ -127,6 +127,53 @@ impl Studio {
             )
     }
 
+    pub(super) fn record_plan_failure(&self, id:&str, failure:&str) -> Result<()> {
+        self.note_capacity(failure);
+        let reason = if resource_wait::file_pressure(failure) {
+            "The agent server reached its open-file limit before planning could start. MAGS can retry the original blueprint when capacity returns."
+        } else if resource_wait::resource(failure).is_some() {
+            "The planning service was temporarily unavailable. Check its connection before retrying this blueprint."
+        } else {
+            "The planner stopped before it could publish a verified blueprint. Inspect the desktop backlog for the failed step before retrying."
+        };
+        self.db.with(|c|c.execute("INSERT OR REPLACE INTO meta(key,value) SELECT 'mags-plan-error:'||?1,?2
+            WHERE EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate IN ('drafting','revising','critiquing'))
+            AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)",rusqlite::params![id,reason]))?;
+        Ok(())
+    }
+
+    // Resume the original idea, preserving its queue key, references and
+    // dependency edges. Never submit another copy of the user's request.
+    fn retry_planner(self:&Arc<Self>,item:&BacklogItem, id:&str)->Result<()> {
+        if self.can_automate().is_err() || self.capacity_waiting() || self.budget.blocks_idea(id)
+            || self.ensure_open_workflow(id).is_err() || self.autopilot.lock().submitting.contains(&item.id)
+            || !self.db.claim_plan_retry(item,id)? {return Ok(());}
+        self.autopilot.lock().submitting.insert(item.id);
+        self.emit(StudioEvent::BacklogChanged);
+        self.emit(StudioEvent::Gate { idea:id.to_owned(),state:GateState::Drafting });
+        let (studio,idea,key)=(self.clone(),id.to_owned(),item.id);
+        let class=router::classify_opts(&item.prompt,&item.labels,self.cfg.read().autopilot.quick_edit_auto);
+        tokio::spawn(async move {
+            let result=async {
+                studio.can_automate()?;
+                studio.clone().plan_checked(&idea,&class,false).await
+            }.await;
+            if let Err(e)=result {
+                let why=format!("{e:#}");
+                let _=studio.record_plan_failure(&idea,&why);
+                let _=studio.db.with(|c|c.execute("UPDATE backlog SET status='failed',finished_ms=?3,note=?4
+                    WHERE id=?1 AND idea_id=?2 AND status='running'
+                    AND EXISTS(SELECT 1 FROM ideas WHERE id=?2 AND blueprint IS NULL AND gate IN ('drafting','critiquing','revising'))
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?2,'mags-deleted:'||?2))",
+                    rusqlite::params![key,idea,crate::db::now_ms(),why]));
+            }
+            studio.autopilot.lock().submitting.remove(&key);
+            studio.emit(StudioEvent::BacklogChanged);
+            studio.wake.notify_waiters();
+        });
+        Ok(())
+    }
+
     async fn try_card(
         self: &Arc<Self>,
         g: &Graph,
@@ -250,6 +297,21 @@ impl Studio {
                     "{} · {msg}",
                     queue.map(|n| format!("#{n}")).unwrap_or(row.title)
                 ))
+            }
+        }
+        if self.capacity_waiting(){return Ok(waits);}
+        if !p.stop_on_failure {
+            for it in items.iter().filter(|i|i.status==BacklogStatus::Failed) {
+                if !free() || self.capacity_waiting(){break;}
+                let Some(id)=it.idea_id.as_deref() else {continue};
+                let note=it.note.as_deref().unwrap_or_default();
+                let interrupted=note=="Planning interrupted. Re-queue the blueprint.";
+                if !(interrupted || resource_wait::file_pressure(note) ||
+                    resource_wait::resource(note)==Some("agent connection")) || !self.planning_only(it) {continue;}
+                if it.finished_ms.is_some_and(|t|crate::db::now_ms().saturating_sub(t)<30_000){continue;}
+                let Ok(d)=g.inspect(self,&g.key(id)) else{continue;};
+                if !p.plan_ahead && (!d.waits.is_empty() || self.active_features()?>=p.max_parallel_features.max(1)) {continue;}
+                self.retry_planner(it,id)?;
             }
         }
         let mut ready = vec![];

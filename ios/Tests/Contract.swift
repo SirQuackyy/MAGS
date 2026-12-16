@@ -8,6 +8,10 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        let planning=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"planning-failed","updated":1,"tasks":[],"planningFailure":"File limit reached"}"#.utf8))
+        check(planning.failed && !planning.canRetry && planning.stateLabel=="Planning failed" && planning.planningFailure=="File limit reached")
+        let retry=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":2,"tasks":[],"retryingPlan":true}"#.utf8))
+        check(!retry.failed && !retry.canRetry && retry.stateLabel=="Retrying plan")
         do {
             let test=URL(fileURLWithPath:#filePath).deletingLastPathComponent()
             let source=test.appendingPathComponent("../../crates/gamedev-studio/src/app/editor/tool-map.tsv").standardizedFileURL

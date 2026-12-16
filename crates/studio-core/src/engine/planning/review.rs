@@ -49,6 +49,12 @@ impl Studio {
         AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=ideas.id)",[]))?;
         self.db.with(|c|c.execute("UPDATE backlog SET status='failed',note='Planning interrupted. Re-queue the blueprint.',finished_ms=?
         WHERE status='running' AND idea_id IN(SELECT id FROM ideas WHERE gate IN ('drafting','critiquing','revising') AND blueprint IS NULL)",[crate::db::now_ms()]))?;
+        // Repair earlier versions which reported failed planning as drafting.
+        for item in self.db.backlog_items()?.into_iter().filter(|it|it.status==BacklogStatus::Failed) {
+            if let Some(id)=item.idea_id {
+                self.record_plan_failure(&id,item.note.as_deref().unwrap_or_default())?;
+            }
+        }
         Ok(())
     }
     pub(in crate::engine) fn workflow_notes(&self, id: &str) -> Result<String> {

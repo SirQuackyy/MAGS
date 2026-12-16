@@ -15,6 +15,7 @@ fn protected(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     [
         "permission denied",
+        "permission was revoked",
         "approval required",
         "human approval",
         "human decision",
@@ -44,6 +45,8 @@ fn fallback(reason: &str) -> Advice {
     let t = reason.to_ascii_lowercase();
     let (cause, repair, verify) = if protected(reason) {
         ("A required permission, resource or decision is missing.","Check the named requirement with its owner. Keep approvals and project policies in place.","Confirm the requirement is satisfied before retrying.")
+    } else if resource_wait::file_pressure(reason) {
+        ("The agent server reached its open-file limit before the worker started.","Release idle tool sessions and wait for file capacity before starting this worker again.","Verify the tool connection and resume the saved task without repeating completed steps.")
     } else if resource_wait::resource(reason).is_some() {
         (
             "A verification or connection resource was unavailable.",
@@ -177,6 +180,7 @@ impl Studio {
         let previous = self.db.meta_get(&incident)?;
         let repeated = previous.as_deref() == Some(&fingerprint);
         self.db.meta_set(&incident, &fingerprint)?;
+        self.note_capacity(&reason);
         let resource = resource_wait::resource(&reason);
         let mut advice = fallback(&reason);
         let mut source = "Suggested recovery";

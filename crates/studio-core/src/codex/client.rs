@@ -68,6 +68,28 @@ impl SpawnOptions {
     }
 }
 
+// GUI applications may inherit a soft limit of just 256 files. Each active
+// agent needs pipes, sockets and locks. Change only the local child, without
+// changing the desktop, the login session, or the configured hard limit.
+#[cfg(unix)]
+fn worker_file_limit(cmd: &mut tokio::process::Command) {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes one initialized rlimit. The pre-exec closure
+    // performs only the setrlimit syscall with a captured plain value.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 { return; }
+        let requested = limit.rlim_max.min(8192);
+        if requested <= limit.rlim_cur { return; }
+        limit.rlim_cur = requested;
+        cmd.pre_exec(move || {
+            // A restricted launcher may decline an increase. Keep its limit
+            // and allow the normal resource wait to handle pressure.
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            Ok(())
+        });
+    }
+}
+
 type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<Result<Value, JsonRpcError>>>>>;
 type ThreadSubs = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerEvent>>>>;
 
@@ -105,6 +127,10 @@ impl CodexAppServer {
                 (program, cmd)
             }
         };
+        #[cfg(unix)]
+        if opts.launcher.is_none() {
+            worker_file_limit(&mut cmd);
+        }
         cmd.current_dir(&opts.cwd)
             .envs(opts.env.iter().cloned())
             .stdin(std::process::Stdio::piped())
@@ -269,8 +295,18 @@ impl CodexAppServer {
         rx
     }
 
-    pub fn unsubscribe_thread(&self, thread_id: &str) {
-        self.thread_subs.lock().remove(thread_id);
+    /// Release the server subscription as well as the local event route.
+    /// A replacement subscription closes the old receiver. Its delayed Drop
+    /// must never detach the new owner. Queue synchronously before a resume.
+    pub(super) fn release_thread(&self, thread_id: &str, rx: &mpsc::UnboundedReceiver<ServerEvent>) {
+        let mut subs = self.thread_subs.lock();
+        if rx.is_closed() || subs.remove(thread_id).is_none() || !self.is_alive() {
+            return;
+        }
+        // No pending waiter for this best-effort cleanup. Unsubscribe leaves
+        // the recorded thread and its history available for thread/resume.
+        let id = RequestId::Integer(self.next_id.fetch_add(1, Ordering::SeqCst));
+        let _ = self.out.send(encode_request(&id, "thread/unsubscribe", &serde_json::json!({"threadId":thread_id})));
     }
 
     pub async fn request_value(&self, method: &str, params: Value) -> Result<Value> {
@@ -460,9 +496,17 @@ pub(crate) mod fake {
     }
 
     impl FakeServer {
-        pub async fn recv(&mut self) -> Value {
+        pub async fn recv_raw(&mut self) -> Value {
             let line = self.lines.next_line().await.unwrap().unwrap();
             serde_json::from_str(&line).unwrap()
+        }
+        pub async fn recv(&mut self) -> Value {
+            loop {
+                let msg = self.recv_raw().await;
+                if msg["method"] != "thread/unsubscribe" { return msg; }
+                assert!(msg["params"]["threadId"].as_str().is_some_and(|s| !s.is_empty()));
+                self.reply(&msg,serde_json::json!({"status":"unsubscribed"})).await;
+            }
         }
         pub async fn send(&mut self, v: Value) {
             self.w.write_all(v.to_string().as_bytes()).await.unwrap();
@@ -487,6 +531,37 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::pair;
     use super::*;
+
+    #[tokio::test]
+    async fn releasing_threads_does_not_evict_a_replacement_or_keep_waiters() {
+        let (client,mut fake)=pair();
+        for i in 0..300 {
+            let id=format!("thread-{i}");
+            let old=client.subscribe_thread(&id);
+            let new=client.subscribe_thread(&id);
+            client.release_thread(&id,&old);
+            assert!(!new.is_closed());
+            client.release_thread(&id,&new);
+            let request=fake.recv_raw().await;
+            assert_eq!(request["method"],"thread/unsubscribe");
+            assert_eq!(request["params"]["threadId"],id);
+        }
+        assert!(client.thread_subs.lock().is_empty());
+        assert!(client.pending.lock().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_limit_only_raises_soft_capacity() {
+        let mut cmd=tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c","ulimit -n"]);
+        worker_file_limit(&mut cmd);
+        let out=cmd.output().await.unwrap();
+        let reported=String::from_utf8(out.stdout).unwrap();
+        let mut old=libc::rlimit{rlim_cur:0,rlim_max:0};
+        assert_eq!(unsafe{libc::getrlimit(libc::RLIMIT_NOFILE,&mut old)},0);
+        assert!(reported.trim()=="unlimited" || reported.trim().parse::<u64>().unwrap()>=old.rlim_max.min(8192) as u64);
+    }
 
     #[tokio::test]
     async fn request_response_and_thread_routing() {

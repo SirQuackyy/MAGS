@@ -58,3 +58,6 @@ tauri-winrt-notification.workspace = true
 [dev-dependencies]
 # Validates our wire messages against the official app-server JSON Schema (tests only).
 jsonschema = { version = "0.65", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
