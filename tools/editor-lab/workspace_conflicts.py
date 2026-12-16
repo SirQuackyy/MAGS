@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from workspace_browser import require
 
 
-def run(desktop, out):
+def run(desktop, out, recovery=None):
     desktop = desktop.resolve(strict=True)
     out = out.resolve()
     require(sys.platform == "darwin", "Use a development Mac desktop")
@@ -79,9 +80,30 @@ def run(desktop, out):
 
     before = snapshot()
     log = out / "input.log"
+    if recovery:
+        env["MAGS_CHECK_INPUT"] = "conflict-recovery"
+        if recovery == "stale":
+            env["MAGS_CONFLICT_STALE"] = "1"
     with log.open("xb") as stream:
-        subprocess.run([desktop], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                       check=True, timeout=70)
+        with subprocess.Popen([desktop], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT) as app:
+            try:
+                if recovery == "stale":
+                    deadline = time.monotonic() + 45
+                    while '"step":"hold-review"' not in log.read_text():
+                        require(app.poll() is None and time.monotonic() < deadline, "Review was not reached")
+                        time.sleep(0.05)
+                    require(before == snapshot(), "Changes before review")
+                    oid = git("hash-object", "-w", "--stdin", data=b"External metadata revision").strip().decode()
+                    update = f"100644 {oid} 2\tAssets/B-Map.bin.meta\n"
+                    git("update-index", "--index-info", data=update.encode())
+                    before = snapshot()
+                    (root / ".git/mags-index-shifted").touch()
+                app.wait(timeout=60)
+                require(app.returncode == 0, "Desktop exited with an error")
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+                    app.wait(timeout=10)
     require(snapshot() == before, "Comparison changed index, HEAD, artist edits or working files")
     trace = log.read_text()
     require(not any(s in trace for s in ("MAGS_RECEIPT", "Sky layer", "Soft shadows", "worktree decoy",
@@ -89,6 +111,11 @@ def run(desktop, out):
             "Unexpected action or leaked index or working content")
     rows = [json.loads(s.removeprefix("MAGS_CONFLICT ")) for s in trace.splitlines()
             if s.startswith("MAGS_CONFLICT ")]
+    folders = list((root / ".git").glob("mags-recovery-*"))
+    if recovery:
+        verify_recovery(recovery, root, folders, rows, stages, before)
+        return
+    require(not folders, "Comparison alone created a recovery copy")
     require(len(rows) == 21, "Incomplete native input")
     require([row["offset"] for row in rows[4:10]] == [0, 6, 13, 6, 1, 6],
             "Next, previous or page navigation lost an aligned position")
@@ -114,9 +141,55 @@ def run(desktop, out):
     print("PASS 21 GPUI observations, 5 conflicts, 13 index stages, unchanged index, HEAD and working files")
 
 
+def verify_recovery(mode, root, folders, rows, stages, before):
+    status = [r["recovery"][0] for r in rows]
+    if mode == "stale":
+        require(len(rows) == 9 and status[6:] == ["review", "review", "stale"],
+                "Changed paired metadata was not refused")
+        require(not folders, "Stale recovery wrote a directory")
+        print("PASS 9 GPUI observations, changed metadata refused, zero recovery output")
+        return
+    require(len(rows) == 13 and status[5:] == [
+        "idle", "review", "idle", "review", "saved", "rechecked", "idle", "idle"
+    ], "Review, Cancel, Save, Verify again or navigation failed")
+    require(len(folders) == 1 and not folders[0].is_symlink(), "Expected one private copy")
+    folder = folders[0]
+    require(folder.stat().st_mode & 0o777 == 0o700, "Directory is not private")
+    require(all(p.is_file() and not p.is_symlink() and p.stat().st_mode & 0o777 == 0o600
+                for p in folder.iterdir()), "Unexpected file type or permissions")
+    raw = (folder / "manifest.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    require((folder / "manifest.sha256").read_text() == f"{digest}  manifest.json\n",
+            "Invalid manifest proof")
+    require(all(rows[n]["recovery"][1:] == [6, digest] for n in [9, 10]),
+            "Receipt does not match the generated manifest")
+    doc = json.loads(raw)
+    require(doc["format"] == "mags-git-conflict-v1" and doc["selected"] == "Assets/B-Map.bin"
+            and doc["head"] == before[0].decode().strip() and doc["branch"] == "scene/lighting"
+            and doc["indexSha256"] == before[3][Path(".git/index")], "Wrong recovery source")
+    expected = {(path, n): body for path in ("Assets/B-Map.bin", "Assets/B-Map.bin.meta")
+                for n, body in enumerate(stages[path], 1)}
+    require(len(doc["versions"]) == 6 and len(list(folder.iterdir())) == 8, "Missing recovery versions")
+    for record in doc["versions"]:
+        payload = expected.pop((record["path"], record["stage"]))
+        category = "metadata" if record["path"].endswith(".meta") else "asset"
+        role = ["indexed", "base", "ours", "theirs"][record["stage"]]
+        name = f"{category}-{role}.bin"
+        require(record["file"] == name and record["role"] == role and record["mode"] == 0o100644,
+                "Wrong recovery classification")
+        require((folder / name).read_bytes() == payload and record["bytes"] == len(payload)
+                and record["sha256"] == hashlib.sha256(payload).hexdigest(),
+                "Wrong copied contents")
+        require(f'{record["blob"]} {record["stage"]}\t{record["path"]}\n'.encode() in before[1],
+                "Wrong Git object")
+    require(not expected, "Incomplete copy")
+    print("PASS 13 GPUI observations, one verified six-version export, 0700/0600, unchanged HEAD and index")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--recovery", choices=["save", "stale"], help="Check an explicit recovery copy")
     args = parser.parse_args()
-    run(args.desktop, args.out)
+    run(args.desktop, args.out, args.recovery)

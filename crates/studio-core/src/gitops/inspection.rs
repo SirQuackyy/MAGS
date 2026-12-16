@@ -2,6 +2,7 @@
 //! implicit parent-repository discovery and no assumption about cloud storage.
 mod cache;
 mod compare;
+pub use compare::recovery;
 pub use compare::{compare_conflict, Comparison, CompareError, StagePreview};
 mod details;
 mod transfer;

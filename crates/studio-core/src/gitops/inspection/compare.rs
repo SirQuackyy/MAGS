@@ -1,5 +1,6 @@
 //! Explicit, read-only previews of the selected unmerged Git blobs.
 //! A path is only an index key. It is never opened in the working directory.
+pub mod recovery;
 use super::{details, lfs_pointer, Conflict, Stage};
 use git2::{ObjectType, Oid, Repository};
 use std::path::Path;
@@ -244,7 +245,7 @@ mod tests {
     use crate::gitops::inspection::inspect_workspace;
     use std::fs;
 
-    fn conflict_fixture(
+    pub(super) fn conflict_fixture(
         data: [Option<&[u8]>; 3],
     ) -> (tempfile::TempDir, Repository, String, String, Conflict) {
         let dir = tempfile::tempdir().unwrap();

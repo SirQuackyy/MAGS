@@ -32,13 +32,20 @@ impl StudioApp {
     pub(in crate::app::editor) fn check_conflict_review(&mut self, cx: &mut Context<Self>) {
         self._tasks.push(cx.spawn(async move |this,cx|{
             let handle=cx.update(|cx|cx.windows()[0]);
-            let steps=[
+            let recover=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("conflict-recovery");
+            let stale=std::env::var_os("MAGS_CONFLICT_STALE").is_some();
+            let steps:&[&str]=if recover && stale {
+                &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","hold-review","recovery-save","finish"]
+            } else if recover {
+                &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","recovery-cancel",
+                "recovery-review","recovery-save","recovery-verify","down","ctrl-alt-i","finish"]
+            } else {&[
                 "ctrl-0","right","right","ctrl-alt-i","Next change","Next change",
                 "Previous change","Previous lines","Next lines","down","ctrl-alt-i",
                 "compare-pair","compare-pair","down","down","ctrl-alt-i",
                 "down","ctrl-alt-i","ctrl-1","ctrl-alt-i","finish",
-            ];
-            for (i,key) in steps.into_iter().enumerate() {
+            ]};
+            for (i,key) in steps.iter().copied().enumerate() {
                 cx.background_executor().timer(Duration::from_millis(if i==0 {960} else {350})).await;
                 let mut click=None;
                 let mut ready=false;
@@ -53,10 +60,11 @@ impl StudioApp {
                         let b=&e.repo_browser;
                         let c=&b.compare;
                         let entries=e.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.conflicts.as_ref());
-                        if c.loading.is_some() || e.repo_pending || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=5)) {
+                        if c.loading.is_some() || c.recovery_busy() || e.repo_pending || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=5)) {
                             return None;
                         }
-                        if key.contains(' ') || key=="compare-pair" {
+                        if stale && key=="recovery-save" && !lab.join(".git/mags-index-shifted").is_file() {return None;}
+                        if key.contains(' ') || key=="compare-pair" || key.starts_with("recovery-") {
                             click=Some(e.lab_targets.borrow().get(key)?.center());
                         }
                         let target=entries.and_then(|entries|entries.get(b.index));
@@ -70,6 +78,7 @@ impl StudioApp {
                         }));
                         println!("MAGS_CONFLICT {}",json!({
                             "step":key, "tab": format!("{:?}",app.tab),
+                            "recovery":c.recovery.sample(),
                             "view":b.view, "index":b.index, "offset":c.offset,
                             "pair":pair, "stages":kinds, "receipt":receipt.is_some(),
                             "status":target.map(|t|[relation(t,0),relation(t,1),relation(t,2)]),
@@ -82,6 +91,7 @@ impl StudioApp {
                     cx.background_executor().timer(Duration::from_millis(55)).await;
                 }
                 if !ready || key=="finish" {break;}
+                if key=="hold-review" {continue;}
                 let _=cx.update_window(handle,|_,w,cx| {
                     if let Some(position)=click {
                         let button=MouseButton::Left;

@@ -81,7 +81,7 @@ impl StudioApp {
             self.check_layout_library(cx);
             return;
         }
-        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("conflict-review") {
+        if matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("conflict-review" | "conflict-recovery")) {
             self.check_conflict_review(cx);
             return;
         }

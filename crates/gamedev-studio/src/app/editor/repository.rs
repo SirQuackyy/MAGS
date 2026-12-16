@@ -46,7 +46,7 @@ impl Browser {
     }
 
     pub(super) fn ready_for_pointer(&self) -> bool {
-        self.checking.is_none() && !self.download.busy()
+        self.checking.is_none() && !self.download.busy() && !self.compare.recovery_busy()
     }
     pub(super) fn begin_pointer_handoff(&mut self) -> bool {
         if !self.ready_for_pointer() {
@@ -103,6 +103,9 @@ impl Browser {
     }
 
     fn select(&mut self, view: usize, index: usize) {
+        if self.compare.recovery_busy() {
+            return;
+        }
         self.from_project = None;
         self.lost_pointer = false;
         if (view, index) != (self.view, self.index) {

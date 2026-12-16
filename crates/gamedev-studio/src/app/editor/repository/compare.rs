@@ -3,6 +3,7 @@
 mod align;
 #[cfg(debug_assertions)]
 mod input;
+mod recovery;
 mod text;
 use super::*;
 use align::Aligned;
@@ -34,6 +35,7 @@ pub(super) struct Compare {
     loading: Option<Arc<()>>,
     result: Option<Result<Cards, CompareError>>,
     offset: usize,
+    recovery: recovery::Recovery,
 }
 
 struct Cards {
@@ -172,6 +174,7 @@ impl StudioApp {
         if self.tab != Tab::Workspace
             || b.view != 2
             || b.compare.loading.is_some()
+            || b.compare.recovery.busy()
             || e.repo_pending
             || e.repo_checked.is_none()
             || e.drag.is_some()
@@ -279,13 +282,19 @@ fn measure(
     _cx: &mut Context<StudioApp>,
 ) -> gpui::Stateful<Div> {
     #[cfg(debug_assertions)]
-    if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("conflict-review") {
+    if matches!(
+        std::env::var("MAGS_CHECK_INPUT").as_deref(),
+        Ok("conflict-review" | "conflict-recovery")
+    ) {
         return input::measure(_name, button, _cx);
     }
     button
 }
 
 impl Compare {
+    pub(super) fn recovery_busy(&self) -> bool {
+        self.recovery.busy()
+    }
     pub(super) fn visible(&self) -> bool {
         self.result.is_some()
     }
@@ -391,7 +400,8 @@ impl Compare {
                 CompareError::Unavailable => "One or more local versions unavailable",
             })),
             Some(Ok(cards)) => {
-                let footer = "Git index snapshot   ·   No files changed";
+                panel = panel.child(self.recovery.panel(&cards.ticket, cx));
+                let footer = "Git index snapshot   ·   Working files unchanged";
                 if let Some(aligned) = &cards.aligned {
                     return cards
                         .text_panel(panel, target, aligned, self.offset, cx)
