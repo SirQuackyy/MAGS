@@ -114,6 +114,7 @@ namespace Studio.AgentBridge
         readonly string owner;
         readonly Camera camera;
         readonly PreviewSelectionFollow follow=new PreviewSelectionFollow();
+        readonly PreviewHandles handles;
         readonly bool navigation, axes, pacedPlay;
         readonly int payloadOffset;
         readonly Vector3 homePosition;
@@ -179,8 +180,25 @@ namespace Studio.AgentBridge
             bool axes=navigation && (int?)args["selectionAxes"]==1;
             active = new ViewportCommand(id,source,navigation,axes,
                 (int?)args["cameraNavigation"]==1 && EditorApplication.isPlaying,
-                (string)args["previewSize"]=="960x540");
+                (string)args["previewSize"]=="960x540",axes && (int?)args["handleModes"]==1);
             return new JObject { ["width"]=active.Width, ["height"]=active.Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
+        }
+
+        internal static JObject HandleState(GameObject go,string id,long revision)
+        {
+            if (active?.handles==null || active.lost || !active.camera ||
+                EditorApplication.isPlayingOrWillChangePlaymode) return null;
+            active.handles.Sync(go,revision);
+            return active.handles.Status(id);
+        }
+
+        internal static PreviewHandles RequireHandles(GameObject go,long revision,JObject args)
+        {
+            if (active?.handles==null || active.lost || !active.camera ||
+                active.owner!=(string)args["owner"] || !active.handles.Ready(go,revision) ||
+                (long?)args["projection"]!=active.handles.Projection)
+                throw new CliException("Handle changed. Wait for a fresh Scene image.");
+            return active.handles;
         }
 
         internal static JObject FollowState(GameObject selected,string id)
@@ -314,7 +332,7 @@ namespace Studio.AgentBridge
             return new JObject { ["closed"]=active==null };
         }
 
-        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient, bool compact)
+        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient, bool compact, bool handleModes)
         {
             // The only optional size keeps the original camera aspect.
             // A legacy viewer always receives its fixed 1280 x 720 stream.
@@ -324,6 +342,7 @@ namespace Studio.AgentBridge
             owner=id;
             this.navigation=navigation;
             this.axes=axes;
+            if (handleModes) handles=new PreviewHandles();
 #if UNITY_EDITOR_OSX
             // Limit the extra work to an attached preview client in Play Mode.
             // Wire 2 stays unchanged. Older clients keep their original cadence.
@@ -683,11 +702,12 @@ namespace Studio.AgentBridge
             if (rev==0) return;
             var t=preview!=null ? preview.Handle : go.transform;
             if (!t) return;
-            var p=t.position;
+            if (handles!=null && !handles.Ready(go,rev)) return;
+            var p=handles!=null ? handles.Point(t) : t.position;
             Vector3 c=camera.WorldToViewportPoint(p);
             if (!(c.z>camera.nearClipPlane && c.z<camera.farClipPlane && c.x>=0 && c.x<=1 && c.y>=0 && c.y<=1))
                 return;
-            Field(bytes,64,rev);
+            Field(bytes,64,handles!=null ? handles.Projection : rev);
             Float(bytes,72,c.x);
             Float(bytes,76,1-c.y);
             var center=camera.WorldToViewportPoint(camera.transform.position+camera.transform.forward*c.z);
@@ -702,7 +722,8 @@ namespace Studio.AgentBridge
             for (int i=0;i<3;i++)
             {
                 var axis=i==0 ? Vector3.right : i==1 ? Vector3.up : Vector3.forward;
-                var step=Delta(t.parent ? t.parent.TransformVector(axis) : axis);
+                var step=Delta(handles!=null ? handles.Direction(t,axis) :
+                    t.parent ? t.parent.TransformVector(axis) : axis);
                 Float(bytes,80+i*12,step.x);
                 Float(bytes,84+i*12,step.y);
                 Float(bytes,88+i*12,step.z);

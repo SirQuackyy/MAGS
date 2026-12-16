@@ -20,6 +20,9 @@ namespace Studio.AgentBridge
         static GameObject target, lastSelection;
         static string gesture, previewOwner;
         static double expires;
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+        internal static PreviewHandleEdit PendingHandle { get; private set; }
+#endif
 
         static EditorObjects()
         {
@@ -142,6 +145,8 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             var follow=ViewportCommand.FollowState(Selection.activeGameObject,selected==null ? "" : (string)selected["id"]);
             if (follow!=null) state["cameraFollow"]=follow;
+            var handles=ViewportCommand.HandleState(Selection.activeGameObject,selected==null ? "" : (string)selected["id"],revision);
+            if (handles!=null) state["handleModes"]=handles;
 #endif
             return state;
         }
@@ -385,9 +390,28 @@ namespace Studio.AgentBridge
                 ViewportCommand.Frame(selected,(string)args["owner"],args);
                 return State();
             }
+            if (op=="handleMode")
+            {
+                var handles=ViewportCommand.RequireHandles(selected,revision,args);
+                if (args["enabled"]?.Type!=JTokenType.Boolean ||
+                    !handles.Configure(handles.Projection,(string)args["mode"],(bool)args["enabled"],CliArgs.Int(args,"tool",-1)))
+                    throw new CliException("The selected object does not support this handle mode.");
+                return State();
+            }
 #endif
             if (op=="begin")
             {
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+                PendingHandle=null;
+                if (args["projection"]!=null)
+                {
+                    var handles=ViewportCommand.RequireHandles(selected,revision,args);
+                    PendingHandle=handles.Begin(selected,handles.Projection,CliArgs.Int(args,"tool",-1),CliArgs.Int(args,"axis",-1));
+                    if (PendingHandle==null) throw new CliException("The Scene handle is unavailable. Refresh selection.");
+                }
+#else
+                if (args["projection"]!=null) throw new CliException("Scene handles require a camera preview.");
+#endif
                 target=selected;
                 previewOwner=(string)args["owner"];
                 gesture=Guid.NewGuid().ToString("N");
@@ -404,6 +428,18 @@ namespace Studio.AgentBridge
             if (axis<0 || axis>2 || float.IsNaN(value) || float.IsInfinity(value) || Math.Abs(value)>100000 ||
                 (field!="rotation" && field!="position" && field!="scale" && field!="light"))
                 throw new CliException("Unsupported transform");
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (PendingHandle!=null)
+            {
+                var edit=PendingHandle;
+                PendingHandle=null;
+                int kind=field=="position" ? 1 : field=="rotation" ? 2 : field=="scale" ? 3 : 0;
+                if (!edit.Apply(selected.transform,kind,axis,value,true))
+                    throw new CliException("Rejected a mismatched or invalid Scene handle.");
+                revision++;
+                return State();
+            }
+#endif
             if (field=="light")
             {
                 var light=selected.GetComponent<Light>();

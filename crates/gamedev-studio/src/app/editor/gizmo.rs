@@ -1,5 +1,6 @@
 //! Hit testing and drawing use the same projection carried by the painted Unity frame.
 //! No independent scene graph, writable Transform cache or synthetic motion.
+mod modes;
 use super::*;
 use gpui::{point, PathBuilder, Point, Window};
 use studio_core::editor_session::SelectionAxes;
@@ -93,8 +94,8 @@ impl Editor {
     }
 
     pub(super) fn gizmo(&self, frame: &Picture) -> Option<Gizmo> {
-        let axes = frame.axes?;
-        if self.state["revision"].as_u64() != Some(axes.revision)
+        let mut axes = frame.axes?;
+        if self.handle_projection() != Some(axes.revision)
             || !self.state["selection"]["id"].is_string()
             || !self.connected
             || self.state["playing"] != false
@@ -112,6 +113,14 @@ impl Editor {
             Some(_) => return None,
             None => self.tool,
         };
+        // Move carries world derivatives in Global mode. Reuse them as
+        // the projected ring basis. Scale always uses object-local axes.
+        if tool == 2 && self.state["handleModes"]["global"] == true {
+            if self.state["handleModes"]["rotationIssue"] != "" {
+                return None;
+            }
+            axes.local = axes.position.map(|[x, y, _]| [x, y]);
+        }
         (1..=3).contains(&tool).then_some(Gizmo {
             axes,
             tool,
@@ -120,7 +129,21 @@ impl Editor {
     }
 
     pub(super) fn start_handle(&mut self, handle: Grip, revision: u64, stream: u64) -> bool {
-        if !self.navigable(stream) || self.busy || self.state["revision"].as_u64() != Some(revision)
+        let tool = match handle.field {
+            "position" => 1,
+            "rotation" => 2,
+            "scale" => 3,
+            _ => return false,
+        };
+        if !self.navigable(stream)
+            || self.busy
+            || self.tool != tool
+            || handle.axis >= 3
+            || !self
+                .picture
+                .as_ref()
+                .and_then(|frame| self.gizmo(frame))
+                .is_some_and(|g| g.revision() == revision)
         {
             return false;
         }
@@ -138,7 +161,17 @@ impl Editor {
             preview_since: None,
             finish: None,
         });
-        self.object("begin", json!({"stream":stream}));
+        let mut args = json!({"stream":stream});
+        if self.state.get("handleModes").is_some() {
+            args["projection"] = json!(revision);
+            args["axis"] = json!(handle.axis);
+            args["tool"] = json!(tool);
+        }
+        self.object("begin", args);
+        if !self.busy {
+            self.drag = None;
+            return false;
+        }
         true
     }
 }

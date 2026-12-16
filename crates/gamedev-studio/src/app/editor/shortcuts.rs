@@ -28,6 +28,8 @@ pub enum Command {
     Refresh,
     Frame,
     Follow,
+    HandleCenter,
+    HandleGlobal,
     Duplicate,
     Rename,
     Copy,
@@ -120,6 +122,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Refresh, "Refresh hierarchy", ""),
     (Command::Frame, "Frame selection", "f"),
     (Command::Follow, "Follow selection in Scene", "shift-f"),
+    (Command::HandleCenter, "Toggle Center / Pivot", "z"),
+    (Command::HandleGlobal, "Toggle Global / Local", "x"),
     (Command::Copy, "Copy object reference", "ctrl-c"),
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
@@ -367,7 +371,7 @@ impl Editor {
         }
     }
 
-    fn follow_context(&self, tab: Tab) -> bool {
+    fn scene_handle_context(&self, tab: Tab) -> bool {
         (tab == Tab::Home || self.dock.scene_focus)
             && self.panel == Panel::Scene
             && !self.capture
@@ -482,7 +486,7 @@ impl StudioApp {
             }
             return;
         }
-        if action.0 == Command::Follow
+        if matches!(action.0, Command::Follow | Command::HandleCenter | Command::HandleGlobal)
             && (!self.focus.is_focused(w) || self.editor.windows.main != Some(w.window_handle()))
         {
             return;
@@ -672,9 +676,9 @@ impl StudioApp {
             }
             return;
         }
-        if cmd == Command::Follow
+        if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal)
             && (!self.focus.is_focused(w)
-                || !self.editor.follow_context(self.tab)
+                || !self.editor.scene_handle_context(self.tab)
                 || self.editor.windows.main != Some(w.window_handle()))
         {
             return;
@@ -759,12 +763,11 @@ impl StudioApp {
             self.navigate_build_picker(cmd, cx);
             return;
         }
-        // The palette dispatches directly here. Do not turn a follow key into a
-        // frame request while another pane or an active gesture owns input.
-        if cmd == Command::Follow {
+        // Palette and menu actions share the keyboard's Scene ownership guards.
+        if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal) {
             if !self.editor_visible()
                 || !self.editor_unobstructed()
-                || !self.editor.follow_context(self.tab)
+                || !self.editor.scene_handle_context(self.tab)
             {
                 return;
             }
@@ -775,9 +778,13 @@ impl StudioApp {
                 e.lab.as_deref(),
                 e.link.as_ref().map(|l| l.root.as_path()),
             ) {
-                e.toggle_follow();
+                if cmd == Command::Follow {
+                    e.toggle_follow();
+                } else {
+                    e.toggle_handle(cmd);
+                }
             } else {
-                e.message = "Reconnect the Scene preview to this project before following.".into();
+                e.message = "Reconnect the Scene preview to this project.".into();
             }
             cx.notify();
             return;
@@ -1206,6 +1213,7 @@ impl StudioApp {
                         "Scale · drag a square · Esc cancels"
                     }
                     1 => "Move · drag Position in Inspector",
+                    2 if e.rotation_needs_local() => "Global rotation would shear this object. Switch to Local to rotate.",
                     2 => "Rotate · drag Rotation in Inspector",
                     3 => "Scale · drag Scale in Inspector",
                     4 => "Rect editing requires Unity",
@@ -1325,10 +1333,156 @@ mod tests {
         (e, ops)
     }
 
+    fn handle_editor() -> (Editor, async_channel::Receiver<(Operation, Instant)>) {
+        let (mut e, ops) = follow_editor();
+        e.tool = 1;
+        e.state["selection"]["position"] = json!([0.25, 2.0, 3.0]);
+        e.state["handleModes"] = json!({
+            "version":1, "projection":401, "revision":5, "target":"A",
+            "center":false, "global":false, "blocked":"", "centerIssue":"", "rotationIssue":""
+        });
+        e.picture.as_mut().unwrap().axes = Some(studio_core::editor_session::SelectionAxes {
+            revision: 401,
+            pivot: [0.5, 0.5],
+            position: [[0.2, 0., 0.], [0., 0.2, 0.], [0., 0., 0.]],
+            local: [[0., 0.2], [0.2, 0.], [0., 0.]],
+        });
+        (e, ops)
+    }
+
+    #[test]
+    fn handle_modes_wait_for_unity_then_require_the_matching_projection() {
+        let (mut e, ops) = handle_editor();
+        assert!(e.gizmo(e.picture.as_ref().unwrap()).is_some());
+        e.toggle_handle(Command::HandleCenter);
+        assert!(!e.handle_active(Command::HandleCenter));
+        e.toggle_handle(Command::HandleGlobal);
+        let (op, start) = ops.try_recv().unwrap();
+        let Operation::Objects(args) = &op else {
+            panic!("unexpected operation")
+        };
+        assert_eq!(
+            args,
+            &json!({"action":"handleMode","id":"A","revision":5,
+            "stream":4,"projection":401,"enabled":true,"mode":"center","tool":1})
+        );
+        assert!(ops.is_empty());
+        let mut next = e.state.clone();
+        next["handleModes"]["center"] = json!(true);
+        next["handleModes"]["projection"] = json!(402);
+        e.received(Reply::Result(op, Ok(next), start));
+        assert!(e.handle_active(Command::HandleCenter));
+        assert!(e.gizmo(e.picture.as_ref().unwrap()).is_none());
+        let grip = gizmo::Grip::guard_fixture();
+        assert!(!e.start_handle(grip, 401, 4));
+        e.picture.as_mut().unwrap().axes.as_mut().unwrap().revision = 402;
+        assert!(!e.start_handle(grip, 402, 3));
+        assert!(!e.start_handle(grip, 401, 4));
+        e.tool = 2;
+        assert!(!e.start_handle(grip, 402, 4));
+        e.tool = 1;
+        assert!(e.start_handle(grip, 402, 4));
+        assert_eq!(e.drag.as_ref().unwrap().initial, 0.25);
+        let (Operation::Objects(args), _) = ops.try_recv().unwrap() else {
+            panic!("unexpected operation")
+        };
+        assert_eq!(
+            args,
+            json!({"action":"begin","id":"A","revision":5,
+            "stream":4,"projection":402,"tool":1,"axis":0})
+        );
+    }
+
+    #[test]
+    fn legacy_projection_keeps_the_original_begin_contract_and_never_sends_modes() {
+        let (mut e, ops) = handle_editor();
+        e.state.as_object_mut().unwrap().remove("handleModes");
+        e.toggle_handle(Command::HandleGlobal);
+        assert!(ops.is_empty());
+        assert!(e.gizmo(e.picture.as_ref().unwrap()).is_none());
+        e.picture.as_mut().unwrap().axes.as_mut().unwrap().revision = 5;
+        assert!(e.start_handle(gizmo::Grip::guard_fixture(), 5, 4));
+        let (Operation::Objects(args), _) = ops.try_recv().unwrap() else {
+            panic!("unexpected operation")
+        };
+        assert_eq!(
+            args,
+            json!({"action":"begin","id":"A","revision":5,"stream":4})
+        );
+    }
+
+    #[test]
+    fn handle_modes_reject_unsupported_stale_and_malformed_selection_state() {
+        for (key, value) in [
+            ("revision", json!(6)),
+            ("version", json!(2)),
+            ("target", json!("B")),
+            ("projection", json!(0)),
+            ("global", Value::Null),
+            ("center", json!("yes")),
+            ("blocked", json!("readonly")),
+            ("blocked", json!("singular")),
+        ] {
+            let (mut e, ops) = handle_editor();
+            e.state["handleModes"][key] = value;
+            e.toggle_handle(Command::HandleCenter);
+            e.toggle_handle(Command::HandleGlobal);
+            assert!(ops.is_empty(), "{key}");
+            assert!(e.gizmo(e.picture.as_ref().unwrap()).is_none(), "{key}");
+        }
+        let (mut e, ops) = handle_editor();
+        e.state["handleModes"]["centerIssue"] = json!("bounds");
+        e.toggle_handle(Command::HandleCenter);
+        e.tool = 3;
+        e.toggle_handle(Command::HandleGlobal);
+        e.tool = 2;
+        e.state["handleModes"]["rotationIssue"] = json!("shear");
+        e.toggle_handle(Command::HandleGlobal);
+        assert!(ops.is_empty());
+        // Switching from a valid Global Move to unsupported Rotate must
+        // leave a way to recover, without offering a misleading ring.
+        e.state["handleModes"]["global"] = json!(true);
+        assert!(e.rotation_needs_local());
+        assert!(e.gizmo(e.picture.as_ref().unwrap()).is_none());
+        e.toggle_handle(Command::HandleGlobal);
+        let (Operation::Objects(args), _) = ops.try_recv().unwrap() else {
+            panic!("unexpected operation")
+        };
+        assert_eq!(args["mode"], "global");
+        assert_eq!(args["enabled"], false);
+    }
+
+    #[test]
+    fn handle_shortcuts_do_not_mask_history_and_obey_scene_ownership() {
+        for (raw, expected) in [
+            ("z", Some(Command::HandleCenter)),
+            ("x", Some(Command::HandleGlobal)),
+            ("ctrl-z", Some(Command::Undo)),
+            ("ctrl-shift-z", Some(Command::Redo)),
+            ("ctrl-x", None),
+        ] {
+            assert_eq!(resolve(&gpui::Keystroke::parse(raw).unwrap()), expected);
+        }
+        let (mut e, ops) = handle_editor();
+        e.panel = Panel::Inspector;
+        assert!(!e.scene_handle_context(Tab::Home));
+        e.panel = Panel::Scene;
+        assert!(!e.scene_handle_context(Tab::Lighting));
+        e.dock.scene_focus = true;
+        assert!(e.scene_handle_context(Tab::Lighting));
+        e.capture = true;
+        assert!(!e.scene_handle_context(Tab::Lighting));
+        e.toggle_handle(Command::HandleGlobal);
+        e.capture = false;
+        e.picture.as_mut().unwrap().capture = now().saturating_sub(501);
+        e.toggle_handle(Command::HandleGlobal);
+        assert!(ops.is_empty());
+    }
+
     #[test]
     fn follow_is_confirmed_by_unity_and_never_retargets_another_selection_or_stream() {
         let (mut e, ops) = follow_editor();
-        assert!(e.follow_context(Tab::Home));
+        assert!(e.scene_handle_context(Tab::Home));
         assert_eq!(e.follow_state(), Some(false));
         e.toggle_follow();
         let (op, start) = ops.try_recv().unwrap();
@@ -1341,7 +1495,7 @@ mod tests {
             "stream":4,"followSession":"0123456789abcdef0123456789abcdef"})
         );
         assert_eq!(e.follow_state(), Some(false));
-        assert!(!e.follow_context(Tab::Home));
+        assert!(!e.scene_handle_context(Tab::Home));
         let mut response = e.state.clone();
         response["cameraFollow"]["stream"] = json!(4);
         response["cameraFollow"]["target"] = json!("A");
@@ -1391,9 +1545,9 @@ mod tests {
     #[test]
     fn follow_cannot_escape_scene_or_fall_back_to_an_ordinary_frame() {
         let (mut e, ops) = follow_editor();
-        assert!(!e.follow_context(Tab::Lighting));
+        assert!(!e.scene_handle_context(Tab::Lighting));
         e.dock.select_scene();
-        assert!(e.follow_context(Tab::Lighting));
+        assert!(e.scene_handle_context(Tab::Lighting));
         for panel in [
             Panel::Project,
             Panel::Console,
@@ -1402,7 +1556,7 @@ mod tests {
             Panel::Hierarchy,
         ] {
             e.panel = panel;
-            assert!(!e.follow_context(Tab::Home));
+            assert!(!e.scene_handle_context(Tab::Home));
         }
         e.panel = Panel::Scene;
         e.state["cameraFollow"]["stream"] = json!(4);

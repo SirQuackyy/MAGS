@@ -359,7 +359,7 @@ async fn work(
                 let Ok((op,start))=op else {break};
                 if rx.is_closed(){break}
                 if scene_dispatch::scoped(&op) {
-                    ensure!(save_origin(&root), "Project changed. Reconnect before selecting or framing.");
+                    ensure!(save_origin(&root), "Project changed. Reconnect before using Scene controls.");
                 }
                 if let Operation::Objects(args) = &op {
                     if EditorSession::save_dialog(args) {
@@ -397,7 +397,7 @@ async fn work(
                     }
                 }
                 let result=match &op {
-                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"))=>{
+                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
                         if let Err(error)=validate_camera_target(&mut payload,generation)
@@ -449,8 +449,8 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
             "Preview reconnected. Follow again on a fresh image."
         );
     }
-    if args["action"] == "pick"
-        || (args["action"] == "begin" && args.get("stream").is_some())
+    if matches!(args["action"].as_str(), Some("pick" | "handleMode"))
+        || (args["action"] == "begin" && (args.get("stream").is_some() || args.get("projection").is_some()))
         || (args["action"] == "frame" && args.get("follow").is_none() && args.get("stream").is_some())
     {
         ensure!(
@@ -462,6 +462,20 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn handle_modes_and_handle_begins_require_the_current_camera() {
+    for action in ["handleMode", "begin"] {
+        let mut args = json!({"action":action,"projection":91});
+        assert!(validate_camera_target(&mut args, 3).is_err());
+        args["stream"] = json!(3);
+        assert!(validate_camera_target(&mut args, 4).is_err());
+        validate_camera_target(&mut args, 3).unwrap();
+        assert_eq!(args, json!({"action":action,"projection":91}));
+    }
+    // An Inspector edit does not need a camera.
+    assert!(validate_camera_target(&mut json!({"action":"begin"}), 0).is_ok());
 }
 
 #[test]

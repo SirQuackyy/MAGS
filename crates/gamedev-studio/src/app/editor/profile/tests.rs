@@ -269,3 +269,15 @@ fn unity_file_is_read_only_and_links_are_rejected() {
         assert!(import::read(&alias).is_err());
     }
 }
+
+#[test]
+fn existing_z_and_x_assignments_win_over_new_handle_defaults() {
+    let map = parse(br#"{"w":"z","e":"x"}"#).unwrap();
+    for (chord, source) in [("z", "w"), ("x", "e")] {
+        assert_eq!(binding(&map, chord), "");
+        assert_eq!(owner(&map, chord), Some(source));
+    }
+    assert!(parse(br#"{"w":"z","z":"w","x":"e","e":"x"}"#).is_some());
+    assert!(parse(br#"{"w":"z","e":"z"}"#).is_none());
+    assert!(parse(br#"{"e":"x","x":"x"}"#).is_none());
+}

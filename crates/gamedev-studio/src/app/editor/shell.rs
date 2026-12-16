@@ -91,12 +91,40 @@ pub(super) fn control(
         .child(name.into())
         .on_click(cx.listener(move |app, _, w, cx| {
             w.focus(&app.pane_focus(w), cx);
-            if cmd == Command::Follow || app.tab != Tab::Home && matches!(cmd, Command::Frame | Command::Tool(_)) {
+            if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal) || app.tab != Tab::Home && matches!(cmd, Command::Frame | Command::Tool(_)) {
                 app.editor.dock.select_scene();
                 app.editor.panel = Panel::Scene;
             }
             app.editor_command(cmd, cx);
         }))
+}
+fn handle_control(
+    e: &Editor,
+    cx: &mut Context<StudioApp>,
+    id: &'static str,
+    cmd: Command,
+) -> gpui::AnyElement {
+    let active = e.handle_active(cmd);
+    let title = match cmd {
+        Command::HandleCenter if active => "Center",
+        Command::HandleCenter => "Pivot",
+        _ if e.rotation_needs_local() => "Use Local",
+        _ if active => "Global",
+        _ => "Local",
+    };
+    if let Some(issue) = e.handle_issue(cmd) {
+        return div()
+            .id(id)
+            .h(px(24.))
+            .px_2()
+            .flex()
+            .items_center()
+            .text_color(rgb(MUTED))
+            .child(title)
+            .tooltip(crate::app::perf::tip(issue))
+            .into_any_element();
+    }
+    control(cx, id, title, cmd, active).into_any_element()
 }
 fn dock_button(
     cx: &mut Context<StudioApp>,
@@ -568,6 +596,9 @@ impl StudioApp {
                         .drag
                         .as_ref()
                         .filter(|d| d.field == field && d.axis == axis)
+                        // A world or centered drag can affect multiple local components.
+                        // Keep the confirmed pose here and show the drag delta in Scene.
+                        .filter(|d| d.handle.is_none() || e.state.get("handleModes").is_none())
                         .map_or(value, |d| d.value);
                     line = line.child(
                         row()
@@ -583,6 +614,7 @@ impl StudioApp {
                                     .when(
                                         e.drag.as_ref().is_some_and(|drag| {
                                             drag.axis == axis && drag.field == field
+                                                && (drag.handle.is_none() || e.state.get("handleModes").is_none())
                                         }),
                                         |d| d.bg(rgb(COBALT)),
                                     )
@@ -851,7 +883,35 @@ impl StudioApp {
         }
         // A tool can be wider than the Scene. Budget the toolbar against
         // the actual image column, including the narrow lower-dock layout.
-        let compact = docked && geometry.camera_width() < 425.;
+        let scene_width = if docked {
+            geometry.camera_width()
+        } else {
+            width
+                - rail
+                - if e.detached(Group::Inspector) {
+                    0.
+                } else {
+                    (width * e.right).clamp(240., 540.) + 5.
+                }
+        };
+        let modes = e.state.get("handleModes").is_some() && (1..=3).contains(&e.tool);
+        let two_rows = modes && scene_width < 440.;
+        let mode_buttons = modes.then(|| {
+            row()
+                .flex_none()
+                .child(handle_control(
+                    e,
+                    cx,
+                    "handle-center",
+                    Command::HandleCenter,
+                ))
+                .child(handle_control(
+                    e,
+                    cx,
+                    "handle-global",
+                    Command::HandleGlobal,
+                ))
+        });
         let mut tools = strip();
         for (i, (id, icon)) in [
             ("view", "✥"),
@@ -881,8 +941,45 @@ impl StudioApp {
             "Rect · Unity",
             "Transform",
         ][e.tool];
+        let snap = match e.tool {
+            2 => format!("{}°", e.state["rotationSnap"].as_f64().unwrap_or(15.)),
+            1 => format!("{} m", e.state["moveSnap"][0].as_f64().unwrap_or(0.5)),
+            3 => format!("{}×", e.state["scaleSnap"].as_f64().unwrap_or(0.5)),
+            _ => String::new(),
+        };
+        let hint = if !modes {
+            if snap.is_empty() {
+                "Local".into()
+            } else {
+                format!("Local  ·  {snap}")
+            }
+        } else if let Some(d) = e.drag.as_ref().filter(|d| d.handle.is_some()) {
+            let unit = match e.tool {
+                2 => "°",
+                3 => "×",
+                _ => " m",
+            };
+            format!("Δ {:+.2}{unit}", d.value - d.initial)
+        } else {
+            snap
+        };
+        let mut second = None;
+        if let Some(buttons) = mode_buttons {
+            if two_rows {
+                second = Some(
+                    strip()
+                        .child(buttons)
+                        .child(div().flex_1())
+                        .child(label(hint.clone())),
+                );
+            } else {
+                tools = tools.child(buttons);
+            }
+        }
         tools = tools
-            .child(label(tool_name).min_w_0().truncate())
+            .when(!modes || two_rows || scene_width >= 575., |d| {
+                d.child(label(tool_name).min_w_0().truncate())
+            })
             .child(div().flex_1())
             .when_some(e.follow_state(), |d, locked| {
                 d.child(control(
@@ -893,37 +990,27 @@ impl StudioApp {
                     locked,
                 ))
             })
-            .when(!docked && width > 1040., |d| {
-                d.child(control(
-                    cx,
-                    "frame-selection",
-                    "Frame",
-                    Command::Frame,
-                    false,
-                ))
-            })
-            .when(!compact, |d| {
-                d.child(label(match e.tool {
-                    2 => format!(
-                        "Local  ·  {}°",
-                        e.state["rotationSnap"].as_f64().unwrap_or(15.)
-                    ),
-                    1 => format!(
-                        "Local  ·  {} m",
-                        e.state["moveSnap"][0].as_f64().unwrap_or(0.5)
-                    ),
-                    3 => format!(
-                        "Local  ·  {}×",
-                        e.state["scaleSnap"].as_f64().unwrap_or(0.5)
-                    ),
-                    _ => "Local".to_string(),
-                }))
+            .when(
+                !docked && width > 1040. && (!modes || scene_width >= 510.),
+                |d| {
+                    d.child(control(
+                        cx,
+                        "frame-selection",
+                        "Frame",
+                        Command::Frame,
+                        false,
+                    ))
+                },
+            )
+            .when(scene_width >= if modes { 570. } else { 425. }, |d| {
+                d.child(label(hint))
             });
         if e.connected && !e.modern {
             tools = strip().child(label(
                 "Legacy AgentBridge   ·   Read-only hierarchy   ·   Use Still or open Unity",
             ));
         }
+        let tools = col().flex_none().child(tools).children(second);
         let mut viewport = col()
             .relative()
             .flex_1()
@@ -1750,7 +1837,14 @@ impl StudioApp {
                                 .as_f64()
                                 .filter(|s| s.is_finite() && *s > 0.)
                                 .unwrap_or(if rotate { 15. } else { 0.5 });
-                            d.value = (d.value / snap).round() * snap;
+                            // A handle's scalar is displacement along its captured basis,
+                            // not an absolute local component. Avoid a jump on Ctrl-down.
+                            let origin = if d.handle.is_some() && e.state.get("handleModes").is_some() {
+                                d.initial
+                            } else {
+                                0.
+                            };
+                            d.value = origin + ((d.value - origin) / snap).round() * snap;
                         }
                         e.preview_transform();
                         // A fresh stream already schedules one paint per new image.

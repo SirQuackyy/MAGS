@@ -172,7 +172,7 @@ impl EditorSession {
             bail!("Editor upgrade required")
         }
         if name == "editor_objects"
-            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin"))
+            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode"))
         {
             args["owner"] = json!(self.stream_owner);
         }
@@ -455,7 +455,9 @@ fn transform_packets_are_finite_and_gesture_bound() {
 }
 
 /// Normalized top-down projection of the selected Transform, captured with
-/// the image. Position uses parent coordinates, rotation and scale use local axes.
+/// the image. With handleModes v1, revision is an opaque projection stamp
+/// and position contains the requested Move basis. Older peers send the
+/// object revision and parent-space derivatives. Local axes are always present.
 #[derive(Debug, Clone, Copy)]
 pub struct SelectionAxes {
     pub revision: u64,
@@ -873,6 +875,7 @@ impl EditorSession {
         if navigation.is_some() {
             open["cameraNavigation"] = json!(1);
             open["selectionAxes"] = json!(1);
+            open["handleModes"] = json!(1);
         }
         if requested == PreviewSize::Compact {
             open["previewSize"] = json!("960x540");

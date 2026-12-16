@@ -3,6 +3,7 @@
 use super::*;
 mod save_as;
 mod follow;
+mod handles;
 mod music_sources;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
@@ -35,6 +36,10 @@ impl StudioApp {
                     }).is_err(){ break; }
                 }
             }));
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("handles") {
+            self.check_handles(cx);
+            return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("follow") {
             self.check_follow(cx);
