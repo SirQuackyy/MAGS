@@ -84,6 +84,8 @@ def run(desktop, out, recovery=None):
         env["MAGS_CHECK_INPUT"] = "conflict-recovery"
         if recovery == "stale":
             env["MAGS_CONFLICT_STALE"] = "1"
+        if recovery == "history":
+            env["MAGS_CONFLICT_HISTORY"] = "1"
     with log.open("xb") as stream:
         with subprocess.Popen([desktop], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT) as app:
             try:
@@ -98,6 +100,24 @@ def run(desktop, out, recovery=None):
                     git("update-index", "--index-info", data=update.encode())
                     before = snapshot()
                     (root / ".git/mags-index-shifted").touch()
+                if recovery == "history":
+                    deadline = time.monotonic() + 45
+                    while '"step":"hold-damage"' not in log.read_text():
+                        require(app.poll() is None and time.monotonic() < deadline, "History was not reached")
+                        time.sleep(0.05)
+                    copies = list((root / ".git").glob("mags-recovery-*"))
+                    require(len(copies) == 1 and not copies[0].is_symlink(), "Expected one real copy")
+                    require(snapshot() == before, "Browsing recovery changed the project")
+                    folder = copies[0]
+                    modified = folder / "asset-base.bin"
+                    missing = folder / "metadata-ours.bin"
+                    require(all(f.is_file() and not f.is_symlink() and f.stat().st_nlink == 1
+                                for f in (modified, missing)), "Expected private regular files")
+                    require(modified.read_bytes() == b"\0wood" and missing.read_bytes() == b"A different import",
+                            "Unexpected source under test")
+                    modified.write_bytes(b"\0fake")
+                    missing.unlink()
+                    (root / ".git/mags-copy-damaged").touch()
                 app.wait(timeout=60)
                 require(app.returncode == 0, "Desktop exited with an error")
             finally:
@@ -143,6 +163,17 @@ def run(desktop, out, recovery=None):
 
 def verify_recovery(mode, root, folders, rows, stages, before):
     status = [r["recovery"][0] for r in rows]
+    if mode == "history":
+        require(len(rows) == 15 and len(folders) == 1, "History replay or folder count differed")
+        require([rows[n]["archive"] for n in (8, 9, 10, 11, 12, 13, 14)] == [
+            [6, 0, 0, 0], [6, 1, 0, 0], None, [6, 0, 0, 0], [6, 0, 0, 0], [6, 0, 1, 1], None
+        ], "History, keyboard navigation, stale copy warnings or close failed")
+        require(all(r["view"] == 2 and r["index"] == 1 and r["receipt"] and r["recovery"][0] == "saved"
+                    for r in rows[7:]), "History changed selected conflict or the original receipt")
+        require((folders[0] / "asset-base.bin").read_bytes() == b"\0fake"
+                and not (folders[0] / "metadata-ours.bin").exists(), "History rewrote a damaged backup")
+        print("PASS 15 GPUI observations, saved copy reopened twice, missing and altered files, selection restored")
+        return
     if mode == "stale":
         require(len(rows) == 9 and status[6:] == ["review", "review", "stale"],
                 "Changed paired metadata was not refused")
@@ -190,6 +221,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--recovery", choices=["save", "stale"], help="Check an explicit recovery copy")
+    parser.add_argument("--recovery", choices=["save", "stale", "history"], help="Check an explicit recovery copy")
     args = parser.parse_args()
     run(args.desktop, args.out, args.recovery)

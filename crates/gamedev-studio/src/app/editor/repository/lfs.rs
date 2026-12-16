@@ -45,6 +45,7 @@ impl StudioApp {
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
+            || b.archive.is_some()
             || e.repo_pending
             || e.repo_checked.is_none()
             || e.link.as_ref().is_none_or(|link| link.root != root)

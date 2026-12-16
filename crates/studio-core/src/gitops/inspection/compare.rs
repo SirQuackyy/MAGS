@@ -136,7 +136,6 @@ fn thumbnail(data: &[u8]) -> Option<StagePreview> {
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LINES: usize = 1024;
 fn load(odb: &git2::Odb<'_>, stage: Option<&Stage>) -> Result<StagePreview, CompareError> {
-    use sha2::{Digest, Sha256};
     use CompareError::*;
     let Some(stage) = stage else {
         return Ok(StagePreview::Absent);
@@ -157,6 +156,15 @@ fn load(odb: &git2::Odb<'_>, stage: Option<&Stage>) -> Result<StagePreview, Comp
             != oid
     {
         return Err(Unavailable);
+    }
+    preview_bytes(data)
+}
+
+fn preview_bytes(data: &[u8]) -> Result<StagePreview, CompareError> {
+    use sha2::{Digest, Sha256};
+    let bytes = data.len();
+    if bytes > MAX_BYTES {
+        return Ok(StagePreview::Oversize { bytes });
     }
     if bytes <= 1024 {
         if let Some((id, bytes)) = lfs_pointer(data) {

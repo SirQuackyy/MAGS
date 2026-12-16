@@ -1,6 +1,7 @@
 //! Explicit, local, read-back verified copies of Git index conflict versions.
 //! A path names an index entry only. Output names are internal constants. No
 //! materialization into Assets, working-tree reads, filters or network calls.
+pub mod history;
 use super::{check, CompareError, Conflict};
 use crate::golden::sha256_hex;
 use git2::{ObjectType, Oid, Repository};

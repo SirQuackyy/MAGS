@@ -1,5 +1,6 @@
 //! Local Workspace browser. All labels are inert. No action here accepts a
 //! shortened hash or a displayed filename as a target for a Git operation.
+mod archive;
 mod compare;
 mod lfs;
 mod save_point;
@@ -17,6 +18,7 @@ pub(super) struct Browser {
     pub(super) view: usize,
     pub(super) index: usize,
     compare: compare::Compare,
+    archive: Option<archive::History>,
     download: lfs::Download,
     save: save_point::Save,
     checking: Option<Arc<()>>,
@@ -46,7 +48,10 @@ impl Browser {
     }
 
     pub(super) fn ready_for_pointer(&self) -> bool {
-        self.checking.is_none() && !self.download.busy() && !self.compare.recovery_busy()
+        self.archive.is_none()
+            && self.checking.is_none()
+            && !self.download.busy()
+            && !self.compare.recovery_busy()
     }
     pub(super) fn begin_pointer_handoff(&mut self) -> bool {
         if !self.ready_for_pointer() {
@@ -103,7 +108,7 @@ impl Browser {
     }
 
     fn select(&mut self, view: usize, index: usize) {
-        if self.compare.recovery_busy() {
+        if self.archive.is_some() || self.compare.recovery_busy() {
             return;
         }
         self.from_project = None;
@@ -138,6 +143,10 @@ impl Browser {
 
 impl Editor {
     pub(super) fn repository_command(&mut self, cmd: Command) {
+        if let Some(history) = &mut self.repo_browser.archive {
+            history.navigate(cmd);
+            return;
+        }
         if self.repo_browser.save.navigate(cmd) {
             return;
         }
@@ -366,7 +375,8 @@ impl StudioApp {
     pub(super) fn verify_local_lfs(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         let browser = &mut e.repo_browser;
-        if browser.view != 3
+        if browser.archive.is_some()
+            || browser.view != 3
             || browser.lost_pointer
             || browser.checking.is_some()
             || browser.download.busy()
@@ -426,6 +436,11 @@ impl StudioApp {
             return preview;
         }
         let e = &self.editor;
+        if let Some(history) = &e.repo_browser.archive {
+            if self.output_root().as_ref() == Some(&history.root) {
+                return history.panel(cx);
+            }
+        }
         let mut panel = col()
             .flex_none()
             .gap_1()
@@ -495,6 +510,7 @@ impl StudioApp {
         for (i, name) in VIEWS.iter().enumerate() {
             tabs = tabs.child(choice(cx, "repo-view", i, 0, *name, None, i == view));
         }
+        tabs = tabs.child(archive::open(cx));
         panel = panel.child(tabs).child(label(summary(repo, data, view)));
         if lost {
             panel = panel.child(label("Project pointer changed or disappeared. Choose a row or reopen the asset in Project.").text_color(rgb(0xffbe75)));

@@ -172,6 +172,7 @@ impl StudioApp {
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
+            || b.archive.is_some()
             || b.view != 2
             || b.compare.loading.is_some()
             || b.compare.recovery.busy()
@@ -276,7 +277,7 @@ fn jump(
     measure(name, button, cx)
 }
 
-fn measure(
+pub(super) fn measure(
     _name: &'static str,
     button: gpui::Stateful<Div>,
     _cx: &mut Context<StudioApp>,
@@ -292,6 +293,9 @@ fn measure(
 }
 
 impl Compare {
+    pub(super) fn loading_copy(&self) -> bool {
+        self.loading.is_some()
+    }
     pub(super) fn recovery_busy(&self) -> bool {
         self.recovery.busy()
     }

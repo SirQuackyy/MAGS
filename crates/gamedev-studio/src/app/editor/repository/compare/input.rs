@@ -34,7 +34,12 @@ impl StudioApp {
             let handle=cx.update(|cx|cx.windows()[0]);
             let recover=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("conflict-recovery");
             let stale=std::env::var_os("MAGS_CONFLICT_STALE").is_some();
-            let steps:&[&str]=if recover && stale {
+            let history=recover && std::env::var_os("MAGS_CONFLICT_HISTORY").is_some();
+            let steps:&[&str]=if history {
+                &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","recovery-save",
+                    "recovery-history","down","recovery-back","recovery-history","hold-damage",
+                    "recovery-recheck","escape","finish"]
+            } else if recover && stale {
                 &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","hold-review","recovery-save","finish"]
             } else if recover {
                 &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","recovery-cancel",
@@ -63,6 +68,11 @@ impl StudioApp {
                         if c.loading.is_some() || c.recovery_busy() || e.repo_pending || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=5)) {
                             return None;
                         }
+                        let archive=match &b.archive {
+                            Some(h)=>Some(h.sample()?),
+                            None=>None,
+                        };
+                        if history && key=="recovery-recheck" && !lab.join(".git/mags-copy-damaged").is_file() {return None;}
                         if stale && key=="recovery-save" && !lab.join(".git/mags-index-shifted").is_file() {return None;}
                         if key.contains(' ') || key=="compare-pair" || key.starts_with("recovery-") {
                             click=Some(e.lab_targets.borrow().get(key)?.center());
@@ -78,7 +88,7 @@ impl StudioApp {
                         }));
                         println!("MAGS_CONFLICT {}",json!({
                             "step":key, "tab": format!("{:?}",app.tab),
-                            "recovery":c.recovery.sample(),
+                            "recovery":c.recovery.sample(), "archive":archive,
                             "view":b.view, "index":b.index, "offset":c.offset,
                             "pair":pair, "stages":kinds, "receipt":receipt.is_some(),
                             "status":target.map(|t|[relation(t,0),relation(t,1),relation(t,2)]),
@@ -91,7 +101,7 @@ impl StudioApp {
                     cx.background_executor().timer(Duration::from_millis(55)).await;
                 }
                 if !ready || key=="finish" {break;}
-                if key=="hold-review" {continue;}
+                if key=="hold-review" || key=="hold-damage" {continue;}
                 let _=cx.update_window(handle,|_,w,cx| {
                     if let Some(position)=click {
                         let button=MouseButton::Left;

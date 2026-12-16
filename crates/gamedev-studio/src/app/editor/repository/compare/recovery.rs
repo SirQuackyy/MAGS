@@ -92,7 +92,7 @@ impl Recovery {
                         .child(Action::Cancel(plan.clone()).button(owner,cx)))
             }
             Self::Saved(receipt, again) => {
-                let status = if *again { "Rechecked" } else { "Verified" };
+                let status = if *again { "Last checked" } else { "Verified at save" };
                 panel
                     .rounded_sm()
                     .bg(rgb(0x152f2b))
@@ -126,6 +126,7 @@ impl StudioApp {
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
+            || b.archive.is_some()
             || self.palette_open
             || e.drag.is_some()
             || e.repo_pending

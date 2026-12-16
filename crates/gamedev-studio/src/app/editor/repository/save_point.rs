@@ -21,6 +21,9 @@ pub(super) enum Save {
 }
 impl Browser {
     pub(in crate::app::editor) fn cancel_save_point(&mut self) -> bool {
+        if self.archive.take().is_some() {
+            return true;
+        }
         match self.save {
             Save::Idle => return false,
             Save::Working(_, true) => {}
@@ -87,6 +90,7 @@ impl StudioApp {
             || e.link.as_ref().is_none_or(|v| v.root != root)
             || e.drag.is_some()
             || e.capture
+            || b.archive.is_some()
             || matches!(b.save, Save::Working(..))
             || matches!(b.save, Save::Failed(err) if err.needs_inspection())
             || b.download.busy()
