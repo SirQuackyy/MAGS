@@ -1,7 +1,7 @@
 //! Compare the indexed object with what the person reviewed. Re-running the
 //! clean filter would only prove that a transformation was repeatable.
+use crate::golden::sha256_hex;
 use anyhow::{ensure, Context, Result};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub(crate) fn verify(
@@ -64,8 +64,7 @@ pub(crate) fn verify(
         );
     } else {
         ensure!(
-            bytes.is_none_or(|n| n == data.len() as u64)
-                && format!("{:x}", Sha256::digest(data)) == sha,
+            bytes.is_none_or(|n| n == data.len() as u64) && sha256_hex(data) == sha,
             "The Git object differs from the reviewed asset"
         );
     }
@@ -82,7 +81,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let repo = git2::Repository::init(dir.path())?;
         let data = b"reviewed";
-        let hash = format!("{:x}", Sha256::digest(data));
+        let hash = sha256_hex(data);
         let size = data.len() as u64;
         let pointer =
             format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {size}\n");
