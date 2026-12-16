@@ -1,0 +1,78 @@
+"""Drive Merge review in a freshly created, disconnected Git fixture."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import shutil
+
+from review_inputs import need
+
+
+def run(args):
+    binary = args.binary.resolve(strict=True)
+    out = args.out.resolve()
+    out.mkdir()
+    lab = out / "Lab"
+    prefs = lab / "Library/Preferences"
+    prefs.mkdir(parents=True)
+    (lab / "Assets").mkdir()
+    (lab / ".mags-disposable").touch()
+    if args.still:
+        shots = lab / "Library/AgentBridge/shots"
+        shots.mkdir(parents=True)
+        shutil.copyfile(args.still.resolve(strict=True), shots / "snapshot.png")
+    env = dict(HOME=str(out), XDG_CONFIG_HOME=str(prefs), APPDATA=str(prefs),
+               PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", MAGS_EDITOR="1",
+               MAGS_EDITOR_LAB=str(lab), MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
+               MAGS_CHECK_INPUT="merge-recheck", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
+               GIT_CONFIG_VALUE_0=os.devnull, GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0",
+               GIT_AUTHOR_NAME="Review lab", GIT_AUTHOR_EMAIL="review@example.invalid",
+               GIT_COMMITTER_NAME="Review lab", GIT_COMMITTER_EMAIL="review@example.invalid")
+    log = out / "input.log"
+    with log.open("x") as handle:
+        subprocess.run([binary], cwd=out, env=env, check=True, stdout=handle, stderr=subprocess.STDOUT, timeout=75)
+    lines = log.read_text().splitlines()
+    steps = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("MAGS_CHECK_REVIEW ")]
+    need([s["step"] for s in steps[:2]] == ["rv-size", "rv-size"]
+         and [s["review"]["wide"] for s in steps[:3]] == [False, True, False]
+         and len({s["review"]["head"] for s in steps[:3]}) == 1, "Sizing changed the review")
+    steps = steps[2:]
+    revert = ["rv-revert", "rv-revert-yes", "rv-recheck"]
+    need([s["step"] for s in steps] == revert + ["rv-revert", "rv-close", "reopen"]
+         + revert + ["rv-merge", "finish"], "Incomplete review. Inspect input.log")
+    closing, reopening = steps[4]["review"], steps[6]["review"]
+    need(closing["confirm"] and steps[5]["review"] is None and reopening["confirm"] is None
+         and closing["generation"] != reopening["generation"], "Confirmation survived close")
+    result, = [json.loads(l.split(" ", 1)[1]) for l in lines if l.startswith("MAGS_CHECK_RESULT ")]
+    root, = lab.glob("review-*")
+    need(root.resolve() == root and (root / ".mags-disposable").is_file(), "Unexpected fixture")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, env=env, text=True, timeout=10).strip()
+
+    old, refreshed, final = [steps[i]["review"] for i in (0, 6, 9)]
+    path = "Assets/_Project/Scripts/"
+    need(old["files"] == refreshed["files"] == [path + "Limit.cs", path + "Tally.cs"], "Wrong input")
+    need("Goal = 10" in git("show", old["head"] + ":" + path + "Limit.cs")
+         and "Goal = 14" in git("show", refreshed["head"] + ":" + path + "Limit.cs"),
+         "Stale click lost the external update")
+    need(final["files"] == [path + "Tally.cs"] and final["available"]
+         and final["head"] == result["candidate"], "Wrong displayed merge target")
+    a, b, merged = [result[key] for key in ("base", "candidate", "merge")]
+    need(git("show", "-s", "--format=%P", merged) == f"{a} {b}", "Unexpected merge parents")
+    need(git("diff", "--name-only", a, merged).splitlines() == final["files"], "Unexpected merged path")
+    need(git("rev-parse", b + "^{tree}") == git("rev-parse", merged + "^{tree}"), "Changed candidate")
+    need("Goal = 3" in git("show", merged + ":" + path + "Limit.cs"), "File revert did not survive")
+    need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
+    print("PASS native stale revert, recheck, confirmed revert, recheck and merge")
+    print("Exact displayed candidate and both parents verified", a, b, merged)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--still", type=Path, help="Optional previously captured offline Scene PNG")
+    parser.add_argument("--binary", type=Path, default=Path("target/release/gamedev-studio"))
+    run(parser.parse_args())

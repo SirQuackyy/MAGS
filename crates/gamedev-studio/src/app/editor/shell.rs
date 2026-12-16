@@ -164,13 +164,14 @@ impl StudioApp {
         let pane_focus = self.pane_focus(w);
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
-        let reviewing = main && self.tab == Tab::Review;
-        let review_beside_scene = reviewing
+        let changes = main && self.diff_review.as_ref().is_some_and(|r| !r.full_width);
+        let reviewing = main && (changes || self.tab == Tab::Review);
+        let review_beside_scene = changes || reviewing
             && (self.editor.connected
                 || self.editor.picture.is_some()
                 || self.editor.still.is_some()
                 || self.editor.cached.is_some());
-        let docked = main && self.tab != Tab::Home && (!reviewing || review_beside_scene);
+        let docked = changes || main && self.tab != Tab::Home && (!reviewing || review_beside_scene);
         let rail = if review_beside_scene
             || (docked && self.editor.dock.expanded)
             || self.editor.detached(Group::Hierarchy)
@@ -181,7 +182,7 @@ impl StudioApp {
         };
         let placement = self.editor.layouts.tools[self.editor.mode as usize];
         let geometry = placement.measure(width, height, rail);
-        if docked {
+        if docked && !changes {
             self.editor.dock.visit(self.tab);
             if reviewing && std::mem::take(&mut self.editor.search.to_review) {
                 w.focus(&pane_focus, cx);
@@ -195,7 +196,9 @@ impl StudioApp {
         let page = docked.then(|| {
             let outer = self.nav.window_width;
             self.nav.window_width = geometry.tool_width;
-            let page = if let Some(view) = self.repair_lens(cx) {
+            let page = if changes {
+                div().relative().size_full().child(self.diff_review_overlay(true, cx)).into_any_element()
+            } else if let Some(view) = self.repair_lens(cx) {
                 div().relative().size_full().child(view).into_any_element()
             } else if reviewing {
                 self.output_page(
@@ -1461,7 +1464,7 @@ impl StudioApp {
                     },
                     false,
                 ));
-            let tool = col().child(header).child(
+            let tool = col().when(!changes, |tool| tool.child(header)).child(
                 div()
                     .flex()
                     .flex_col()

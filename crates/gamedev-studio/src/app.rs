@@ -1820,7 +1820,7 @@ impl Render for StudioApp {
             div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(self.workspace_content(cx)).into_any_element()
         };
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
-        let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
+        let review = self.diff_review.as_ref().is_some_and(|r| !show || r.full_width).then(|| self.diff_review_overlay(false, cx));
         let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool().map(|request| (studio, request))).map(|(studio, request)| {
             let decline = request.clone();
             div().flex().flex_col().gap_1().p_2().bg(rgb(PANEL2))
@@ -1852,7 +1852,14 @@ impl Render for StudioApp {
             .id("root")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::editor_action))
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
+                if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_some()
+                    && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
+                    && this.focus.is_focused(_window) {
+                    this.cancel_diff_review(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_none()
                     && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
                     && this.nav.repair_preview.take().is_some() {

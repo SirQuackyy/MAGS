@@ -1,0 +1,271 @@
+//! Actual desktop review clicks in a repository created for this process.
+//! Never attach a provided project, reuse an engine, or invoke external tools.
+use super::*;
+use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+use std::fs;
+use studio_core::{
+    blueprint::GateState,
+    config::StudioConfig,
+    dag::{TaskNode, TaskStatus},
+    engine::Studio,
+    roles::Role,
+    worktree::{commit_all, git},
+};
+
+const LIMIT: &str = "Assets/_Project/Scripts/Limit.cs";
+const TALLY: &str = "Assets/_Project/Scripts/Tally.cs";
+
+async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
+    let dir = tempfile::Builder::new()
+        .prefix("review-")
+        .tempdir_in(parent)?;
+    let root = dir.path();
+    git(root, &["init", "--template=", "-q", "-b", "main"])?;
+    fs::create_dir_all(root.join("Assets/_Project/Scripts"))?;
+    fs::write(
+        root.join(".gitignore"),
+        "/worktrees/\n/.gamedev-studio/\n/Library/\n/_Staging/\n/.mags-disposable\n",
+    )?;
+    fs::write(root.join(".mags-disposable"), "")?;
+    fs::write(
+        root.join(LIMIT),
+        "class Limit { public const int Goal = 3; }\n",
+    )?;
+    commit_all(root, "Baseline")?;
+    let (tx, _rx) = studio_core::events::channel();
+    let studio = Studio::open(root, StudioConfig::default(), tx).await?;
+    let id = studio.db.create_idea(
+        "Update orchard scoring",
+        "Local review fixture",
+        "Full-Feature",
+        None,
+    )?;
+    studio.db.set_gate(&id, GateState::Approved)?;
+    studio.db.upsert_tasks(
+        &id,
+        &[TaskNode {
+            id: "review".into(),
+            title: "Fixture checks".into(),
+            detail: String::new(),
+            deps: vec![],
+            consumes_assets: vec![],
+            attempts: 1,
+            status: TaskStatus::Done,
+            role: Role::QaTelemetry,
+        }],
+    )?;
+    let wt = studio.worktrees.ensure_integration(&id)?.path;
+    fs::write(
+        wt.join(LIMIT),
+        "class Limit { public const int Goal = 10; }\n",
+    )?;
+    fs::write(wt.join(TALLY), "class Tally { public int Apples; }\n")?;
+    commit_all(&wt, "Two proposed changes")?;
+    studio.clone().check_finished_merge(&id).await?;
+    let _ = dir.keep();
+    Ok((studio, id))
+}
+
+impl StudioApp {
+    pub(super) fn check_merge_replay(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.editor.lab.clone() else {
+            return;
+        };
+        if self.backend.studio().is_some()
+            || self.editor.connected
+            || !root.join(".mags-disposable").is_file()
+            || root.join("ProjectSettings").exists()
+            || root.join(".git").exists()
+            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+            || std::env::var("GIT_ALLOW_PROTOCOL").as_deref() != Ok("")
+            || studio_core::config::studio_config_dir()
+                != Some(root.join("Library/Preferences/gamedev-studio"))
+        {
+            return;
+        }
+        let task = self.backend.rt.spawn(fixture(root));
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            match task.await {
+                Ok(Ok((studio, id))) => {
+                    if let Err(e) = replay(this.clone(), cx, &studio, &id).await {
+                        eprintln!("MAGS_CHECK_FAILED {e:#}");
+                    }
+                    let end = this.update(cx, |app, _| {
+                        app.backend.rt.spawn(async move {
+                            studio.shutdown().await;
+                        })
+                    });
+                    if let Ok(end) = end {
+                        let _ = end.await;
+                    }
+                }
+                Ok(Err(e)) => eprintln!("MAGS_CHECK_FAILED {e:#}"),
+                Err(e) => eprintln!("MAGS_CHECK_FAILED {e}"),
+            }
+            cx.update(|app| app.quit());
+        }));
+    }
+}
+
+async fn replay(
+    this: gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    studio: &Arc<Studio>,
+    id: &str,
+) -> Result<()> {
+    let base = studio.checked_merge_target(id)?.base;
+    this.update(cx, |app, cx| -> Result<()> {
+        ensure!(app.backend.studio().is_none() && !app.editor.connected);
+        if app.editor.cached.is_none() && app.editor.cache_request.is_none() {
+            app.editor_command(Command::Still, cx);
+        }
+        *app.backend.studio.lock().unwrap() = Some(studio.clone());
+        app.model.ideas.entry(id.to_owned()).or_default();
+        app.open_diff_review(id.to_string(), cx);
+        Ok(())
+    })??;
+    let wt = studio.worktrees.ensure_integration(id)?.path;
+    let mut candidate = String::new();
+    let mut concurrent_change = false;
+    for (i, step) in [
+        "rv-size",
+        "rv-size",
+        "rv-revert",
+        "rv-revert-yes",
+        "rv-recheck",
+        "rv-revert",
+        "rv-close",
+        "reopen",
+        "rv-revert",
+        "rv-revert-yes",
+        "rv-recheck",
+        "rv-merge",
+        "finish",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = Instant::now();
+        let (handle, hit, trace) = loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(170))
+                .await;
+            let ready = this.update(cx, |app, cx| -> Result<_> {
+                ensure!(
+                    !app.editor.connected
+                        && app
+                            .backend
+                            .studio()
+                            .as_ref()
+                            .is_some_and(|s| Arc::ptr_eq(s, studio))
+                );
+                let trace = app
+                    .diff_review
+                    .as_ref()
+                    .map(|r| r.lab_state())
+                    .unwrap_or(Value::Null);
+                let mut hits = app.editor.lab_targets.borrow_mut();
+                if let Some(handle) = app.editor.windows.main {
+                    if matches!(step, "finish" | "reopen") && trace.is_null() {
+                        return Ok(Some((handle, None, trace)));
+                    }
+                    if let Some(hit) = hits.remove(step) {
+                        if trace["busy"] == false && trace["id"] == id {
+                            if !trace["confirm"].is_null() {
+                                ensure!(!hits.contains_key("rv-merge"));
+                            }
+                            hits.clear();
+                            return Ok(Some((handle, Some(hit), trace)));
+                        }
+                    }
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(7),
+                    "waiting for {step} · {trace}"
+                );
+                cx.notify();
+                Ok(None)
+            })??;
+            if let Some(x) = ready {
+                break x;
+            }
+        };
+        println!(
+            "MAGS_CHECK_REVIEW {}",
+            json!({"index":i,"step":step,"review":trace})
+        );
+        if step == "reopen" {
+            this.update(cx, |app, cx| app.open_diff_review(id.to_owned(), cx))?;
+            continue;
+        }
+        if step == "finish" {
+            let sha = studio
+                .main_merge_commit(id)
+                .ok_or_else(|| anyhow::anyhow!("merge receipt missing"))?;
+            println!(
+                "MAGS_CHECK_RESULT {}",
+                json!({"base":base,"candidate":candidate,"merge":sha})
+            );
+            return Ok(());
+        }
+        ensure!(git(&studio.paths.root, &["rev-parse", "HEAD"])?.trim() == base);
+        if step == "rv-revert-yes" && !concurrent_change {
+            concurrent_change = true;
+            ensure!(trace["confirm"] == LIMIT);
+            fs::write(
+                wt.join(LIMIT),
+                "class Limit { public const int Goal = 14; }\n",
+            )?;
+            commit_all(&wt, "Concurrent change while confirmation is open")?;
+        } else if step == "rv-recheck" {
+            ensure!(trace["available"] == false && trace["retry"] == true);
+            let limit = fs::read_to_string(wt.join(LIMIT))?;
+            ensure!(limit.contains(
+                if trace["files"]
+                    .as_array()
+                    .is_some_and(|files| files.len() == 2)
+                {
+                    "Goal = 14"
+                } else {
+                    "Goal = 3"
+                }
+            ));
+        } else if step == "rv-merge" {
+            let target = studio.checked_merge_target(id)?;
+            ensure!(trace["head"] == target.head && trace["files"] == json!([TALLY]));
+            candidate = target.head;
+        }
+        let position = hit.unwrap().center();
+        cx.update_window(handle, |_, w, cx| {
+            let button = MouseButton::Left;
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    first_mouse: false,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })?;
+    }
+    anyhow::bail!("review did not finish")
+}

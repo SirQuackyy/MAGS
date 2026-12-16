@@ -53,6 +53,7 @@ pub struct ReviewUi {
     pub idea: String,
     title: String,
     quick: bool,
+    pub(super) full_width: bool,
     /// Bumped on every (re)load so late worker results for an older diff are dropped.
     generation: u64,
     diff: Load<Arc<ReviewDiff>>,
@@ -74,6 +75,32 @@ pub struct ReviewUi {
     /// Read-only review of an arbitrary `(base, head)` commit pair (an agent turn from the
     /// timeline) instead of an idea's integration branch: no merge / revert buttons.
     range: Option<(String, String)>,
+}
+
+#[cfg(debug_assertions)]
+impl ReviewUi {
+    pub(super) fn lab_state(&self) -> serde_json::Value {
+        let diff = match &self.diff { Load::Ready(d) => Some(d), _ => None };
+        serde_json::json!({
+            "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
+            "confirm":self.confirm_revert,"retry":self.retryable,
+            "available":matches!(self.target,Some(Ok(_))),
+            "head":diff.map(|d| &d.head),
+            "files":diff.map(|d|d.files.iter().map(|f|&f.path).collect::<Vec<_>>()),
+        })
+    }
+}
+
+fn measure_review(_app: &StudioApp, _name: &'static str, button: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
+    #[cfg(debug_assertions)]
+    if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck") {
+        let targets = _app.editor.lab_targets.clone();
+        return button.relative().child(canvas(
+            |_, _, _| {},
+            move |bounds, _, _, _| { targets.borrow_mut().insert(_name, bounds); },
+        ).absolute().top_0().left_0().size_full());
+    }
+    button
 }
 
 fn to_render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
@@ -431,7 +458,8 @@ impl StudioApp {
             target: None,
             sel: 0,
             group: None,
-            split: true,
+            split: !self.editor_visible(),
+            full_width: false,
             folded: HashSet::new(),
             expanded: HashSet::new(),
             raw_yaml: HashSet::new(),
@@ -460,7 +488,8 @@ impl StudioApp {
             target: None,
             sel: 0,
             group: None,
-            split: true,
+            split: !self.editor_visible(),
+            full_width: false,
             folded: HashSet::new(),
             expanded: HashSet::new(),
             raw_yaml: HashSet::new(),
@@ -683,7 +712,7 @@ impl StudioApp {
         }
     }
 
-    fn review_file_list(&self, d: &ReviewDiff, rv: &ReviewUi, cx: &mut Context<Self>) -> impl IntoElement {
+    fn review_file_list(&self, d: &ReviewDiff, rv: &ReviewUi, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let chip_btn = |id: &str, label: String, on: bool| button(SharedString::from(id.to_owned()), label, if on { ACCENT } else { MUTED });
         let mut filters = div().flex().flex_wrap().gap_1().child(chip_btn("rv-g-all", format!("All {}", d.files.len()), rv.group.is_none()).on_click(cx.listener(|this, _, _, cx| {
             if let Some(r) = this.diff_review.as_mut() {
@@ -705,7 +734,8 @@ impl StudioApp {
         }
         div()
             .id("rv-files")
-            .w(px(320.))
+            .when(!compact, |d| d.w(px(290.)))
+            .when(compact, |d| d.w_full().max_h(px(119.)))
             .flex_none()
             .flex()
             .flex_col()
@@ -868,7 +898,7 @@ impl StudioApp {
             })
             .when(rv.can_revert && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
                 let p = path.clone();
-                d.child(button("rv-revert", "↶ Revert file", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(measure_review(self, "rv-revert", button("rv-revert", "↶ Revert file", WARN)).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(r) = this.diff_review.as_mut() {
                         r.confirm_revert = Some(p.clone());
                     }
@@ -894,7 +924,7 @@ impl StudioApp {
                     f.path,
                     if with_meta { " and its .meta" } else { "" }
                 )))
-                .child(primary("rv-revert-yes", "Yes, revert", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                .child(measure_review(self, "rv-revert-yes", primary("rv-revert-yes", "Yes, revert", WARN)).on_click(cx.listener(move |this, _, _, cx| {
                     this.revert_review_file(p.clone(), cx);
                     cx.notify();
                 })))
@@ -946,8 +976,17 @@ impl StudioApp {
             .child(body)
     }
 
-    /// Full-window review overlay (rendered from `Render for StudioApp`).
-    pub(super) fn diff_review_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn cancel_diff_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = &mut self.diff_review {
+            if r.confirm_revert.take().is_none() {
+                self.diff_review = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// The same review occupies the editor tool dock or a full-width overlay.
+    pub(super) fn diff_review_overlay(&mut self, docked: bool, cx: &mut Context<Self>) -> impl IntoElement {
         // the first file's media preview starts once the diff has arrived
         self.select_review_file(None, cx);
         let Some(rv) = self.diff_review.as_ref() else { return div() };
@@ -959,16 +998,27 @@ impl StudioApp {
             Load::Failed(_) => "could not load the diff".into(),
         };
         let split = rv.split;
+        let compact = docked && self.nav.window_width < 920.;
         let generation = rv.generation;
         let top = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(div().text_lg().text_color(rgb(TEXT)).child(format!("Review — {}", rv.title)))
+            .child(div().min_w_0().max_w_full().truncate().font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT)).child(format!("Review · {}", rv.title)))
             .when(rv.quick, |d| d.child(chip("⚡ QUICK EDIT", WARN)))
             .child(div().text_xs().text_color(rgb(MUTED)).child(headline))
             .child(div().flex_1())
+            .when(self.editor_visible(), |d| d.child(measure_review(self, "rv-size",
+                button("rv-size", if docked { "Full width" } else { "Beside Scene" }, ACCENT))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(r) = this.diff_review.as_mut() {
+                        r.full_width = !r.full_width;
+                        r.confirm_revert = None;
+                    }
+                    cx.notify();
+                }))))
             .child(button("rv-split", if split { "Unified" } else { "Side-by-side" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = this.diff_review.as_mut() {
                     r.split = !r.split;
@@ -980,11 +1030,12 @@ impl StudioApp {
                 cx.notify();
             }))))
             .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
-            .when(!merged && !discarded && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))) &&
+            .when(!merged && !discarded && !rv.busy && !rv.rechecking && rv.confirm_revert.is_none()
+                && matches!(&rv.target, Some(Ok(_))) &&
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
-                d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK)).on_click(cx.listener(move |this, _, _, cx| {
                     let Some(rv) = this.diff_review.as_ref() else { return };
-                    if rv.generation != generation || rv.busy || rv.rechecking { return; }
+                    if rv.generation != generation || rv.busy || rv.rechecking || rv.confirm_revert.is_some() { return; }
                     let Some(Ok(target)) = rv.target.clone() else { return };
                     let idea = rv.idea.clone();
                     if let Some(studio) = this.backend.studio() {
@@ -1006,7 +1057,7 @@ impl StudioApp {
                 })))
             })
             .when(merged, |d| d.child(chip("merged into your project", OK)))
-            .child(button("rv-close", "✕ Close", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(|this, _, _, cx| {
                 this.diff_review = None;
                 cx.notify();
             })));
@@ -1022,7 +1073,9 @@ impl StudioApp {
                     .min_h_0()
                     .flex()
                     .gap_3()
-                    .child(self.review_file_list(&d, rv, cx))
+                    .min_w_0()
+                    .when(compact, |d| d.flex_col())
+                    .child(self.review_file_list(&d, rv, compact, cx))
                     .child(self.review_file_detail(sel, &d.files[sel], rv, cx))
                     .into_any_element()
             }
@@ -1033,13 +1086,13 @@ impl StudioApp {
             .left_0()
             .right_0()
             .bottom_0()
-            .bg(rgba(0x000000b0))
+            .when(!docked, |d| d.bg(rgba(0x000000b0)).p_4())
             .occlude()
-            .p_4()
             .flex()
             .child(
                 div()
                     .id("diff-review")
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -1053,19 +1106,22 @@ impl StudioApp {
                     .occlude()
                     .child(top)
                     .when(!merged && !discarded, |d| d.when_some(rv.target.as_ref(), |d, target| {
-                        let row = div().flex().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
+                        let row = div().flex().min_w_0().flex_wrap().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
                         d.child(match target {
                             Ok(t) => row
                                 .child(chip("Queue checked", OK))
-                                .child(div().text_color(rgb(TEXT)).child(format!("{}  ·  {}", t.branch, t.base)))
+                                .child(div().id("review-destination").min_w_0().truncate()
+                                    .tooltip(crate::app::perf::tip(format!("{} · {}", t.branch, t.base)))
+                                    .text_color(rgb(TEXT)).child(format!("{}  ·  {:.10}", t.branch, t.base)))
                                 .child(div().text_color(rgb(MUTED)).child("←"))
-                                .child(div().text_color(rgb(TEXT)).child(t.head.clone())),
+                                .child(div().id("review-candidate").tooltip(crate::app::perf::tip(t.head.clone()))
+                                    .text_color(rgb(TEXT)).child(format!("Candidate  {:.10}", t.head))),
                             Err(_) if rv.rechecking => row.child(chip("Checking integration…", ACCENT))
                                 .child(div().text_color(rgb(MUTED)).child("The updated diff will open for review. Your project stays unchanged.")),
                             Err(reason) => row.child(chip("Merge unavailable", WARN))
                                 .child(div().min_w_0().flex_1().text_color(rgb(TEXT)).child(reason.clone()))
                                 .when(rv.retryable && !rv.busy && rv.range.is_none(), |d| d.child(
-                                    button("rv-recheck", "Recheck merge", ACCENT)
+                                    measure_review(self, "rv-recheck", button("rv-recheck", "Recheck merge", ACCENT))
                                         .tooltip(crate::app::perf::tip("Run integration checks and refresh the diff. Applying changes is a separate step."))
                                         .on_click(cx.listener(move |this, _, _, cx| this.recheck_review(generation, cx))))),
                         })
