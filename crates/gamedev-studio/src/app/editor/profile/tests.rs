@@ -38,6 +38,30 @@ fn input(entries: Vec<Value>) -> Vec<u8> {
 }
 
 #[test]
+fn startup_unity_ctrl_a_can_only_replace_the_new_implicit_default() {
+    let bytes = input(vec![entry("Tools/Move", 97, 2)]);
+    let mut inherited = Remaps::new();
+    let report = import::apply(&bytes, &mut inherited, true, "").unwrap();
+    assert_eq!(report.accepted.len(), 1);
+    assert_eq!(owner(&inherited, "ctrl-a"), Some("w"));
+    assert_eq!(binding(&inherited, "ctrl-a"), "");
+    assert!(valid(&inherited));
+
+    for (mut draft, startup) in [
+        (Remaps::new(), false),
+        (Remaps::from([("ctrl-a".into(), "ctrl-a".into())]), true),
+        (Remaps::from([("e".into(), "ctrl-a".into())]), true),
+        (Remaps::from([("w".into(), "i".into())]), true),
+    ] {
+        let before = draft.clone();
+        let report = import::apply(&bytes, &mut draft, startup, "").unwrap();
+        assert!(report.accepted.is_empty());
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(draft, before);
+    }
+}
+
+#[test]
 fn unity_import_is_partial_and_preserves_required_commands() {
     let mut draft = Remaps::new();
     let report = import::apply(
