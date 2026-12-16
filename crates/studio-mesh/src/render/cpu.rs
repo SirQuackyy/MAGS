@@ -1,4 +1,4 @@
-//! CPU fallback rasterizer: z-buffered flat triangles + 1px lines.
+//! CPU fallback rasterizer: z-buffered colored triangles + 1px lines.
 
 use glam::{Vec2, Vec4};
 use image::{Rgba, RgbaImage};
@@ -37,30 +37,41 @@ fn to_screen(v: Vec4, w: f32, h: f32) -> Sv {
 }
 
 /// Clip a triangle polygon against the near plane (z >= 0) — Sutherland–Hodgman.
-fn clip_near(tri: [Vec4; 3], out: &mut Vec<Vec4>) {
+fn clip_near(tri: &[ClipVertex; 3], out: &mut Vec<ClipVertex>) {
     out.clear();
     for i in 0..3 {
         let a = tri[i];
         let b = tri[(i + 1) % 3];
-        let (ia, ib) = (a.z >= 0.0, b.z >= 0.0);
+        let (ia, ib) = (a.pos[2] >= 0.0, b.pos[2] >= 0.0);
         if ia {
             out.push(a);
         }
         if ia != ib {
-            let t = a.z / (a.z - b.z);
-            out.push(a + (b - a) * t);
+            let t = a.pos[2] / (a.pos[2] - b.pos[2]);
+            out.push(ClipVertex {
+                pos: Vec4::from(a.pos).lerp(Vec4::from(b.pos), t).to_array(),
+                color: Vec4::from(a.color).lerp(Vec4::from(b.color), t).to_array(),
+            });
         }
     }
 }
 
 impl Target {
-    fn tri(&mut self, a: Sv, b: Sv, c: Sv, color: [u8; 4]) {
+    fn tri(&mut self, verts: [ClipVertex; 3]) {
+        if verts.iter().any(|v| v.pos[3] <= 0.0) {
+            return;
+        }
+        let [a, b, c] = verts.map(|v| to_screen(Vec4::from(v.pos), self.w as f32, self.h as f32));
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if area.abs() < 1e-8 {
             return;
         }
         // Orient so the edge functions are positive inside.
-        let (b, c) = if area < 0.0 { (c, b) } else { (b, c) };
+        let (b, c, vertices) = if area < 0.0 { (c, b, [verts[0], verts[2], verts[1]]) } else { (b, c, verts) };
+        let flat = (verts[0].color == verts[1].color && verts[0].color == verts[2].color)
+            .then(|| to_u8(verts[0].color));
+        let inv_w = vertices.map(|v| 1.0 / v.pos[3]);
+        let colors = vertices.map(|v| Vec4::from(v.color));
         let area = area.abs();
         let minx = a.x.min(b.x).min(c.x).floor().max(0.0) as i32;
         let maxx = a.x.max(b.x).max(c.x).ceil().min(self.w as f32 - 1.0) as i32;
@@ -88,7 +99,11 @@ impl Target {
                     let i = row + x as usize;
                     if (0.0..=1.0).contains(&z) && z < self.depth[i] {
                         self.depth[i] = z;
-                        self.color[i] = color;
+                        self.color[i] = flat.unwrap_or_else(|| {
+                            // Match the GPU's perspective-correct vertex interpolation.
+                            let (u, v, w) = (w0 * inv_w[0], w1 * inv_w[1], w2 * inv_w[2]);
+                            to_u8(((colors[0] * u + colors[1] * v + colors[2] * w) / (u + v + w)).to_array())
+                        });
                     }
                 }
                 w0 += a0;
@@ -133,18 +148,12 @@ pub(crate) fn render(geom: &FrameGeometry, p: &RenderParams) -> RgbaImage {
     let (wf, hf) = (w as f32, h as f32);
     let mut poly = Vec::with_capacity(4);
     for tri in geom.triangles.as_chunks::<3>().0 {
-        let v = [Vec4::from(tri[0].pos), Vec4::from(tri[1].pos), Vec4::from(tri[2].pos)];
-        let color = to_u8(tri[0].color);
-        if v.iter().all(|c| c.z >= 0.0 && c.w > 0.0) {
-            t.tri(to_screen(v[0], wf, hf), to_screen(v[1], wf, hf), to_screen(v[2], wf, hf), color);
+        if tri.iter().all(|c| c.pos[2] >= 0.0) {
+            t.tri(*tri);
         } else {
-            clip_near(v, &mut poly);
-            if poly.len() < 3 {
-                continue;
-            }
-            let s0 = to_screen(poly[0], wf, hf);
-            for k in 1..poly.len() - 1 {
-                t.tri(s0, to_screen(poly[k], wf, hf), to_screen(poly[k + 1], wf, hf), color);
+            clip_near(tri, &mut poly);
+            for k in 1..poly.len().saturating_sub(1) {
+                t.tri([poly[0], poly[k], poly[k + 1]]);
             }
         }
     }
@@ -189,6 +198,32 @@ pub(crate) fn draw_dot(img: &mut RgbaImage, p: [f32; 2], radius: i32, color: [u8
             if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
                 img.put_pixel(x as u32, y as u32, Rgba(color));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_plane_clipping_preserves_color_and_reversed_winding() {
+        let v = |pos, color| ClipVertex { pos, color };
+        let a = v([-0.8, -0.8, 0.5, 1.0], [1., 0., 0., 1.]);
+        let b = v([0.8, -0.8, 0.5, 1.0], [0., 1., 0., 1.]);
+        let c = v([0., 0.8, -0.5, 1.0], [0., 0., 1., 1.]);
+        let mut clipped = vec![];
+        clip_near(&[a, b, c], &mut clipped);
+        assert_eq!(clipped.len(), 4);
+        assert_eq!(clipped[2].color, [0., 0.5, 0.5, 1.]);
+        assert_eq!(clipped[3].color, [0.5, 0., 0.5, 1.]);
+        let params = RenderParams { width: 60, height: 60, ..Default::default() };
+        for order in [vec![a, b, c], vec![b, a, c]] {
+            let image = render(&FrameGeometry { triangles: order, ..Default::default() }, &params);
+            assert_eq!(image.get_pixel(30, 12).0, params.background);
+            assert!(image.get_pixel(14, 50).0[0] > 150);
+            assert!(image.get_pixel(46, 50).0[1] > 150);
+            assert!(image.get_pixel(30, 32).0[2] > 90);
         }
     }
 }

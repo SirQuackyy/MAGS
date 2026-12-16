@@ -193,6 +193,13 @@ pub(crate) fn camera(p: &RenderParams, bounds: (Vec3, Vec3)) -> Camera {
     Camera { view_proj: proj * view, eye, forward, right, up }
 }
 
+// The render targets contain display-ready bytes. glTF vertex and material
+// colors arrive in linear space, unlike the existing display-space palette.
+fn display_channel(linear: f32) -> f32 {
+    let x = linear.clamp(0.0, 1.0);
+    if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+}
+
 fn material_color(name: &str, slot: usize) -> Vec3 {
     // Muted, distinguishable palette keyed by material name.
     const PALETTE: [[f32; 3]; 8] = [
@@ -260,14 +267,17 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
             let base = colors.get(slot).copied().unwrap_or(Vec3::splat(0.75));
             let facing = n.dot(cam.eye - a) >= 0.0;
             let lambert = n.dot(light).abs();
-            let mut shade = base * (0.28 + 0.72 * lambert);
+            let mut light_level = 0.28 + 0.72 * lambert;
             if !facing {
                 // Visible back-faces (flipped normals / open meshes) render darker.
-                shade *= 0.55;
+                light_level *= 0.55;
             }
-            let col = shade.min(Vec3::ONE).extend(1.0).to_array();
-            for v in [a, b, c] {
-                geom.triangles.push(ClipVertex { pos: to_clip(v), color: col });
+            let fallback = (base * light_level).min(Vec3::ONE);
+            for (&index, v) in t.iter().zip([a, b, c]) {
+                let rgb = mesh.preview_colors.get(index as usize).copied().flatten()
+                    .map(|c| Vec3::from(c.map(|value| display_channel(value * light_level))))
+                    .unwrap_or(fallback);
+                geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(1.0).to_array() });
             }
         }
     }

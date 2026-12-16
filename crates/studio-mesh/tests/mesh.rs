@@ -258,3 +258,27 @@ fn cpu_render_20k_tris_timing() {
     eprintln!("audit 3.2k tris: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
     assert!(ms < 25.0, "{ms} ms");
 }
+
+#[test]
+fn vertex_tint_and_material_factor_survive_the_dock_renderer() {
+    use serde_json::json;
+    let mut b = common::Builder::default();
+    let pos = b.vec3(&[[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]);
+    let colors = b.vec3(&[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+    let doc = b.finish(json!({
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.5, 0.25, 1.0]}}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos, "COLOR_0": colors}, "material": 0}]}]
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let source = common::write(dir.path(), "mixed.gltf", &doc);
+    let scene = load_scene(&source).unwrap();
+    assert_eq!(scene.meshes[0].preview_colors, [Some([1.,0.,0.]),Some([0.,0.5,0.]),Some([0.,0.,0.25])]);
+    let img = Previewer::cpu().render(&scene, &RenderParams {
+        width: 96, height: 96, yaw_deg: 0., pitch_deg: 0., show_grid: false, ..Default::default()
+    }).unwrap();
+    for channel in 0..3 {
+        assert!(img.pixels().any(|p| p[channel] > 60 && (0..3).all(|i| i == channel || p[i] < p[channel] / 2)));
+    }
+    assert!(img.get_pixel(48,48).0[..3].iter().all(|&v| v > 20));
+}

@@ -80,6 +80,9 @@ pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uv0: Option<Vec<[f32; 2]>>,
+    /// Linear glTF COLOR_0 multiplied by the material base color. Missing
+    /// entries use the slot palette. This is a solid preview without textures.
+    pub preview_colors: Vec<Option<[f32; 3]>>,
     pub indices: Vec<u32>,
     /// Material name per triangle-range slot (see `triangle_material`).
     pub material_slots: Vec<String>,
@@ -344,6 +347,7 @@ fn load_gltf(path: &Path) -> Result<Scene> {
         let mut normals: Vec<[f32; 3]> = Vec::new();
         let mut uv0: Vec<[f32; 2]> = Vec::new();
         let mut all_have_uv = true;
+        let mut preview_colors = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut slots: Vec<String> = Vec::new();
         let mut tri_mat: Vec<u16> = Vec::new();
@@ -359,6 +363,19 @@ fn load_gltf(path: &Path) -> Result<Scene> {
             let p: Vec<[f32; 3]> = pos.collect();
             let count = p.len();
             positions.extend_from_slice(&p);
+            let factor = prim.material().pbr_metallic_roughness().base_color_factor();
+            let factor = [factor[0], factor[1], factor[2]];
+            if let Some(colors) = reader.read_colors(0) {
+                preview_colors.resize(base_v as usize, None);
+                let start = preview_colors.len();
+                for c in colors.into_rgb_f32().take(count + 1) {
+                    preview_colors.push(Some(std::array::from_fn(|k| c[k] * factor[k])));
+                }
+                anyhow::ensure!(preview_colors.len() - start == count, "COLOR_0 count differs from POSITION");
+            } else if factor != [1.0; 3] {
+                preview_colors.resize(base_v as usize, None);
+                preview_colors.resize(positions.len(), Some(factor));
+            }
             match reader.read_normals() {
                 Some(n) => normals.extend(n),
                 None => normals.extend(std::iter::repeat_n([0.0, 0.0, 0.0], count)),
@@ -425,6 +442,7 @@ fn load_gltf(path: &Path) -> Result<Scene> {
             node: node.index(),
             positions,
             normals,
+            preview_colors,
             uv0: if all_have_uv { Some(uv0) } else { None },
             indices,
             material_slots: slots,
@@ -775,6 +793,7 @@ fn load_fbx(path: &Path) -> Result<Scene> {
             node: node_idx,
             positions,
             normals,
+            preview_colors: Vec::new(),
             uv0: if has_uv { Some(uv0) } else { None },
             indices,
             material_slots: slots,
