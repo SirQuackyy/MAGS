@@ -388,7 +388,7 @@ impl Browser {
                 .flex_col()
                 .text_color(rgb(0xf6c378))
                 .child("LFS pointer")
-                .child(label(format!("{:.1} MiB", *bytes as f64 / 1048576.))),
+                .child(label(byte_label(*bytes))),
             Some(Tile::Unavailable) => frame.text_color(rgb(WARN)).child("Unavailable"),
             _ => {
                 let (icon, color) = match category {
@@ -1003,6 +1003,14 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pointer_sizes_remain_readable_on_small_project_tiles() {
+        assert_eq!(byte_label(17), "17 B");
+        assert_eq!(byte_label(1023), "1023 B");
+        assert_eq!(byte_label(1536), "1.5 KB");
+        assert_eq!(byte_label(1024 * 1024), "1.0 MB");
+    }
+
     #[test]
     fn folder_boundaries_are_component_based_and_search_can_descend() {
         let files: Vec<PathBuf> = [
