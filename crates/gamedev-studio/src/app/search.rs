@@ -178,6 +178,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("cutscenes.md", "Cutscenes and playtest heatmaps"),
     ("cameras-and-abilities.md", "Gameplay cameras & abilities"),
     ("enemy-ai.md", "Enemy AI — behaviour trees"),
+    ("execution-evidence.md", "Task evidence, worker slots, usage resets and verified merges"),
     ("feel-tuner.md", "Feel tuner — character movement in designer terms"),
     ("environment-and-vehicles.md", "Weather, day/night & water — and vehicles"),
     ("golden-and-soak.md", "Golden-image tests and soak tests"),
