@@ -13,6 +13,9 @@ mod audio_levels;
 mod comparison;
 mod index;
 mod probe;
+mod repeat;
+#[cfg(debug_assertions)]
+mod repeat_input;
 mod receipts;
 mod versions;
 pub(super) use versions::embedded_glb;
@@ -523,6 +526,7 @@ pub(super) struct Browser {
     media_current: bool,
     scan: bool,
     reference: Option<Photo>,
+    repeat: repeat::Repeat,
     zoom: f32,
     offset: (f32, f32),
     split: f32,
@@ -838,6 +842,9 @@ impl StudioApp {
         let b = &mut self.editor.outputs;
         b.release(cx);
         b.reset();
+        if b.reference.is_none() {
+            b.repeat = repeat::Repeat::Single;
+        }
         b.loading = true;
         if b.chosen.as_ref().and_then(Item::id) != it.id() {
             b.feedback = None
@@ -1051,22 +1058,6 @@ fn sample_strip(n: usize, frame: usize, cx: &mut Context<StudioApp>) -> Div {
     }))
 }
 
-fn display(p: &Photo, area: (f32, f32), zoom: f32, offset: (f32, f32)) -> Div {
-    let (w, h) = area;
-    let scale = (w / p.width as f32).min(h / p.height as f32) * zoom;
-    let (iw, ih) = (p.width as f32 * scale, p.height as f32 * scale);
-    div()
-        .absolute()
-        .left(px((w - iw) / 2. + offset.0))
-        .top(px((h - ih) / 2. + offset.1))
-        .w(px(iw))
-        .h(px(ih))
-        .child(
-            img(p.image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain),
-        )
-}
 // Each side of a wipe owns its backdrop, including the clipped left side.
 fn checkerboard() -> impl IntoElement {
     canvas(
@@ -1096,6 +1087,7 @@ fn checkerboard() -> impl IntoElement {
 fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioApp>) -> Div {
     let submission = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
     let compare = b.reference_photo(p);
+    let repeat = b.repeat_for(p);
     let split = b.split * w;
     let tag = |s: String| {
         div()
@@ -1133,10 +1125,11 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
             .absolute()
             .size_full(),
         );
+    stage = repeat::measure("repeat-canvas", stage, cx);
     if b.background == 2 {
         stage = stage.child(checkerboard());
     }
-    stage = stage.child(display(p, (w, h), b.zoom, b.offset));
+    stage = stage.child(repeat::Grid::display(b, p, (w, h), repeat));
     if let Some(r) = compare.filter(|_| b.split > 0. && b.split < 1.) {
         stage = stage
             .child(
@@ -1149,7 +1142,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                     .overflow_hidden()
                     .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
                     .when(b.background == 2, |layer| layer.child(checkerboard()))
-                    .child(display(r, (w, h), b.zoom, b.offset)),
+                    .child(repeat::Grid::display(b, r, (w, h), repeat)),
             )
             .child(
                 div()
@@ -1201,7 +1194,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                 .size_full()
                 .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
                 .when(b.background == 2, |layer| layer.child(checkerboard()))
-                .child(display(r, (w, h), b.zoom, b.offset)),
+                .child(repeat::Grid::display(b, r, (w, h), repeat)),
         );
     }
     let comparing = compare.is_some() && b.split > 0. && b.split < 1.;
@@ -1270,7 +1263,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
             .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
                 let b = &mut s.editor.outputs;
                 b.zoom = (b.zoom * (1. + f32::from(ev.delta.pixel_delta(px(20.)).y) * 0.004))
-                    .clamp(0.2, 12.);
+                    .clamp(0.2_f32.min(b.zoom), 12_f32.max(b.zoom));
                 cx.stop_propagation();
                 cx.notify()
             })),
@@ -1915,21 +1908,28 @@ impl StudioApp {
         let body = if let Some(p) = photo {
             let (ratio, zoom_label) = b.image_scale(p, (w, h));
             controls = controls
-                .child(
+                .child(repeat::measure(
+                    "repeat-fit",
                     tool("fit-output", "Fit", false).on_click(cx.listener(|s, _, _, cx| {
                         s.editor.outputs.reset();
                         cx.notify()
                     })),
-                )
-                .child(tool("pixel-output", "1:1", false).on_click(cx.listener(
-                    move |s, _, _, cx| {
+                    cx,
+                ))
+                .child(repeat::measure(
+                    "repeat-actual",
+                    tool("pixel-output", "1:1", false).on_click(cx.listener(move |s, _, _, cx| {
                         let b = &mut s.editor.outputs;
                         b.offset = (0., 0.);
                         b.zoom = 1. / ratio;
                         cx.notify()
-                    },
-                )))
-                .child(label(zoom_label))
+                    })),
+                    cx,
+                ))
+                .child(label(zoom_label).flex_none())
+                .when(matches!(p.source, PixelSource::Image), |bar| {
+                    bar.child(repeat::controls(b, p, w, cx))
+                })
                 .child(div().flex_1())
                 .child(
                     tool("backdrop", ["Dark", "Light", "Grid"][b.background], false).on_click(
@@ -1967,7 +1967,8 @@ impl StudioApp {
                     }));
                 }
             } else {
-                controls = controls.child(
+                controls = controls.child(repeat::measure(
+                    "repeat-pin",
                     tool(
                         "compare-output",
                         if b.reference.is_some() {
@@ -1995,7 +1996,8 @@ impl StudioApp {
                         }
                         cx.notify();
                     })),
-                );
+                    cx,
+                ));
             }
             photographic(b, p, w, h, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
@@ -2116,7 +2118,9 @@ impl StudioApp {
                 })),
             );
         }
-        let hint = if photo.is_some() {
+        let hint = if photo.is_some_and(|p| b.repeat_for(p) != repeat::Repeat::Single) {
+            "Seam check   ·   Hover for RGBA   ·   Drag to pan   ·   Scroll to zoom"
+        } else if photo.is_some() {
             if let Some(change) = b.loaded.as_ref().and_then(|v| v.comparison.as_ref()) {
                 if change.current.is_some() {
                     "Current and proposed · Drag the divider · Scroll to zoom both"
@@ -2160,6 +2164,17 @@ impl StudioApp {
         } else {
             footer = footer.px_3().child(label(hint).truncate());
         }
+        // Keep every image control reachable via the existing horizontal
+        // scroller when the Review dock cannot fit its toolbar in one row.
+        let controls_width = if photo.is_some_and(|p| matches!(p.source, PixelSource::Image)) {
+            if b.loaded.as_ref().is_some_and(|l| l.comparison.is_some()) {
+                502.
+            } else {
+                398.
+            }
+        } else {
+            292.
+        };
         let center = col()
             .flex_1()
             .child(heading)
@@ -2169,7 +2184,7 @@ impl StudioApp {
                     .h(px(36.))
                     .flex_none()
                     .overflow_x_scroll()
-                    .child(controls.min_w(px(292.))),
+                    .child(controls.min_w(px(controls_width))),
             )
             .child(body)
             .child(footer);

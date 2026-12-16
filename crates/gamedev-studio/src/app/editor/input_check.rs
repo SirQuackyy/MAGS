@@ -167,6 +167,10 @@ impl StudioApp {
             self.check_thumbnail(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("repeat") {
+            self.check_repeat(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("outputs") {
             self.check_outputs(cx);
             return;
