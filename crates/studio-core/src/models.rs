@@ -543,7 +543,7 @@ pub struct AbSide {
     pub idea: String,
     pub choice: ModelChoice,
     pub state: AbState,
-    pub tokens: i64,
+    pub tokens: Option<i64>,
     pub elapsed_ms: Option<i64>,
     pub diff: Option<crate::gitops::DiffSummary>,
     pub summary: Option<String>,
@@ -557,13 +557,10 @@ fn member_key(idea: &str) -> String {
     format!("ab-of:{idea}")
 }
 
-/// Sum of the per-response token counts recorded for an idea (`telemetry` kind `tokens`).
-pub fn idea_tokens(db: &Db, idea: &str) -> i64 {
-    db.with(|c| c.query_row("SELECT COALESCE(SUM(value),0) FROM telemetry WHERE idea_id=?1 AND kind='tokens'", [idea], |r| r.get::<_, f64>(0)))
-        .map(|v| v as i64)
-        .unwrap_or(0)
+/// Add the latest cumulative total once for each Codex thread owned by this idea.
+pub fn idea_tokens(db: &Db, idea: &str) -> Option<i64> {
+    crate::usage::idea_total(db, idea).ok().flatten()
 }
-
 /// Both arms must differ, or the comparison says nothing.
 pub fn validate_arms(a: &ModelChoice, b: &ModelChoice) -> Result<()> {
     let (a, b) = (a.normalized(), b.normalized());
@@ -856,10 +853,46 @@ mod tests {
         prepare_arm(&db, "idea-1", &ModelChoice::new(Some("gpt-b"), Some("inherit"))).unwrap();
         assert!(auto_merge_blocked(&db, "idea-1"));
         assert_eq!(override_for(&db, "idea-1"), Some(ModelChoice::new(Some("gpt-b"), None)));
-        db.telemetry(Some("idea-1"), None, None, "tokens", Some(1200.0), None).unwrap();
-        db.telemetry(Some("idea-1"), None, None, "tokens", Some(800.0), None).unwrap();
-        db.telemetry(Some("idea-2"), None, None, "tokens", Some(5.0), None).unwrap();
-        assert_eq!(idea_tokens(&db, "idea-1"), 2000);
+    }
+
+    #[test]
+    fn ab_tokens_use_one_cumulative_total_per_owned_thread() {
+        use crate::codex::protocol::{ThreadTokenUsage, TokenUsageBreakdown};
+        let db = Db::open_in_memory().unwrap();
+        let record = |thread, idea, total, last| {
+            let breakdown = |n| TokenUsageBreakdown {
+                total_tokens: n, input_tokens: n, cached_input_tokens: 0, output_tokens: 0,
+                reasoning_output_tokens: 0,
+            };
+            crate::budget::record_spend(&db, thread, idea, Some("task"), Role::UnitySystems,
+                &ThreadTokenUsage { total: breakdown(total), last: breakdown(last), model_context_window: None }).unwrap();
+        };
+        record("a1", Some("idea-a"), 460, 460);
+        record("a1", Some("idea-a"), 900, 440);
+        record("a1", Some("idea-a"), 900, 440); // rate-limit update repeats the last snapshot
+        record("a1", None, 460, 460); // delayed snapshot must not shrink or detach the known thread
+        record("b1", Some("idea-b"), 1200, 1200);
+        record("unrelated-chat", None, 5000, 5000);
+        db.telemetry(Some("idea-a"), None, None, "tokens", Some(1340.0), None).unwrap();
+        assert_eq!(idea_tokens(&db, "idea-a"), Some(900));
+        assert_eq!(idea_tokens(&db, "idea-b"), Some(1200));
+        assert_eq!(idea_tokens(&db, "no-usage"), None);
+        record("zero", Some("reported-zero"), 0, 0);
+        assert_eq!(idea_tokens(&db, "reported-zero"), Some(0));
+        record("a2", Some("idea-a"), 240, 240); // a retry in a new thread also counts
+        record("a2", Some("idea-a"), 240, 240);
+        assert_eq!(idea_tokens(&db, "idea-a"), Some(1140));
+
+        // Local provider accounting is stored separately. If a snapshot landed
+        // before the provider was marked, the same thread must still count once.
+        record("local", Some("idea-local"), 90, 90);
+        crate::local_models::mark_thread(&db, "local", Some("fixture-local")).unwrap();
+        record("local", Some("idea-local"), 290, 200);
+        record("local", Some("idea-local"), 290, 200);
+        crate::local_models::mark_thread(&db, "local-retry", Some("fixture-local")).unwrap();
+        record("local-retry", Some("idea-local"), 150, 150);
+        assert_eq!(idea_tokens(&db, "idea-local"), Some(440));
+        assert_eq!(idea_tokens(&db, "idea-a"), Some(1140));
     }
 
     // ---- wire shapes against the vendored official schema (codex rust-v0.177.0) ----
