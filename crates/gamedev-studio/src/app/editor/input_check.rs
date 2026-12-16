@@ -33,6 +33,10 @@ impl StudioApp {
                 }
             }));
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("review-save") {
+            self.check_save_point(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck") {
             self.check_merge_replay(cx);
             return;

@@ -227,6 +227,10 @@ impl StudioApp {
             items.retain(|item| !matches!(item.cmd,Cmd::OpenUnity | Cmd::RunGame));
             if self.editor_visible() { items.retain(|item| !matches!(item.cmd,Cmd::AcceptAllPassing)); }
             for item in &mut items {
+                if self.editor_visible() && matches!(item.cmd, Cmd::SavePoint) {
+                    item.label = "Save point — review a local Git commit".into();
+                    item.keywords = "workspace branch changes".into();
+                }
                 if matches!(item.cmd, Cmd::SavePoint|Cmd::Autopilot|Cmd::Build) { item.keys.clear(); }
             }
             for &(command, label, _) in super::editor::shortcuts::REGISTRY {
@@ -333,6 +337,7 @@ impl StudioApp {
                     self.backend.spawn("unity", async move { s.open_in_unity(Some(i), None).await.map(|_| ()) });
                 }
             }
+            Cmd::SavePoint if self.editor_visible() => self.review_save_point(cx),
             Cmd::SavePoint => self.save_point(),
             Cmd::MergeFeature => {
                 if let Some(i) = idea {

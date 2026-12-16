@@ -338,7 +338,7 @@ impl StudioApp {
                 || (self.tab == Tab::Music && self.music_ui.focus.is_focused(w)))
     }
 
-    fn editor_unobstructed(&self) -> bool {
+    pub(super) fn editor_unobstructed(&self) -> bool {
         self.editor.enabled
             && !self.keyboard_open()
             && !self.layout_picker_open()
@@ -755,6 +755,8 @@ impl StudioApp {
                     Tab::Home
                 });
             }
+            Command::Cancel if self.tab == Tab::Workspace && !e.dock.scene_focus
+                && e.drag.is_none() && e.repo_browser.cancel_save_point() => {}
             Command::Cancel if self.tab == Tab::Review && e.drag.is_none() => {
                 if e.outputs.confirm {
                     e.outputs.confirm = false;

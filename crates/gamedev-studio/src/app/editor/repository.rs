@@ -2,6 +2,7 @@
 //! shortened hash or a displayed filename as a target for a Git operation.
 mod compare;
 mod lfs;
+mod save_point;
 use super::shell::{col, label, row};
 use super::*;
 use gpui::{Div, FontWeight};
@@ -17,6 +18,7 @@ pub(super) struct Browser {
     pub(super) index: usize,
     compare: compare::Compare,
     download: lfs::Download,
+    save: save_point::Save,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
     // A Project handoff is tied to content, never to a list offset.
@@ -133,6 +135,9 @@ impl Browser {
 
 impl Editor {
     pub(super) fn repository_command(&mut self, cmd: Command) {
+        if self.repo_browser.save.navigate(cmd) {
+            return;
+        }
         if let Some(data) = self.repo.as_ref().and_then(|r| r.details.as_ref()) {
             self.repo_browser.navigate(cmd, data);
         }
@@ -414,6 +419,9 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn repository_panel(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(preview) = self.save_panel(cx) {
+            return preview;
+        }
         let e = &self.editor;
         let mut panel = col()
             .flex_none()
@@ -429,6 +437,7 @@ impl StudioApp {
                             .child("Local repository"),
                     )
                     .child(div().flex_1())
+                    .when(e.repo.is_some(), |d| d.child(self.review_save_button(cx)))
                     .child(
                         div()
                             .id("refresh-git")

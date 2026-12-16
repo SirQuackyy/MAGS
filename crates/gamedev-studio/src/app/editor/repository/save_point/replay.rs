@@ -1,0 +1,149 @@
+//! Window-local GPUI events in an explicitly marked, offline repository.
+//! The fixture driver, outside the application, edits a file between reviews.
+use super::*;
+use crate::app::palette::Cmd;
+use gpui::{
+    AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput,
+};
+
+impl StudioApp {
+    pub(in crate::app::editor) fn check_save_point(&mut self, cx: &mut Context<Self>) {
+        let Some(lab) = self.editor.lab.as_ref() else {
+            return;
+        };
+        if self.backend.studio().is_some()
+            || !allowed_lab(lab)
+            || studio_core::config::studio_config_dir()
+                != Some(lab.join("Library/Preferences/gamedev-studio"))
+        {
+            return;
+        }
+        self._tasks.push(cx.spawn(replay));
+    }
+}
+
+async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    let steps = [
+        "ctrl-k",
+        "query",
+        "enter",
+        "down",
+        "up",
+        "escape",
+        "review-save",
+        "external-edit",
+        "confirm-save",
+        "refresh-save",
+        "confirm-save",
+        "escape",
+        "finish",
+    ];
+    for (i, step) in steps.into_iter().enumerate() {
+        cx.background_executor()
+            .timer(Duration::from_millis(if i == 0 { 1400 } else { 370 }))
+            .await;
+        let mut sample = None;
+        for _ in 0..120 {
+            let Ok(event)=this.update(cx,|s,cx|{
+                let e=&s.editor;
+                let lab=e.lab.as_ref()?;
+                if s.backend.studio().is_some() || e.connected || !allowed_lab(lab){return None}
+                let b=&e.repo_browser;
+                let mut json=json!({"i":i,"step":step,"tab":format!("{:?}",s.tab),"palette":s.palette_open,
+                    "autopilot":s.backend.config().autopilot.enabled});
+                let label=match &b.save {
+                    Save::Idle=>"idle",
+                    Save::Working(..)=>return None,
+                    Save::Review(plan,index)=>{
+                        let f=&plan.files()[*index];
+                        json["branch"]=plan.branch().into();
+                        json["parent"]=plan.head().into();
+                        json["tree"]=plan.tree().into();
+                        json["file"]=f.path.clone().into();
+                        json["count"]=plan.files().len().into();
+                        json["staged"]=plan.files().iter().filter(|c|c.staged).count().into();
+                        json["original"]=f.patch.iter().any(|v|v=="+preview").into();
+                        json["edited"]=f.patch.iter().any(|v|v=="+revised content").into();
+                        json["binary"]=f.patch.iter().any(|v|v.contains("Binary files")).into();
+                        "preview"
+                    }
+                    Save::Failed(err)=>{json["error"]=format!("{err:?}").into();"failed"}
+                    Save::Committed(sha)=>{json["receipt"]=sha.clone().into();"saved"}
+                };
+                json["state"]=label.into();
+                if i>=3 && (s.tab!=Tab::Workspace || e.repo.as_ref().is_none_or(|r|r.details.is_none())){return None}
+                if step=="enter" && (!s.palette_open || !s.palette_matches(cx).first().is_some_and(|hit|hit.item.cmd==Cmd::SavePoint && hit.item.keys.is_empty())) {return None}
+                if i==8 && !lab.join(".git/mags-save-stale").is_file(){return None}
+                let position=if matches!(step,"confirm-save"|"refresh-save"|"review-save"){
+                    Some(e.lab_targets.borrow().get(step)?.center())
+                }else{None};
+                e.lab_targets.borrow_mut().clear();
+                Some((e.windows.main?,s.palette_input.clone(),position,json))
+            })else{break};
+            if event.is_some() {
+                sample = event;
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+        }
+        let Some((handle, search, position, state)) = sample else {
+            break;
+        };
+        println!("MAGS_SAVE {state}");
+        if step == "finish" {
+            break;
+        }
+        if step == "external-edit" {
+            continue;
+        }
+        let dispatched = cx.update_window(handle, |_, w, cx| {
+            if let Some(position) = position {
+                let button = MouseButton::Left;
+                w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        button,
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        button,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            } else if step == "query" {
+                if !search.read(cx).focus_handle().is_focused(w) {
+                    return false;
+                }
+                search.update(cx, |input, cx| {
+                    input.replace_text_in_range(None, "save point", w, cx)
+                });
+            } else {
+                w.dispatch_keystroke(Keystroke::parse(step).unwrap(), cx);
+            }
+            true
+        });
+        if !matches!(dispatched, Ok(true)) {
+            break;
+        }
+    }
+    cx.update(|app| app.quit());
+}
