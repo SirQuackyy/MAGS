@@ -66,8 +66,9 @@ class Peer:
         need(elapsed >= POST_RECEIPT_SECONDS, "Heartbeat resumed before the post-receipt pause")
         self.pending["heartbeatAfterMs"] = round(1000 * elapsed)
 
-    def respond(self, request):
+    def respond(self, request, *, trace=None):
         need(not self.changed, "Request after the Editor identity changed")
+        need(not self.camera or not self.camera.released, "Request after camera release")
         ident = request["id"]
         need(request["protocol"] == 1 and ident not in self.seen, "Wrong protocol or repeated ID")
         self.seen.add(ident)
@@ -85,8 +86,17 @@ class Peer:
             need(self.snapshots == [7] and self.pending is None, "Out-of-order camera open")
             response["result"] = self.camera.open(args, EPOCH)
             return response, 0
-        need(request["command"] == "editor_objects" and args["editorEpoch"] == EPOCH,
-             "Unexpected command or Editor epoch")
+        if self.camera and request["command"] == "viewport_close":
+            # The worker releases its authenticated owner when GPUI quits.
+            # A close during the dialog or before the last paint must fail.
+            rows = observations(trace or "")
+            need(rows and rows[-1]["step"] == "finish" and request.get("timeoutMs") == 6000,
+                 "Camera closed before the final observation or with the wrong deadline")
+            verify(self, trace)
+            response["result"] = self.camera.release(args, EPOCH)
+            return response, 0
+        need(request["command"] == "editor_objects", "Unexpected Save As mailbox command")
+        need(args.get("editorEpoch") == EPOCH, "Save As Editor epoch changed")
         action = args["action"]
         if self.camera and self.pending is None and action == "status":
             need(request["timeoutMs"] == 6000 and args == dict(action="status", editorEpoch=EPOCH),
@@ -268,7 +278,7 @@ def run(args):
         resume_at = 0.
         try:
             start = last = time.monotonic()
-            while proc.poll() is None:
+            while proc.poll() is None or (peer.camera and any((bridge / "inbox").glob("*.json"))):
                 now = time.monotonic()
                 need(now - start < 55, "Desktop replay timed out")
                 # The interactive Editor cannot tick while its native
@@ -284,10 +294,12 @@ def run(args):
                 for path in (bridge / "inbox").glob("*.json"):
                     request = json.loads(path.read_text())
                     need(request["id"] == path.stem and delayed is None, "Overlapping or wrong request")
-                    path.unlink()
+                    closing = peer.camera and request["command"] == "viewport_close"
+                    need(proc.poll() is None or closing, "Unexpected request after desktop exit")
                     if peer.case != "default" and request.get("args", {}).get("action") in ("save", "saveAs"):
                         check_write_origin(peer, log.read_text())
-                    reply, delay = peer.respond(request)
+                    reply, delay = peer.respond(request, trace=log.read_text() if closing else None)
+                    path.unlink()
                     receipt = bridge / "outbox" / path.name
                     if delay:
                         delayed = (time.monotonic() + delay, receipt, reply)
@@ -297,11 +309,14 @@ def run(args):
                     try:
                         peer.camera.tick()
                     except ConnectionError:
-                        # The app can close its endpoint between poll() and recv().
-                        rows = observations(log.read_text())
+                        # EOF can precede the final owner-release request. Keep
+                        # servicing that mailbox only after a complete replay.
+                        trace = log.read_text()
+                        rows = observations(trace)
                         if not rows or rows[-1]["step"] != "finish":
                             raise
-                        proc.wait(timeout=3)
+                        verify(peer, trace)
+                        peer.camera.close()
                 time.sleep(.01)
         finally:
             if peer.camera:

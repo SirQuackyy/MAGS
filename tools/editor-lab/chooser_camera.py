@@ -45,6 +45,8 @@ class Camera:
     def __init__(self):
         self.pid = None
         self.sock = None
+        self.owner = None
+        self.released = False
         self.frames = {}
         self.partial = None
         self.started = None
@@ -57,7 +59,8 @@ class Camera:
 
     def open(self, args, epoch):
         owner = args.get("owner")
-        need(self.sock is None and self.pid and sys.platform == "darwin", "Unexpected camera open")
+        need(self.sock is None and self.owner is None and self.pid and sys.platform == "darwin",
+             "Unexpected camera open or reconnect")
         need(isinstance(owner, str) and re.fullmatch("[0-9a-f]{32}", owner)
              and args == dict(OPEN, owner=owner, editorEpoch=epoch), "Wrong socket owner, capability or epoch")
         directory = Path("/tmp") / f"mags-{owner}"
@@ -73,12 +76,21 @@ class Camera:
         # another MAGS session, even if a fixture request was substituted.
         need(self.sock.getsockopt(0, 0x002) == self.pid, "Camera is not the launched desktop")
         self.sock.sendall(owner.encode("ascii"))
+        self.owner = owner
         self.next_frame = time.monotonic() + .1
         return HANDSHAKE.copy()
 
     def close(self):
         if self.sock is not None:
             self.sock.close()
+            self.sock = None
+
+    def release(self, args, epoch):
+        need(self.owner and not self.released and args == dict(owner=self.owner, editorEpoch=epoch),
+             "Wrong camera close owner, epoch or duplicate release")
+        self.close()
+        self.released = True
+        return dict(closed=True)
 
     def frame(self):
         seq = len(self.frames) + 1
@@ -159,6 +171,7 @@ class Camera:
                  "Wrong owner, stale frame, or input enabled while paused")
         need(rows[-1]["camera"]["sequence"] > rows[-2]["camera"]["sequence"],
              "Scene did not keep advancing after cancellation")
-        return dict(wire=3, stream=0, framesReceived=len(sequences), freshPaints=sorted(paints),
+        return dict(wire=3, stream=0, closedAfterFinish=self.released,
+                    framesReceived=len(sequences), freshPaints=sorted(paints),
                     skippedSequence=self.partial, splitOffset=SPLIT, holdMs=self.held_ms,
                     neutralControls=self.controls, pollsBefore=self.polls[0], pollsAfter=self.polls[1])

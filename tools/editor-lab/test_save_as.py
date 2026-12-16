@@ -222,6 +222,7 @@ class CameraSaveAs(unittest.TestCase):
         fixture.settimeout(2)
         client.settimeout(2)
         camera.sock = fixture
+        camera.owner = uuid.uuid4().hex
         size = PREFIX + PAYLOAD
 
         def tick(at):
@@ -290,6 +291,27 @@ class CameraSaveAs(unittest.TestCase):
         camera.polls[1] = 0
         with self.assertRaises(ValueError):
             verify(peer, log)
+        camera.polls[1] = 1
+        close = dict(protocol=1, command="viewport_close", timeoutMs=6000,
+                     args=dict(owner=camera.owner, editorEpoch=EPOCH))
+        for i, (bad, prior) in enumerate([
+                (close, log.rsplit("MAGS_SAVE_AS ", 1)[0]),
+                (close, log.replace("MAGS_FRAME", "REMOVED")),
+                (dict(close, args=dict(close["args"], owner="someone-else")), log),
+                (dict(close, args=dict(close["args"], editorEpoch="changed")), log),
+                (dict(close, timeoutMs=2000), log),
+        ]):
+            with self.assertRaises(ValueError):
+                peer.respond(dict(bad, id=f"denied-{i}"), trace=prior)
+            self.assertFalse(camera.released)
+        camera.close()  # EOF may be observed before the mailbox release.
+        reply, delay = peer.respond(dict(close, id="shutdown"), trace=log)
+        self.assertEqual((reply["result"], delay), ({"closed": True}, 0))
+        self.assertEqual(len(verify(peer, log)), 6)
+        self.assertTrue(peer.camera_evidence["closedAfterFinish"])
+        for late in (dict(close, id="again"), request("late-write", "saveAs")):
+            with self.assertRaises(ValueError):
+                peer.respond(late, trace=log)
 
 
 if __name__ == "__main__":
