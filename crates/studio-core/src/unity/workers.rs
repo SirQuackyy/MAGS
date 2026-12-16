@@ -6,12 +6,24 @@ use anyhow::ensure;
 use sha2::{Digest, Sha256};
 
 pub(super) struct WarmLease {
-    _lock: std::fs::File,
+    lock: Option<std::fs::File>,
     root: PathBuf,
     pid: u32,
     version: String,
     bridge_version: Option<String>,
 }
+
+impl Drop for WarmLease {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the open file description until exec.
+        // Release our reservation now, even if that descriptor is still open.
+        let Some(lock) = &self.lock else { return };
+        if let Err(error) = lock.unlock() {
+            tracing::warn!("Could not release the Unity worker lease: {error}");
+        }
+    }
+}
+
 fn version_at(project: &Path) -> Result<String> {
     let settings = std::fs::read_to_string(project.join("ProjectSettings/ProjectVersion.txt"))?;
     settings
@@ -64,8 +76,8 @@ impl WarmLease {
             .create(true)
             .truncate(false)
             .open(dir.join(format!("{key}.lock")))?;
-        let lease = Self {
-            _lock: lock,
+        let mut lease = Self {
+            lock: None,
             root,
             pid: h.pid,
             version,
@@ -87,8 +99,10 @@ impl WarmLease {
                 && !current.is_updating
                 && current.busy_job_id.is_none()
             {
-                match lease._lock.try_lock() {
+                match lock.try_lock() {
                     Ok(()) => {
+                        // Arm the guard before any fallible post-lock checks.
+                        lease.lock = Some(lock);
                         let latest = bridge
                             .heartbeat()
                             .context("Unity worker disconnected after reservation")?;
@@ -159,9 +173,20 @@ mod tests {
         let (_db, b, _) = editor();
         let reserve = |x| WarmLease::reserve(x, "compile", Duration::ZERO);
         let first = reserve(&a).await.unwrap().unwrap();
+        // Model an inherited descriptor without forking the async runtime.
+        #[cfg(unix)]
+        let inherited = first.lock.as_ref().unwrap().try_clone().unwrap();
         assert!(reserve(&a).await.is_err());
         assert!(reserve(&b).await.unwrap().is_some());
         drop(first);
+        let next = reserve(&a).await.unwrap().unwrap();
+        #[cfg(unix)]
+        drop(inherited);
+        assert!(
+            reserve(&a).await.is_err(),
+            "a stale close must not free the new lease"
+        );
+        drop(next);
         assert!(reserve(&a).await.unwrap().is_some());
     }
     #[tokio::test]
