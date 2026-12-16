@@ -290,8 +290,11 @@ struct Account:View {
                     if s.snapshot.outbox.isEmpty { Text("No pending commands").foregroundStyle(.secondary) }
                     ForEach(s.snapshot.outbox){ d in
                         LabeledContent(d.command.type.capitalized,value:String(d.command.job.suffix(8)))
-                        if s.conflictID==d.id || s.profile?.permits(d)==false {
-                            Text(s.conflictID==d.id ? "The job changed on another device." : "Paused. This profile does not enable this preview.")
+                        let parked=s.snapshot.decisionIsParked(d.id)
+                        if parked || s.conflictID==d.id || s.profile?.permits(d)==false {
+                            Text(parked ? "Decision out of date. Other jobs can still sync. Discard this request to review the latest result." :
+                                 s.conflictID==d.id ? "Delivery paused. Review the current job or workspace before removing this request." :
+                                 "Paused. This profile does not enable this preview.")
                                 .font(.footnote).foregroundStyle(.orange)
                             Button("Discard request",role:.destructive){ discard=d }.disabled(s.syncing)
                         }
