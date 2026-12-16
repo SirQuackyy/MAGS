@@ -116,6 +116,7 @@ pub struct Studio {
     checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
+    team_inboxes: Mutex<HashMap<(String, String), parallel_tasks::WorkerInbox>>,
     pause_signals: Mutex<HashMap<(String, String), watch::Sender<bool>>>,
     executing: Mutex<HashSet<String>>,
     approved_repair: Mutex<HashMap<String, RepairView>>,
@@ -227,6 +228,7 @@ impl Studio {
             checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
+            team_inboxes: Default::default(),
             pause_signals: Default::default(),
             executing: Default::default(),
             approved_repair: Default::default(),
@@ -2151,9 +2153,12 @@ impl Studio {
         if self.db.meta_get(&format!("mags-continue:{idea}/{task_id}"))?.is_some() || previous_thread.is_some() {
             upstream.push("Continuation after an earlier attempt. Inspect the current checkout and saved results first. Keep completed changes, continue only unfinished work, and do not repeat paid operations or approvals.".into());
         }
-        if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
+        let _mailbox = if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
             upstream.push(self.team_instructions(idea,task_id,&wt)?);
-        }
+            let owner = self.clone();
+            let key = (idea.to_owned(), task_id.to_owned());
+            Some(slots::on_exit(move || { owner.team_inboxes.lock().remove(&key); }))
+        } else { None };
         if let Ok(notes)=self.workflow_notes(idea){if !notes.is_empty(){upstream.push(notes);}}
         if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
             upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));

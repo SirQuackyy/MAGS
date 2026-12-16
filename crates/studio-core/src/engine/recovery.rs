@@ -272,6 +272,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_relay_never_provisions_an_unassigned_or_single_worker_checkout() {
+        let (_repo, s, id) = workflow().await;
+        let dag = s.load_dag(&id).unwrap();
+        let node = dag.get("core").unwrap().clone();
+        let role = s.worktrees.ensure(node.role, &id).unwrap();
+        let running = HashSet::from([node.id.clone()]);
+        let single = Dag::from_nodes(vec![node.clone()]).unwrap();
+        let dir = role.path.join("Library/MAGS-Team");
+        s.relay_team_notes(&id, &single, &running);
+        assert!(!dir.exists(), "Quick Edit has no team mailbox");
+
+        // The scheduler can see Running before the private task path is recorded.
+        s.relay_team_notes(&id, &dag, &running);
+        assert!(!dir.exists(), "the relay must not create a role mailbox");
+        std::fs::create_dir_all(&dir).unwrap();
+        let personal = dir.join("inbox.json");
+        let notes = dir.join("outbox.txt");
+        std::fs::write(&personal, b"user-owned").unwrap();
+        std::fs::write(&notes, b"preserve this").unwrap();
+        s.relay_team_notes(&id, &dag, &running);
+
+        let private = s.worktrees.ensure_task(node.role, &id, &node.id).unwrap();
+        s.db.meta_set(&format!("task-tree:{id}:{}", node.id), &private.name).unwrap();
+        assert!(s.team_instructions(&id, &node.id, &role.path).is_err());
+        s.team_instructions(&id, &node.id, &private.path).unwrap();
+        let inbox = private.path.join("Library/MAGS-Team/inbox.json");
+        assert_eq!(std::fs::read(&inbox).unwrap(), b"[]");
+        s.db.set_task_status(&id, "hook", TaskStatus::Running).unwrap();
+        s.db.publish_note(&id, "hook", "message for the verified checkout").unwrap();
+        let repo = git2::Repository::open(&private.path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+        repo.set_head_detached(head).unwrap();
+        s.relay_team_notes(&id, &dag, &running);
+        assert_eq!(std::fs::read(&inbox).unwrap(), b"[]", "do not update a switched checkout");
+        repo.set_head(&format!("refs/heads/{}", private.branch)).unwrap();
+        std::fs::write(&inbox, b"external edit").unwrap();
+        s.relay_team_notes(&id, &dag, &running);
+        assert_eq!(std::fs::read(&inbox).unwrap(), b"external edit");
+        assert_eq!(std::fs::read(&personal).unwrap(), b"user-owned");
+        assert_eq!(std::fs::read(&notes).unwrap(), b"preserve this");
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn same_role_workers_share_notes_and_merge_only_permitted_results() {
         let (_repo,s,id) = workflow().await;
         let role=Role::UnitySystems;
