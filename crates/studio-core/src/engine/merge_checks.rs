@@ -209,6 +209,11 @@ impl Studio {
                     result["base"] = json!(base);
                     result["head"] = json!(head);
                 }
+                if state == "ready" {
+                    if let Some(reason) = self.merge_restriction(&id) {
+                        result["restriction"] = json!(reason);
+                    }
+                }
                 result["state"] = json!(state);
                 Some(result)
             })

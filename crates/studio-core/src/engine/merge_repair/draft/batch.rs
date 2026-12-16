@@ -27,7 +27,13 @@ impl Studio {
         let parent = repo.find_commit(pair.parent.parse()?)?;
         let mut tasks = vec![];
         let mut seen = BTreeSet::new();
-        if plan.role == "integration" {
+        if plan.role == "integration" && plan.task == "project-base" {
+            ensure!(
+                plan.batch.is_none(),
+                "Project base must be reviewed separately"
+            );
+            tasks.push((pair.task.clone(), pair.incoming.clone()));
+        } else if plan.role == "integration" {
             let (_, _, _, pending) = self.integration_inputs(&plan.id)?;
             tasks.extend(
                 pending

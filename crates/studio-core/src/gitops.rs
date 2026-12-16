@@ -121,6 +121,59 @@ pub fn commit_paths(root: &Path, paths: &[&str], message: &str) -> Result<Option
     Ok(Some(head(root)?))
 }
 
+pub(crate) fn preserve_worktree(root: &Path,base:git2::Oid,head:git2::Oid)->Result<()> {
+    // A fast-forward never commits the index. Still reject staged files and
+    // protect tracked worktree changes, including case and directory collisions.
+    // Use the CLI to respect the project's LFS clean filters.
+    let status = git(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=no",
+            "-z",
+        ],
+    )?;
+    if !status.is_empty() {
+        let affected = git(
+            root,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                &base.to_string(),
+                &head.to_string(),
+            ],
+        )?;
+        anyhow::ensure!(
+            !status.contains('\u{fffd}') && !affected.contains('\u{fffd}'),
+            "Invalid Git path"
+        );
+        let paths: Vec<_> = affected
+            .split_terminator('\0')
+            .map(str::to_lowercase)
+            .collect();
+        for row in status.split_terminator('\0') {
+            anyhow::ensure!(row.starts_with(' '), "Staged changes");
+            let local = row
+                .get(3..)
+                .filter(|s| !s.is_empty())
+                .context("Invalid Git path")?
+                .to_lowercase();
+            anyhow::ensure!(
+                !paths.iter().any(|p| p == &local
+                    || local.starts_with(&format!("{p}/"))
+                    || p.starts_with(&format!("{local}/"))),
+                "Overlapping local edits"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn refuse_dirty(root: &Path, what: &str) -> Result<()> {
     let dirty = tracked_changes(root)?;
     if !dirty.is_empty() {
@@ -136,14 +189,22 @@ fn refuse_dirty(root: &Path, what: &str) -> Result<()> {
 }
 
 /// Merge `branch` into the current branch of `root` with a merge commit
-/// (`--no-ff`). Refuses a dirty tree; on conflict the merge is aborted and the
+/// (`--no-ff`). Protects local edits. On conflict the merge is aborted and the
 /// conflicting paths are returned — the checkout is left exactly as before.
 pub fn merge_into_current(root: &Path, branch: &str, message: &str) -> Result<MainMerge> {
-    refuse_dirty(root, "Merging into your project")?;
+    let repo=Repository::open(root)?;
+    let target=repo.find_branch(branch, git2::BranchType::Local)?.get().peel_to_commit()?.id();
+    let current=repo.head()?.peel_to_commit()?.id();
+    if repo.graph_descendant_of(target,current)? {
+        preserve_worktree(root,current,target)?;
+    } else {
+        refuse_dirty(root, "Merging into your project")?;
+    }
     git(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).with_context(|| format!("branch {branch} not found"))?;
     let before = head(root)?;
     let mut args = identity_args(root);
-    args.extend(["merge", "--no-ff", "--no-edit", "-m", message, branch]);
+    let target_oid=target.to_string();
+    args.extend(["merge", "--no-ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "-m", message, &target_oid]);
     let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(root).output().context("running git merge")?;
     if out.status.success() {
         let after = head(root)?;
@@ -255,18 +316,23 @@ mod tests {
         assert_eq!((d.files[0].path.as_str(), d.files[0].status.as_str(), d.insertions), ("Assets/_Project/Scripts/Dash.cs", "added", 2));
         assert!(d.headline().contains("1 file(s)"));
 
-        // untracked files do not block a merge; modified tracked files do (tree left untouched)
+        // Unrelated changes survive, but staged changes still block approval.
         std::fs::write(root.join("Notes.txt"), "scratch").unwrap();
         assert!(tracked_changes(root).unwrap().is_empty());
         std::fs::write(root.join("Assets/_Project/Scripts/A.cs"), "class A { int y; }\n").unwrap();
+        git(root,&["add","Assets/_Project/Scripts/A.cs"]).unwrap();
         let e = merge_into_current(root, "studio/idea-1/integration", "merge").unwrap_err().to_string();
-        assert!(e.contains("Save point"), "{e}");
+        assert!(e.contains("Staged changes"), "{e}");
         assert!(!root.join("Assets/_Project/Scripts/Dash.cs").exists());
-        git(root, &["checkout", "--", "Assets"]).unwrap();
+        git(root,&["restore","--staged","Assets/_Project/Scripts/A.cs"]).unwrap();
 
         let MainMerge::Merged { commit } = merge_into_current(root, "studio/idea-1/integration", "Merge dash").unwrap() else { panic!() };
         assert!(root.join("Assets/_Project/Scripts/Dash.cs").exists());
         assert_eq!(git(root, &["rev-list", "--parents", "-n", "1", &commit]).unwrap().split_whitespace().count(), 3, "--no-ff merge commit");
+        assert_eq!(std::fs::read_to_string(root.join("Assets/_Project/Scripts/A.cs")).unwrap(),"class A { int y; }\n");
+        assert_eq!(git(root,&["show","HEAD:Assets/_Project/Scripts/A.cs"]).unwrap(),"class A {}\n");
+        assert_eq!(std::fs::read_to_string(root.join("Notes.txt")).unwrap(),"scratch");
+        git(root,&["restore","Assets/_Project/Scripts/A.cs"]).unwrap();
         assert_eq!(merge_into_current(root, "studio/idea-1/integration", "again").unwrap(), MainMerge::UpToDate);
 
         let rev = revert_merge(root, &commit, "Undo dash").unwrap();

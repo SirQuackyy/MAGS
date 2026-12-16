@@ -71,14 +71,36 @@ impl Studio {
         Ok((root, parent.id().to_string(), roles, pending))
     }
 
+    pub(super) fn project_target(&self, id: &str) -> Result<String> {
+        let (branch, base, head): (String, String, String) =
+            serde_json::from_str(&self.phone_pin(id)?)?;
+        ensure!(
+            !branch.starts_with("studio/") && base != head,
+            "Select a project branch"
+        );
+        let repo = Repository::open(&self.paths.root)?;
+        ensure!(
+            repo.merge_commits(
+                &repo.find_commit(head.parse()?)?,
+                &repo.find_commit(base.parse()?)?,
+                None
+            )?
+            .has_conflicts(),
+            "No pending project conflicts. Refresh merge checks."
+        );
+        Ok(base)
+    }
+
     pub(super) fn inspect_integration(&self, v: &mut RepairView) -> Result<()> {
         let (root, _, owners, pending) = self.integration_inputs(&v.id)?;
-        let (role, head) = pending
-            .first()
-            .context("No pending role conflicts. Refresh integration checks.")?;
+        let (task, head) = if let Some((role, head)) = pending.first() {
+            (role.dir(), head.clone())
+        } else {
+            ("project-base", self.project_target(&v.id)?)
+        };
         v.role = "integration".into();
-        v.task = role.dir().into();
-        v.files = conflicted(&root, head, &v.role, None)?;
+        v.task = task.into();
+        v.files = conflicted(&root, &head, &v.role, None)?;
         ensure!(
             v.files
                 .iter()
@@ -87,7 +109,7 @@ impl Studio {
         );
         v.validation.push(format!(
             "Integration and {} changed the same files. The earlier task merges are saved.",
-            role.dir()
+            task
         ));
         Ok(())
     }

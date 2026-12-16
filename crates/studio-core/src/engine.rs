@@ -225,6 +225,7 @@ impl Studio {
         });
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
+        studio.refresh_integrations().await;
         studio.start_pollers();
         Ok(studio)
     }
@@ -1003,6 +1004,12 @@ impl Studio {
         let row = self.db.idea(idea)?.context("idea not found")?;
         if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
             bail!("{idea} has not passed the merge queue yet — wait for all tasks (and QA) to finish");
+        }
+        if let Some(pin)=self.db.meta_get(&format!("phone-merge-pin:{idea}"))? {
+            let checked=self.db.meta_get(&format!("merge-done:{idea}"))?.unwrap_or_default();
+            if pin!=format!("{checked}:{}",self.phone_pin(idea)?) {
+                bail!("Project or integration changed. Recheck the merge before applying it.");
+            }
         }
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
         let msg = format!("Merge {title} ({idea}) from MAGS");
