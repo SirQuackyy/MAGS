@@ -771,7 +771,9 @@ struct ReviewSummary:Equatable {
         }
         for feed in index.desktop {
             let device=devices.first { $0.feed==feed.feed }
-            waiting+=feed.items.filter{$0.waitsForMerge(on:device,feed:feed.feed)}.count
+            for run in feed.items where run.waitsForMerge(on:device,feed:feed.feed) {
+                if run.canRepair(on:device,feed:feed.feed) { phone+=1 } else { waiting+=1 }
+            }
             for run in feed.items where run.gate=="awaiting-approval" {
                 if run.plan==nil { mac+=1 }
                 else if device?.ready==true { phone+=1 }
@@ -1020,7 +1022,7 @@ struct MergeCheck:Decodable,Identifiable {
         }
         var suggestion:String {
             switch self {
-            case .tasks:return "Inspect the task branches under Merge recovery."
+            case .tasks:return "Compare local edits with the completed task branches."
             case .integration,.conflicts:return "Resolve the conflicting changes in the task branches and check the integration again."
             case .plugins:return "Review failing project plugins on the paired desktop, then run checks again."
             case .rules:return "Check which role owns the changed files and whether save data needs a migration."
@@ -1076,6 +1078,11 @@ struct MergeSnapshot:Decodable,Identifiable {
 extension DesktopActivity.Run {
     var showsMergeChecks:Bool {
         gate=="approved" && allDone && (mergeBlocked || mergeState=="ready to merge" || mergeState==nil)
+    }
+    func canRepair(on device:DesktopDevice?,feed:String)->Bool {
+        guard showsMergeChecks,mergeBlocked,manualPause != true,let device,device.feed==feed,device.ready,
+              let offer=device.repairs?.first(where:{$0.id==id && $0.stage != "advice"}) else{return false}
+        return offer.valid && !offer.busy && offer.stage != "passed"
     }
     func waitsForMerge(on device:DesktopDevice?,feed:String)->Bool {
         guard showsMergeChecks else{return false}
@@ -1343,9 +1350,9 @@ struct DesktopDevice: Decodable, Identifiable {
         }
         var message:String {
             switch state {
-            case "queued": return "Sent · waiting for the Mac to confirm"
+            case "queued": return "Sent · waiting for the desktop to confirm"
             case "started":
-                if RepairOffer.ops.contains(op){return "Desktop accepted the request. Follow progress under Merge checks."}
+                if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the workflow for the result."}
                 switch op {
                 case "pause-task","pause-workflow":return "Pause accepted. Active workers are saving their progress."
                 case "resume-task","resume-workflow":return "Resumed. Ready tasks will run as capacity allows."
@@ -1751,6 +1758,18 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
     let id,digest,stage:String
     static let ops=["repair-inspect","repair-prepare","repair-plan","repair-apply","repair-recheck","repair-dismiss","repair-consult"]
     var busy:Bool {["working","checking"].contains(stage)}
+    var inboxLabel:String {
+        switch stage {
+        case "checking":return "Checking the merge…"
+        case "working":return "Review in progress…"
+        case "review":return "Review proposed changes"
+        case "inspected":return "Inspection complete · View files"
+        case "manual":return "Review the agent’s findings"
+        case "interrupted","failed":return "Inspection needs attention"
+        case "passed":return "Checks passed · Syncing merge"
+        default:return "Inspect conflicts"
+        }
+    }
     var valid:Bool {
         id.matches("[a-zA-Z0-9_-]{1,128}") && digest.isDigest &&
         ["blocked","working","inspected","review","manual","checking","remaining","passed","failed","interrupted","advice"].contains(stage)
@@ -1800,9 +1819,17 @@ struct RepairDetail:Decodable {
     let qa:Bool
     let files:[File]
     let advice:[String]
+    var different:Int {files.filter{$0.change != "same"}.count}
+    var primaryAction:String {
+        if stage=="review" {return "review"}
+        if agent=="manual" && !files.isEmpty {return "files"}
+        if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
+        if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
+        return "repair-plan"
+    }
     var explanation:String{
         switch reason{
-        case "edits":return "The "+role+" workspace has uncommitted edits. Compare them with the completed tasks before setting anything aside."
+        case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
         case "conflict":return "Task branches changed the same files. Review the differences before continuing."
         case "plugins":return "A project plugin failed. Check its output on the owning desktop."
         case "rules":return "Project rules stopped integration. Review the desktop log for the affected files."
@@ -1812,7 +1839,7 @@ struct RepairDetail:Decodable {
     var recommendation:String{
         switch agent{
         case "resolve":return "The agent selected an existing version for each conflict. Review every choice before applying."
-        case "manual":return "The agent recommends a manual review. Some changes may be unique."
+        case "manual":return "Some edits may be unique. Review the files before setting any work aside."
         case "archive":return "The agent recommends saving local edits separately and using the completed task commits."
         case "owner":return "You chose to back up the local edits and use the completed task commits."
         case "recheck":return "The agent recommends running merge checks again."
