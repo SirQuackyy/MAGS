@@ -32,17 +32,21 @@ fn prepare(
     script: String,
     text: Arc<str>,
     p: &CutscenePlan,
+    active: impl Fn() -> bool,
 ) -> Result<(Mix, Arc<Revision>)> {
+    ensure!(active(), "Mix closed");
     ensure!(
         cutscene::plan(&cutscene::parse(&text)?, &p.name)? == *p,
         "Script changed before preparation"
     );
     ensure!(p.audio.len() <= 128, "Mix supports up to 128 voice cues");
+    ensure!(active(), "Mix closed");
     let mut builder = Builder::new(p.duration)?;
     let mut remaining = 32 * 1024 * 1024;
     let mut assets = BTreeMap::new();
     let mut clips = BTreeMap::new();
     for cue in &p.audio {
+        ensure!(active(), "Mix closed");
         let bytes = match clips.entry(cue.path.clone()) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
@@ -55,6 +59,7 @@ fn prepare(
                 e.insert(data)
             }
         };
+        ensure!(active(), "Mix closed");
         builder
             .add(cue.time, bytes)
             .with_context(|| format!("Voice cue {}", cue.line))?;
@@ -65,6 +70,7 @@ fn prepare(
         text,
         assets,
     });
+    ensure!(active(), "Mix closed");
     ensure!(receipt.valid(), "Source changed during preparation");
     Ok((builder.finish()?, receipt))
 }
@@ -75,7 +81,7 @@ pub(super) struct Monitor {
     silent: bool,
     mix: Option<Mix>,
     receipt: Option<Arc<Revision>>,
-    pending: Option<Rc<()>>,
+    pending: Option<Arc<()>>,
     check_due: Option<Instant>,
     sink: Option<Sink>,
     pub cursor: Option<f64>,
@@ -131,13 +137,15 @@ impl Monitor {
         let Some(receipt) = self.receipt.clone() else {
             return;
         };
-        let token = Rc::new(());
+        let request = Arc::new(());
+        let token = Arc::downgrade(&request);
         self.checking_start = play;
-        self.pending = Some(token.clone());
+        self.pending = Some(request);
         cx.spawn(async move |owner, cx| {
+            let pending = token.clone();
             let good = cx
                 .background_executor()
-                .spawn(async move { receipt.valid() })
+                .spawn(async move { pending.strong_count() > 0 && receipt.valid() })
                 .await;
             let _ = owner.update(cx, |s, cx| {
                 let visible = s.tab == crate::app::Tab::Cutscenes
@@ -147,7 +155,11 @@ impl Monitor {
                 let t = &mut s.cutscene_ui.transport;
                 let seconds = t.position();
                 let m = &mut t.mix;
-                if !m.pending.as_ref().is_some_and(|r| Rc::ptr_eq(r, &token)) {
+                if !m
+                    .pending
+                    .as_ref()
+                    .is_some_and(|r| token.ptr_eq(&Arc::downgrade(r)))
+                {
                     return;
                 }
                 m.pending = None;
@@ -261,6 +273,18 @@ impl Transport {
         true
     }
 
+    pub(super) fn retain_voice_owner(&mut self, same_project: bool) -> bool {
+        if same_project || !self.mix.open {
+            return false;
+        }
+        // Dropping the whole monitor releases the sink, PCM and subscriptions,
+        // including when another project becomes active on a different tab.
+        self.mix = Monitor::default();
+        self.started = None;
+        self.dragging = false;
+        true
+    }
+
     pub(super) fn pause_voice(&mut self) {
         self.mix.pause();
         self.sync_voice_frame();
@@ -324,11 +348,12 @@ impl StudioApp {
             cx.notify();
             return;
         };
-        let token = Rc::new(());
+        let request = Arc::new(());
+        let token = Arc::downgrade(&request);
         t.mix = Monitor {
             open: true,
             silent,
-            pending: Some(token.clone()),
+            pending: Some(request),
             ..Monitor::default()
         };
         t.mix.activation = Some(cx.observe_window_activation(w, |s, w, cx| {
@@ -342,13 +367,20 @@ impl StudioApp {
             cx.notify();
         }));
         cx.spawn(async move |owner, cx| {
+            let pending = token.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { prepare(root, rel, text, &plan) })
+                .spawn(
+                    async move { prepare(root, rel, text, &plan, || pending.strong_count() > 0) },
+                )
                 .await;
             let _ = owner.update(cx, |s, cx| {
                 let m = &mut s.cutscene_ui.transport.mix;
-                if !m.pending.as_ref().is_some_and(|r| Rc::ptr_eq(r, &token)) {
+                if !m
+                    .pending
+                    .as_ref()
+                    .is_some_and(|r| token.ptr_eq(&Arc::downgrade(r)))
+                {
                     return;
                 }
                 m.pending = None;
@@ -407,7 +439,7 @@ mod tests {
         let file = root.join("Assets/Tone.wav");
         fs::write(root.join(rel), script.as_bytes()).unwrap();
         let p = cutscene::plan(&cutscene::parse(&script).unwrap(), "voices").unwrap();
-        let build = || prepare(root.clone(), rel.to_owned(), script.clone(), &p);
+        let build = || prepare(root.clone(), rel.to_owned(), script.clone(), &p, || true);
         assert!(build().is_err());
         fs::write(&file, "version https://git-lfs.github.com/spec/v1\n").unwrap();
         assert!(build().is_err());
@@ -420,15 +452,46 @@ mod tests {
         let (mix, r) = build().unwrap();
         assert!(r.valid());
         assert_eq!(mix.count, 1);
+        let mut t = Transport::default();
+        let token = Arc::new(());
+        let pending = Arc::downgrade(&token);
+        t.mix = Monitor {
+            open: true,
+            silent: true,
+            sink: Some(mix.play(4.5, true, Instant::now()).unwrap()),
+            mix: Some(mix),
+            receipt: Some(r.clone()),
+            pending: Some(token),
+            ..Monitor::default()
+        };
+        assert!(!t.retain_voice_owner(true));
+        assert!(t.mix.playing() && t.mix.playable());
+        assert!(t.retain_voice_owner(false));
+        assert!(!t.mix.playing() && !t.mix.playable() && !t.mix.open);
+        assert_eq!(pending.strong_count(), 0);
+        assert!(
+            prepare(root.clone(), rel.to_owned(), script.clone(), &p, || pending
+                .strong_count()
+                > 0)
+            .is_err()
+        );
+        let polls = std::cell::Cell::new(0);
+        let canceled = prepare(root.clone(), rel.to_owned(), script.clone(), &p, || {
+            polls.set(polls.get() + 1);
+            polls.get() < 4
+        });
+        assert_eq!(canceled.err().unwrap().to_string(), "Mix closed");
         let partial = Arc::<str>::from(script.replace(
             "dialogue = [",
             r#"dialogue = [{line="missing", at=2.5, audio="Assets/Unknown.wav"}, "#,
         ));
         fs::write(root.join(rel), partial.as_bytes()).unwrap();
         let partial_plan = cutscene::plan(&cutscene::parse(&partial).unwrap(), "voices").unwrap();
-        let error = prepare(root.clone(), rel.to_owned(), partial, &partial_plan)
-            .err()
-            .unwrap();
+        let error = prepare(root.clone(), rel.to_owned(), partial, &partial_plan, || {
+            true
+        })
+        .err()
+        .unwrap();
         assert!(error.to_string().contains("missing · Missing clip"));
         fs::write(root.join(rel), script.replace("Hero", "Lead")).unwrap();
         assert!(!r.valid());

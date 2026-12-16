@@ -60,6 +60,20 @@ pub struct LightingUi {
     pub status: Option<(bool, String)>,
 }
 
+// Complete the originating operation even when another project is now in
+// front. A late result cannot release a newer bake or a replacement panel.
+fn release_operation(
+    current: &mut Arc<()>, finished: &Arc<()>, busy: &mut Option<String>, baking: &mut bool,
+) -> bool {
+    if !Arc::ptr_eq(current, finished) {
+        return false;
+    }
+    *busy = None;
+    *baking = false;
+    *current = Arc::new(());
+    true
+}
+
 impl LightingUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
@@ -239,6 +253,24 @@ impl StudioApp {
             && self.lighting.loaded_for == self.lighting_root()
     }
 
+    fn finish_lighting(&mut self, owner: &Arc<()>, cx: &mut Context<Self>) -> bool {
+        let root = self.lighting_root();
+        let ui = &mut self.lighting;
+        if !release_operation(&mut ui.owner, owner, &mut ui.busy, &mut ui.baking) {
+            return false;
+        }
+        ui.bake_started = None;
+        if root.is_none() || root != ui.loaded_for {
+            ui.outcome = None;
+            if let Some(old) = ui.heat.take() {
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
+            ui.status = Some((false, "Project changed during this operation. Check Unity before retrying.".into()));
+            return false;
+        }
+        true
+    }
+
     fn lighting_apply(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.lighting_root() else {
             self.lighting.status = Some((false, "open a project first".into()));
@@ -254,9 +286,8 @@ impl StudioApp {
         self.lighting.busy = Some(format!("Applying {}…", preset.name));
         let editor = self.backend.config().unity.editor_path.clone();
         let owner = self.lighting.owner.clone();
-        self.env_bg(apply_with_compare(root, editor, preset), cx, move |app, r, _| {
-            if !app.owns_lighting(&owner) { return; }
-            app.lighting.busy = None;
+        self.env_bg(apply_with_compare(root, editor, preset), cx, move |app, r, cx| {
+            if !app.finish_lighting(&owner, cx) { return; }
             match r {
                 Ok(o) => {
                     app.backend.log(Level::Info, "lighting", o.summary.clone());
@@ -281,9 +312,8 @@ impl StudioApp {
                 b.call("lighting_apply", json!({"restore": prev, "save": true}), &opts(120)).await?.into_result()
             },
             cx,
-            move |app, r, _| {
-                if !app.owns_lighting(&owner) { return; }
-                app.lighting.busy = None;
+            move |app, r, cx| {
+                if !app.finish_lighting(&owner, cx) { return; }
                 app.lighting.status = Some(match r {
                     Ok(_) => (true, "Ambient, fog and reflections restored. Use Undo in Unity (Ctrl/Cmd+Z) for the sun and volume.".into()),
                     Err(e) => (false, format!("{e:#}")),
@@ -340,9 +370,8 @@ impl StudioApp {
                 Ok(format!("{} light probes on up to {} floor(s), {} reflection probes (spacing {} m){}", r["lightProbes"], r["maxFloors"], r["reflectionProbes"], r["spacing"], if warn.is_empty() { String::new() } else { format!(" — {}", warn.join("; ")) }))
             },
             cx,
-            move |app, r, _| {
-                if !app.owns_lighting(&owner) { return; }
-                app.lighting.busy = None;
+            move |app, r, cx| {
+                if !app.finish_lighting(&owner, cx) { return; }
                 app.lighting.status = Some(match r {
                     Ok(s) => (true, s),
                     Err(e) => (false, format!("{e:#}")),
@@ -369,9 +398,8 @@ impl StudioApp {
                 b.call("lighting_bake", args, &opts(3600)).await?.into_result()
             },
             cx,
-            move |app, r, _| {
-                if !app.owns_lighting(&owner) { return; }
-                app.lighting.baking = false;
+            move |app, r, cx| {
+                if !app.finish_lighting(&owner, cx) { return; }
                 app.lighting.status = Some(match r {
                     Ok(v) => (true, format!("baked in {} s — {} lightmap(s){}", v["seconds"], v["lightmaps"], v["warnings"].as_array().filter(|w| !w.is_empty()).map(|w| format!(" — {}", w.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "))).unwrap_or_default())),
                     Err(e) => (false, format!("bake failed: {e:#}")),
@@ -661,6 +689,26 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_completions_release_busy_once_and_old_pollers_cannot_finish_the_next_bake() {
+        let mut current = Arc::new(());
+        let first = current.clone();
+        let mut busy = Some("Applying".to_string());
+        let mut baking = false;
+        assert!(release_operation(&mut current, &first, &mut busy, &mut baking));
+        assert!(busy.is_none() && !baking);
+        let second = current.clone();
+        baking = true;
+        assert!(!release_operation(&mut current, &first, &mut busy, &mut baking));
+        assert!(baking);
+        assert!(release_operation(&mut current, &second, &mut busy, &mut baking));
+        assert!(!baking);
+        let mut other_panel = Arc::new(());
+        busy = Some("Probes".to_string());
+        assert!(!release_operation(&mut other_panel, &second, &mut busy, &mut baking));
+        assert_eq!(busy.as_deref(), Some("Probes"));
+    }
 
     #[test]
     fn slider_math() {

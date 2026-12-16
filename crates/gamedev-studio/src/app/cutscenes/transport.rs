@@ -395,8 +395,12 @@ impl StudioApp {
         self.cutscene_ui.transport.drive(command, Instant::now());
     }
     pub(in crate::app) fn tick_storyboard(&mut self, active: bool, cx: &mut Context<Self>) {
-        let active = active && self.cutscene_ui.loaded_root == self.output_root();
+        let same_project = self.cutscene_ui.loaded_root == self.output_root();
+        let active = active && same_project;
         let state = &mut self.cutscene_ui.transport;
+        if state.retain_voice_owner(same_project) {
+            cx.notify();
+        }
         if active {
             state.mix.tick(Instant::now(), cx);
         }
