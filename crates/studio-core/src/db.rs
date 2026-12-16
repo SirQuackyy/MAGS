@@ -309,6 +309,18 @@ impl Db {
         })
     }
 
+    /// Publish both halves of the checked merge receipt in one SQLite statement.
+    pub(crate) fn record_merge_checks(&self, idea: &str, checked: &str, pin: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![format!("phone-merge-pin:{idea}"), format!("{checked}:{pin}"),
+                        format!("merge-done:{idea}"), checked],
+            ).map(|_| ())
+        })
+    }
+
     // ---------------------------------------------------------------- ideas
 
     /// Allocate `idea-<seq>-<slug>`.
@@ -725,6 +737,10 @@ impl Db {
         let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
         if exists(ticket)?.is_some(){return Ok(None)}
         let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
+            exists(&format!("merge-blocked:{idea}"))?.is_none() &&
+            exists(&format!("mags-pause:{idea}"))?.is_none() &&
+            exists(&format!("mags-cancelled:{idea}"))?.is_none() &&
+            exists(&format!("mags-deleted:{idea}"))?.is_none() &&
             exists(&format!("main-merge:{idea}"))?.is_none() &&
             exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
             exists(&format!("discarded:{idea}"))?.is_none() &&

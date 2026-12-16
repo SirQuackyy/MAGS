@@ -8,6 +8,31 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        do {
+            let test=URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+            let source=test.appendingPathComponent("../../crates/gamedev-studio/src/app/editor/tool-map.tsv").standardizedFileURL
+            let text=try String(contentsOf:source,encoding:.utf8)
+            let index=try StudioPanel.read(text)
+            check(index.count==66 && Set(index.flatMap(\.tools)).count==191)
+            check(index.first{$0.id=="scene-dressing"}?.matches("dressing_apply")==true)
+            check(index.first{$0.id=="review"}?.title=="Asset Review")
+            rejects{_=try StudioPanel.read(text+"\n"+String(text.split(separator:"\n")[1]))}
+            rejects{_=try StudioPanel.read(text.replacingOccurrences(of:"workspace backlog",with:"bad-link backlog"))}
+            for panel in index {
+                for tool in panel.tools {
+                    let request=panel.brief(goal:"Make the dock visible",tool:tool)
+                    check(request?.contains(tool)==true && request?.contains(panel.canvas)==true)
+                }
+                check(panel.brief(goal:"",tool:nil)==nil && panel.brief(goal:"approve feature a",tool:nil)==nil)
+                check(panel.brief(goal:"Test",tool:"unmapped_call")==nil)
+                check(panel.brief(goal:String(repeating:"🪐",count:2100),tool:nil)==nil)
+            }
+            let lighting=index.first{$0.id=="lighting"}!
+            check(lighting.suggests("Assets/Shore.UNITY") && !lighting.suggests("Assets/chime.wav"))
+            check(index.first{$0.id=="music"}?.suggests("Assets/chime.WAV")==true)
+            print("PASS • contextual file suggestions and all mapped tool plan drafts, size and decision guards")
+            print("PASS • shared Studio panel inventory, discoverability, duplicates and broken links")
+        }
         let commit=String(repeating:"c",count:40)
         let profile=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:commit).checked()
         do {
@@ -396,6 +421,80 @@ func rejects(_ block:() throws -> Void) {
         let devices=try await api.desktops(in:space)
         check(devices.count==1 && devices[0].ready)
         let merge=devices[0].merges!.items[0]
+        do {
+            let rows:[[String:Any]]=[["gate":"revisions","state":"passed","count":0],
+                ["gate":"codeHealth","state":"warning","count":2],
+                ["gate":"visuals","state":"unavailable","count":0]]
+            func verified(_ list:[[String:Any]])throws ->MacMerge.Detail {
+                var detail=changes
+                detail["checks"]=list
+                let raw=try JSONSerialization.data(withJSONObject:detail)
+                return try MacMerge(id:merge.id,digest:raw.digest).verified(raw)
+            }
+            try check(verified(rows).checks?.count==3)
+            rejects{_=try verified(rows+rows)}
+            rejects{_=try verified([rows[1]])}
+            rejects{_=try verified(rows+[["gate":"coverage","state":"blocked","count":1]])}
+            rejects{_=try verified(rows+[["gate":"queue","state":"passed","count":1]])}
+            func checkpoint(_ id:String,_ state:String)throws ->DesktopActivity.Run{
+                let item:[String:Any]=["id":id,"gate":"approved","updated":123,"title":"Badge","mergeState":state,
+                    "tasks":[["id":"test","title":"Test","status":"done","role":"qa-telemetry","attempts":1,"retries":0] as [String:Any]]]
+                return try JSONDecoder().decode(DesktopActivity.Run.self,from:JSONSerialization.data(withJSONObject:item))
+            }
+            let ready=try checkpoint(merge.id,"ready to merge")
+            let blocked=try checkpoint(merge.id,"merge blocked")
+            check(ready.mergeOffer(on:devices[0],feed:screen)==merge)
+            check(ready.mergeOffer(on:devices[0],feed:session)==nil)
+            check(ready.mergeOffer(on:nil,feed:screen)==nil)
+            check(blocked.showsMergeChecks && blocked.mergeOffer(on:devices[0],feed:screen)==nil)
+            try check(checkpoint("other","ready to merge").mergeOffer(on:devices[0],feed:screen)==nil)
+            try check(!checkpoint(merge.id,"merged").showsMergeChecks)
+            let runIndex=ReviewIndex(scope:space.scope,entries:[],cloud:[],desktop:[DesktopActivity(v:1,feed:screen,items:[blocked])])
+            check(ReviewSummary(jobs:[],devices:[],index:runIndex).waiting==1)
+            let snapshot:[String:Any]=["id":merge.id,"state":"blocked","checked":123,
+                "rows":[["gate":"conflicts","state":"blocked","count":2] as [String:Any]]]
+            func decode(_ records:[[String:Any]])throws -> DesktopReport {
+                let project:[String:Any]=["initialized":true,"bundleCommitted":false,"bridgeOnline":false,"mergeChecks":records]
+                let raw=try JSONSerialization.data(withJSONObject:["v":1,"project":project] as [String:Any])
+                let prefix="{\"v\":1,\"captured\":900,\"feed\":\""+screen+"\",\"digest\":\""+raw.digest+"\",\"reports\":"
+                return try DesktopReport.decode(Data(prefix.utf8)+raw+Data("}\n".utf8),feed:screen)
+            }
+            try check(decode([snapshot]).reports.project?.mergeChecks?.first?.rows.first?.count==2)
+            rejects{_=try decode([snapshot,snapshot])}
+            var invalid=snapshot;invalid["state"]="ready"
+            rejects{_=try decode([invalid])}
+            invalid=snapshot;invalid["head"]="fake"
+            rejects{_=try decode([invalid])}
+            let suite="mags-review-tests-"+UUID().uuidString
+            let prefs=UserDefaults(suiteName:suite)!
+            defer{prefs.removePersistentDomain(forName:suite)}
+            let decision=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:merge.digest,defaults:prefs)
+            check(!decision.reserve(UUID(),action:.approve,on:devices[0]))
+            let ticket=UUID()
+            check(decision.reserve(ticket,action:.merge,on:devices[0]))
+            let reopened=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:merge.digest,defaults:UserDefaults(suiteName:suite)!)
+            check(reopened.pending(on:nil) && !reopened.reserve(UUID(),action:.merge,on:devices[0]))
+            let changed=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:Data("changed".utf8).digest,defaults:prefs)
+            check(!changed.pending(on:devices[0]))
+            let plan=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"plan",digest:merge.digest,defaults:prefs)
+            check(plan.reserve(UUID(),action:.revise,on:devices[0]))
+            check(!plan.reserve(UUID(),action:.approve,on:devices[0]))
+            func receipt(_ state:String,_ op:String="merge")->DesktopDevice {
+                DesktopDevice(reviewVersion:2,tool:nil,feed:screen,label:"Lab",session:session,online:true,age:1,
+                              last:.init(id:ticket.uuidString.lowercased(),op:op,state:state))
+            }
+            for state in ["expired","failed","started","queued"] {check(reopened.pending(on:receipt(state)))}
+            check(reopened.pending(on:receipt("stale","approve")))
+            check(!reopened.pending(on:receipt("stale")))
+            check(reopened.reserve(UUID(),action:.merge,on:receipt("stale")))
+            check(devices[0].reviewOffers(in:runIndex).isEmpty)
+            check(ready.waitsForMerge(on:nil,feed:screen))
+            check(!ready.waitsForMerge(on:devices[0],feed:screen))
+            let count=ReviewSummary(jobs:[],devices:devices,index:runIndex)
+            check(count.phone==2 && count.waiting==1 && runIndex.pending==1)
+            print("PASS • blocked offer suppression, disconnected checks, plan isolation and uncertain expiry")
+            print("PASS • verified check details, blocked inbox, stale feeds, decision replay and revision isolation")
+        }
         let proposal=try merge.verified(diff)
         check(proposal.files[0].matches(Data("icon".utf8)) && !proposal.files[0].matches(Data("Icon".utf8)))
         check(devices[0].pendingReviews==3)

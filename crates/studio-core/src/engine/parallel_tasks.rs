@@ -38,6 +38,7 @@ impl Studio {
             let target=self.worktrees.ensure(role,idea)?;
             anyhow::ensure!(worktree::git(&target.path,&["symbolic-ref","--short","HEAD"])?.trim()==target.branch,"{role} branch changed");
             anyhow::ensure!(worktree::git(&target.path,&["status","--porcelain","--untracked-files=no"])?.trim().is_empty(),"Save edits in the {role} worktree first");
+            if self.reviewed_resolution(idea,&id,&target.path,&head)? { continue; }
             if let MergeOutcome::Conflict(files)=worktree::merge_branch(&target.path,&head,&format!("Integrate {idea}/{id} into {role}"))? {
                 bail!("Conflict integrating {id} into {role}: {}. Task commits retained. Resolve and retry merge checks.",files.join(", "))
             }

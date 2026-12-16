@@ -282,6 +282,7 @@ pub struct NavUi {
     pub film_without_media:bool,
     pub film_sources:std::collections::BTreeMap<String,std::collections::BTreeSet<String>>,
     pub film_focus:String,
+    pub repair_open: Option<String>,
     pub confirm_workflow: Option<(String,bool)>,
     pub event_detail: Option<String>,
     /// Tab seen at the last render (to record recents however the tab changed).

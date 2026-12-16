@@ -306,7 +306,7 @@ impl StudioApp {
         let row = div().flex().items_center().flex_wrap().gap_3().p_4()
             .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
             .hover(|d| d.border_color(rgb(0x506077)));
-        row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
+        let controls=row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
             .child(self.film_controls(id,cx))
             .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
                 button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
@@ -350,7 +350,72 @@ impl StudioApp {
                     this.nav.show_graph = false;
                     this.go_tab(Tab::Blueprint);
                     cx.notify();
-                })))))
+                })))));
+        div().flex().flex_col().gap_1().child(controls)
+            .when(status.label=="Merge blocked" && done==total && total>0, |d|d.child(self.recovery_card(id,cx)))
+    }
+
+    fn recovery_card(&self, id: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let Some(studio) = self.backend.studio() else { return div() };
+        let Ok(plan) = studio.repair_view(id) else { return div() };
+        let expanded = self.nav.repair_open.as_deref() == Some(id);
+        let digest = plan.digest();
+        let busy = matches!(plan.stage.as_str(), "working" | "checking");
+        let mut panel = div().flex().flex_col().gap_2().px_4().py_3().bg(rgb(tint(ACCENT))).rounded_lg();
+        let mut buttons = div().flex().flex_wrap().gap_2().items_center();
+        let name=id.to_string();
+        let action = |op: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let (workflow,hash) = (name.clone(),digest.clone());
+            button(SharedString::from(format!("{op}-{workflow}")),label,if op=="repair-apply"{ERR}else{ACCENT})
+                .on_click(cx.listener(move |this, _, _, cx|{
+                    if let Some(s)=this.backend.studio(){
+                        this.nav.repair_open=Some(workflow.clone());
+                        this.backend.spawn("merge recovery",s.repair_command(workflow.clone(),op.into(),hash.clone(),String::new(),None));
+                    }
+                    cx.notify();
+                }))
+        };
+        let status=match plan.stage.as_str(){
+            "working"=>"Inspecting the checkout and reviewing changes…",
+            "checking"=>"Running the merge checks. Tasks are preserved.",
+            "interrupted"=>"Recovery was interrupted. Inspect the current files to continue.",
+            "review"=>"Review this backup plan before applying it",
+            "remaining"=>"Another check needs attention",
+            "failed"=>"Recovery stopped. Inspect again or open the merge log.",
+            "manual"=>"Agent review complete. Your input is needed.",
+            "inspected"=>"File comparison ready",
+            _=>"Merge recovery",
+        };
+        panel=panel.child(title(status)).child(hint(plan.explanation()));
+        if plan.qa{panel=panel.child(hint("QA reported a failed integration verdict. Review the QA task before merging."));}
+        if !plan.role.is_empty(){panel=panel.child(hint(format!("{}  ·  {}",plan.role,studio.paths.root.file_name().unwrap_or_default().to_string_lossy())));}
+        if let Some(oid)=&plan.backup{panel=panel.child(hint(format!("Saved Git backup  ·  {oid}")));}
+        if !busy{
+            buttons=buttons.child(action("repair-inspect","Inspect files",cx)).child(action("repair-plan","Fix with agent",cx));
+            if plan.stage=="review"{
+                panel=panel.child(hint(if plan.agent=="resolve"{"Apply only the listed versions to the task integration. Both parent commits are kept. The project merge still requires review."}else{"This will save every listed change in a local Git recovery snapshot, set those edits aside and recheck the completed task branches. It will not merge into the project."}));
+                if expanded{buttons=buttons.child(action("repair-apply",if plan.agent=="resolve"{"Apply choices and recheck"}else{"Back up edits and recheck"},cx));}
+                buttons=buttons.child(action("repair-dismiss","Dismiss plan",cx));
+            }else if !plan.files.is_empty() && plan.reason=="edits"{
+                buttons=buttons.child(action("repair-prepare","Prepare backup plan",cx));
+            }
+        }
+        if !plan.agent.is_empty(){
+            let label=match plan.agent.as_str(){"resolve"=>"Compare each proposed version below.","manual"=>"Compare the unique changes before proceeding.","archive"=>"Preserve the edits separately and use the completed branches.","owner"=>"Owner selected the backup plan.",_=>"Run the checks again."};
+            panel=panel.child(hint(format!("{}  {}",label,plan.advice.join(" · "))));
+        }
+        if !plan.files.is_empty(){
+            let key=name.clone();
+            buttons=buttons.child(button(SharedString::from(format!("changes-{name}")), if expanded{"Hide comparison"}else{"Review files"},MUTED)
+                .on_click(cx.listener(move|this,_,_,cx|{this.nav.repair_open=if expanded{None}else{Some(key.clone())};cx.notify();})));
+            panel=panel.child(hint(format!("{} files  ·  {} with differing versions",plan.files.len(),plan.files.iter().filter(|f|matches!(f.change.as_str(),"overlap"|"diverged")).count())));
+            if expanded{
+                for (index,f) in plan.files.iter().enumerate(){
+                    panel=panel.child(hint(format!("{}   ·   {}   {}",f.change,f.path,plan.choices.get(index).map(|v|format!("→ keep {v} version")).unwrap_or_default())));
+                }
+            }
+        }
+        panel.child(buttons)
     }
 
     pub(super) fn workflows(&self, preview: bool, cx: &mut Context<Self>) -> gpui::Div {

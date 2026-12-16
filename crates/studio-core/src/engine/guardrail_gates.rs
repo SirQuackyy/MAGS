@@ -8,10 +8,12 @@ use super::*;
 use crate::coverage::opencover::{self, Measured, Platform};
 
 impl Studio {
-    pub(super) fn guardrail_gates(&self, idea: &str, base: &str, report: &mut forge::MergeReport) {
+    pub(super) fn guardrail_gates(&self, idea: &str, base: &str, report: &mut forge::MergeReport) -> (Option<usize>, Option<usize>) {
+        let mut findings = (None, None);
         let branch = crate::worktree::integration_branch(idea);
         match crate::code_health::guardrails::gate::check_integration(&self.paths.root, base, &branch) {
             Ok(Some(g)) => {
+                findings.0 = Some(g.introduced.len());
                 let _ = self.db.meta_set(&format!("architecture-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
                 if !g.introduced.is_empty() {
                     self.log(if g.blocking.is_empty() { Level::Warn } else { Level::Error }, "architecture", format!("{idea}: {}", g.summary()));
@@ -27,9 +29,10 @@ impl Studio {
                 report.gate_violations.push(message);
             }
         }
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return };
+        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return findings };
         match crate::coverage::gate::check(&self.paths.root, &integ.path, base) {
             Ok(g) => {
+                findings.1 = Some(g.untested.len());
                 let _ = self.db.meta_set(&format!("coverage-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
                 if !g.untested.is_empty() {
                     self.log(if g.blocking { Level::Error } else { Level::Warn }, "coverage", format!("{idea}: {}", g.summary()));
@@ -40,6 +43,7 @@ impl Studio {
             }
             Err(e) => self.log(Level::Warn, "coverage", format!("{idea}: coverage gate skipped: {e:#}")),
         }
+        findings
     }
 
     /// "Generate missing tests": a QA quick task (its own worktree; the result is a diff you

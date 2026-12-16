@@ -340,6 +340,31 @@ impl Backend {
                         root.display()
                     ));
                     announced = true;
+                    // Probe only while waiting for an existing scheduler. A read-only
+                    // connection never claims the owner's feed, database or job queue.
+                    #[cfg(target_os = "macos")]
+                    if let Some(dir)=studio_core::config::studio_config_dir(){
+                        let configured=this.config().harness.studio_mcp_exe;
+                        let mut installed=std::fs::read_dir(&dir).into_iter().flatten().flatten()
+                            .map(|e|e.path()).filter(|p|crate::app::trusted_adapter(p,&dir));
+                        let adapter=configured.filter(|p|crate::app::trusted_adapter(p,&dir)).or_else(||{
+                            let a=installed.next()?;installed.next().is_none().then_some(a)
+                        });
+                        if let Some(adapter)=adapter{
+                            let mut cmd=studio_proc::tokio_command(&adapter);
+                            let pid=std::process::id();
+                            cmd.arg("--mags-session").arg("standby").arg(&root).arg(pid.to_string())
+                               .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+                            if let Ok(Ok(out))=tokio::time::timeout(std::time::Duration::from_secs(35),cmd.output()).await{
+                                let line=String::from_utf8_lossy(&out.stdout);
+                                if let Some(revision)=line.trim().strip_prefix("MAGS_STANDBY ").and_then(|v|v.parse::<u64>().ok()).filter(|n|*n>0&&out.status.success()){
+                                    tracing::info!("Read-only standby verified for PID {pid} at workspace revision {revision}");
+                                    this.log(Level::Info,"sync",format!("Connected in read-only standby at checkpoint {revision}. Waiting for the active desktop."));
+                                }
+                            }
+                        }
+                    }
+
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             };
