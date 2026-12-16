@@ -826,6 +826,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_proof_or_pin_never_advances_a_phone_merge_after_offer_validation() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let offer = s.merge_offer(&id)?;
+        let body = encode(&offer)?;
+        assert!(!body.contains("proofRecord") && !body.contains("pinRecord"));
+        for (i, key) in ["verified-v1", "phone-merge-pin"].iter().enumerate() {
+            let record = format!("{key}:{id}");
+            let before = s.db.meta_get(&record)?.unwrap();
+            let ticket = format!("test:changed-proof:{i}");
+            s.db.meta_set(&record, "replaced")?;
+            let apply = || s.db.commit_phone_merge(
+                &id, &offer.title, offer.checked, &ticket, &offer.proof_record, &offer.pin_record,
+                || panic!("A stale decision must not touch Git"),
+            );
+            assert!(apply()?.is_none());
+            assert_eq!(s.db.meta_get(&ticket)?.as_deref(), Some("stale"));
+            s.db.meta_set(&record, &before)?;
+            assert!(apply()?.is_none(), "A retry must respect the original denial");
+            assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), offer.base);
+        }
+        assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn hooks_installed_after_review_block_desktop_and_phone_before_publication() -> Result<()> {
         let (dir, s, id) = fixture().await;
         let root = dir.path();
