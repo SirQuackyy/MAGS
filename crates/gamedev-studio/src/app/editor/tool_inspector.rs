@@ -175,6 +175,12 @@ impl StudioApp {
         if route.tools.is_empty() || (matches!(tab, Tab::Review | Tab::Home) && detail.is_none()) {
             return None;
         }
+        let origin = self.output_root();
+        let active_tool = self.editor.tool_detail;
+        let music = origin
+            .as_deref()
+            .filter(|_| tab == Tab::Music)
+            .and_then(|root| self.music_ui.review_sources(root));
         let files = self.panel_outputs(tab);
         let selected =
             if tab == Tab::Materials && self.editor.tool_detail != Some((tab, "texture_upscale")) {
@@ -245,32 +251,76 @@ impl StudioApp {
                 cx,
             ))
         }
-        contents = contents.child(
+        if let Some(stems) = music.as_ref() {
+            contents = contents.child(
+                div()
+                    .flex_none()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(0x191e28))
+                    .child(label("Source audio"))
+                    .child(div().min_w_0().text_sm().child(stems.caption.clone())),
+            );
+        }
+        let linked = music.as_ref().is_some_and(|s| s.focus.is_some());
+        contents = contents.child(routes::measure_tool(
+            "inspect-output",
+            tab == Tab::Music,
             div()
                 .id("panel-inspect-files")
                 .px_2()
                 .py_1()
                 .rounded_sm()
                 .flex_none()
-                .bg(rgb(if files.is_empty() { 0x343e50 } else { 0x2858c9 }))
+                .bg(rgb(if !linked && files.is_empty() {
+                    0x343e50
+                } else {
+                    0x2858c9
+                }))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(0x3769d7)))
-                .child(if files.is_empty() {
+                .child(if linked {
+                    "Inspect source audio  ↗".to_owned()
+                } else if files.is_empty() {
                     "Browse project previews  ↗".to_owned()
                 } else {
                     format!("Inspect {} output files  ↗", files.len())
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if app.tab != tab {
+                    if app.tab != tab
+                        || app.output_root() != origin
+                        || app.editor.tool_detail != active_tool
+                    {
                         return;
+                    }
+                    if tab == Tab::Music {
+                        let current = origin
+                            .as_deref()
+                            .and_then(|root| app.music_ui.review_sources(root));
+                        if current != music
+                            || app.music_ui.confirm.is_some()
+                            || app.music_ui.editing.is_some()
+                        {
+                            return;
+                        }
+                        app.music_stop();
+                        if let Some(sources) = current.filter(|s| s.focus.is_some()) {
+                            app.inspect_tool_files_at(sources.files, sources.focus, cx);
+                            return;
+                        }
                     }
                     if files.is_empty() {
                         app.show_outputs(None, cx)
-                    } else {
+                    } else if app.panel_outputs(tab) == files
+                        && (tab != Tab::Materials
+                            || active_tool == Some((tab, "texture_upscale"))
+                            || selected == app.current_material_channel())
+                    {
                         app.inspect_tool_files_at(files.clone(), selected, cx)
                     }
                 })),
-        );
+            cx,
+        ));
         contents = contents.child(label("Tool inputs and roles").flex_none());
         for (i, id) in route.tools.split_ascii_whitespace().enumerate() {
             let active = detail.is_some_and(|s| s.id == id);

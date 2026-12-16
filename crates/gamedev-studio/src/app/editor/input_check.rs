@@ -2,6 +2,7 @@
 //! window. The harness never injects a key into macOS or the user's Editor.
 use super::*;
 mod save_as;
+mod music_sources;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
@@ -112,6 +113,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("shortcut-profile") {
             self.check_shortcut_profile(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music-sources") {
+            self.check_music_sources(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music")

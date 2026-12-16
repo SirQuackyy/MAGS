@@ -173,7 +173,7 @@ pub(super) fn measure_tool(
     _cx: &mut Context<StudioApp>,
 ) -> gpui::Stateful<gpui::Div> {
     #[cfg(debug_assertions)]
-    if _first && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("favorite-tools") {
+    if _first && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources")) {
         let app = _cx.entity().downgrade();
         return row.relative().child(
             gpui::canvas(

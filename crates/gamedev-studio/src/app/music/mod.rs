@@ -12,6 +12,7 @@ mod inspector;
 mod layout;
 mod live;
 mod preview_mix;
+mod outputs;
 mod sidebar;
 
 use super::StudioApp;
@@ -81,6 +82,7 @@ pub enum Confirm {
 }
 
 pub struct MusicUi {
+    pub(in crate::app) loaded_root: Option<std::path::PathBuf>,
     pub projects: Option<Vec<String>>,
     pub project: Option<MusicProject>,
     pub issues: Vec<Issue>,
@@ -127,6 +129,7 @@ impl MusicUi {
         })
         .detach();
         Self {
+            loaded_root: None,
             projects: None,
             project: None,
             issues: vec![],
@@ -218,6 +221,7 @@ impl StudioApp {
                 self.music_ui.sel = Sel::Project;
                 self.music_ui.lanes.clear();
                 self.music_ui.analysis = None;
+                self.music_ui.loaded_root = Some(root);
                 self.music_ui.project = Some(p);
                 self.music_revalidate();
             }
@@ -558,7 +562,7 @@ impl StudioApp {
         }
     }
 
-    fn music_stop(&mut self) {
+    pub(in crate::app) fn music_stop(&mut self) {
         if let Some(pl) = self.music_ui.player.as_mut() {
             pl.stop();
         }

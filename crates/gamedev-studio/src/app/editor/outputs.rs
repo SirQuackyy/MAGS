@@ -579,6 +579,12 @@ impl Browser {
         })
     }
     #[cfg(debug_assertions)]
+    pub(super) fn lab_audio_source(&self, cx: &gpui::App) -> (Option<String>, &'static str, f32, f32, usize) {
+        let name = self.chosen.as_ref().filter(|it| it.source == "Tool output").map(|it| it.name());
+        let (kind, duration, state) = self.viewer.as_ref().map(|v| v.read(cx).review_sample()).unwrap_or(("none",0.,0.));
+        (name, kind, duration, state, self.files.len())
+    }
+    #[cfg(debug_assertions)]
     pub(super) fn selected_project_file(&self) -> Option<String> {
         self.chosen
             .as_ref()
