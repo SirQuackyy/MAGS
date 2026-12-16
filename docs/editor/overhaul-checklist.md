@@ -24,6 +24,10 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 
 ## Checks already supported by evidence
 
+- [x] Project on Mac now shows a responsive grid with three sizes, folder navigation, type filters and per-checkout favorites. The offline test reopened the app, found the pinned lantern and unpinned it. The grid and selection refreshed after an external image replacement.
+- [x] The dock showed a colored GLB alongside a saved Scene. Pointer input changed the orbit and zoom. Review kept that angle, showed wireframe and returned the new view to Project. The shared playback command controlled a silent WAV only in Project focus. The video test scrubbed a sampled clip, stepped and sought in Review, returned at the same sample and paused on switching to Console.
+- [x] The optional saved Scene shows the age of a local capture and identifies it as offline and read-only. A disconnected Mac fixture kept it visible during Review. This does not measure live Scene performance.
+
 - [x] The MAGS branch was isolated from game projects. The original local head and subsequent committed Companion changes are retained.
 - [x] Batch EditMode passed two original cases. The updated interactive run passed five EditMode and two PlayMode cases. A live Console response also reached the desktop.
 - [x] In the disposable project, two identically named lanterns were picked separately. One drag produced one native Undo. Save and reopen, 100 direct edit/Undo cycles and 50 reconnects have evidence.
@@ -309,14 +313,14 @@ The palette resolves 191 registered tool IDs and common terms such as graybox, l
 
 **Partial** · Depends on M08 M12 M14 · Reference pages 05,10
 
-Project indexes up to 1,200 local files independently of the Unity heartbeat. All files and folder breadcrumbs share the search and preview flow. A worker reads small local images and distinguishes LFS pointers from present content. Refresh discards the old page. Supported imported assets can request a separate Unity thumbnail when connected.
+Project indexes up to 32,000 files or 100,000 visited entries on a worker. The Review catalog has a separate limit and can open a specific file beyond its first page. Each Project page watches up to 80 items for changes. The grid handles small images, self-contained GLBs, PCM16 WAVs and unresolved LFS pointers. Selection adds image dimensions, a text excerpt, audio playback, orbit, GIF frames and silent MP4/MOV samples on Mac. Enter opens Review. Escape returns to Project. A clip's sample follows the selection only when the project path and file digest match. Supported imported assets can request a Unity thumbnail in Review when connected.
 
-- [ ] Complete Project favorites, flexible grids, large-folder navigation, missing-object recovery and thumbnail invalidation after external edits.
+- [ ] Exercise deep and very large folders at the scan limits, restore a missing LFS object and test missing or moved favorites against Unity GUIDs. Verify external edits and memory while browsing on all three platforms.
 - [ ] Move and rename through AssetDatabase. Test reference preservation, drag and drop, pivot, topology, textures, LOD, variant history, stage and approve.
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -543,7 +547,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Asset tree, thumbnail shelf, large orbit preview and variant controls.
 
-**Current evidence**  The model viewer shows geometry and a metre grid. Generic Project tiles, an incomplete browser and absent material parity limit visual judgment.
+**Current evidence**  The grid and orbit preview use glTF vertex colors and base color factors. The full model viewer fits the panel and reports triangle, mesh and material counts, source texture metadata where available, a metre grid and GLB rest dimensions. Texture appearance, Unity import settings and final shader rendering still require validation in the target project.
 
 - [ ] Select a source once. Keep a variant strip, locked orbit, scale reference, triangle and texture budgets, pivot, materials and affected references visible. Stage from this view and return to the same source after a decision.
 - [ ] Move a referenced prefab through Unity, compare two variants under matched conditions, inspect a missing LFS object and stage the selected revision without touching the original.
