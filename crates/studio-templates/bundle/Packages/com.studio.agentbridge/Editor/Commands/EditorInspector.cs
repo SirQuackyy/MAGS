@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 
 namespace Studio.AgentBridge
@@ -211,12 +212,95 @@ namespace Studio.AgentBridge
             return values.Length == 1 ? (JToken)new JValue(values[0]) : new JArray(values);
         }
 
+        // A reference preview never opens an asset, invokes a custom Editor
+        // or changes Selection. Send only a verified scene ID for navigation.
+        static JObject Reference(Component owner, UnityEngine.Object value, bool missing)
+        {
+            string label = value ? Shorten(value.name, 96) + " (" + Shorten(value.GetType().Name, 80) + ")" : "";
+            JObject Note(string status, string prefix, string reason) => new JObject {
+                ["status"]=status, ["value"]=label.Length == 0 ? prefix :
+                    prefix.Length == 0 ? label : prefix + " · " + label, ["reason"]=reason
+            };
+            if (!value) return missing
+                ? Note("missing", "Missing reference", "Restore or replace the missing object in Unity.")
+                : Note("empty", "None", "Assign a reference in Unity.");
+            if (EditorUtility.IsPersistent(value))
+                return Note("asset", "Asset", "Inspect this asset in the Unity Project window.");
+            var component = value as Component;
+            var target = component ? component.gameObject : value as GameObject;
+            if (!target || !owner || !target.scene.isLoaded)
+                return Note("unavailable", "Unavailable", "Select a loaded scene component in Unity.");
+            if (target.scene != owner.gameObject.scene)
+                return Note("external", "Other scene", "Open the referenced scene in Unity.");
+            if (target == owner.gameObject)
+                return Note("self", "This object", "The referenced object is already selected.");
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                return Note("play", "Play Mode", "Return to Edit Mode to find this object.");
+            if (string.IsNullOrEmpty(target.scene.path) || EditorSceneManager.IsPreviewScene(target.scene))
+                return Note("unsaved", "Unsaved or preview scene", "Find requires a saved scene on the main stage.");
+            if (PrefabStageUtility.GetCurrentPrefabStage() != null)
+                return Note("stage", "Prefab stage", "Return to the main stage to find this object.");
+            if ((value.hideFlags & (HideFlags.HideInInspector | HideFlags.DontSaveInEditor)) != 0)
+                return Note("hidden", "Hidden reference", "Inspect this protected reference in Unity.");
+            int depth = 0;
+            for (var ancestor = target.transform; ancestor; ancestor = ancestor.parent)
+            {
+                if (++depth > 65 || (ancestor.gameObject.hideFlags &
+                    (HideFlags.HideInHierarchy | HideFlags.DontSaveInEditor)) != 0)
+                    return Note("hidden", "Outside Hierarchy", "Inspect this object in Unity.");
+            }
+            var sceneId = GlobalObjectId.GetGlobalObjectIdSlow(target);
+            var saved = component ? GlobalObjectId.GetGlobalObjectIdSlow(component) : sceneId;
+            if (sceneId.identifierType == 0 || sceneId.targetObjectId == 0 || saved.targetObjectId == 0 ||
+                GlobalObjectId.GlobalObjectIdentifierToObjectSlow(sceneId) != target ||
+                (component && GlobalObjectId.GlobalObjectIdentifierToObjectSlow(saved) != component) ||
+                EditorObjects.Id(target) != sceneId.ToString())
+                return Note("unsaved", "Unsaved target", "Save the referenced object in Unity to enable Find.");
+            try { EditorObjects.Inspectable(target); }
+            catch (CliException ex) { return Note("protected", "Open in Unity", ex.Message); }
+            var result = Note("scene", "", "Find the owning GameObject in the Hierarchy. Edit references in Unity.");
+            result["id"] = sceneId.ToString();
+            return result;
+        }
+
+        // The row number is only a position on the freshly verified page.
+        // Never resolve an object by name, file path or caller-provided property path.
+        static bool MatchesReference(JObject panel, JObject from, string id)
+        {
+            var detail = panel["detail"] as JObject;
+            if (detail == null || !(detail["properties"] is JArray rows) ||
+                from["index"]?.Type != JTokenType.Integer || !int.TryParse(from["index"].ToString(), out int index) ||
+                index < 0 || index >= rows.Count || index >= PropertyPage ||
+                !JToken.DeepEquals(from["signature"], panel["signature"]) ||
+                !JToken.DeepEquals(from["key"], detail["key"]) ||
+                !JToken.DeepEquals(from["propertyPage"], detail["page"])) return false;
+            var row = rows[index];
+            return (string)row["kind"] == "reference" && (string)row["referenceStatus"] == "scene" &&
+                id == (string)row["targetId"];
+        }
+
+        internal static void CheckReference(GameObject target, JObject args, long treeRevision)
+        {
+            const string stale = "Reference changed or unavailable. Refresh the Inspector and Hierarchy.";
+            var source = Selection.activeGameObject;
+            if (!(args["fromInspector"] is JObject from) || !source || Selection.objects.Length != 1 ||
+                EditorApplication.isPlayingOrWillChangePlaymode || PrefabStageUtility.GetCurrentPrefabStage() != null ||
+                source.scene != target.scene || source == target || from["source"]?.Type != JTokenType.String ||
+                EditorObjects.Id(source) != (string)from["source"] || from["key"]?.Type != JTokenType.String ||
+                string.IsNullOrEmpty((string)from["key"]) || from["signature"]?.Type != JTokenType.String ||
+                args["treeRevision"]?.Type != JTokenType.Integer || (long)args["treeRevision"] != treeRevision)
+                throw new CliException(stale);
+            var panel = Read(source, new JObject { ["key"]=from["key"], ["propertyPage"]=from["propertyPage"] });
+            if (!MatchesReference(panel, from, EditorObjects.Id(target))) throw new CliException(stale);
+        }
+
         internal static JObject Property(SerializedProperty p)
         {
             string reason = Restriction(p);
             string kind = "summary";
             JToken value = null;
             JArray options = null;
+            JObject reference = null;
             if (Collection(p))
             {
                 kind = "array";
@@ -287,20 +371,15 @@ namespace Studio.AgentBridge
                     kind = "color"; value = Numbers(color.r, color.g, color.b, color.a); break;
                 case SerializedPropertyType.ObjectReference:
                     kind = "reference";
-                    var reference = p.objectReferenceValue;
-                    if (reference)
-                    {
-                        value = Shorten(reference.name, 96) + " (" + reference.GetType().Name + ")";
-                    }
-                    else
-                    {
+                    var obj = p.objectReferenceValue;
 #if UNITY_6000_5_OR_NEWER
-                        value = !p.objectReferenceEntityIdValue.Equals(EntityId.None) ? "Missing reference" : "None";
+                    bool missing = !obj && !p.objectReferenceEntityIdValue.Equals(EntityId.None);
 #else
-                        value = p.objectReferenceInstanceIDValue != 0 ? "Missing reference" : "None";
+                    bool missing = !obj && p.objectReferenceInstanceIDValue != 0;
 #endif
-                    }
-                    reason = "Change object references in Unity.";
+                    reference = Reference(p.serializedObject.targetObject as Component, obj, missing);
+                    value = reference["value"];
+                    reason = (string)reference["reason"];
                     break;
                 case SerializedPropertyType.ManagedReference:
                     // Report the dynamic type without dereferencing an arbitrary
@@ -331,6 +410,11 @@ namespace Studio.AgentBridge
                 ["reason"]=reason
             };
             if (options != null) field["options"] = options;
+            if (reference != null)
+            {
+                field["referenceStatus"] = reference["status"];
+                if (reference["id"] != null) field["targetId"] = reference["id"];
+            }
             return field;
         }
 

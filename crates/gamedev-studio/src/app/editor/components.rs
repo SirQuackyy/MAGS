@@ -10,6 +10,7 @@ use crate::widgets::{
 #[cfg(debug_assertions)]
 mod check;
 mod field;
+mod reference;
 mod ui;
 
 #[derive(Default)]
@@ -232,6 +233,10 @@ impl StudioApp {
             && e.state["playing"] != false
         {
             c.notice = "Components are read-only in Play Mode.".into();
+            return;
+        }
+        if op == "findReference" {
+            e.find_component_reference(q);
             return;
         }
         if matches!(op.as_str(), "edit" | "search") {

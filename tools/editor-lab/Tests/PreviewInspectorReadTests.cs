@@ -380,4 +380,91 @@ public sealed class PreviewInspectorReadTests
         }
         finally { UnityEngine.Object.DestroyImmediate(sample); }
     }
+
+    [Test]
+    public void ReferencePreviewsOnlyOfferFindForSavedTargetsInTheSameScene()
+    {
+        var source = go.transform;
+        var otherScene = EditorSceneManager.NewPreviewScene();
+        try
+        {
+            var target = new GameObject("Twin");
+            SceneManager.MoveGameObjectToScene(target, preview);
+            var sibling = new GameObject("Twin");
+            SceneManager.MoveGameObjectToScene(sibling, otherScene);
+            var before = Undo.GetCurrentGroup();
+            var wasDirty = preview.isDirty;
+
+            void Fallback(UnityEngine.Object value, bool missing, string status)
+            {
+                var result = (JObject)Call("Reference", source, value, missing);
+                Assert.That((string)result["status"], Is.EqualTo(status));
+                Assert.That((string)result["reason"], Is.Not.Empty);
+                Assert.That(result["id"], Is.Null);
+                Assert.That(result.ToString(), Does.Not.Contain("Assets/"));
+            }
+            Fallback(null, false, "empty");
+            Fallback(null, true, "missing");
+            Fallback(source, false, "self");
+            Fallback(target, false, "unsaved");
+            Fallback(target.transform, false, "unsaved");
+            Fallback(sibling, false, "external");
+            Fallback(sibling.transform, false, "external");
+            Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(before));
+            Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+        }
+        finally { EditorSceneManager.ClosePreviewScene(otherScene); }
+    }
+
+    [Test]
+    public void PrefabReferencesStayReadOnlyAndDoNotExposeAssetPaths()
+    {
+        if (!File.Exists("Assets/Editor/PierLab.cs") || !File.Exists("Assets/North Pier.unity"))
+            Assert.Ignore("Requires the disposable North Pier prefab");
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Lantern.prefab");
+        Assert.That(prefab, Is.Not.Null);
+        var sample = ScriptableObject.CreateInstance<Fields>();
+        try
+        {
+            sample.link = prefab;
+            using var so = new SerializedObject(sample);
+            using var property = so.FindProperty("link");
+            var info = (JObject)Call("Property", property);
+            Assert.That((string)info["kind"], Is.EqualTo("reference"));
+            Assert.That((string)info["referenceStatus"], Is.EqualTo("asset"));
+            Assert.That((string)info["value"], Does.Contain("Asset"));
+            Assert.That(info["targetId"], Is.Null);
+            Assert.That(info.ToString(), Does.Not.Contain("Assets/"));
+            Assert.That((bool)info["editable"], Is.False);
+            Assert.That(so.hasModifiedProperties, Is.False);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void FindRequiresTheSameSignedComponentPageAndExactTarget()
+    {
+        var row = new JObject { ["kind"]="reference", ["referenceStatus"]="scene", ["targetId"]="second" };
+        var panel = new JObject {
+            ["signature"]="original",
+            ["detail"]=new JObject { ["key"]="source-component", ["page"]=1, ["properties"]=new JArray(row) }
+        };
+        var from = new JObject {
+            ["signature"]="original", ["key"]="source-component", ["propertyPage"]=1, ["index"]=0
+        };
+        bool Matches(JObject request, string target) => (bool)Call("MatchesReference", panel, request, target);
+        Assert.That(Matches(from, "second"), Is.True);
+        Assert.That(Matches(from, "first"), Is.False);
+        foreach (string field in new[] { "index", "propertyPage", "signature", "key" })
+        {
+            var changed = (JObject)from.DeepClone();
+            changed[field] = JValue.CreateNull();
+            Assert.That(Matches(changed, "second"), Is.False, field);
+        }
+        from["index"] = 12;
+        Assert.That(Matches(from, "second"), Is.False);
+        from["index"] = 0;
+        row["referenceStatus"] = "external";
+        Assert.That(Matches(from, "second"), Is.False);
+    }
 }

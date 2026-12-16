@@ -156,7 +156,7 @@ impl Cards<'_> {
             } else {
                 format!("{name}  ·  {path}  ·  {reason}")
             };
-            let wide = matches!(kind, "vector3" | "vector4" | "color")
+            let wide = matches!(kind, "vector3" | "vector4" | "color" | "reference")
                 || value.chars().count() > 18
                 || value.contains('\n');
             let depth = p["depth"].as_u64().unwrap_or(0).min(3);
@@ -195,6 +195,19 @@ impl Cards<'_> {
                     .text_color(rgb(MUTED))
                     .child(div().whitespace_nowrap().child(caption));
                 field = field.child(read);
+                if kind == "reference" && p["referenceStatus"] == "scene" {
+                    let (action, help) = match self.app.editor.component_reference(index) {
+                        Ok(q) => (
+                            q,
+                            format!("Select {value} in Unity and reveal it in the Hierarchy"),
+                        ),
+                        Err(why) => (Value::Null, why.to_string()),
+                    };
+                    field = field.child(
+                        self.control("property-find", index, "Find", help, action, cx)
+                            .flex_none(),
+                    );
+                }
                 if !p["value"].is_null() && !value.is_empty() && self.app.editor.lab.is_none() {
                     let token = self.app.editor.components.token.clone();
                     field = field.child(

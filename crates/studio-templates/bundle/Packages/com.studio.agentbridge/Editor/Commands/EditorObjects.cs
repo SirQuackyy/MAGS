@@ -87,7 +87,7 @@ namespace Studio.AgentBridge
         // The URP Inspector calls Undo.AddComponent when a selected light or
         // camera has no additional data. Even a read-only click would then
         // change a scene or prefab override and consume an Undo entry.
-        static GameObject Inspectable(GameObject go)
+        internal static GameObject Inspectable(GameObject go)
         {
 #if STUDIO_HAS_URP
             if (!EditorApplication.isPlaying && go &&
@@ -335,6 +335,7 @@ namespace Studio.AgentBridge
                 var id=CliArgs.RequireStr(args,"id");
                 if (!objects.TryGetValue(id,out var go) || !go || !go.scene.isLoaded || Id(go)!=id)
                     throw new CliException("Object changed. Refresh hierarchy.");
+                if (args["fromInspector"]!=null) EditorInspector.CheckReference(go,args,treeRevision);
                 Selection.activeGameObject=Inspectable(go);
                 return State();
             }
