@@ -1809,6 +1809,9 @@ struct RepairDetail:Decodable {
     }
     let draft:DraftReview?
     let composer:Bool?
+    let validation:[String]?
+    struct TaskBatch:Decodable {let tasks:[[String]]}
+    let batch:TaskBatch?
     var validDraft:Bool {
         guard let draft else{return agent != "patch" && agent != "question"}
         guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),
@@ -1831,7 +1834,12 @@ struct RepairDetail:Decodable {
         if agent=="patch" {return "Accept edits and recheck"}
         return agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"
     }
+    var integrationConflict:Bool {reason=="conflict" && role=="integration"}
+    var missingConflictDetails:Bool {reason=="conflict" && stage=="inspected" && files.isEmpty}
     var approvalDetail:String {
+        if agent=="patch" && integrationConflict {
+            return "Only the integration branch will change. MAGS keeps the original role commits and runs the merge checks again. Applying to your project is a separate step."
+        }
         if agent=="patch" {
             return (reason=="edits" ? "All local edits will be backed up. Only the reviewed versions will go into the role branch.":"Only the reviewed versions will go into the role branch. Both parents will be kept.")+" This runs checks without approving the final merge."
         }
@@ -1871,6 +1879,7 @@ struct RepairDetail:Decodable {
         if stage=="review" {return "review"}
         if agent=="question" {return "answer"}
         if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
+        if missingConflictDetails {return "repair-inspect"}
         if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
         if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
         return "repair-plan"
@@ -1878,6 +1887,7 @@ struct RepairDetail:Decodable {
     var explanation:String{
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
+        case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."
         case "conflict":return "Task branches changed the same files. Review the differences before continuing."
         case "plugins":return "A project plugin failed. Check its output on the owning desktop."
         case "rules":return "Project rules stopped integration. Review the desktop log for the affected files."
@@ -1907,5 +1917,45 @@ struct RepairDetail:Decodable {
         \(String(list.prefix(5900)))
         """
         return try ProjectTool(role:"studio",tool:"codex").draft(input:prompt,space:space,commit:profile.commit)
+    }
+}
+
+struct PreferencePage: Codable, Equatable {
+    struct Field: Codable, Equatable {
+        let value, version: Int
+        var pending: Int?
+        var sent: Int?
+        var issue: String?
+    }
+    static let cloud = "00000000-0000-0000-0000-000000000000"
+    static let limits = ["parallel":1...32,"retries":0...20,"parallelFeatures":1...16,
+                         "scriptLimit":0...500,"assetLimit":0...500,"downloadMB":1...8192,"parallelJobs":0...32]
+    static let desktopKeys = Set("autopilot autoResolve validateUnity autoMerge stopOnFailure autoApprove autoAccept quickEdit notifications autoPresets autoPR allowBatch onlineAssets defaultFolders updates parallel retries parallelFeatures scriptLimit assetLimit downloadMB".split(separator:" ").map(String.init))
+    static let cloudKeys: Set<String> = ["pauseQueue","parallelJobs","allowFilms"]
+    static func accepts(_ name:String,_ value:Int,feed:String)->Bool {
+        (feed==cloud ? cloudKeys : desktopKeys).contains(name) && (limits[name] ?? 0...1).contains(value)
+    }
+    let revision:Int
+    let fields:[String:Field]
+    func valid(for feed:String)->Bool {
+        revision>=0 && fields.allSatisfy { key,row in
+            row.version>0 && row.version<=revision && Self.accepts(key,row.value,feed:feed)
+            && (row.pending.map{feed != Self.cloud && Self.accepts(key,$0,feed:feed)} ?? true)
+            && (row.issue.map{["save","changed"].contains($0)} ?? true)
+        }
+    }
+}
+struct PreferenceEdit:Codable,Equatable {
+    let feed,name:String
+    let value,version:Int
+    let stamp:UUID
+    var id:String { feed+"/"+name }
+}
+struct PreferenceCache:Codable {
+    var pages:[String:PreferencePage]=[:]
+    var outbox:[String:PreferenceEdit]=[:]
+    var conflicts:Set<String>=[]
+    mutating func receive(_ page:PreferencePage,feed:String) {
+        if page.revision >= (pages[feed]?.revision ?? 0) {pages[feed]=page}
     }
 }

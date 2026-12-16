@@ -483,7 +483,12 @@ impl StudioApp {
 impl StudioApp {
     fn check_patch_sample(&mut self, cx: &mut Context<Self>) {
         self._tasks.push(cx.spawn(async move |this, cx| {
-            for step in ["Next", "Previous", "Changes only", "Full patch", "Find file", "Type", "Show all files", "Find file", "Type", "Escape", "Finish"] {
+            let mut steps=vec!["Next", "Previous", "Changes only", "Full patch", "Find file", "Type", "Show all files", "Find file", "Type", "Escape"];
+            if std::env::var("MAGS_COMPARE_CODE").as_deref() == Ok("1") {
+                steps.extend(["Compare code","Swap comparison","Close comparison"]);
+            }
+            steps.push("Finish");
+            for step in steps {
                 cx.background_executor().timer(Duration::from_millis(if step == "Next" { 2000 } else { 1200 })).await;
                 let Ok(Some((handle, target, field))) = this.update(cx, |app, cx| {
                     let e = &app.editor;
@@ -497,7 +502,8 @@ impl StudioApp {
                     let field = app.nav.patch_pages.sample_filter();
                     println!("MAGS_FILTER open={} selected={}",field.is_some(),
                         field.as_ref().is_some_and(|f|f.read(cx).text=="Settings.cs"));
-                    if matches!(step, "Next" | "Changes only" | "Find file") {
+                    println!("MAGS_LENS open={} split={}",app.nav.repair_preview.is_some(),app.nav.repair_preview.as_ref().is_some_and(|p|p.split_view()));
+                    if matches!(step, "Next" | "Changes only" | "Find file" | "Compare code") {
                         // Inert marker in a lab without an engine. The next observation
                         // must see the real display handler clear this pending state.
                         app.nav.repair_confirm = Some(("fixture".into(), "offline-example".into()));
@@ -505,6 +511,10 @@ impl StudioApp {
                     }
                     Some((e.windows.main?, hit, field))
                 }) else { break };
+                if step=="Close comparison" {
+                    let _=cx.update_window(handle,|_,w,cx|{w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),cx);});
+                    continue;
+                }
                 if matches!(step, "Type" | "Escape") {
                     let Some(field) = field else { break };
                     let _ = cx.update_window(handle, |_, w, cx| {

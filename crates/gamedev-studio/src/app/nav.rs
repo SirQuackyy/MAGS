@@ -283,6 +283,7 @@ pub struct NavUi {
     pub film_sources:std::collections::BTreeMap<String,std::collections::BTreeSet<String>>,
     pub film_focus:String,
     pub patch_pages: super::studio::PatchPages,
+    pub(super) repair_preview: Option<super::repair_diff::Preview>,
     pub repair_open: Option<(String, String)>,
     pub repair_more: Option<String>,
     pub repair_note: Option<(String, String, gpui::Entity<crate::widgets::TextInput>)>,
@@ -377,6 +378,7 @@ impl StudioApp {
         if self.render_check.is_some() { return; }
         if self.nav.last_tab != Some(self.tab) {
             if self.tab != Tab::Blueprint { self.nav.show_graph = false; }
+            self.nav.repair_preview = None;
             self.nav.last_tab = Some(self.tab);
             self.nav.guide_open = false;
             if push_recent(&mut self.nav.prefs.recent_tabs, self.tab) && self.nav.dirty_since_ms.is_none() {

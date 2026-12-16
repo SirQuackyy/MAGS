@@ -224,7 +224,7 @@ pub(super) fn filter<'a>(
     }
 }
 
-fn measure(
+pub(in crate::app) fn measure(
     _app: &StudioApp,
     button: gpui::Stateful<gpui::Div>,
     _name: &'static str,
@@ -254,6 +254,7 @@ fn gutter(n: Option<usize>) -> String {
 
 pub(super) fn view(
     app: &StudioApp,
+    idea: Option<&str>,
     digest: &str,
     index: usize,
     diff: &str,
@@ -298,6 +299,33 @@ pub(super) fn view(
             cx,
         ))
         .child(div().flex_1());
+    let draft = idea.map(str::to_owned);
+    let expected = digest.to_owned();
+    let split = app.nav.window_width >= 1050.;
+    let expand = button(
+        SharedString::from(format!("draft-preview-{digest}-{index}")),
+        "Compare code",
+        ACCENT,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.nav.repair_confirm = None;
+        this.nav.repair_preview = draft.as_deref().and_then(|id| {
+            let plan = this.backend.studio()?.repair_view(id).ok()?;
+            if plan.digest() != expected {
+                return None;
+            }
+            crate::app::repair_diff::Preview::new(&plan, index, split)
+        });
+        #[cfg(debug_assertions)]
+        if draft.is_none() && this.editor.patch_sample && this.backend.studio().is_none() {
+            this.nav.repair_preview = crate::app::repair_diff::Preview::sample(EXAMPLE);
+        }
+        if this.nav.repair_preview.is_some() {
+            window.focus(&this.focus, cx);
+        }
+        cx.notify();
+    }));
+    bar = bar.child(measure(app, expand, "Compare code"));
     if page.index > 0 {
         bar = bar.child(control(
             "Previous",
@@ -451,35 +479,37 @@ impl PatchPages {
 }
 
 #[cfg(debug_assertions)]
+// A unified diff between two local test files. No repair request or apply action.
+const EXAMPLE: &str = concat!(
+    "diff --git a/Assets/Lighting/PierLight.cs b/Assets/Lighting/PierLight.cs\n",
+    "index 53378c9..d2ccc8b 100644\n",
+    "--- a/Assets/Lighting/PierLight.cs\n",
+    "+++ b/Assets/Lighting/PierLight.cs\n",
+    "@@ -3,16 +3,17 @@ using UnityEngine;\n",
+    " public sealed class PierLight : MonoBehaviour\n",
+    " {\n",
+    "     [SerializeField] Light lamp;\n",
+    "-    [SerializeField] float intensity = 4f;\n",
+    "+    [SerializeField] float intensity = 2.5f;\n",
+    " \n",
+    "     void OnEnable()\n",
+    "     {\n",
+    "+        if (lamp == null) return;\n",
+    "         lamp.enabled = true;\n",
+    "-        lamp.intensity = intensity;\n",
+    "+        lamp.intensity = Mathf.Max(0f, intensity);\n",
+    "     }\n",
+    " \n",
+    "     void OnDisable()\n",
+    "     {\n",
+    "-        lamp.enabled = false;\n",
+    "+        if (lamp != null) lamp.enabled = false;\n",
+    "     }\n",
+    " }\n",
+);
+
+#[cfg(debug_assertions)]
 pub(super) fn sample(app: &StudioApp, cx: &mut Context<StudioApp>) -> gpui::Div {
-    // A unified diff between two local test files. No repair request or apply action.
-    const EXAMPLE: &str = concat!(
-        "diff --git a/Assets/Lighting/PierLight.cs b/Assets/Lighting/PierLight.cs\n",
-        "index 53378c9..d2ccc8b 100644\n",
-        "--- a/Assets/Lighting/PierLight.cs\n",
-        "+++ b/Assets/Lighting/PierLight.cs\n",
-        "@@ -3,16 +3,17 @@ using UnityEngine;\n",
-        " public sealed class PierLight : MonoBehaviour\n",
-        " {\n",
-        "     [SerializeField] Light lamp;\n",
-        "-    [SerializeField] float intensity = 4f;\n",
-        "+    [SerializeField] float intensity = 2.5f;\n",
-        " \n",
-        "     void OnEnable()\n",
-        "     {\n",
-        "+        if (lamp == null) return;\n",
-        "         lamp.enabled = true;\n",
-        "-        lamp.intensity = intensity;\n",
-        "+        lamp.intensity = Mathf.Max(0f, intensity);\n",
-        "     }\n",
-        " \n",
-        "     void OnDisable()\n",
-        "     {\n",
-        "-        lamp.enabled = false;\n",
-        "+        if (lamp != null) lamp.enabled = false;\n",
-        "     }\n",
-        " }\n",
-    );
     let paths = [
         "Assets/Lighting/PierLight.cs",
         "Assets/Lighting/LanternSettings.cs",
@@ -523,7 +553,7 @@ pub(super) fn sample(app: &StudioApp, cx: &mut Context<StudioApp>) -> gpui::Div 
                 .child(hint(
                     "Reduce the lantern intensity and handle a missing Light component.",
                 ))
-                .child(view(app, "offline-example", index, EXAMPLE, cx))
+                .child(view(app, None, "offline-example", index, EXAMPLE, cx))
         } else {
             panel.child(hint("Both versions match."))
         };

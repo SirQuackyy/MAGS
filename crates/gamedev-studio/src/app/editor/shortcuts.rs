@@ -333,6 +333,7 @@ impl StudioApp {
             && !self.palette_open
             && !self.onboarding.open
             && self.diff_review.is_none()
+            && self.nav.repair_preview.is_none()
             && self.scene_merge.open.is_none()
             && self.balance.sheet.is_none()
     }

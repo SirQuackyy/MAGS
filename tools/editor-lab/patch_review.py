@@ -12,12 +12,14 @@ from review_inputs import need
 def verify(log):
     trace = log.read_text().splitlines()
     events = [line for line in trace if line.startswith('MAGS_PATCH before=')]
+    views = [line for line in trace if line.startswith('MAGS_LENS ')]
     filters = [line for line in trace if line.startswith('MAGS_FILTER ')]
     expected = [
         'Next', 'Previous', 'Changes only', 'Full patch', 'Find file', 'Type',
-        'Show all files', 'Find file', 'Type', 'Escape', 'Finish',
+        'Show all files', 'Find file', 'Type', 'Escape', 'Compare code', 'Swap comparison',
+        'Close comparison', 'Finish',
     ]
-    need(len(events) == len(filters) == len(expected), 'Incomplete native replay')
+    need(len(events) == len(filters) == len(views) == len(expected), 'Incomplete native replay')
     for i, step in enumerate(expected):
         page = int(i == 1)
         changed = str(i == 3).lower()
@@ -27,7 +29,10 @@ def verify(log):
              'scene=true confirm=false', f'Wrong preview, focus or confirmation before {step}')
         need(filters[i] == f'MAGS_FILTER open={opened} selected={selected}',
              f'File search failed before {step}')
-    need(trace.count('MAGS_PATCH seeded inert confirmation') == 4,
+        lens = str(step in ('Swap comparison', 'Close comparison')).lower()
+        split = str(step == 'Close comparison').lower()
+        need(views[i] == f'MAGS_LENS open={lens} split={split}', f'Wrong code view before {step}')
+    need(trace.count('MAGS_PATCH seeded inert confirmation') == 5,
          'Pending confirmation reset was not exercised')
 
 
@@ -47,14 +52,18 @@ def run(args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('MAGS_', 'STUDIO_', 'GIT_'))}
     env.update(HOME=str(out), XDG_CONFIG_HOME=str(out / 'preferences'),
                MAGS_EDITOR='1', MAGS_EDITOR_LAB=str(lab), MAGS_DISABLE_STREAM='1',
-               MAGS_EDITOR_START='merge-preview', MAGS_CHECK_INPUT='merge-preview',
+               MAGS_EDITOR_START='merge-preview', MAGS_CHECK_INPUT='merge-preview', MAGS_COMPARE_CODE='1',
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    if os.environ.get('MAGS_CHECK_DRAW') == '1':
+        env['MAGS_CHECK_DRAW'] = '1'
     log = out / 'input.log'
     with log.open('x') as handle:
         subprocess.run([binary], env=env, cwd=out, check=True, stdout=handle,
                        stderr=subprocess.STDOUT, timeout=45)
     verify(log)
-    print('Passed 11 native merge preview states with saved Scene and no connected approvals.')
+    need((photos / 'saved.png').read_bytes() == image.read_bytes() and not list((lab / 'Assets').iterdir())
+         and not (lab / '.git').exists(), 'Read-only review changed the sample')
+    print('Passed 14 native merge preview states with file search, split comparison, Escape and saved Scene.')
 
 
 if __name__ == '__main__':

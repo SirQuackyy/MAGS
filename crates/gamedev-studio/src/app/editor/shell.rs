@@ -195,7 +195,9 @@ impl StudioApp {
         let page = docked.then(|| {
             let outer = self.nav.window_width;
             self.nav.window_width = geometry.tool_width;
-            let page = if reviewing {
+            let page = if let Some(view) = self.repair_lens(cx) {
+                div().relative().size_full().child(view).into_any_element()
+            } else if reviewing {
                 self.output_page(
                     geometry.tool_width,
                     if geometry.below {

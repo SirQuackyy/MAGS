@@ -384,6 +384,13 @@ fn collect_facts(src: &str) -> FileFacts {
                 if parent.kind() == "member_access_expression" && parent.child_by_field_name("name").is_some_and(|nm| nm.id() == d.id()) {
                     continue;
                 }
+                // A bare method call and a direct assignment target (including
+                // an object initializer) are value names, never types. Still
+                // visit their arguments, new expressions and static receivers.
+                if (parent.kind() == "invocation_expression" && parent.child_by_field_name("function") == Some(d))
+                    || (parent.kind() == "assignment_expression" && parent.child_by_field_name("left") == Some(d)) {
+                    continue;
+                }
                 if in_using(d) || in_namespace_name(d) {
                     continue;
                 }
@@ -706,6 +713,17 @@ pub(crate) mod tests {
         write(root, "Assets/_Project/Scripts/Gameplay/Enemies/Grunt.cs", "namespace Game.Gameplay { public class Grunt { } }");
         write(root, "Assets/_Project/Scripts/Gameplay/Editor/PlayerInspector.cs", "using UnityEditor;\nnamespace Game.Gameplay.Editor { public class PlayerInspector : UnityEditor.Editor { Game.UI.Hud hud; } }");
         write(root, "Assets/Misc/Loose.cs", "public class Loose { }");
+    }
+
+    #[test]
+    fn member_writes_and_calls_do_not_import_unrelated_types() {
+        let facts = collect_facts("class Example { void Run() { View = view; var e = new Entry { View = view }; Rig(state); var v = Anchor(value); } }");
+        assert!(!facts.refs.iter().any(|(n, _)| matches!(n.as_str(), "View" | "Rig" | "Anchor")), "{:?}", facts.refs);
+        for src in ["Rig r;", "void F() { var r = new Rig(); }", "void F() { Rig.Call(); }",
+                    "void F() { Rig.Value = 2; }", "void F() { Check<Rig>(); }", "void F() { var r = typeof(Rig); }"] {
+            let facts = collect_facts(&format!("class Example {{ {src} }}"));
+            assert!(facts.refs.iter().any(|(n, _)| n == "Rig"), "{src}");
+        }
     }
 
     #[test]

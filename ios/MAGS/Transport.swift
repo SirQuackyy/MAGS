@@ -684,3 +684,19 @@ extension Transport {
         return receipt
     }
 }
+
+extension Transport {
+    func preferences(scope:String,feed:String,edit:PreferenceEdit?=nil) async throws -> PreferencePage {
+        guard UUID(uuidString:feed) != nil,scope.matches("[a-f0-9]{40}") else{throw Issue.invalid}
+        var body:[String:Any]=["op":"settings-get"]
+        if let edit {
+            guard edit.feed==feed,edit.version>0,PreferencePage.accepts(edit.name,edit.value,feed:feed) else{throw Issue.invalid}
+            body=["op":"settings-edit","name":edit.name,"value":edit.value,"version":edit.version]
+        }
+        let data=try await request("desktop-requests/"+scope+"/"+feed,body:JSONSerialization.data(withJSONObject:body),method:"POST")
+        guard data.count<=16384 else{throw Issue.oversized}
+        let page=try JSONDecoder().decode(PreferencePage.self,from:data)
+        guard page.valid(for:feed) else{throw Issue.invalid}
+        return page
+    }
+}

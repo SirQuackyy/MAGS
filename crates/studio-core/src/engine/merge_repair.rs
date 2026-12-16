@@ -1,5 +1,7 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
+mod automatic;
+mod integration;
 mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
@@ -36,8 +38,18 @@ pub struct RepairView {
     pub draft: Option<draft::Draft>,
     #[serde(default)]
     pub composer: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<draft::Batch>,
 }
 impl RepairView {
+    fn original_files(&self) -> &[RepairFile] {
+        &self.files[..self
+            .batch
+            .as_ref()
+            .map_or(self.files.len(), |b| b.original.min(self.files.len()))]
+    }
     pub fn digest(&self) -> String {
         digest(&serde_json::to_string(self).unwrap_or_default())
     }
@@ -48,6 +60,7 @@ impl RepairView {
     pub fn explanation(&self) -> &'static str {
         match self.reason.as_str(){
             "edits"=>"The role checkout has unsaved edits. Review them before setting them aside.",
+            "conflict" if self.role == "integration" => "The completed roles have overlapping changes. Review the combined result on the integration branch.",
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
             "rules"=>"A project rule blocked integration. Review the required fixes on the owning desktop.",
@@ -83,7 +96,9 @@ fn safe(p: &str, role: &str) -> bool {
     let low = p.to_ascii_lowercase();
     (p.starts_with("Assets/")
         || p.starts_with("Docs/")
-        || p == format!(".gamedev-agent/{role}/MEMORY.md"))
+        || p == format!(".gamedev-agent/{role}/MEMORY.md")
+        || (role == "integration" && crate::roles::ALL_ROLES.iter()
+            .any(|r| p == format!(".gamedev-agent/{}/MEMORY.md", r.dir()))))
         && p.len() <= 300
         && !p.contains(['\\', ':', '"'])
         && !p.chars().any(char::is_control)
@@ -356,6 +371,8 @@ impl Studio {
             task: String::new(),
             draft: None,
             composer: true,
+            validation: vec![],
+            batch: None,
         })
     }
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
@@ -452,6 +469,10 @@ impl Studio {
                 );
                 v.task = task.into();
                 v.files = conflicted(&root, head, &v.role, None)?;
+            } else if msg.contains("; conflicts:") {
+                self.inspect_integration(&mut v)?;
+            } else {
+                bail!("Unknown conflict source. Inspect the merge log.");
             }
         } else if !v.role.is_empty() {
             let branch = format!("studio/{id}/{}", v.role);
@@ -601,7 +622,7 @@ impl Studio {
         }
         let result = self
             .clone()
-            .perform_repair(&prior, &op, ticket, &body)
+            .perform_repair(&prior, &op, ticket, &body, false)
             .await;
         self.executing.lock().remove(&id);
         if result.is_err() {
@@ -620,6 +641,7 @@ impl Studio {
         op: &str,
         ticket: Option<String>,
         feedback: &str,
+        automatic: bool,
     ) -> Result<()> {
         let id = &prior.id;
         let mut v = self.repair_seed(id)?;
@@ -667,7 +689,7 @@ impl Studio {
             let key = id.clone();
             let mut scan = tokio::task::spawn_blocking(move || s.scan_repair(&key)).await??;
             scan.backup = v.backup.clone();
-            if op == "repair-inspect" {
+            if op == "repair-inspect" || scan.stage == "manual" && op == "repair-plan" {
                 return self.save_repair(&scan);
             }
             if matches!(op, "repair-prepare" | "repair-apply") {
@@ -685,7 +707,17 @@ impl Studio {
                 scan.mark("working");
                 self.save_repair(&scan)?;
                 if matches!(scan.reason.as_str(), "edits" | "conflict") && !scan.files.is_empty() {
-                    let outcome = self.propose(&mut scan, prior, feedback).await;
+                    let planner = self.clone();
+                    let mut candidate=scan.clone();
+                    let outcome=async {
+                        scan=tokio::task::spawn_blocking(move || -> Result<_> {
+                            planner.expand_review(&mut candidate)?;
+                            Ok(candidate)
+                        }).await??;
+                        scan.mark("working");
+                        self.save_repair(&scan)?;
+                        self.propose(&mut scan, prior, feedback).await
+                    }.await;
                     if outcome.is_err() || self.scan_repair(id)?.snapshot != scan.snapshot {
                         // A failed revision never silently replaces the prior proposal.
                         if prior.draft.is_some()
@@ -700,6 +732,12 @@ impl Studio {
                         }
                         outcome?;
                         bail!("Files changed during review")
+                    }
+                    if scan.agent == "patch"
+                        && self.paths.is_unity_project()
+                        && (automatic || self.cfg.read().autopilot.validate_unity_drafts)
+                    {
+                        self.validate_unity_patch(&mut scan).await?;
                     }
                     return self.save_repair(&scan);
                 }
@@ -726,14 +764,18 @@ impl Studio {
                 );
                 return self.save_repair(&scan);
             }
+            if automatic {
+                self.authorize_auto(prior)?;
+            }
             if prior.agent == "patch" {
+                self.check_expansion(prior, &scan)?;
                 self.check_draft(prior)?;
             }
             if matches!(prior.agent.as_str(), "resolve" | "patch") && scan.reason == "conflict" {
                 v = prior.clone();
             } else {
                 ensure!(
-                    scan.reason == "edits" && scan.files.len() == prior.files.len(),
+                    scan.reason == "edits" && scan.files.len() == prior.original_files().len(),
                     "Invalid archive"
                 );
                 let s = self.clone();
@@ -742,12 +784,18 @@ impl Studio {
                 } else {
                     scan.clone()
                 };
+                let prior_for_check = automatic.then(|| prior.clone());
                 v = tokio::task::spawn_blocking(move || -> Result<RepairView> {
                     let _guard = s.checkout_lock.lock();
                     let folder = s
                         .worktrees
                         .path_for(&format!("{}-{}", record.role, record.id));
-                    let saved = archive(&folder, &record.files, &record.id, &record.snapshot)?;
+                    let saved = archive(
+                        &folder,
+                        record.original_files(),
+                        &record.id,
+                        &record.snapshot,
+                    )?;
                     record.backup = Some(saved.clone());
                     record.mark("working");
                     s.save_repair(&record)?;
@@ -755,7 +803,10 @@ impl Studio {
                         s.scan_repair(&record.id)?.snapshot == record.snapshot,
                         "Changed after backup"
                     );
-                    park(&folder, &record.files, &saved)?;
+                    if automatic {
+                        s.authorize_auto(prior_for_check.as_ref().context("No approved draft")?)?;
+                    }
+                    park(&folder, record.original_files(), &saved)?;
                     Ok(record)
                 })
                 .await??;
@@ -772,7 +823,7 @@ impl Studio {
         if op == "repair-apply" && matches!(prior.agent.as_str(), "resolve" | "patch") {
             self.approved_repair.lock().insert(id.clone(), v.clone());
         }
-        self.clone().merge_queue(id, false).await;
+        self.clone().merge_queue(id, automatic).await;
         self.approved_repair.lock().remove(id);
         if self.db.meta_get(&format!("merge-done:{id}"))?.is_some()
             && self.db.meta_get(&format!("merge-blocked:{id}"))?.is_none()
@@ -782,7 +833,11 @@ impl Studio {
             let mut blocked = self.repair_seed(id)?;
             blocked.backup = v.backup;
             blocked.mark("remaining");
-            v = blocked;
+            // A later queue stage can expose another role after task collection.
+            // Publish its files in this same round trip, even for an old phone.
+            v = if !automatic && blocked.reason == "conflict" {
+                self.with_inspection(blocked)
+            } else { blocked };
         }
         self.save_repair(&v)
     }

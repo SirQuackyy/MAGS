@@ -266,7 +266,7 @@ fn line_bg(k: LineKind) -> Option<u32> {
     }
 }
 
-fn unified_row(kind: FileKind, l: &DiffLine) -> gpui::Div {
+pub(super) fn unified_row(kind: FileKind, l: &DiffLine) -> gpui::Div {
     let marker = match l.kind {
         LineKind::Added => "+",
         LineKind::Removed => "−",
@@ -293,7 +293,7 @@ fn half_cell(kind: FileKind, l: Option<&DiffLine>, old: bool) -> gpui::Div {
     }
 }
 
-fn split_row(kind: FileKind, a: Option<&DiffLine>, b: Option<&DiffLine>) -> gpui::Div {
+pub(super) fn split_row(kind: FileKind, a: Option<&DiffLine>, b: Option<&DiffLine>) -> gpui::Div {
     div().flex().w_full().gap(px(2.)).child(half_cell(kind, a, true)).child(half_cell(kind, b, false))
 }
 

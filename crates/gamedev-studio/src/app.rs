@@ -26,6 +26,7 @@ mod cutscenes;
 mod animator;
 mod vfx;
 mod diff_view;
+mod repair_diff;
 mod knowledge;
 mod local_models;
 mod editor_chat;
@@ -1850,6 +1851,14 @@ impl Render for StudioApp {
             .id("root")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::editor_action))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_none()
+                    && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
+                    && this.nav.repair_preview.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(Self::editor_key))
             .on_key_up(cx.listener(Self::game_key_up))
             .on_action(cx.listener(|this, _: &palette::TogglePalette, window, cx| this.open_palette(window, cx)))
@@ -1900,6 +1909,7 @@ impl Render for StudioApp {
             .child(workspace)
             .child(self.toasts(cx))
             .children(review)
+            .when(!show, |root| root.children(self.repair_lens(cx)))
             .children(scene_overlay)
             .children(sheet)
             .children(whats_new)

@@ -1,5 +1,5 @@
 //! Project controls, request composer and workflow views.
-mod patch;
+pub(super) mod patch;
 pub(super) use patch::PatchPages;
 use super::*;
 use crate::icons::Icon;
@@ -436,10 +436,17 @@ impl StudioApp {
         }
         if plan.qa { line = line.child(chip("QA failed",WARN)); }
         panel=panel.child(line);
+        if let Some(batch)=&plan.batch {
+            panel=panel.child(hint(format!("One review for {} {} · {}",batch.tasks.len(),if plan.role=="integration" {"roles"}else{"tasks"},batch.tasks.iter().map(|t|t.0.as_str()).collect::<Vec<_>>().join(", "))));
+        }
+        for entry in &plan.validation {
+            panel=panel.child(hint(entry.clone()));
+        }
         if busy { return panel.child(hint("You can leave this view. Completed tasks stay saved.")); }
         panel=panel.child(hint(if reviewing {
             if plan.agent=="patch" {
                 if plan.reason=="edits" {"Compare the draft with the next task. Local files are backed up first. Approval updates the role branch only."}
+                else if plan.role=="integration" {"Approval updates only the integration branch. All role commits are kept and the merge checks will run again."}
                 else {"Compare the draft with the current role branch. Approval keeps both parents and rechecks the merge."}
             } else if plan.agent=="resolve" { "Check each proposed version. Both parent commits will be kept. Final merge requires separate approval." }
             else { "This sets every listed edit aside in a local Git backup. Only the completed task commits will be checked." }
@@ -473,6 +480,9 @@ impl StudioApp {
             buttons=buttons.child(files.on_click(cx.listener(move |this,_,_,cx| {
                 this.nav.repair_confirm=None;this.nav.patch_pages=Default::default();this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
             })));
+        }
+        if reviewing && plan.agent=="patch" && plan.batch.is_none() && plan.role!="integration" {
+            buttons=buttons.child(action("repair-plan","Rebuild with remaining tasks",false,cx));
         }
         let editor=self.nav.repair_note.as_ref().filter(|(k,d,_)|k==id && d==&digest);
         if total>0 && matches!(plan.reason.as_str(),"edits"|"conflict") {
@@ -538,7 +548,7 @@ impl StudioApp {
                         .child(hint(file.path.clone())))
                         .child(hint(row.why.clone()));
                     if !row.diff.is_empty(){
-                        panel=panel.child(patch::view(self, &digest, i, &row.diff, cx));
+                        panel=panel.child(patch::view(self, Some(id), &digest, i, &row.diff, cx));
                     }
                     continue;
                 }

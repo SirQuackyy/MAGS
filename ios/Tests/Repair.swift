@@ -54,6 +54,17 @@ import Foundation
             return try RepairOffer(id:idea,digest:data.digest,stage:stage).verified(data)
         }
         patch["draft"]=proposal
+        var integration=patch
+        integration["role"]="integration";integration["task"]="qa-telemetry"
+        let ready=try verify(integration,stage:"review")
+        precondition(ready.integrationConflict && ready.approvalDetail.contains("integration branch"))
+        integration["stage"]="inspected";integration["agent"]="";integration["draft"]=nil;integration["choices"]=[String]()
+        let files=try verify(integration,stage:"inspected")
+        precondition(files.primaryAction=="repair-plan" && files.files.count==1)
+        integration["files"]=[];integration["role"]="";integration["task"]=""
+        let empty=try verify(integration,stage:"inspected")
+        precondition(empty.missingConflictDetails && empty.primaryAction=="repair-inspect")
+        print("PASS final role conflict, review scope and stale empty inspection recovery")
         let edits=try verify(patch,stage:"review")
         precondition(edits.primaryAction=="review" && edits.approvalTitle=="Accept edits and recheck" && edits.draft?.rows.count==1)
         proposal["rows"]=[];patch["draft"]=proposal
