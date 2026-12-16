@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SAVE_DIALOG_SECONDS: u64 = 120;
+const SAVE_RECOVERY_SECONDS: u64 = 12;
+
 #[derive(Clone, Debug)]
 pub struct EditorSession {
     bridge: UnityBridge,
@@ -105,7 +108,7 @@ impl EditorSession {
             .as_deref()
             .filter(|s| !s.is_empty())
             .context("Missing Editor session")?;
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(SAVE_RECOVERY_SECONDS);
         let mut after = crate::db::now_ms();
         while Instant::now() < deadline {
             if let Some(h) = self.bridge.heartbeat() {
@@ -192,7 +195,7 @@ impl EditorSession {
         let opts = CallOptions {
             timeout: Duration::from_secs(match name {
                 // Unity's modal destination chooser waits for the user on the main thread.
-                "editor_objects" if dialog => 120,
+                "editor_objects" if dialog => SAVE_DIALOG_SECONDS,
                 "run_tests" => 120,
                 "play_mode" => 45,
                 _ => 6,
@@ -568,6 +571,158 @@ fn header(bytes: &[u8; 48], previous: u64, size: PreviewSize) -> Result<(u64, u6
     Ok((field(0), field(1), field(2)))
 }
 
+/// One connection's interactive Save gate. A hold never renews itself on
+/// packet progress. Only validated post-dialog status can reopen the preview.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PreviewGate {
+    until: Option<tokio::time::Instant>,
+    after_ms: u64,
+}
+
+impl PreviewGate {
+    pub fn saving() -> Self {
+        Self {
+            until: Some(
+                tokio::time::Instant::now()
+                    + Duration::from_secs(SAVE_DIALOG_SECONDS + SAVE_RECOVERY_SECONDS),
+            ),
+            after_ms: 0,
+        }
+    }
+
+    pub fn resumed(after_ms: u64) -> Self {
+        Self {
+            until: None,
+            after_ms,
+        }
+    }
+
+    pub fn is_saving(self) -> bool {
+        self.until.is_some()
+    }
+
+    pub fn accepts(self, captured_ms: u64) -> bool {
+        self.until.is_none() && (self.after_ms == 0 || captured_ms > self.after_ms)
+    }
+}
+
+/// read_exact and read_u64_le can consume a prefix before yielding. Change
+/// only the deadline when a dialog opens or closes, never the read future.
+#[cfg(unix)]
+async fn preview_read<T>(
+    read: impl std::future::Future<Output = std::io::Result<T>>,
+    idle: Duration,
+    delivered: bool,
+    gate: &mut tokio::sync::watch::Receiver<PreviewGate>,
+) -> Result<T> {
+    use tokio::time::{timeout, timeout_at, Instant};
+    if !delivered {
+        return Ok(timeout(idle, read).await??);
+    }
+    tokio::pin!(read);
+    loop {
+        let held = gate.borrow_and_update().until;
+        let deadline = held.unwrap_or_else(|| Instant::now() + idle);
+        if held.is_some() && deadline <= Instant::now() {
+            bail!("Save dialog preview hold expired");
+        }
+        tokio::select! {
+            biased;
+            changed = gate.changed() => changed.context("Preview session ended")?,
+            result = timeout_at(deadline, &mut read) => {
+                if held.is_some() && result.is_err() {
+                    bail!("Save dialog preview hold expired");
+                }
+                return Ok(result??);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod dialog_camera_tests {
+    use super::*;
+    use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::watch;
+
+    #[tokio::test]
+    async fn a_dialog_keeps_the_partial_read_and_resumes_with_a_fresh_deadline() {
+        let (tx, mut gate) = watch::channel(PreviewGate::default());
+        let (mut reader, mut writer) = duplex(8);
+        writer.write_all(&[1, 2]).await.unwrap();
+        let mut header = [0; 4];
+        let idle = Duration::from_millis(10);
+        {
+            let read = preview_read(reader.read_exact(&mut header), idle, true, &mut gate);
+            tokio::pin!(read);
+            assert!(futures::poll!(&mut read).is_pending());
+            tx.send(PreviewGate::saving()).unwrap();
+            assert!(futures::poll!(&mut read).is_pending());
+            tokio::time::sleep(idle * 3).await;
+            assert!(futures::poll!(&mut read).is_pending());
+            tx.send(PreviewGate::resumed(50)).unwrap();
+            assert!(futures::poll!(&mut read).is_pending());
+            writer.write_all(&[3, 4, 5]).await.unwrap();
+            assert_eq!(read.await.unwrap(), 4);
+        }
+        assert_eq!(header, [1, 2, 3, 4]);
+        assert_eq!(reader.read_u8().await.unwrap(), 5);
+        assert!(!gate.borrow().accepts(50));
+        assert!(gate.borrow().accepts(51));
+    }
+
+    #[tokio::test]
+    async fn a_save_cannot_extend_startup_or_the_absolute_hold_limit() {
+        let (mut reader, _writer) = duplex(8);
+        let (tx, mut gate) = watch::channel(PreviewGate::saving());
+        let short = Duration::from_millis(5);
+        let startup = preview_read(reader.read_u8(), short, false, &mut gate)
+            .await
+            .unwrap_err();
+        assert!(startup.is::<tokio::time::error::Elapsed>());
+        tx.send(PreviewGate {
+            until: Some(tokio::time::Instant::now() + short),
+            after_ms: 0,
+        })
+        .unwrap();
+        let expired = preview_read(reader.read_u8(), Duration::from_secs(1), true, &mut gate)
+            .await
+            .unwrap_err();
+        assert_eq!(expired.to_string(), "Save dialog preview hold expired");
+        tx.send(PreviewGate::resumed(1)).unwrap();
+        let normal = preview_read(reader.read_u8(), short, true, &mut gate)
+            .await
+            .unwrap_err();
+        assert!(normal.is::<tokio::time::error::Elapsed>());
+    }
+
+    #[tokio::test]
+    async fn session_cancellation_and_socket_loss_interrupt_a_hold() {
+        for lost_socket in [false, true] {
+            let (mut reader, writer) = duplex(8);
+            let (tx, mut gate) = watch::channel(PreviewGate::saving());
+            assert!(!gate.borrow().accepts(u64::MAX));
+            let read = preview_read(reader.read_u8(), Duration::from_secs(1), true, &mut gate);
+            tokio::pin!(read);
+            assert!(futures::poll!(&mut read).is_pending());
+            if lost_socket {
+                drop(writer);
+            } else {
+                drop(tx);
+            }
+            let result = futures::poll!(&mut read);
+            let std::task::Poll::Ready(Err(error)) = result else {
+                panic!("camera remained held on disconnect");
+            };
+            if lost_socket {
+                assert!(error.is::<std::io::Error>());
+            } else {
+                assert_eq!(error.to_string(), "Preview session ended");
+            }
+        }
+    }
+}
+
 /// Only a transport interruption after an authenticated frame and a confirmed
 /// close can be recovered without a user decision. Protocol errors fail closed.
 #[cfg(unix)]
@@ -681,6 +836,20 @@ impl EditorSession {
         transform: impl Fn() -> Option<TransformSample>,
         sink: impl Fn(Frame) -> bool,
     ) -> Result<PreviewEnd> {
+        let (_session, gate) = tokio::sync::watch::channel(PreviewGate::default());
+        self.camera_stream_with_gate(requested, gate, packet, navigation, transform, sink)
+            .await
+    }
+
+    pub async fn camera_stream_with_gate(
+        &self,
+        requested: PreviewSize,
+        mut gate: tokio::sync::watch::Receiver<PreviewGate>,
+        packet: impl Fn(bool) -> u8,
+        navigation: Option<impl Fn() -> Option<CameraDelta>>,
+        transform: impl Fn() -> Option<TransformSample>,
+        sink: impl Fn(Frame) -> bool,
+    ) -> Result<PreviewEnd> {
         use std::os::unix::fs::DirBuilderExt;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -728,10 +897,12 @@ impl EditorSession {
             let (mut stream, mut control) = stream.split();
             let transform_preview = v3 && handshake["transformPreview"] == 1;
             let supports_idle = handshake["idleThrottle"] == true;
+            let controls = gate.clone();
             let send = async {
                 loop {
-                    let state = packet(supports_idle);
-                    if v3 && state == 0 {
+                    let held = controls.borrow().until.is_some();
+                    let state = if held { 0 } else { packet(supports_idle) };
+                    if v3 && !held && state == 0 {
                         let edit = transform_preview
                             .then(&transform)
                             .flatten()
@@ -755,25 +926,31 @@ impl EditorSession {
                 let mut last = 0;
                 loop {
                     let mut meta = [0; 48];
-                    timeout(wait, stream.read_exact(&mut meta)).await??;
+                    preview_read(stream.read_exact(&mut meta), wait, delivered, &mut gate).await?;
                     let (sequence, captured_ms, dropped) = header(&meta, last, size)?;
-                    let source = timeout(wait, stream.read_u64_le()).await??;
+                    let source =
+                        preview_read(stream.read_u64_le(), wait, delivered, &mut gate).await?;
                     ensure!(source <= 1, "Invalid frame source");
                     let camera_ack = if v3 {
-                        Some(timeout(wait, stream.read_u64_le()).await??)
+                        Some(preview_read(stream.read_u64_le(), wait, delivered, &mut gate).await?)
                     } else {
                         None
                     };
                     let axes = if v3 && handshake["selectionAxes"] == 1 {
                         let mut bytes = [0; 76];
-                        timeout(wait, stream.read_exact(&mut bytes)).await??;
+                        preview_read(stream.read_exact(&mut bytes), wait, delivered, &mut gate)
+                            .await?;
                         SelectionAxes::decode(bytes)
                     } else {
                         None
                     };
                     let mut pixels = vec![0; size.bytes()];
-                    timeout(wait, stream.read_exact(&mut pixels)).await??;
+                    preview_read(stream.read_exact(&mut pixels), wait, delivered, &mut gate)
+                        .await?;
                     last = sequence;
+                    if !gate.borrow().accepts(captured_ms) {
+                        continue;
+                    }
                     delivered = true;
                     if !sink(Frame {
                         size,
@@ -795,11 +972,14 @@ impl EditorSession {
             tokio::select! {r=receive=>r,r=send=>r}
         }
         .await;
+        // A broken socket while a save is unresolved is not permission to
+        // open another camera. Still attempt to release this owner only.
+        let recoverable = delivered && gate.borrow().until.is_none() && gate.has_changed().is_ok();
         let closed = self
             .request("viewport_close", json!({"owner":owner}))
             .await
             .is_ok_and(|reply| reply["closed"] == true);
-        classify_end(outcome, delivered, closed)
+        classify_end(outcome, recoverable, closed)
     }
 }
 

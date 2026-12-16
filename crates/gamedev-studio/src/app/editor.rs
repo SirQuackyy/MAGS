@@ -6,7 +6,7 @@ use gpui::{img, KeyDownEvent, MouseButton, RenderImage};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use studio_core::editor_session::{EditorSession, Frame, PreviewSize, HEIGHT, WIDTH};
+use studio_core::editor_session::{EditorSession, Frame, PreviewGate, PreviewSize, HEIGHT, WIDTH};
 mod activity;
 mod build_profile;
 mod camera;
@@ -145,6 +145,8 @@ enum Operation {
     Still,
 }
 
+const SAVE_UNCONFIRMED: &str = "Save As unconfirmed. Check the scene in Unity before saving again.";
+
 enum Reply {
     Connected(String),
     Snapshot(Value),
@@ -157,6 +159,7 @@ enum Reply {
         start: Instant,
     },
     SaveReady {
+        preview: PreviewGate,
         state: Value,
         message: &'static str,
         saved: bool,
@@ -210,6 +213,8 @@ async fn work(
     }
     let (camera_tx, camera_rx) = tokio::sync::watch::channel((0u64, editor.clone()));
     #[cfg(unix)]
+    let (preview_tx, preview_rx) = tokio::sync::watch::channel(PreviewGate::default());
+    #[cfg(unix)]
     if editor.supports("viewport_open") && std::env::var_os("MAGS_DISABLE_STREAM").is_none() {
         let trace =
             lab().as_ref() == Some(&root) && std::env::var_os("MAGS_TRACE_STREAM").is_some();
@@ -225,8 +230,9 @@ async fn work(
                 let (stream, camera) = camera_tx.borrow().clone();
                 let first = std::sync::atomic::AtomicBool::new(true);
                 let outcome = camera
-                    .camera_stream_at(
+                    .camera_stream_with_gate(
                         preview_size,
+                        preview_rx.clone(),
                         |supports_idle| activity.packet(&keys, supports_idle),
                         Some(|| activity.motion.take(stream, now())),
                         || {
@@ -307,7 +313,8 @@ async fn work(
                             if camera_tx.is_closed() || tx.is_closed() {
                                 break;
                             }
-                            if camera.validate().is_ok()
+                            if !preview_rx.borrow().is_saving()
+                                && camera.validate().is_ok()
                                 && camera_tx
                                     .send((stream + 1, camera.fresh_viewport()))
                                     .is_ok()
@@ -353,12 +360,14 @@ async fn work(
                     if EditorSession::save_dialog(args) {
                         ensure!(save_origin(&root), "Project changed. Reconnect before saving.");
                         let action = if args["action"] == "save" { "save" } else { "saveAs" };
+                        #[cfg(unix)]
+                        preview_tx.send_replace(PreviewGate::saving());
                         let receipt = editor.request("editor_objects", args.clone()).await;
                         let saved = receipt.is_ok();
                         let message = match &receipt {
                             Ok(_) => "Scene saved",
                             Err(e) if e.to_string().lines().next() == Some("unity bridge error: Save cancelled") => "Save cancelled",
-                            Err(_) => "Save As unconfirmed. Check the scene in Unity before saving again.",
+                            Err(_) => SAVE_UNCONFIRMED,
                         };
                         tx.send(Reply::SaveReceipt { action, message, saved, start }).await?;
                         if rx.is_closed() { break; }
@@ -367,7 +376,10 @@ async fn work(
                         let status = editor.status_after_save(minimum).await;
                         match status {
                             Ok(state) if save_origin(&root) => {
-                                tx.send(Reply::SaveReady { state, message, saved }).await?;
+                                let preview = PreviewGate::resumed(now());
+                                tx.send(Reply::SaveReady { preview, state, message, saved }).await?;
+                                #[cfg(unix)]
+                                preview_tx.send_replace(preview);
                                 interval.reset();
                             }
                             other => {
@@ -512,6 +524,8 @@ pub(super) struct Editor {
     message: String,
     console: Vec<String>,
     picture: Option<Picture>,
+    preview_gate: PreviewGate,
+    save_unconfirmed: bool,
     preview_size: PreviewSize,
     paint_rate: std::rc::Rc<std::cell::RefCell<activity::PaintRate>>,
     #[cfg(target_os = "macos")]
@@ -623,6 +637,20 @@ impl Editor {
         if self.busy || !self.connected {
             return;
         }
+        let dialog = matches!(&op, Operation::Objects(args) if EditorSession::save_dialog(args));
+        let snapshot = matches!(&op, Operation::Objects(args) if args["action"] == "snapshot");
+        if dialog && self.drag.is_some() {
+            self.message = "Finish the transform before saving.".into();
+            return;
+        }
+        if matches!(&op, Operation::Objects(args) if args["action"] == "pick")
+            && self
+                .picture
+                .as_ref()
+                .is_some_and(|p| !self.preview_gate.accepts(p.capture))
+        {
+            return;
+        }
         if let Some(link) = &self.link {
             let entering = matches!(op, Operation::Play("enter"));
             #[cfg(target_os = "macos")]
@@ -640,10 +668,42 @@ impl Editor {
                     self.motion_lease.sample();
                 }
                 self.busy = true;
-                self.message = "Awaiting Unity…".into();
+                if !snapshot {
+                    self.save_unconfirmed = false;
+                }
+                if dialog {
+                    self.hold_preview();
+                    self.message = if self.picture.is_some() {
+                        "Camera paused · waiting for Unity’s save dialog…"
+                    } else {
+                        "Waiting for Unity’s save dialog…"
+                    }
+                    .into();
+                } else if !self.save_unconfirmed {
+                    self.message = "Awaiting Unity…".into();
+                }
             }
         }
     }
+    fn hold_preview(&mut self) {
+        self.preview_gate = PreviewGate::saving();
+        self.release();
+        self.cancel_camera();
+        if let Ok(mut slot) = self.activity.proposal.lock() {
+            *slot = None;
+        }
+        // Keep the last image visible. Strip its interaction capabilities
+        // until a newly captured frame arrives after verified status.
+        if let Some(frame) = &mut self.picture {
+            frame.camera_ack = None;
+            frame.axes = None;
+            frame.transform_preview = false;
+        }
+        if let Some(frame) = &mut self.game {
+            frame.input = false;
+        }
+    }
+
     fn untitled_scene(state: &Value) -> bool {
         state["selection"]["scene"]
             .as_str()
@@ -729,6 +789,14 @@ impl Editor {
             json!({"field":d.field,"axis":d.axis,"value":d.value,"gesture":d.token}),
         );
     }
+    fn with_save_notice(&self, message: String) -> String {
+        if self.save_unconfirmed && !message.contains(SAVE_UNCONFIRMED) {
+            format!("{SAVE_UNCONFIRMED} · {message}")
+        } else {
+            message
+        }
+    }
+
     fn received(&mut self, update: Reply) {
         match update {
             Reply::Connected(version) => {
@@ -785,27 +853,34 @@ impl Editor {
                     );
                 }
                 // Keep the submit guard until the original session is ready.
+                self.save_unconfirmed = message == SAVE_UNCONFIRMED;
                 self.message = format!("{message} · waiting for Unity…");
             }
             Reply::SaveReady {
+                preview,
                 state,
                 message,
                 saved,
             } => {
                 self.busy = false;
+                self.preview_gate = preview;
                 self.state = state;
-                self.message = message.into();
                 if saved || self.state["treeRevision"] != self.tree_revision {
                     self.object("snapshot", json!({}));
                 }
+                self.message = message.into();
             }
-            Reply::Warning(s) => self.message = s,
+            Reply::Warning(s) => {
+                if !self.preview_gate.is_saving() {
+                    self.message = self.with_save_notice(s);
+                }
+            }
             Reply::Lost(s) => {
                 self.tree.clear_requests();
                 self.connected = false;
                 self.busy = false;
                 self.drag = None;
-                self.message = s;
+                self.message = self.with_save_notice(s);
             }
             Reply::Result(op, result, start) => {
                 self.busy = false;
@@ -826,12 +901,12 @@ impl Editor {
                         result.is_ok()
                     );
                 }
-                self.message = format!("Unity replied in {ms} ms");
+                self.message = self.with_save_notice(format!("Unity replied in {ms} ms"));
                 let v = match result {
                     Ok(v) => v,
                     Err(e) => {
                         self.tree.clear_requests();
-                        self.message = e
+                        let reason = e
                             .to_string()
                             .lines()
                             .next()
@@ -839,6 +914,7 @@ impl Editor {
                             .chars()
                             .take(105)
                             .collect();
+                        self.message = self.with_save_notice(reason);
                         self.drag = None;
                         if self.message.contains("timed out") {
                             self.connected = false;
@@ -928,6 +1004,71 @@ impl Editor {
 }
 
 #[test]
+fn dialog_freezes_the_last_picture_and_keeps_an_uncertain_save_visible() {
+    let (send, ops) = async_channel::bounded(1);
+    let mut e = Editor {
+        connected: true,
+        modern: true,
+        state: json!({"playing":false, "epoch":"test", "revision":7}),
+        link: Some(Connection {
+            root: PathBuf::new(),
+            send,
+            updates: async_channel::bounded(1).1,
+            frames: async_channel::bounded(1).1,
+            game: async_channel::bounded(1).1,
+        }),
+        picture: Some(Picture {
+            size: PreviewSize::Compact,
+            image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )])),
+            input: false,
+            camera_ack: Some(5),
+            transform_preview: true,
+            axes: None,
+            stream: 1,
+            seq: 12,
+            capture: now(),
+            drops: 0,
+        }),
+        ..Default::default()
+    };
+    e.keys.store(129, Ordering::Release);
+    e.object("saveAs", json!({"expectedEpoch":"test"}));
+    let (_, start) = ops.try_recv().unwrap();
+    assert!(e.busy && e.preview_gate.is_saving());
+    assert_eq!(e.keys.load(Ordering::Acquire), 0);
+    assert!(!e.navigable(1));
+    assert!(!e.picture.as_ref().unwrap().transform_preview);
+    e.received(Reply::SaveReceipt {
+        action: "saveAs",
+        message: SAVE_UNCONFIRMED,
+        saved: false,
+        start,
+    });
+    e.received(Reply::Warning("Camera unavailable".into()));
+    assert!(e.busy && e.message.contains(SAVE_UNCONFIRMED));
+    e.received(Reply::SaveReady {
+        preview: PreviewGate::resumed(now()),
+        state: json!({"playing":false, "treeRevision":8}),
+        message: SAVE_UNCONFIRMED,
+        saved: false,
+    });
+    let (op, start) = ops.try_recv().unwrap();
+    assert!(matches!(&op, Operation::Objects(args) if args["action"] == "snapshot"));
+    e.received(Reply::Result(
+        op,
+        Ok(json!({"treeRevision":8, "rows":[]})),
+        start,
+    ));
+    assert!(!e.busy && e.message.contains(SAVE_UNCONFIRMED));
+    e.received(Reply::Warning("Camera unavailable".into()));
+    assert!(e.message.contains(SAVE_UNCONFIRMED) && e.message.contains("Camera unavailable"));
+    e.object("pick", json!({"stream":1, "sequence":12}));
+    assert!(ops.try_recv().is_err());
+}
+
+#[test]
 fn save_uses_the_selected_scene_before_the_active_scene() {
     assert!(Editor::untitled_scene(
         &json!({"activeScene": "", "selection": null})
@@ -988,13 +1129,29 @@ impl StudioApp {
         // Hidden windows may not paint for minutes. Retire superseded frames
         // here, never in Render. GPUI retains any currently painted atlas entry
         // until it is safe to reap, and ignores images that never made it there.
-        if let Ok(next) = e.link.as_ref().unwrap().game.try_recv() {
+        if let Some(next) = e
+            .link
+            .as_ref()
+            .unwrap()
+            .game
+            .try_recv()
+            .ok()
+            .filter(|p| e.preview_gate.accepts(p.capture))
+        {
             if let Some(old) = e.game.replace(next) {
                 cx.drop_image(old.image, None);
             }
             cx.notify();
         }
-        if let Ok(next) = e.link.as_ref().unwrap().frames.try_recv() {
+        if let Some(next) = e
+            .link
+            .as_ref()
+            .unwrap()
+            .frames
+            .try_recv()
+            .ok()
+            .filter(|p| e.preview_gate.accepts(p.capture))
+        {
             if let Some(old) = e.picture.replace(next) {
                 if e.picture.as_ref().is_some_and(|p| p.stream != old.stream) {
                     // A fresh camera cannot acknowledge a gesture begun by
