@@ -6,11 +6,20 @@ impl StudioApp {
         let Some(root) = self.editor.lab.clone() else {
             return;
         };
+        let camera = std::env::var("MAGS_SAVE_AS_CASE").as_deref() == Ok("camera");
+        let stream_guard = if camera {
+            root.join(".mags-chooser-camera").is_file()
+                && std::env::var_os("MAGS_DISABLE_STREAM").is_none()
+                && std::env::var("MAGS_TRACE_STREAM").as_deref() == Ok("1")
+                && std::env::var("MAGS_PREVIEW_SIZE").as_deref() == Ok("960x540")
+        } else {
+            std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+        };
         if self.backend.studio().is_some()
             || !root.join(".mags-disposable").is_file()
             || !root.join(".mags-save-as-fixture").is_file()
             || root.join("ProjectSettings").exists()
-            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+            || !stream_guard
             || studio_core::config::studio_config_dir()
                 != Some(root.join("Library/Preferences/gamedev-studio"))
         {
@@ -33,7 +42,9 @@ impl StudioApp {
                 "cmd-shift-s",
                 "finish",
             ];
-            for (i, step) in steps.into_iter().enumerate() {
+            let camera_steps = ["focus", "ctrl-1", ctrl, "busy", "resumed", "finish"];
+            let steps = if camera { &camera_steps[..] } else { &steps[..] };
+            for (i, &step) in steps.iter().enumerate() {
                 let start = Instant::now();
                 let ready = loop {
                     cx.background_executor()
@@ -79,11 +90,24 @@ impl StudioApp {
                             {
                                 return None;
                             }
-                            let state = json!({"i":i,"step":step,"panel":format!("{:?}",e.panel),"busy":e.busy,
+                            let mut state = json!({"i":i,"step":step,"panel":format!("{:?}",e.panel),"busy":e.busy,
                             "revision":e.state["revision"],"dirty":e.state["dirty"],
                             "scene":e.state["activeScene"],"id":e.state["selection"]["id"],
                             "cancelled":e.message.contains("Save cancelled"),
                             "stale":e.message.contains("Save As unconfirmed")});
+                            if camera {
+                                let frame = e.picture.as_ref()?;
+                                let enabled = e.navigable(frame.stream);
+                                if !root.join(".mags-chooser-camera").is_file()
+                                    || frame.seq < 2
+                                    || (step != "busy" && !enabled)
+                                {
+                                    return None;
+                                }
+                                state["camera"] = json!({"stream":frame.stream, "sequence":frame.seq,
+                                    "capture":frame.capture, "navigable":enabled,
+                                    "held":e.preview_gate.is_saving()});
+                            }
                             Some((
                                 e.windows.main?,
                                 app.focus.clone(),
@@ -117,6 +141,7 @@ impl StudioApp {
                     }
                     match step {
                         "finish" => return false,
+                        "resumed" => {},
                         "focus" => w.focus(&focus, cx),
                         "prompt" => w.focus(&field, cx),
                         "held" => {
@@ -140,7 +165,7 @@ impl StudioApp {
                     break;
                 }
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(if step == "resumed" { 1250 } else { 250 }))
                     .await;
             }
             cx.update(|app| app.quit());
