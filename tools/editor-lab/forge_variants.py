@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
+from contextlib import closing
 import struct
 import subprocess
 import sys
@@ -252,6 +254,79 @@ def run(args):
          and returned["approve"] and not returned["confirm"] and returned["sha"] == old["sha"]
          and not pending_review[-1]["pending"] and head() == prev and sha(target.read_bytes()) == c[-1]["sha"],
          "Archived copy gained authority over matching staged bytes")
+    # Preserve artist deletions. Both files are under this isolated fixture.
+    payload = target.read_bytes()
+    moved = out / "renamed-lantern.glb"
+    original_sha = originals.pop(names[2])
+    source.rename(moved)
+    try:
+        target.unlink()
+        before = git("status", "--porcelain")
+        missing = replay("missing-original", 8)
+        seen = missing[3:7]
+        need([r["sha"] for r in seen] == [sha(payload), sha(payload), sha(changed), sha(payload)]
+             and all(r["standalone"] and r["archived"] and r["source"] == names[2]
+                     and not any(r[k] for k in ("archive_error", "approve", "verify", "stage", "confirm"))
+                     for r in seen)
+             and seen[0]["view"] != seen[1]["view"] == seen[2]["view"] == seen[3]["view"]
+             and not missing[-1]["standalone"] and missing[-1]["take"] is None,
+             "Missing original lost history identity, read-only mode, orbit or exit")
+        need(not source.exists() and not target.exists() and sha(moved.read_bytes()) == original_sha
+             and git("status", "--porcelain") == before and head() == prev, "History restored an artist deletion")
+
+        # Model an LFS-backed approval entirely inside the fresh test repository.
+        # A separate index and unreferenced commit keep the actual HEAD and
+        # artist staging intact. Only the generated fixture receipt is redirected.
+        db = root / ".git/mags-forge-v1.sqlite"
+        need(db.is_file() and db.resolve() == db and (root / ".mags-disposable").exists(),
+             "Expected a private Forge fixture")
+        payload_hash = sha(payload)
+        pointer = (f"version https://git-lfs.github.com/spec/v1\noid sha256:{payload_hash}\n"
+                   f"size {len(payload)}\n").encode()
+        def scratch_git(*argv, stdin=None):
+            return subprocess.check_output(["git", *argv], cwd=root, timeout=15, input=stdin,
+                                           env=dict(env, GIT_INDEX_FILE=str(out / "pointer-index"))).decode().strip()
+
+        relative = target.relative_to(root).as_posix()
+        blob = scratch_git("hash-object", "-w", "--stdin", stdin=pointer)
+        scratch_git("read-tree", prev)
+        scratch_git("update-index", "--cacheinfo", f"100644,{blob},{relative}")
+        linked = scratch_git("commit-tree", scratch_git("write-tree"), "-p", prev+"^", "-m", "Offline LFS fixture")
+        with closing(sqlite3.connect(db)) as conn:
+            key, value = next((k, v) for k, v in conn.execute(
+                "SELECT key, value FROM meta WHERE key LIKE 'review-import-v1:%'")
+                if json.loads(v)["commit"] == prev)
+            record = json.loads(value)
+            need(record["sha256"] == payload_hash and record["destination"] == relative
+                 and record["parent"] == git("rev-parse", "HEAD^").decode().strip(), "Unexpected approval")
+            with conn:
+                conn.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(dict(record, commit=linked)), key))
+            try:
+                absent = replay("missing-payload", 5)
+                blocked = absent[3]
+                need("Git LFS object is missing" in (blocked["archive_error"] or "")
+                     and blocked["standalone"] and not any(blocked[k] for k in
+                         ("archived", "take", "approve", "stage", "verify", "ready")),
+                     "An unavailable payload must show a read-only recovery message")
+                local = root / ".git/lfs/objects" / payload_hash[:2] / payload_hash[2:4] / payload_hash
+                local.parent.mkdir(parents=True, exist_ok=True)
+                with local.open("xb") as file:
+                    file.write(payload)
+                restored = replay("missing-original", 8, "restored-payload")
+                need(restored[3]["sha"] == payload_hash and restored[3]["archived"]
+                     and restored[5]["sha"] == sha(changed) and restored[6]["sha"] == payload_hash
+                     and not source.exists() and not target.exists() and head() == prev
+                     and git("status", "--porcelain") == before,
+                     "LFS recovery changed the project or displayed the wrong file")
+            finally:
+                with conn:
+                    conn.execute("UPDATE meta SET value=? WHERE key=?", (value, key))
+    finally:
+        if not target.exists():
+            target.write_bytes(payload)
+        if not source.exists():
+            moved.rename(source)
+        originals[names[2]] = original_sha
     image = replay("image", 9)
     need(image[3]["fill"] and image[4]["fill"] and not image[5]["fill"]
          and not image[-1]["pending"] and not image[-1]["receipt"] and head() == prev, "Image discard")

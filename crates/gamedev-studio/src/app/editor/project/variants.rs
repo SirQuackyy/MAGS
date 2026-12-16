@@ -45,6 +45,7 @@ pub(in crate::app::editor) struct Variants {
     audit: Option<audit::Audit>,
     archive: Option<approved::Snapshot>,
     archive_error: Option<String>,
+    archive_only: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -399,6 +400,7 @@ impl StudioApp {
             .flex_col()
             .gap_2()
             .when_some(self.staged_list(cx), |d, list| d.child(list))
+            .when_some(self.approved_list(cx), |d, list| d.child(list))
             .child(row().child(chip("Local", OK)).child("Create variants"))
             .child(label(
                 "Choose a GLB, PNG or WAV below, or select one in Project.",
@@ -419,7 +421,24 @@ impl StudioApp {
                     .child(name(&path)),
             )
             .child(chip("Local", OK));
-        if v.busy.is_none() {
+        if v.archive_only {
+            head = head.child(
+                measure(
+                    self,
+                    "all-approvals",
+                    button("all-approvals", "All approvals", ACCENT),
+                )
+                .on_click(cx.listener(|app, _, _, cx| {
+                    let v = &mut app.editor.variants;
+                    if v.archive_only {
+                        let shelf = v.shelf.take();
+                        v.close(cx);
+                        v.shelf = shelf;
+                        cx.notify();
+                    }
+                })),
+            );
+        } else if v.busy.is_none() {
             head =
                 head.children(self.history_button(cx))
                     .child(button("variants-refresh", "Reload", MUTED).on_click(
@@ -705,7 +724,9 @@ impl StudioApp {
                 ),
             );
         }
-        panel = panel.child(choices);
+        if !v.archive_only {
+            panel = panel.child(choices);
+        }
         if let Some(a) = &v.audit {
             panel = panel.child(self.audit_panel(a, cx));
         }

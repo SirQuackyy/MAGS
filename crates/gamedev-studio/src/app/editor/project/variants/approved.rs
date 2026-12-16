@@ -11,7 +11,7 @@ pub(super) struct Snapshot {
     displayed: Revision,
     older: Option<Revision>,
     newer: Option<Revision>,
-    _temp: tempfile::TempDir,
+    _temp: Option<tempfile::TempDir>,
 }
 
 impl Variants {
@@ -34,17 +34,13 @@ impl Variants {
             .as_ref()
             .filter(|a| self.selected == a.index)
             .map_or(self.selected, |a| a.back);
-        let Some(set) = self.set.as_mut().and_then(Arc::get_mut) else {
-            anyhow::bail!("A preview is still loading. Try again.")
-        };
         ensure!(
             decoded.takes.len() == 1
-                && decoded.source == set.source
-                && decoded.kind == set.kind
+                && self.source.as_ref() == Some(&decoded.source)
                 && decoded.takes[0].sha == displayed.1.sha256,
             "Approval preview changed. Reload Forge."
         );
-        let mut take = decoded.takes.remove(0);
+        let take = &mut decoded.takes[0];
         take.title = "History";
         take.detail = format!(
             "{} · r{} · {} · {}",
@@ -53,26 +49,46 @@ impl Variants {
             displayed.1.branch,
             short(&displayed.1.commit)
         );
-        if set.kind == AssetKind::Audio {
+        if decoded.kind == AssetKind::Audio {
             take.info = "Approved recording · Independent waveform scale".into();
         }
-        if let Some(old) = &self.archive {
-            ensure!(old.index + 1 == set.takes.len(), "Reload history.");
-            let retired = set.takes.pop().unwrap();
-            if let Some(report) = &retired.report {
-                report.geometry.release(cx);
+        let (index, temp) = if self.archive_only {
+            if let Some(set) = &self.set {
+                let old = &set.takes[0];
+                if let Some(report) = &old.report {
+                    report.geometry.release(cx);
+                }
+                cx.drop_image(old.image.clone(), None);
             }
-            cx.drop_image(retired.image, None);
-        }
-        let index = set.takes.len();
-        set.takes.push(take);
+            self.set = Some(Arc::new(decoded));
+            (0, None)
+        } else {
+            let Some(set) = self.set.as_mut().and_then(Arc::get_mut) else {
+                anyhow::bail!("A preview is still loading. Try again.")
+            };
+            ensure!(
+                decoded.kind == set.kind && decoded.source == set.source,
+                "Reload history."
+            );
+            if let Some(old) = &self.archive {
+                ensure!(old.index + 1 == set.takes.len(), "Reload history.");
+                let retired = set.takes.pop().unwrap();
+                if let Some(report) = &retired.report {
+                    report.geometry.release(cx);
+                }
+                cx.drop_image(retired.image, None);
+            }
+            let index = set.takes.len();
+            set.takes.push(decoded.takes.remove(0));
+            (index, Some(decoded._temp))
+        };
         let old = self.archive.replace(Snapshot {
             index,
             back,
             displayed,
             older,
             newer,
-            _temp: decoded._temp,
+            _temp: temp,
         });
         self.choose(index, cx);
         drop(old);
@@ -81,7 +97,7 @@ impl Variants {
 }
 
 impl StudioApp {
-    fn open_approval(&mut self, displayed: Revision, cx: &mut Context<Self>) {
+    pub(super) fn open_approval(&mut self, displayed: Revision, cx: &mut Context<Self>) {
         let Some(root) = self.output_root() else {
             return;
         };
@@ -91,7 +107,7 @@ impl StudioApp {
             || v.error
             || v.root.as_ref() != Some(&root)
             || v.source.as_ref() != Some(&displayed.0.source)
-            || v.set.as_ref().is_none_or(|s| s.detached)
+            || (!v.archive_only && v.set.as_ref().is_none_or(|s| s.detached))
         {
             return;
         }
@@ -161,7 +177,7 @@ impl StudioApp {
     pub(super) fn approval_card(&self, cx: &mut Context<Self>) -> Option<Div> {
         let v = &self.editor.variants;
         let (source, receipt) = &v.archive.as_ref().filter(|_| v.archived())?.displayed;
-        let changed = v.set.as_ref()?.takes[0].sha != source.sha256;
+        let changed = !v.archive_only && v.set.as_ref()?.takes[0].sha != source.sha256;
         let commit = receipt.commit.clone();
         Some(
             div()
@@ -230,6 +246,9 @@ impl StudioApp {
                     cx.listener(move |app, _, _, cx| app.open_approval(target.clone(), cx)),
                 ));
             }
+        }
+        if v.archive_only {
+            return controls;
         }
         let back = a.back;
         controls.child(div().flex_1()).child(

@@ -215,6 +215,45 @@ pub fn pending_sources(root: &Path) -> Result<Vec<(Origin, i64)>> {
         .collect()
 }
 
+/// List the latest approval per original path in this checkout, independently
+/// of the current file tree. The caller must verify the selected receipt again.
+pub fn approved_sources(root: &Path) -> Result<Vec<(Origin, ImportReceipt)>> {
+    if !root.join(".git").try_exists()?
+        || !git_dir(root)?.join("mags-forge-v1.sqlite").try_exists()?
+    {
+        return Ok(Vec::new());
+    }
+    let q = open(root)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for item in
+        q.db.review_items(Some(ReviewStatus::Imported))?
+            .into_iter()
+            .rev()
+    {
+        if item.worktree != q.root || item.idea_id != SERIES {
+            continue;
+        }
+        let src = origin(&item)?;
+        ensure!(
+            src.source.starts_with("Assets")
+                && src
+                    .source
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                && item.path == stage_path(&src.source, item.kind)?,
+            "Invalid approval source"
+        );
+        if !seen.contains(&src.source) {
+            if let Some(receipt) = ImportReceipt::read(&q.db, &item)? {
+                seen.insert(src.source.clone());
+                result.push((src, receipt));
+            }
+        }
+    }
+    Ok(result)
+}
+
 /// Read the exact pending revision for inspection if its source was moved or deleted.
 pub fn staged_preview(root: &Path, shown: &Pending) -> Result<Vec<u8>> {
     let q = open(root)?;
@@ -743,6 +782,35 @@ mod tests {
         assert!(send(root, &o).is_err());
         fs::remove_file(&dest).unwrap();
         assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn approval_index_survives_moved_sources_and_missing_destination_without_restoring_them() {
+        let (tmp, mut o) = fixture();
+        let root = tmp.path();
+        assert!(approved_sources(root).unwrap().is_empty());
+        assert!(!git_dir(root).unwrap().join("mags-forge-v1.sqlite").exists());
+        let first = approve(root, &send(root, &o).unwrap()).unwrap();
+        o.recipe = "Jade".into();
+        let pending = stage(root, &o, AssetKind::Model, b"jade", &digest(b"jade")).unwrap();
+        assert_eq!(approved_sources(root).unwrap()[0].1, first);
+        assert_eq!(pending_sources(root).unwrap().len(), 1);
+        let last = approve(root, &pending).unwrap();
+        fs::rename(root.join(&o.source), root.join("Assets/moved.glb")).unwrap();
+        fs::remove_file(root.join(&last.destination)).unwrap();
+        let before = git(root, &["status", "--porcelain"]).unwrap();
+        let rows = approved_sources(root).unwrap();
+        assert_eq!(rows, [(o.clone(), last.clone())]);
+        let file = approved_preview(root, &o, &last).unwrap();
+        assert_eq!(file.bytes, b"jade");
+        assert_eq!(file.older.unwrap().1, first);
+        assert!(!root.join(&o.source).exists());
+        assert!(!root.join(&last.destination).exists());
+        assert_eq!(git(root, &["status", "--porcelain"]).unwrap(), before);
+        assert_eq!(
+            git(root, &["rev-parse", "HEAD"]).unwrap().trim(),
+            last.commit
+        );
     }
 
     #[test]

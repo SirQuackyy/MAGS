@@ -145,6 +145,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
+        "missing-payload" => &["forge", "approved-list", "inspect-approval", "all-approvals", "finish"],
+        "missing-original" => &[
+            "forge", "approved-list", "inspect-approval", "orbit", "older-approval",
+            "newer-approval", "all-approvals", "finish",
+        ],
         "archive-pending" => &[
             "open", "third", "variant-stage", "variant-approve", "open-history",
             "back-to-take", "variant-discard", "variant-confirm", "finish",
@@ -286,6 +291,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     "normals":stats.missing_normals,"partial":stats.partial})
             });
             let trace = json!({
+                "standalone":v.archive_only,"source":v.source.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()),
                 "archived":v.archived(),"archive_error":v.archive_error,
                 "stage":targets.contains_key("variant-stage"),"verify":targets.contains_key("verify"),
                 "audit":v.audit.as_ref().map(|a|json!({"tier":format!("{:?}",a.tier),"sha":a.sha,"findings":a.result.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.issues.iter().map(|i|&i.code).collect::<Vec<_>>())})),
@@ -301,7 +307,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             });
             println!("MAGS_FORGE {trace}");
             targets.clear();
-            if !matches!(step, "audio" | "image" | "finish") && selected != Some(expected) {
+            if matches!(task.as_str(), "missing-original" | "missing-payload") {
+                if v.source.as_deref().is_some_and(|p| p != Path::new("Assets/03  Lantern.glb"))
+                    || step.starts_with("variant-") || e.lab.as_ref()?.join("Assets/03  Lantern.glb").exists()
+                { return None; }
+            } else if !matches!(step, "audio" | "image" | "finish") && selected != Some(expected) {
                 return None;
             }
             if live && e.project.selected()!=Some(Path::new(live_source())){return None;}
